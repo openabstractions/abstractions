@@ -10,6 +10,8 @@ require (
 	golang.org/x/sys v0.47.0
 )
 
+require github.com/openabstractions/abstraction-rights/go/abstraction/rights/refusal v0.9.0 // indirect
+
 require (
 	github.com/openabstractions/abstraction-config/go v0.9.0
 	github.com/openabstractions/abstraction-credentials/go v0.9.0 // indirect

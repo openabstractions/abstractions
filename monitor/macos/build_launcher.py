@@ -24,7 +24,7 @@ def native_source_inputs(root, roster, provenance):
         if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
             raise ValueError("linked native admission input")
     root, roster, provenance = map(lambda p: Path(p).resolve(), (root, roster, provenance))
-    required = {"abstraction-identity", "abstraction-facade", "abstraction-download", "abstraction-router", "abstraction-rights"}
+    required = {"abstraction-identity", "abstraction-facade", "abstraction-download", "abstraction-router", "abstraction-rights", "abstraction-job"}
     selected = {}
     records = list(csv.reader([line for line in roster.read_text(encoding="utf-8").splitlines() if line and not line.startswith(">")], delimiter="\t"))
     if not records or records[0] != ["package", "repository", "commit", "directory"]: raise ValueError("invalid native source roster header")
@@ -81,7 +81,7 @@ def build(source, output, arch, minimum, native_source_root=None, native_source_
                      "abstraction-facade/cpp/src/appmodel.cpp", "abstraction-facade/cpp/src/appmodel_mcp.cpp", "abstraction-facade/cpp/src/appmodel_session.cpp",
                      "abstraction-facade/cpp/abstraction/facade/applications/rec.h",
                      "abstraction-download/cpp/abstraction/download/request/rec.h", "abstraction-router/cpp/abstraction/router/rec.h",
-                     "abstraction-rights/cpp/abstraction/rights/api/rec.h"):
+                     "abstraction-rights/cpp/abstraction/rights/api/rec.h", "abstraction-job/cpp/abstraction/job/acceptance/rec.h"):
         if not (root / relative).is_file():
             raise FileNotFoundError("native launcher requires the reviewed C++ source closure: " + relative)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +95,8 @@ def build(source, output, arch, minimum, native_source_root=None, native_source_
                     "-I", str(facade / "include"), "-I", str(facade),
                     "-I", str(root / "abstraction-download/cpp"),
                     "-I", str(root / "abstraction-router/cpp"),
-                    "-I", str(root / "abstraction-rights/cpp")]
+                    "-I", str(root / "abstraction-rights/cpp"),
+                    "-I", str(root / "abstraction-job/cpp")]
         objects = []
         # The same native sources and link declaration as identity's CMake
         # owner. Xcode's existing compiler suffices; nothing is installed.

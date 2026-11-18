@@ -20,6 +20,7 @@ require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/openabstractions/abstraction-model/identity v0.9.0 // indirect
 	github.com/openabstractions/abstraction-resource/go/platform v0.9.0 // indirect
+	github.com/openabstractions/abstraction-rights/go/abstraction/rights/refusal v0.9.0 // indirect
 	github.com/openabstractions/websocket v0.0.0-20260926143434-ce87d3641bd1 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect

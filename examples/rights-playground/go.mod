@@ -21,5 +21,6 @@ require (
 	github.com/openabstractions/abstraction-model/go v0.9.0 // indirect
 	github.com/openabstractions/abstraction-resource/go v0.9.0 // indirect
 	github.com/openabstractions/abstraction-rights/go v0.9.0 // indirect
+	github.com/openabstractions/abstraction-rights/go/abstraction/rights/refusal v0.9.0 // indirect
 	github.com/openabstractions/abstraction-router/go v0.9.0 // indirect
 )

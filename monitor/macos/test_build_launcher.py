@@ -29,6 +29,7 @@ class NativeBuildInputs(unittest.TestCase):
             "abstraction-download": ["cpp/abstraction/download/request/rec.h"],
             "abstraction-router": ["cpp/abstraction/router/rec.h"],
             "abstraction-rights": ["cpp/abstraction/rights/api/rec.h"],
+            "abstraction-job": ["cpp/abstraction/job/acceptance/rec.h"],
         }
         for name, paths in files.items():
             checkout = self.sources / name
@@ -153,7 +154,7 @@ class NativeBuildInputs(unittest.TestCase):
             self.inputs()
         with patch.object(owner, "same_existing_file", return_value=True) as samefile:
             self.inputs()
-        self.assertEqual(samefile.call_count, 5)
+        self.assertEqual(samefile.call_count, 6)
         with patch.object(owner, "same_existing_file", side_effect=PermissionError("denied")):
             with self.assertRaises(PermissionError):
                 self.inputs()
@@ -183,7 +184,7 @@ class NativeBuildInputs(unittest.TestCase):
         with patch.dict(os.environ, environment), patch.object(owner.subprocess, "run", wraps=subprocess.run) as run:
             self.assertEqual(self.inputs(), expected)
             self.assertEqual({key: os.environ[key] for key in environment}, environment)
-        self.assertEqual(len(run.call_args_list), 15)
+        self.assertEqual(len(run.call_args_list), 18)
         self.assertTrue(all(call.kwargs["timeout"] == 30 for call in run.call_args_list))
         self.assertEqual(index.read_bytes(), b"owned unrelated index fixture")
 
