@@ -201,6 +201,17 @@ func (v applicationV3Source) signed() bool {
 	return v.Code.Trusted && v.Proof == identity.ProofBound
 }
 
+// programImage is the file's source as its program record keeps it: an
+// unsigned image carries the file's pin, so the program's observation
+// compares the image bytes (identity:unpinned otherwise).
+func (f applicationV3ManifestFile) programImage() applicationV3Source {
+	image := f.Source
+	if !image.signed() && image.ImageSHA256 == "" && applicationImageDigest(f.Image) {
+		image.ImageSHA256 = f.Image
+	}
+	return image
+}
+
 // valid requires exactly one continuity owner: a trusted signature, or the
 // pin of an unsigned image.
 func (f applicationV3ManifestFile) valid() bool {

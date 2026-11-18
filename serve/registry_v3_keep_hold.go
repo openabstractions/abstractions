@@ -181,7 +181,7 @@ func (d *applicationDirectory) keptIntegrations(ctx context.Context) (out []kept
 			for name, f := range d.v3.files {
 				e, listed := d.v3.entries[name]
 				kept, recorded := connected[name]
-				if listed && recorded && e.servesApplication(name) && e.State == "enabled" && e.Source == "self" && f.Source == source && keptIntegrationImage(f, kept) {
+				if listed && recorded && e.servesApplication(name) && e.State == "enabled" && e.Source == "self" && (f.Source == source || f.programImage() == source) && keptIntegrationImage(f, kept) {
 					question := ""
 					if currentKeep := approval.OwnKeep.forRevision(record.Revision); currentKeep != nil {
 						question = currentKeep.Question

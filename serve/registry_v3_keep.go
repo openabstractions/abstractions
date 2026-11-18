@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -403,11 +404,19 @@ func (d *applicationDirectory) keepProgramOwned(ctx context.Context, key, progra
 	if !found || !applicationRegistrationPrograms(capturedSource.Program, program, capturedSource.FileKey, programKey) || mark.Question != question {
 		return false
 	}
+	// An unsigned program record without a pin keeps the pin its own
+	// registration captured: the held image must hash to it, and the Keep
+	// records it with the program.
+	keptSource, pin := capturedSource, ""
+	if unpinnedUnsignedProgram(capturedSource) {
+		pin = d.programRegisteredPin(ctx, key, capturedSource)
+		keptSource.ImageSHA256 = pin
+	}
 	open := d.programKeepImage
 	if open == nil {
 		open = recaptureProgramKeepImage
 	}
-	held, err := open(ctx, capturedSource)
+	held, err := open(ctx, keptSource)
 	if err != nil || held == nil {
 		return false
 	}
@@ -439,7 +448,15 @@ func (d *applicationDirectory) keepProgramOwned(ctx context.Context, key, progra
 		source := s.programSources[key]
 		approval := s.programApprovals[key]
 		if !exists || record.Revision != before.Revision || source != capturedSource ||
-			!programKeepCurrent(record, source, approval, program, programKey, question) {
+			pin != "" && s.registeredImagePin(record, source) != pin {
+			return registration.Change{Outcome: registration.OutcomeConflict}, nil
+		}
+		if pin != "" && record.Verification == registration.VerificationChanged && record.VerificationReason == "identity:unpinned" {
+			// The observer read the image as changed only for want of a pin;
+			// the held image hashes to the registration's own pin.
+			record.Verification, record.VerificationReason, record.Verified = registration.VerificationUnverified, "identity:unsigned", registrationTime(d.now())
+		}
+		if !programKeepCurrent(record, source, approval, program, programKey, question) {
 			return registration.Change{Outcome: registration.OutcomeConflict}, nil
 		}
 		if held.Recheck(ctx) != nil {
@@ -463,6 +480,9 @@ func (d *applicationDirectory) keepProgramOwned(ctx context.Context, key, progra
 			return registration.Change{}, err
 		}
 		s.applyProgramKeepLocked(next, record, spec, record.Revision, revision)
+		if pin != "" {
+			s.programSources[key] = keptSource
+		}
 		keptRevision = revision
 		return registration.Change{Outcome: registration.OutcomeApplied, Revision: revision}, nil
 	})
@@ -487,6 +507,54 @@ func programKeepCurrent(record registration.Registration, source applicationV3So
 		applicationRegistrationPrograms(source.Program, program, source.FileKey, programKey) &&
 		registrationProgramCodeAccepted(source.Code, source.Proof) && source.FileKey != "" &&
 		record.Verification != registration.VerificationChanged && record.Verification != registration.VerificationMissing
+}
+
+// unpinnedUnsignedProgram is a Windows unsigned program source recorded
+// without its image's SHA-256. The program record of a self-registered
+// applications@3 entry is such a source: the entry's file holds the pin
+// (applicationV3ManifestFile.Image), and the observer then reads the program
+// as identity:unpinned.
+func unpinnedUnsignedProgram(source applicationV3Source) bool {
+	return runtime.GOOS == "windows" && !source.Code.Trusted && source.Proof == identity.ProofUnsigned && source.ImageSHA256 == "" && !source.MachineCore
+}
+
+// registeredImagePin is the image SHA-256 that record's own applications@3
+// files captured for source's exact image, or "" when they hold none or
+// disagree.
+func (s *applicationV3Registrations) registeredImagePin(record registration.Registration, source applicationV3Source) string {
+	pin := ""
+	for _, application := range record.Spec.Applications {
+		f, ok := s.files[application.Name]
+		if !ok || !f.Source.sameProgram(source) || f.Source.FileKey != source.FileKey || f.Source.Code != source.Code || f.Source.Proof != source.Proof {
+			continue
+		}
+		if !applicationImageDigest(f.Image) || pin != "" && pin != f.Image {
+			return ""
+		}
+		pin = f.Image
+	}
+	return pin
+}
+
+func (d *applicationDirectory) programRegisteredPin(ctx context.Context, key string, source applicationV3Source) string {
+	if d == nil || !d.lock(ctx) {
+		return ""
+	}
+	defer d.unlock()
+	if d.v3 == nil {
+		return ""
+	}
+	pin := ""
+	err := d.withRegistrationReadLocked(ctx, func(map[string]legacy.ApplicationDescriptor) error {
+		if record, ok := d.v3.programRecord(key); ok && d.v3.programSources[key] == source {
+			pin = d.v3.registeredImagePin(record, source)
+		}
+		return nil
+	})
+	if err != nil {
+		return ""
+	}
+	return pin
 }
 
 // applyProgramKeepLocked publishes the common final Keep shape within its

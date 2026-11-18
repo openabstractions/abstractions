@@ -500,7 +500,7 @@ func (s *applicationV3Registrations) projectApplicationEntry(states map[string]r
 	if !exists || old.State != e.State || old.FileRevision != e.FileRevision {
 		s.programFacetConditions[key][facet] = registrationFacetCondition{Disabled: e.State == "disabled" || e.State == "removing", Pending: e.State == "pending"}
 	}
-	s.keepProgramSource(key, f.Source)
+	s.keepProgramSource(key, f.programImage())
 	states[key] = v
 	return nil
 }
