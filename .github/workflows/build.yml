@@ -75,6 +75,8 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/go.work" ]; then export GOWORK="$GITHUB_WORKSPACE/go.work"; fi
           go version
           go env GOOS GOARCH CGO_ENABLED CC GOWORK GOFLAGS
+          # A resolved temporary folder on macOS, as in the go job.
+          if [ "$RUNNER_OS" = macOS ]; then TMPDIR="$(cd "$TMPDIR" && pwd -P)/"; export TMPDIR; fi
           go build ./...
           go test -v -count=1 -timeout=20m ./...
   small-modules:
@@ -94,7 +96,22 @@ jobs:
           cache: false
       - name: select verified Windows Go SDK and smoke duplex pipes
         if: runner.os == 'Windows'
-        run: python3 tools/windows_go_sdk.py --cache-dir "$RUNNER_TEMP/windows-go-sdk" --github-env --smoke-dir "$RUNNER_TEMP/windows-go-smoke" > windows-go-sdk-proof.json
+        shell: bash
+        run: |
+          python3 tools/windows_go_sdk.py --cache-dir "$RUNNER_TEMP/windows-go-sdk" --github-env --smoke-dir "$RUNNER_TEMP/windows-go-smoke" > windows-go-sdk-proof.json
+          printf '\n### Verified Windows Go SDK and duplex race smoke\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat windows-go-sdk-proof.json >> "$GITHUB_STEP_SUMMARY"
+          printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: preserve Windows Go SDK source identity and smoke
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-go-sdk-${{ github.job }}-${{ github.run_attempt }}
+          path: |
+            windows-go-sdk-proof.json
+            ${{ runner.temp }}/windows-go-smoke/named-pipe-race.log
+            ${{ runner.temp }}/windows-go-smoke/smoke-receipt.json
+          if-no-files-found: error
       - name: release candidate workspace
         # As the MCP gateway job: a nightly builds with the sibling heads its
         # commit names; every other branch builds with GOWORK=off.
@@ -113,6 +130,8 @@ jobs:
       - name: build and test
         run: |
           if [ -f "$GITHUB_WORKSPACE/go.work" ]; then export GOWORK="$GITHUB_WORKSPACE/go.work"; fi
+          # A resolved temporary folder on macOS, as in the go job.
+          if [ "$RUNNER_OS" = macOS ]; then TMPDIR="$(cd "$TMPDIR" && pwd -P)/"; export TMPDIR; fi
           unelevated=
           if [ "$RUNNER_OS" = Windows ]; then unelevated="python3 $GITHUB_WORKSPACE/tools/unelevated.py --"; fi
           status=0
@@ -121,7 +140,14 @@ jobs:
             if [ ! -f "$module/go.mod" ]; then
               echo "::error::$module/go.mod missing"
               status=1
-            elif ! (cd "$module" && go build ./... && $unelevated go test -count=1 -timeout=10m ./...); then
+            elif ! (
+              # The reference plug is admitted on Linux only from a folder root
+              # alone can change; its contract test places it there through
+              # the root step (tools/linux_root_step.sh).
+              rootstep=
+              if [ "$RUNNER_OS" = Linux ] && [ "$module" = examples/agent-plug ]; then rootstep="bash $GITHUB_WORKSPACE/tools/linux_root_step.sh --"; fi
+              cd "$module" && go build ./... && $unelevated $rootstep go test -count=1 -timeout=10m ./...
+            ); then
               status=1
               printf '%s: %s FAILED (build or Go tests)\n' "$RUNNER_OS" "$module" >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -145,7 +171,23 @@ jobs:
           go-version-file: serve/go.mod
           cache: false
       - name: select verified Windows Go SDK and smoke duplex pipes
-        run: python3 tools/windows_go_sdk.py --cache-dir "$RUNNER_TEMP/windows-go-sdk" --github-env --smoke-dir "$RUNNER_TEMP/windows-go-smoke" > windows-go-sdk-proof.json
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python3 tools/windows_go_sdk.py --cache-dir "$RUNNER_TEMP/windows-go-sdk" --github-env --smoke-dir "$RUNNER_TEMP/windows-go-smoke" > windows-go-sdk-proof.json
+          printf '\n### Verified Windows Go SDK and duplex race smoke\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat windows-go-sdk-proof.json >> "$GITHUB_STEP_SUMMARY"
+          printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: preserve Windows Go SDK source identity and smoke
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows-go-sdk-${{ github.job }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: |
+            windows-go-sdk-proof.json
+            ${{ runner.temp }}/windows-go-smoke/named-pipe-race.log
+            ${{ runner.temp }}/windows-go-smoke/smoke-receipt.json
+          if-no-files-found: error
       - name: release candidate workspace
         # As the MCP gateway job: a nightly builds with the sibling heads its
         # commit names (tools/nightly_workspace.py --siblings); every other
@@ -238,6 +280,10 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/go.work" ]; then export GOWORK="$GITHUB_WORKSPACE/go.work"; fi
           go version
           go env GOOS GOARCH CGO_ENABLED CC GOWORK GOFLAGS
+          # macOS spells the temporary folder under /var, a link; programs and
+          # folders a test pins through fileid refuse a path through one, as a
+          # person's installed programs never have one.
+          if [ "$RUNNER_OS" = macOS ]; then TMPDIR="$(cd "$TMPDIR" && pwd -P)/"; export TMPDIR; fi
           # These paths are published by split.manifest, not private workspace
           # modules. Public module pins must resolve without sibling replaces.
           status=0
@@ -268,10 +314,17 @@ jobs:
               # "not run: no root step".
               rootstep=
               if [ "$RUNNER_OS" = Linux ] && [ "$module" = serve ]; then rootstep="bash $GITHUB_WORKSPACE/tools/linux_root_step.sh --"; fi
+              # On macOS tests reach their isolated XPC names through xpctest
+              # (ruling 11), built under the oa_xpctest tag, and program proof
+              # over XPC needs the hardened ad-hoc signature
+              # tools/macos_sign_exec.sh gives each test binary. Without them a
+              # runtime's callers are proven only at pid and refused.
+              xpc=
+              if [ "$RUNNER_OS" = macOS ]; then xpc="-tags oa_xpctest -exec $GITHUB_WORKSPACE/tools/macos_sign_exec.sh"; fi
               # The page shows the failures; the artifact keeps the whole output.
               log="$RUNNER_TEMP/go-test-$(printf %s "$module" | tr / -).log"
               go build ./... || exit 1
-              st=0; $unelevated $rootstep go test -v -count=1 "-timeout=$timeout" $packages > "$log" 2>&1 || st=$?
+              st=0; $unelevated $rootstep go test -v -count=1 "-timeout=$timeout" $xpc $packages > "$log" 2>&1 || st=$?
               grep -E '^\s*--- FAIL|^(FAIL|ok|panic)|_test\.go:[0-9]+:|^\s+\S.*\.go:[0-9]+' "$log" || true
               exit $st
             )

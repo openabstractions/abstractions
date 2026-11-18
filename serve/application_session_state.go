@@ -20,6 +20,10 @@ const (
 	// may read it; the runtime answers unavailable.
 	sessionUnreadCaller
 	sessionUnreadRuntime
+	// sessionSandboxed: the caller runs confined below the runtime's
+	// account, in its own user or mount namespace. The runtime refuses it in
+	// every reader.
+	sessionSandboxed
 )
 
 // applicationSessionOf names the session fact for one call. A test replaces

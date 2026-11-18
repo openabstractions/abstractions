@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -37,10 +36,7 @@ func TestModelHostSetupDeclarationReadsModelContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	held, err := openRegistryProgramImage(t.Context(), peer, program)
 	if err != nil {
 		t.Fatal(err)
@@ -127,10 +123,7 @@ func TestKeptModelHostBeforeContextKeyIsUpgradedAtStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	held, err := openRegistryProgramImage(t.Context(), peer, program)
 	if err != nil {
 		t.Fatal(err)

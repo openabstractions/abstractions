@@ -1,14 +1,7 @@
 package main
 
-import (
-	"errors"
-	"strconv"
-)
-
+// messageStartNativeSession is the place a start runs in on Linux: the
+// account, as applicationSessionFact names every caller of it.
 func messageStartNativeSession() (string, error) {
-	session, set, read := linuxAuditSession("/proc/self/sessionid")
-	if !set || !read {
-		return "", errors.New("message start: native session unavailable")
-	}
-	return "linux:" + strconv.FormatUint(session, 10), nil
+	return linuxAccountSession, nil
 }

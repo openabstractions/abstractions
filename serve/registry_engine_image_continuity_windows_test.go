@@ -37,10 +37,7 @@ type engineContinuityFixture struct {
 // signed by continuityPublisher; the first image reads as first.
 func newEngineContinuityFixture(t *testing.T, first identity.Code) *engineContinuityFixture {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -190,10 +187,7 @@ func TestEngineImageContinuityStillAsks(t *testing.T) {
 		{name: "unsigned image", code: identity.Code{Status: "no signature"}, proof: identity.ProofUnsigned},
 		{name: "different signer", code: other, proof: identity.ProofBound},
 		{name: "roster digest mismatch", code: continuityPublisher, proof: identity.ProofBound, setup: func(t *testing.T, f *engineContinuityFixture) {
-			self, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			self := testProgram(t)
 			rel, err := filepath.Rel(filepath.Dir(self), f.program)
 			if err != nil {
 				t.Fatal(err)
@@ -202,10 +196,7 @@ func TestEngineImageContinuityStillAsks(t *testing.T) {
 			shippedProviderImages = shippedTestRecord(map[string]string{filepath.ToSlash(rel): hex.EncodeToString(wrong[:])})
 		}},
 		{name: "protected folder image writable by its user", code: continuityPublisher, proof: identity.ProofBound, setup: func(t *testing.T, f *engineContinuityFixture) {
-			self, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			self := testProgram(t)
 			standingInstallFolders = func() []string { return []string{filepath.Dir(self)} }
 		}},
 	} {

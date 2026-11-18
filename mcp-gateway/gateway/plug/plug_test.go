@@ -111,6 +111,10 @@ func TestPlugIsDetached(t *testing.T) {
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
 	out, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("go list: %v\n%s", err, exit.Stderr)
+		}
 		t.Fatalf("go list: %v", err)
 	}
 	const own = "github.com/openabstractions/abstractions/"
@@ -181,16 +185,22 @@ func siblingReplaces(t *testing.T, gomod, work, root string) string {
 	var out strings.Builder
 	for _, line := range strings.Split(work, "\n") {
 		dir := strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "use ")), "\"")
-		if !strings.HasPrefix(dir, "./") {
+		// The private go.work names its modules relative to the tree; a
+		// public run's names its cloned siblings by absolute path.
+		switch {
+		case filepath.IsAbs(dir):
+		case strings.HasPrefix(dir, "./") || strings.HasPrefix(dir, "../"):
+			dir = filepath.Join(root, dir)
+		default:
 			continue
 		}
-		mod, err := os.ReadFile(filepath.Join(root, dir, "go.mod"))
+		mod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 		if err != nil {
 			continue
 		}
 		for _, l := range strings.Split(string(mod), "\n") {
 			if f := strings.Fields(l); len(f) == 2 && f[0] == "module" && required[f[1]] {
-				abs, err := filepath.Abs(filepath.Join(root, dir))
+				abs, err := filepath.Abs(dir)
 				if err != nil {
 					t.Fatal(err)
 				}

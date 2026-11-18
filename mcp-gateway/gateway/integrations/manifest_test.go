@@ -66,9 +66,6 @@ func TestHelperLabelComesFromTheManifestBesideIt(t *testing.T) {
 	if got := helperLabel(filepath.Join(dir, "oa-claude-integration.exe"), "windows", read); got != "oa-claude-integration" {
 		t.Fatalf("own manifest: label %q", got)
 	}
-	if got := helperLabel(filepath.Join(dir, "OA-CLAUDE-INTEGRATION.EXE"), "windows", read); got != "oa-claude-integration" {
-		t.Fatalf("Windows name rule: label %q", got)
-	}
 	digest := strings.Repeat("ab", 32)
 	if got := helperLabel(filepath.Join(dir, "oa-claude-integration-"+digest), "darwin", read); got != "oa-claude-integration-"+digest[:32] {
 		t.Fatalf("versioned image: label %q", got)

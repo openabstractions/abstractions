@@ -69,6 +69,7 @@ const RightsOperatorContract
 const RightsAuthorizationV2Contract
 const RightsOperatorV2Contract
 const RouterContract
+const RouterResidentsContract
 const StorageContract
 const StorageWriterContract
 const StorageChangesContract
@@ -151,6 +152,7 @@ func (Machine) ResolveRightsOperator(ctx context.Context, need Requirements) (*r
 func (Machine) ResolveRightsAuthorizationV2(ctx context.Context, need Requirements) (*rightsapiwire.SelectorAuthorizationClient, error)
 func (Machine) ResolveRightsOperatorV2(ctx context.Context, need Requirements) (*rightsclient.SelectorOperator, error)
 func (Machine) ResolveRouter(ctx context.Context, need Requirements) (*routerclient.Client, error)
+func (Machine) ResolveRouterResidents(ctx context.Context, need Requirements) (*routerwire.ResidentsClient, error)
 func (Machine) ResolveStorage(ctx context.Context, need Requirements) (*storageclient.Client, error)
 func (Machine) ResolveStorageWriter(ctx context.Context, need Requirements) (*storageclient.Writer, error)
 func (Machine) ResolveStorageChanges(ctx context.Context, need Requirements) (*storageclient.Changes, error)

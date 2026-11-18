@@ -460,7 +460,7 @@ func (r *applicationsReceiver) Announce(v wire.ApplicationPresence) (wire.Applic
 		if presenceCallerOutcome(err) == "unavailable" {
 			return appChange(wire.ApplicationOutcomeUnavailable, ""), nil
 		}
-		return appChange(wire.ApplicationOutcomeForbidden, ""), nil
+		return appChange(wire.ApplicationOutcomeForbidden, presenceCallerReason(err)), nil
 	}
 	var process *identity.Process
 	if proc, proof := peer.Process.Get(); proof >= identity.ProofKernel && proc.PID > 0 && !proc.Recycled {

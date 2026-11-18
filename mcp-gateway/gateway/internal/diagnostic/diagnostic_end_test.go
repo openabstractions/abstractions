@@ -80,13 +80,13 @@ func TestAgentDiagnosticProbesDoNotEvictWorkingConnections(t *testing.T) {
 		t.Skip("no native process birth here: probes are never marked gone")
 	}
 	d, ctx, dir := diagnosticFixture(t)
-	ended := &Diagnostic{root: d.root, record: d.record, base: d.base}
+	ended := &Diagnostic{root: d.root, record: d.record, base: d.base, deadline: d.deadline}
 	ended.record.PID, ended.record.Phase, ended.record.Cause = 7, "stdio_end", "eof"
 	if !ended.persist() {
 		t.Fatal("ended row")
 	}
 	d.establish()
-	probe := &Diagnostic{root: d.root, record: d.record, base: d.base}
+	probe := &Diagnostic{root: d.root, record: d.record, base: d.base, deadline: d.deadline}
 	probe.record.Established = false
 	for pid := 100; pid < 140; pid++ {
 		probe.record.PID = pid

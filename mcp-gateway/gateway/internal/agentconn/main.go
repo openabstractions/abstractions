@@ -284,7 +284,7 @@ func main() {
 	if programErr != nil {
 		err = programErr
 	} else if application := dedicatedAgentApplication(program); application != "" {
-		record := diagnostic.New(ctx, *state, program)
+		record := diagnostic.New(ctx, *state, recordProgram(program))
 		record.SetParent(ctx)
 		defer record.Close()
 		ctx = diagnostic.With(ctx, record)

@@ -64,15 +64,31 @@ func (p *commandChild) Stop() error {
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	deadline := time.Now().Add(providerForceTimeout)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-pid, 0); errors.Is(err, syscall.ESRCH) {
+		if groupGone(pid, syscall.Kill(-pid, 0)) {
 			return nil
 		}
 		time.Sleep(time.Until(deadline) / 200)
 	}
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !groupGone(pid, err) {
 		return err
 	}
 	return nil
+}
+
+// groupGone reports whether a signal to the child's process group found
+// nothing left to stop. macOS answers EPERM, not ESRCH, for a group whose
+// members have all exited and wait only to be reaped; it answers EPERM too
+// while a member of another account runs, so an EPERM counts only when the
+// system lists no running member (groupHasRunningMember).
+func groupGone(pgid int, err error) bool {
+	if errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	if !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	running, known := groupHasRunningMember(pgid)
+	return known && !running
 }
 func (p *commandChild) Wait() (int, error) {
 	err := p.cmd.Wait()

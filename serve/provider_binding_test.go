@@ -120,6 +120,9 @@ func TestProviderBindingSurvivesRestartAndChangesOnRedeclaration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if reopened.supervisors["binding"] == nil {
+		t.Fatal("the restart left the declaration out; the report above names why")
+	}
 	if reopened.supervisors["binding"].file.bindingID() != original.bindingID() {
 		t.Fatal("ordinary restart changed binding")
 	}

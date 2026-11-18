@@ -81,8 +81,9 @@ func TestJobsFollowActualNativeBindingWaitAndRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if budget := <-ordinaryBudget; budget <= 0 || budget > 5*time.Second {
-		t.Fatal("native ordinary budget changed", budget)
+	// An ordinary method's policy runs within the caller's own deadline.
+	if budget := <-ordinaryBudget; budget <= 0 || budget > 20*time.Second {
+		t.Fatal("native ordinary call lost its caller's deadline", budget)
 	}
 	id := wire.RequestIdentity{Key: "mcp-follow", HistoryEpoch: window.HistoryEpoch}
 	rawIdentity, err := wire.ToJSON(&id)

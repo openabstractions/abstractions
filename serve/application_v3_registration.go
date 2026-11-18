@@ -1113,7 +1113,7 @@ func (d *applicationDirectory) registerApplicationV3Checked(ctx context.Context,
 	}
 	held, err := openSignedApplicationManifest(ctx, peer, program)
 	if err != nil {
-		return applicationV3Change(wire.ApplicationOutcomeForbidden, "signed_source"), nil
+		return applicationV3Change(wire.ApplicationOutcomeForbidden, registrationImageRefusal(ctx, program, err)), nil
 	}
 	defer held.Close()
 	program = identity.NormalizeSubjectProgram(applicationV3HeldProgram(held))
@@ -2413,4 +2413,16 @@ func (d *applicationDirectory) applicationV3Declaration(ctx context.Context, nam
 	instances, heldExpiries, _ := d.applicationV3InstancesLocked(name, asOf)
 	heldExpiries.apply(instances)
 	return applicationV3RegistrationView{Name: name, Revision: e.Revision, ManifestDigest: f.Digest, Source: e.Source, State: e.State, KeepIdentity: e.KeepIdentity, Program: f.Source.Program, Raw: bytes.Clone(f.Raw), Instances: instances}, true, nil
+}
+
+// registrationImageRefusal is the reason a self-registration answers when its
+// program image was not admitted. A Linux image outside a root-only folder
+// answers untrusted_path, and every other failure signed_source. The cause is logged once per refusal.
+func registrationImageRefusal(ctx context.Context, program string, err error) string {
+	if errors.Is(err, errUntrustedImagePath) {
+		slog.WarnContext(ctx, "applications: "+program+" was refused: on Linux a program that registers itself must sit in a folder that only root can change, such as /opt or /usr/local, until unsigned programs can be allowed by the person.", "cause", err)
+		return "untrusted_path"
+	}
+	slog.WarnContext(ctx, "applications: "+program+" was refused: its image has no trusted signature", "cause", err)
+	return "signed_source"
 }

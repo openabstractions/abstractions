@@ -14,7 +14,6 @@ import (
 	"unsafe"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	corebootstrap "github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -207,7 +206,7 @@ func installedApplicationAgentGateway(ctx context.Context) (*fileid.Handle, erro
 // component is absent.
 func installedSharedGatewayKey(ctx context.Context) (string, bool, error) {
 	selected, err := bootstrap.SelectInstalled(ctx)
-	if err == corebootstrap.ErrNoTrustedInstallation {
+	if installedRuntimeAbsent(err) {
 		return "", false, nil
 	}
 	if err != nil {

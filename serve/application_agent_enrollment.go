@@ -397,6 +397,7 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 				out.Enrollment.State = applications.AgentEnrollmentStateNone
 				return out
 			}
+			slog.Warn("agent enrollment: the enrolled program's image could not be verified", "program", out.Enrollment.Program, "error", err)
 			return agentEnrollmentResult(applications.OutcomeUnavailable, "native_identity")
 		}
 		if image.Key != expectedKey {
@@ -781,6 +782,7 @@ func (d *applicationDirectory) setAgentEnrollmentChecked(ctx context.Context, s 
 			if errors.Is(err, errApplicationAgentSharedGateway) {
 				return agentEnrollmentResult(applications.OutcomeForbidden, "shared_gateway")
 			}
+			slog.Warn("agent enrollment: the program's image could not be verified", "application", request.Application, "error", err)
 			return agentEnrollmentResult(applications.OutcomeUnavailable, "native_identity")
 		}
 		if bindHost {

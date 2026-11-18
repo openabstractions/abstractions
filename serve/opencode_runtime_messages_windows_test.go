@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -408,9 +409,19 @@ func TestOpenCodeBoxRevocationEndsOwnedWaitAndLeavesReplacement(t *testing.T) {
 	}
 	workspace := t.TempDir()
 	h := &boxChatHelper{id: "ses_waiting", ready: make(chan struct{})}
+	// The child's own words show why it ended early. launch closes the Stderr
+	// it is handed once the child holds its copy, so the child writes to a
+	// pipe that is copied here, and this process's standard error stays open.
+	childErr, childErrWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { childErr.Close() })
+	go io.Copy(os.Stderr, childErr)
 	opts := supervision.Options{Executable: program, Dir: workspace, ForceTimeout: 5 * time.Second,
-		Args: []string{"-test.run=^TestOpenCodeRevocationHelperChild$"},
-		Env:  append(os.Environ(), "OA_TEST_OPENCODE_REVOKED_WAIT=1")}
+		Args:   []string{"-test.run=^TestOpenCodeRevocationHelperChild$"},
+		Env:    append(os.Environ(), "OA_TEST_OPENCODE_REVOKED_WAIT=1"),
+		Stderr: childErrWrite}
 	if err := h.launch(ctx, opts, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}

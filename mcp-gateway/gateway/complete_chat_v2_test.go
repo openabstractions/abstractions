@@ -128,7 +128,7 @@ func (completionSink) Write(logstore.Record) error { return nil }
 var completionEndpoints atomic.Uint64
 
 func completionEndpoint() string {
-	return listen.Endpoint(fmt.Sprintf("gateway-chat1715-%d-%d", os.Getpid(), completionEndpoints.Add(1)))
+	return listen.Endpoint(fmt.Sprintf("gc-%d-%d", os.Getpid(), completionEndpoints.Add(1)))
 }
 func startCompletionFixture(t *testing.T, available bool, mode string) (*OA, *completionFixture) {
 	t.Helper()

@@ -40,10 +40,7 @@ func TestMachineCoreUpgradeRebindsProvenImagesWithoutCarryingKeep(t *testing.T) 
 		{name: "retained mixed unkept record needs ordinary proof", machine: true, mixed: true, retained: true, wantReason: "approval:pending"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			self, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			self := testProgram(t)
 			bytes, err := os.ReadFile(self)
 			if err != nil {
 				t.Fatal(err)
@@ -199,10 +196,7 @@ func TestMachineCoreUpgradeRebindsProvenImagesWithoutCarryingKeep(t *testing.T) 
 }
 
 func TestMachineCoreLaunchGrantsOnlyInstalledModelContext(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	program := filepath.Join(filepath.Dir(self), "modelhostd.exe")
 	binary, err := os.ReadFile(self)
 	if err != nil {

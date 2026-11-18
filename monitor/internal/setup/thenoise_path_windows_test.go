@@ -24,3 +24,7 @@ func shortTheNoiseFixturePath(t *testing.T, path string) string {
 	}
 	return windows.UTF16ToString(buffer[:n])
 }
+
+// shortTheNoiseTempRoot is the system temporary folder; its short name
+// keeps the fixture inside the limit.
+func shortTheNoiseTempRoot() string { return "" }

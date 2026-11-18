@@ -701,9 +701,9 @@ def ipc_e2_mcp_source(root):
             if word in service_errors:
                 raise ValueError(f'{STATUS_MAPPING} IPC-E2 has a duplicate MCP service error: {word}')
             service_errors[word] = int(rpc_error[1]) if rpc_error else 0
-        # Typed results keep the existing, explicitly named outcome projection.
-        if tool_error and re.fullmatch(r'`[a-z_]+`', oa):
-            outcomes.add(oa[1:-1])
+        # Typed results project each explicitly named outcome word of the row.
+        if tool_error and oa != 'a decode refusal word':
+            outcomes.update(words)
     if not outcomes:
         raise ValueError(f'{STATUS_MAPPING} IPC-E2 has no MCP refusal outcomes')
     if not service_errors.get('internal'):

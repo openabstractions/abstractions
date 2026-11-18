@@ -26,7 +26,7 @@ func (r *applicationV3Receiver) Hold(application, instance string, waitMs int64)
 		if presenceCallerOutcome(err) == "unavailable" {
 			return appChange(wire.ApplicationOutcomeUnavailable, "caller"), nil
 		}
-		return appChange(wire.ApplicationOutcomeForbidden, "caller"), nil
+		return appChange(wire.ApplicationOutcomeForbidden, presenceCallerReason(err)), nil
 	}
 	policy := r.host.v3.policy
 	if policy == nil || policy.policy == nil {

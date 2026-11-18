@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
 	"github.com/openabstractions/abstraction-storage/go/layout"
@@ -526,7 +527,7 @@ func runtimeExpectation(t *testing.T) listen.ServerExpectation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return listen.ServerExpectation{Principal: who, Program: filepath.Clean(exe)}
+	return listen.ServerExpectation{Principal: who, Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
 }
 
 // answerFirstUse answers one question as the operator and writes its rule, as

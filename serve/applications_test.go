@@ -98,10 +98,8 @@ func TestApplicationNativeNodePresenceUsesBoundProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := filepath.Abs("..")
-	if err != nil {
-		t.Fatal(err)
-	}
+	identityRepository := repositoryOf(t, "github.com/openabstractions/abstraction-identity")
+	facadeRepository := repositoryOf(t, "github.com/openabstractions/abstraction-facade/go")
 	if _, err := os.Stat(addon); err != nil {
 		t.Fatalf("current source-built addon required: %v", err)
 	}
@@ -139,7 +137,7 @@ func TestApplicationNativeNodePresenceUsesBoundProgram(t *testing.T) {
 		}
 	}()
 	staging := privatetest.Dir(t)
-	copyTree(t, filepath.Join(root, "openabstractions-flat", "abstraction-identity", "javascript"), filepath.Join(staging, "node_modules", "@openabstractions", "ipc"))
+	copyTree(t, filepath.Join(identityRepository, "javascript"), filepath.Join(staging, "node_modules", "@openabstractions", "ipc"))
 	connector, err := os.ReadFile(filepath.Join("testdata", "opencode", "runtime-connector.js"))
 	if err != nil {
 		t.Fatal(err)
@@ -149,8 +147,8 @@ func TestApplicationNativeNodePresenceUsesBoundProgram(t *testing.T) {
 	}
 	expected := runtimeExpectation(t)
 	config, err := json.Marshal(map[string]any{"endpoint": endpoint, "server": map[string]any{"principalKind": 1, "principal": account.Uid, "program": expected.Program},
-		"facade":   fileURL(filepath.Join(root, "openabstractions-flat", "abstraction-facade", "javascript", "index.js")),
-		"protocol": fileURL(filepath.Join(root, "openabstractions-flat", "abstraction-facade", "javascript", "js", "abstraction", "facade", "index.mjs"))})
+		"facade":   fileURL(filepath.Join(facadeRepository, "javascript", "index.js")),
+		"protocol": fileURL(filepath.Join(facadeRepository, "javascript", "js", "abstraction", "facade", "index.mjs"))})
 	if err != nil {
 		t.Fatal(err)
 	}

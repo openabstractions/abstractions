@@ -1,10 +1,10 @@
 package fixture
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -31,13 +31,17 @@ func TestFacadePlacementMatchesRouterWireAndClosedSchema(t *testing.T) {
 	if _, ok := router.ParsePlacement("future"); ok {
 		t.Fatal("Router placement accepted an unknown acting value")
 	}
-	_, here, _, _ := runtime.Caller(0)
-	root := filepath.Clean(filepath.Join(filepath.Dir(here), "../../.."))
-	for _, owner := range []struct{ schema, generated, marker string }{
-		{"abstraction-facade/registration.thrift", "abstraction-facade/go/abstraction/facade/registration/rec.go", "abstraction-facade/registration.thrift"},
-		{"abstraction-router/router.thrift", "abstraction-router/go/abstraction/router/rec.go", "abstraction-router/router.thrift"},
+	for _, owner := range []struct{ module, schema, generated, marker string }{
+		{"github.com/openabstractions/abstraction-facade/go", "registration.thrift", "go/abstraction/facade/registration/rec.go", "abstraction-facade/registration.thrift"},
+		{"github.com/openabstractions/abstraction-router/go", "router.thrift", "go/abstraction/router/rec.go", "abstraction-router/router.thrift"},
 	} {
-		schema, err := os.ReadFile(filepath.Join(root, "openabstractions-flat", owner.schema))
+		root := Repository(t, owner.module)
+		schema, err := os.ReadFile(filepath.Join(root, owner.schema))
+		if errors.Is(err, os.ErrNotExist) {
+			// The published repository keeps the schemas it builds from
+			// under idl/test/production, beside this module.
+			schema, err = os.ReadFile(filepath.Join("..", "..", "..", "idl", "test", "production", filepath.Base(root), owner.schema))
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +49,7 @@ func TestFacadePlacementMatchesRouterWireAndClosedSchema(t *testing.T) {
 		if !strings.Contains(strings.Join(strings.Fields(string(schema)), ""), `enumPlacement{1:local2:hosted3:any}(unknown="refuse",reader="act"`) {
 			t.Fatalf("%s lost the closed acting Placement provenance", owner.schema)
 		}
-		generated, err := os.ReadFile(filepath.Join(root, "openabstractions-flat", owner.generated))
+		generated, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(owner.generated)))
 		if err != nil {
 			t.Fatal(err)
 		}

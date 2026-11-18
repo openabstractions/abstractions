@@ -54,6 +54,50 @@ func callerUnread(fact string, cause error) error {
 // be named.
 var errPresenceCallerRefused = errors.New("caller refused")
 
+// Reason words of a refused caller, answered with forbidden.
+const (
+	callerAnotherAccount = "caller:another_account"
+	callerAnotherSession = "caller:another_session"
+	callerNoSessionFact  = "caller:no_session_fact"
+	callerLowIntegrity   = "caller:low_integrity"
+	callerNoProgram      = "caller:no_program"
+	callerNoAccount      = "caller:no_account"
+	callerNoBinding      = "caller:no_binding"
+	callerSandboxed      = "caller:sandboxed"
+)
+
+// presenceCallerRefusal is a refused caller fact with its reason word. It is
+// errPresenceCallerRefused.
+type presenceCallerRefusal struct {
+	reason string
+	cause  error
+}
+
+func (e *presenceCallerRefusal) Error() string {
+	if e.cause == nil {
+		return errPresenceCallerRefused.Error() + ": " + e.reason
+	}
+	return errPresenceCallerRefused.Error() + ": " + e.reason + ": " + e.cause.Error()
+}
+func (e *presenceCallerRefusal) Is(target error) bool { return target == errPresenceCallerRefused }
+func (e *presenceCallerRefusal) Unwrap() error        { return e.cause }
+
+func callerRefused(reason string, cause error) error {
+	return &presenceCallerRefusal{reason: reason, cause: cause}
+}
+
+// presenceCallerReason is the reason word of a refused caller. The
+// classifier's refusals each name one; a bare errPresenceCallerRefused,
+// which only an account mismatch elsewhere returns, reads as another
+// account, so a forbidden answer always carries a word.
+func presenceCallerReason(err error) string {
+	var refusal *presenceCallerRefusal
+	if errors.As(err, &refusal) {
+		return refusal.reason
+	}
+	return callerAnotherAccount
+}
+
 // presenceCallerOutcome is the refusal word for a classifier error.
 func presenceCallerOutcome(err error) string {
 	var unread *presenceCallerUnread
@@ -68,7 +112,7 @@ func presenceCallerOutcome(err error) string {
 // (closed, gone, moved, binding age) is unread.
 func bindingReadFailure(err error) error {
 	if errors.Is(err, identity.ErrNoBinding) {
-		return fmt.Errorf("%w: %w", errPresenceCallerRefused, err)
+		return callerRefused(callerNoBinding, err)
 	}
 	return callerUnread(callerFactBinding, err)
 }
@@ -76,8 +120,14 @@ func bindingReadFailure(err error) error {
 // subjectReadFailure classifies a failed subject derivation.
 func subjectReadFailure(err error) error {
 	switch {
-	case errors.Is(err, identity.ErrLowIntegrity), errors.Is(err, identity.ErrNoProgram), errors.Is(err, identity.ErrNoAccount), errors.Is(err, identity.ErrNoBinding):
-		return fmt.Errorf("%w: %w", errPresenceCallerRefused, err)
+	case errors.Is(err, identity.ErrLowIntegrity):
+		return callerRefused(callerLowIntegrity, err)
+	case errors.Is(err, identity.ErrNoProgram):
+		return callerRefused(callerNoProgram, err)
+	case errors.Is(err, identity.ErrNoAccount):
+		return callerRefused(callerNoAccount, err)
+	case errors.Is(err, identity.ErrNoBinding):
+		return callerRefused(callerNoBinding, err)
 	}
 	// ErrNotProven and every failure no rule names: the proof could not be
 	// read to the level this method needs this time.
@@ -94,9 +144,11 @@ func sessionReadFailure(state applicationSessionState) error {
 	case sessionUnreadRuntime:
 		return callerUnread(callerFactRuntimeSession, nil)
 	case sessionOther:
-		return fmt.Errorf("%w: another desktop session", errPresenceCallerRefused)
+		return callerRefused(callerAnotherSession, nil)
+	case sessionSandboxed:
+		return callerRefused(callerSandboxed, nil)
 	}
-	return fmt.Errorf("%w: no desktop session fact", errPresenceCallerRefused)
+	return callerRefused(callerNoSessionFact, nil)
 }
 
 // presenceCaller derives the subject and desktop session of an Applications
@@ -117,7 +169,7 @@ func presenceCaller(ctx context.Context, peer *identity.Peer, peerErr error, rec
 		return rights.Subject{}, "", subjectReadFailure(err)
 	}
 	if subject.Account != owner {
-		return rights.Subject{}, "", fmt.Errorf("%w: another account", errPresenceCallerRefused)
+		return rights.Subject{}, "", callerRefused(callerAnotherAccount, nil)
 	}
 	session, state := applicationSessionOf(peer)
 	if err := sessionReadFailure(state); err != nil {

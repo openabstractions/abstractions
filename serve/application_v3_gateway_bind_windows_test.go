@@ -8,7 +8,6 @@ import (
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
@@ -16,61 +15,7 @@ import (
 // manufactures an identity Attr or substitutes a program string for a process.
 func applicationV3NativePeer(t *testing.T) (*identity.Peer, func() error) {
 	t.Helper()
-	// ReceiveFramed retains its context for subsequent native Recheck calls.
-	// Keep that call alive for the fixture, with a separate bound for capture.
-	lifetime, cancel := context.WithTimeout(t.Context(), time.Minute)
-	t.Cleanup(cancel)
-	capture, stopCapture := context.WithTimeout(lifetime, 5*time.Second)
-	defer stopCapture()
-	endpoint := shortMediationEndpoint(t)
-	l, err := listen.ListenFramed(endpoint, listen.Program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	ready := make(chan *listen.FramedCall)
-	failed := make(chan error, 1)
-	go func() {
-		conn, err := l.Accept()
-		if err != nil {
-			failed <- err
-			return
-		}
-		call, err := listen.ReceiveFramed(lifetime, conn, listen.Program, ownedApplicationFrameLimit)
-		if err != nil {
-			conn.Close()
-			failed <- err
-			return
-		}
-		select {
-		case ready <- call:
-		case <-capture.Done():
-			call.Close()
-		}
-	}()
-	conn, err := listen.Dial(endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	if err = listen.WriteFrameTo(conn, []byte("{}"), ownedApplicationFrameLimit); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-failed:
-		t.Fatal(err)
-	case call := <-ready:
-		t.Cleanup(func() { call.Close() })
-		peer, err := call.Peer()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return peer, call.Recheck
-	case <-capture.Done():
-		cancel()
-		t.Fatal(capture.Err())
-	}
-	return nil, nil
+	return nativeSelfPeer(t)
 }
 
 func applicationV3PendingSession(t *testing.T, peer *identity.Peer) (*ownedApplicationSession, net.Conn) {

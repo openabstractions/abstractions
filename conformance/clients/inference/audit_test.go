@@ -186,7 +186,7 @@ func TestInstalledClientsReadTheSameAudit(t *testing.T) {
 		t.Cleanup(func() {
 			exec.Command(bin, "inference", "key", "revoke", "--for", pythonProgram, "--endpoint", endpoint, "--timeout", "30s").Run()
 		})
-		script := filepath.Join(root, "openabstractions-flat", "abstraction-inference", "go", "gateway", "testdata", "llm_style.py")
+		script := filepath.Join(fixture.Repository(t, "github.com/openabstractions/abstraction-inference/go"), "go", "gateway", "testdata", "llm_style.py")
 		out, err := fixture.Output(ctx, exec.CommandContext(ctx, python, script, "http://"+gateway+"/v1", issued.Key, servedModel))
 		if err != nil || !strings.Contains(string(out), replyText) {
 			t.Fatalf("llm-style client through the window: %v\n%s", err, out)

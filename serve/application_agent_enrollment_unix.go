@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"syscall"
 
-	corebootstrap "github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -142,7 +141,7 @@ func applicationAgentGatewayExclusion(ctx context.Context, program, key string) 
 // false only when no runtime is installed or the gateway is absent.
 func installedSharedGatewayKey(ctx context.Context) (string, bool, error) {
 	selected, err := bootstrap.SelectInstalled(ctx)
-	if err == corebootstrap.ErrNoTrustedInstallation {
+	if installedRuntimeAbsent(err) {
 		return "", false, nil
 	}
 	if err != nil {

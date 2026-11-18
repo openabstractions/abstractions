@@ -3,18 +3,24 @@
 package gateway
 
 var apiRefusalOutcomes = map[string]bool{
-	"conflict":       true,
-	"exhausted":      true,
-	"expired":        true,
-	"forbidden":      true,
-	"gap":            true,
-	"needs_person":   true,
-	"not_found":      true,
-	"not_permitted":  true,
-	"unavailable":    true,
-	"unknown":        true,
-	"unknown_action": true,
-	"unsupported":    true,
+	"caller_refused":     true,
+	"caller_unavailable": true,
+	"conflict":           true,
+	"exhausted":          true,
+	"expired":            true,
+	"forbidden":          true,
+	"gap":                true,
+	"identity_required":  true,
+	"invalid":            true,
+	"invalid_request":    true,
+	"needs_person":       true,
+	"not_found":          true,
+	"not_permitted":      true,
+	"unavailable":        true,
+	"unknown":            true,
+	"unknown_action":     true,
+	"unsupported":        true,
+	"wrong_user":         true,
 }
 
 // Zero keeps the native error as a CallToolResult.

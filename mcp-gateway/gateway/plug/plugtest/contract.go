@@ -99,7 +99,25 @@ func RunContract(t *testing.T, c ContractCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := StampManifests(c.Plug, application, panel); err != nil {
+	if runtime.GOOS == "linux" {
+		// Linux admits a self-registering program only from a folder root
+		// alone can change. The plug and its manifest are placed there, as a
+		// plug author installs them.
+		stage := t.TempDir()
+		raw, err := os.ReadFile(c.Plug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		staged := filepath.Join(stage, filepath.Base(c.Plug))
+		if err := os.WriteFile(staged, raw, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := StampManifests(staged, application, panel); err != nil {
+			t.Fatal(err)
+		}
+		c.Plug = filepath.Join(PlaceTree(t, stage), filepath.Base(c.Plug))
+		r.c = c
+	} else if err := StampManifests(c.Plug, application, panel); err != nil {
 		t.Fatal(err)
 	}
 	stages := []struct {
@@ -395,6 +413,11 @@ func (r *contractRun) register(t *testing.T) {
 	}
 	r.chats[0] = r.connect(t, r.c.Chats[0])
 	waitFor(t, "the plug's registration", func(ctx context.Context) (bool, string) {
+		// A refused registration ends the plug's attempts: the stage fails
+		// at the refusal, with the plug's own line.
+		if line := r.plugLogLine(plugRegistrationEnds); line != "" {
+			t.Fatalf("the plug's registration was refused: %s", line)
+		}
 		client, err := r.applications(ctx)
 		if err != nil {
 			return false, err.Error()
@@ -609,6 +632,27 @@ func (r *contractRun) openChatIsTurned(t *testing.T) {
 // that started no turn.
 const openWakeNotStarted = "agent plug: open chat wake did not start"
 
+// plugRegistrationEnds is the plug's line for a registration the runtime
+// refused (plug.Run).
+const plugRegistrationEnds = "agent plug registration ends"
+
+// plugLogLine is the first plug log line that contains text, or "".
+func (r *contractRun) plugLogLine(text string) string {
+	names, _ := filepath.Glob(filepath.Join(r.work, "plug-*.stderr.log"))
+	for _, name := range names {
+		raw, err := readShared(name)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, text) {
+				return strings.TrimSpace(line)
+			}
+		}
+	}
+	return ""
+}
+
 // plugLogs counts the plug log lines that contain text.
 func (r *contractRun) plugLogs(text string) int {
 	names, _ := filepath.Glob(filepath.Join(r.work, "plug-*.stderr.log"))
@@ -736,7 +780,7 @@ func (r *contractRun) showLogs() {
 		if strings.HasSuffix(name, ".jsonl") {
 			var kept []string
 			for _, line := range strings.Split(string(raw), "\n") {
-				if strings.Contains(line, "messages: ") || strings.Contains(line, "wake") || strings.Contains(line, "applications: ") {
+				if strings.Contains(line, "messages: ") || strings.Contains(line, "wake") || strings.Contains(line, "applications: ") || strings.Contains(line, "agent enrollment") || strings.Contains(line, "presence: ") {
 					kept = append(kept, line)
 				}
 			}

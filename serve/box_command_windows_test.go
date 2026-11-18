@@ -52,7 +52,10 @@ func TestRunBoxesAndKeepsGrants(t *testing.T) {
 		}
 		return diag.String()
 	}
-	diag := run(`echo boxed> made.txt & type ..\other\note.txt > copy.txt 2>nul & exit /b 0`)
+	// Each script keeps cmd's own errors in a file of the workspace. Some
+	// Windows versions refuse a boxed program the NUL device, and a script
+	// that redirects there then never runs its read.
+	diag := run(`echo boxed> made.txt & type ..\other\note.txt > copy.txt 2> refused.txt & exit /b 0`)
 	if !strings.Contains(diag, b.Subject) {
 		t.Fatalf("run did not name the box subject %s: %s", b.Subject, diag)
 	}
@@ -62,13 +65,20 @@ func TestRunBoxesAndKeepsGrants(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(workspace, "copy.txt")); len(bytes.TrimSpace(data)) != 0 {
 		t.Fatalf("the box read a folder nobody gave it: %q", data)
 	}
+	if refused, err := os.ReadFile(filepath.Join(workspace, "refused.txt")); err != nil || len(bytes.TrimSpace(refused)) == 0 {
+		t.Fatalf("the read of a folder nobody gave was not refused, or never ran: %q %v", refused, err)
+	}
+	run(`(echo nul opens) > nul && echo open> nul-device.txt & exit /b 0`)
+	_, noNul := os.Stat(filepath.Join(workspace, "nul-device.txt"))
+	t.Logf("a boxed program can open the NUL device: %v", noNul == nil)
 	var out, errs bytes.Buffer
 	if err := boxCommand([]string{"grant", "box-test", other, "--workspace", workspace, "--read", "--state-dir", state}, &out, &errs); err != nil {
 		t.Fatalf("box grant: %v %s", err, errs.String())
 	}
-	second := run(`type ..\other\note.txt > copy.txt 2>nul & exit /b 0`)
+	second := run(`type ..\other\note.txt > copy.txt 2> why.txt & exit /b 0`)
 	if data, err := os.ReadFile(filepath.Join(workspace, "copy.txt")); err != nil || strings.TrimSpace(string(data)) != "given" {
-		t.Fatalf("the kept grant did not reach the next run: %q %v\n%s", data, err, second)
+		why, _ := os.ReadFile(filepath.Join(workspace, "why.txt"))
+		t.Fatalf("the kept grant did not reach the next run: %q %v; the program said %q\n%s", data, err, why, second)
 	}
 	sid, err := sandbox.ProfileSID(b.Profile)
 	if err != nil {

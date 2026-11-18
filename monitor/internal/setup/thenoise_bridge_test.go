@@ -18,7 +18,7 @@ import (
 
 func shortTheNoiseHome(t *testing.T) string {
 	t.Helper()
-	root, err := os.MkdirTemp("", "tn-")
+	root, err := os.MkdirTemp(shortTheNoiseTempRoot(), "tn-")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -481,12 +481,25 @@ func reviewRecordMatches(read rights.RuleRead, rule rights.PolicyRule, setter ri
 		return false
 	}
 	r := read.Record
-	if r.Rule != rule || r.SetBy != setter || r.Why != why {
+	if !sameReviewSubject(r.Rule.Subject, rule.Subject) || !sameReviewSubject(r.SetBy, setter) || r.Why != why {
+		return false
+	}
+	saved := r.Rule
+	saved.Subject = rule.Subject
+	if saved != rule {
 		return false
 	}
 	_, err := time.Parse(time.RFC3339Nano, r.SetAt)
 	// A reviewed permission lasts until the person removes it.
 	return err == nil && r.Expires == ""
+}
+
+// sameReviewSubject compares two subjects by account and program identity: one
+// program may be spelled with a short folder name and saved with the long one.
+func sameReviewSubject(a, b rights.Subject) bool {
+	program := a.Program
+	a.Program = b.Program
+	return a == b && (program == b.Program || identity.SameSubjectProgram(program, b.Program))
 }
 
 // errPermissionReviewExpired refuses a choice on a review whose link expired;

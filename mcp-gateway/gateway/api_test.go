@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -93,9 +94,9 @@ func TestAPIRefusalMappingUsesIPCOutcomeTable(t *testing.T) {
 		if len(columns) != 6 || !strings.Contains(columns[4], "CallToolResult") || !strings.Contains(columns[4], "isError: true") {
 			continue
 		}
-		word := strings.TrimSpace(columns[1])
-		if strings.HasPrefix(word, "`") && strings.HasSuffix(word, "`") {
-			want[strings.Trim(word, "`")] = true
+		// A cell may name several words: `invalid`, `invalid_request`.
+		for _, word := range regexp.MustCompile("`([a-z_]+)`").FindAllStringSubmatch(columns[1], -1) {
+			want[word[1]] = true
 		}
 	}
 	if len(want) != len(apiRefusalOutcomes) {
@@ -205,6 +206,33 @@ func TestAPIReadTranslatesOnlyDecodedNativeServiceErrors(t *testing.T) {
 	}
 	if lines := strings.Split(strings.TrimSpace(logs.String()), "\n"); len(lines) != 1 || !strings.HasSuffix(lines[0], "gateway: unrecognized native API service error") {
 		t.Fatalf("expected one neutral diagnostic for the future word, got %q", logs.String())
+	}
+}
+
+// apiOutcomeFixture answers every native read with one outcome word in its value.
+type apiOutcomeFixture struct {
+	fixtureBackend
+	outcome string
+}
+
+func (b *apiOutcomeFixture) APIRead(context.Context, APIReadInput) (APIReadResult, error) {
+	return APIReadResult{JSON: []byte(`{"value":{"outcome":"` + b.outcome + `"}}`)}, nil
+}
+
+// A native read whose value answers invalid or invalid_request reaches the
+// agent as a tool error.
+func TestAPIReadAnInvalidOutcomeReachesTheAgentAsAnError(t *testing.T) {
+	backend := new(apiOutcomeFixture)
+	_, session := connected(t, backend, "invalid-outcome-fixture", "2026-07-28")
+	for _, word := range []string{"invalid", "invalid_request"} {
+		backend.outcome = word
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolAPIRead, Arguments: map[string]any{
+			"contract": "abstraction.rights/authorization@1", "method": "Decide",
+			"arguments": map[string]any{"action": "test/read", "resource": "record"},
+		}})
+		if err != nil || result == nil || !result.IsError || result.StructuredContent.(map[string]any)["outcome"] != word {
+			t.Fatalf("%s: result %+v, error %v, want a tool error naming %s", word, result, err, word)
+		}
 	}
 }
 

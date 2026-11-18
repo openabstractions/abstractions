@@ -98,7 +98,7 @@ func ServeHostChatOn(ctx context.Context, host HostChat, application string, mac
 		chatTools = agent.ChatTools()
 	}
 	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host, chatTools), personTurn: true, chatTools: chatTools}})
-	record := diagnostic.New(ctx, state, program)
+	record := diagnostic.New(ctx, state, recordProgram(program))
 	record.SetParent(ctx)
 	defer record.Close()
 	ctx = diagnostic.With(ctx, record)
