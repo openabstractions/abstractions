@@ -113,7 +113,7 @@ func (s *applicationV3Registrations) keepProgramSource(key string, image applica
 	// Keep the expected bytes while the managed recipe remains in the program.
 	if prior := s.programSources[key]; image.ImageSHA256 == "" && prior.ImageSHA256 != "" {
 		_, opaque := s.legacyPrograms[key]
-		if opaque || managedPyTorchRecipes(s.programs[key].Spec) {
+		if opaque || carriesOfferRecipe(s.programs[key].Spec) {
 			image.ImageSHA256 = prior.ImageSHA256
 		}
 	}

@@ -1,14 +1,9 @@
 package agentconn
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log"
-	"os"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
@@ -16,66 +11,7 @@ import (
 )
 
 // A host chat that continues an earlier one names it in its own session
-// record. OA reads only that record (c-7, decisions/PROPOSED-c5-c7-chat-reach.md);
-// a title, folder or timing proves nothing.
-//
-// Claude Code writes {"type":"derived-from","sessionId":<this session>,
-// "sessions":[{"type":"claude_code_session","id":...,"via":...}, ...]} near the
-// top of the transcript. The list is the session's ancestry; "resume", "fork"
-// and "compact" entries carry the conversation on, and "launch", "clear" and
-// "subprocess" entries do not (read on the owner's machine, 2026-12-05).
-
-// claudeDerivedFromBytes bounds how much of a transcript is read for the
-// derived-from line; Claude writes it within the first few lines.
-const claudeDerivedFromBytes = 4 << 20
-
-// claudeTranscriptPredecessor returns the session the transcript at path
-// continues, the newest continuing entry of its first derived-from line for
-// session, or "".
-func claudeTranscriptPredecessor(path, session string) string {
-	if path == "" {
-		return ""
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	r := bufio.NewReaderSize(io.LimitReader(f, claudeDerivedFromBytes), 64<<10)
-	for {
-		line, err := r.ReadBytes('\n')
-		if bytes.Contains(line, []byte(`"derived-from"`)) {
-			var record struct {
-				Type      string `json:"type"`
-				SessionID string `json:"sessionId"`
-				Sessions  []struct {
-					Type string `json:"type"`
-					ID   string `json:"id"`
-					Via  string `json:"via"`
-				} `json:"sessions"`
-			}
-			if json.Unmarshal(line, &record) == nil && record.Type == "derived-from" && record.SessionID == session {
-				for i := len(record.Sessions) - 1; i >= 0; i-- {
-					s := record.Sessions[i]
-					switch s.Via {
-					case "resume", "fork", "compact":
-						if s.Type == "claude_code_session" && s.ID != session && hostThreadID.MatchString(s.ID) {
-							return s.ID
-						}
-					}
-				}
-				return ""
-			}
-		}
-		if err != nil {
-			return ""
-		}
-	}
-}
+// record; the host's plug reads that record and passes the earlier chat.
 
 // setChatPredecessor records the chat this connection's chat continues. The
 // first binding of the chat carries it to the runtime.

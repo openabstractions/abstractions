@@ -56,8 +56,8 @@ func TestPyTorchConfigureAndPresenterRefuseUnusableRegistration(t *testing.T) {
 						wrong.Declaration.Arguments[slices.Index(wrong.Declaration.Arguments, "--resource")+1] = "card:1"
 						f.registry.declaration = &wrong
 					case "exact successor with only the old saved declaration":
-						f.installed = []string{kleinCompact, zImage}
-						listed, err := expectedPyTorchDeclaration(f.a, f.installed)
+						f.installed = pyTorchImageSets()
+						listed, err := expectedPyTorchDeclaration(f.a)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -219,7 +219,7 @@ func TestPyTorchConfigureClearsInterruptedMarkerOnRegistrationRefusal(t *testing
 	}
 	setupBefore := readPyTorchFixtureFile(t, f.j.Path)
 	status, err := controller.Configure(ctx, false, nil)
-	if err == nil || !strings.Contains(err.Error(), errPyTorchRegistrationMissing.Error()) ||
+	if err == nil || !strings.Contains(err.Error(), "the PyTorch registration is missing") ||
 		status.Ready || status.ProviderConfigured || status.ProviderConfiguring {
 		t.Fatalf("interrupted Configure: status %+v, error %v", status, err)
 	}

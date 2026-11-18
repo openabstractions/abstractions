@@ -21,7 +21,7 @@ import (
 
 // appConnection is what the runtime learned about one app's connection in
 // this account: the last connectApp outcome, the last check of the app's
-// settings and the helper's last attach.
+// settings and the start of the newest helper a chat attached.
 type appConnection struct {
 	InProgress   bool
 	Failure      string
@@ -116,9 +116,15 @@ func (c *appConnections) saveLocked() {
 	}
 }
 
-// attached records the helper's attach from a chat.
-func (c *appConnections) attached(name string, at time.Time) {
-	c.update(name, func(r *appConnection) { r.AttachedAt = at })
+// attached records that a chat's helper, started at the given time, opened
+// its inbox. The newest start counts: a helper that ran before the app's
+// settings were written says nothing about them.
+func (c *appConnections) attached(name string, started time.Time) {
+	c.update(name, func(r *appConnection) {
+		if started.After(r.AttachedAt) {
+			r.AttachedAt = started
+		}
+	})
 }
 
 // update applies edit to the app's record and wakes the waiting readers.

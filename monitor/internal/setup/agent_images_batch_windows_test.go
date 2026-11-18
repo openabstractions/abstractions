@@ -322,7 +322,7 @@ func TestAgentUpdatePublishedBytesDoNotProveNativeEnrollment(t *testing.T) {
 	}
 }
 
-func TestAgentUpdateSameBytesRequireBoundClaudeCompanionDrift(t *testing.T) {
+func TestAgentUpdateSameBytesNeedNoStaging(t *testing.T) {
 	root, program := enrolledImageFixture(t)
 	old, err := holdEnrolledAgentImage(context.Background(), root, AgentClaude, func(context.Context, string) (applications.AgentEnrollmentResult, error) {
 		return enrolledImageReply(program), nil
@@ -340,19 +340,8 @@ func TestAgentUpdateSameBytesRequireBoundClaudeCompanionDrift(t *testing.T) {
 	if stage, err := stageHeldAgentUpdate(context.Background(), old, source, AgentClaude, owned); !errors.Is(err, ErrAgentImageCurrent) || stage != nil {
 		t.Fatal("current bytes should require no staging", stage, err)
 	}
-	proof := func(_ context.Context, path, key string) error {
-		t.Fatal("companion entered helper staging")
-		return nil
-	}
-	if stage, err := stageHeldAgentUpdate(context.Background(), old, source, AgentCodex, owned, proof); !errors.Is(err, ErrAgentImageCurrent) || stage != nil {
-		t.Fatal("Claude companion proof widened Codex staging", stage, err)
-	}
 	foreign := errors.New("connection ownership changed")
 	if _, err := stageHeldAgentUpdate(context.Background(), old, source, AgentClaude, func(context.Context, string, string) error { return foreign }); !errors.Is(err, foreign) || errors.Is(err, ErrAgentImageCurrent) {
 		t.Fatal("matching bytes hid changed connection ownership", err)
-	}
-	stage, err := stageHeldAgentUpdate(context.Background(), old, source, AgentClaude, owned, proof)
-	if err != ErrAgentImageCurrent || stage != nil {
-		t.Fatal("same-byte companion drift created helper batch", stage, err)
 	}
 }

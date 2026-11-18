@@ -65,6 +65,24 @@ func (d *applicationDirectory) enrollByInstall(ctx context.Context, name string,
 	if found.install.Install == "" || !found.install.installedBy(d.owner) || !d.registeredName(name) {
 		return
 	}
+	// A per-user folder grants nothing: the registered program connects by
+	// its install only when its image is admitted as discovery admits it.
+	if !found.machine {
+		if !d.lock(ctx) {
+			return
+		}
+		f, known := d.v3.files[name]
+		d.unlock()
+		if !known {
+			return
+		}
+		held, ok := d.admitIntegrationImage(ctx, found, f.Source.Program)
+		if !ok {
+			slog.Warn("applications: an install in the account folder did not connect the app: its program is not admitted", "app", name, "program", f.Source.Program)
+			return
+		}
+		held.Close()
+	}
 	// An app whose enrollment already rests on an earlier install is an
 	// agent app whatever its registration declares; its reinstall moves on.
 	moved := d.installMarkMovedOn(name, found.install.Install)

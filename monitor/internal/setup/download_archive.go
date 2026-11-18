@@ -97,7 +97,8 @@ func ArchiveHolds(downloads []PinnedDownload) bool {
 func reviewedModelPlans() []ModelPlan {
 	plans := []ModelPlan{CodingModelPlan()}
 	for _, recipe := range starterPictureRecipes {
-		for _, offer := range PictureModelOffers(recipe.engine) {
+		// The files of a plan are the same whichever journal resolves it.
+		for _, offer := range PictureModelOffers(Journal{}, recipe.engine) {
 			plans = append(plans, offer.Plan)
 		}
 	}

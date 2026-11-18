@@ -68,7 +68,7 @@ func writePyTorchState(t *testing.T, j Journal, state State) {
 
 func writePyTorchReady(t *testing.T, root string) {
 	t.Helper()
-	path, profile, err := pyTorchSandbox(root)
+	path, profile, err := pyTorchRuntime().sandbox(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestPyTorchOwnershipAllocationRetryAndLostReply(t *testing.T) {
 					t.Fatalf("mutable command: %v", args)
 				}
 				current, _ := j.Load(context.Background())
-				if err := pyTorchRootMatches(current.Effects["pytorch-engine"], root); err != nil {
+				if err := stagedRootMatches(current.Effects["pytorch-engine"], root); err != nil {
 					t.Fatal("CLI preceded durable root ownership", err)
 				}
 				writePyTorchReady(t, root)
@@ -129,7 +129,7 @@ func TestPyTorchOwnershipAllocationRetryAndLostReply(t *testing.T) {
 				changed.ApprovedPlanID = "changed"
 				writePyTorchState(t, j, changed)
 			}
-			got, err := r.preparePyTorchComponent(context.Background(), state, a, inputs)
+			got, err := r.installStagedRuntime(context.Background(), pyTorchRuntime(), state, a, inputs, false)
 			success := kind == "fresh" || kind == "ready-lost-reply"
 			if (err == nil) != success {
 				t.Fatalf("%s outcome: %v", kind, err)
@@ -180,7 +180,7 @@ func TestPyTorchAllocationCASRefusalPreservesUnrecordedRoot(t *testing.T) {
 	changed := state
 	changed.ApprovedPlanID = "changed"
 	writePyTorchState(t, j, changed)
-	if _, _, err := j.allocatePyTorchRoot(context.Background(), state, root); err == nil {
+	if _, _, err := j.allocateStagedRoot(context.Background(), pyTorchComponent, state, root); err == nil {
 		t.Fatal("allocation accepted changed approval")
 	}
 	if _, err := os.Stat(root); err != nil {
@@ -195,7 +195,7 @@ func TestPyTorchAllocationCASRefusalPreservesUnrecordedRoot(t *testing.T) {
 // A removal mark an earlier release saved refuses Retry until it is settled.
 func TestPyTorchRetryRefusesASavedRemovalMark(t *testing.T) {
 	j, state, _, _, root := pyTorchFixture(t)
-	state, _, err := j.allocatePyTorchRoot(context.Background(), state, root)
+	state, _, err := j.allocateStagedRoot(context.Background(), pyTorchComponent, state, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestPyTorchRetryRefusesASavedRemovalMark(t *testing.T) {
 
 func TestPyTorchRemovingIntentRefusesCheckedActivation(t *testing.T) {
 	j, state, _, _, root := pyTorchFixture(t)
-	state, _, err := j.allocatePyTorchRoot(context.Background(), state, root)
+	state, _, err := j.allocateStagedRoot(context.Background(), pyTorchComponent, state, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,13 +254,13 @@ func TestPyTorchRemovingIntentRefusesCheckedActivation(t *testing.T) {
 	if err != nil || string(before) != string(after) {
 		t.Fatal("refused activation changed ownership", err)
 	}
-	if err := pyTorchRootMatches(effect, root); err != nil {
+	if err := stagedRootMatches(effect, root); err != nil {
 		t.Fatal("refused activation changed root", err)
 	}
 }
 
 func TestPyTorchPackageModelApprovalAndOwnerRoster(t *testing.T) {
-	plan := PyTorchModelPlan()
+	plan := testOfferPlan("flux2-klein-4b-compact")
 	offer, _ := catalogOffer(pyTorchPackage, kleinCompact)
 	if plan.Engine != PyTorch || plan.ID == TheNoiseModelPlan().ID || len(plan.Assets) != len(offer.Files) {
 		t.Fatal("model binding/tokenizer roster")
@@ -302,7 +302,7 @@ func TestPyTorchReadinessRefusesChangedOrForeignState(t *testing.T) {
 	for _, kind := range []string{"applied", "refused", "foreign", "disabled", "unowned", "staged", "checked", "resume", "missing", "missing-unowned"} {
 		t.Run(kind, func(t *testing.T) {
 			j, state, a, _, root := pyTorchFixture(t)
-			state, _, err := j.allocatePyTorchRoot(context.Background(), state, root)
+			state, _, err := j.allocateStagedRoot(context.Background(), pyTorchComponent, state, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -311,7 +311,7 @@ func TestPyTorchReadinessRefusesChangedOrForeignState(t *testing.T) {
 			e.Phase = Installed
 			if kind == "staged" {
 				e.Phase = Staged
-				path, _, _ := pyTorchSandbox(root)
+				path, _, _ := pyTorchRuntime().sandbox(root)
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
@@ -321,7 +321,7 @@ func TestPyTorchReadinessRefusesChangedOrForeignState(t *testing.T) {
 			}
 			e.Removing = kind == "resume"
 			state.Effects["pytorch-engine"] = e
-			d, err := expectedPyTorchDeclaration(a, []string{kleinCompact})
+			d, err := pyTorchDeclaration090At(a, []string{kleinCompact})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -375,7 +375,7 @@ func TestPyTorchReadinessRefusesChangedOrForeignState(t *testing.T) {
 
 func TestPyTorchSameArtifactRetainsOwnershipAcrossOtherSetupChoices(t *testing.T) {
 	j, state, _, _, root := pyTorchFixture(t)
-	state, _, err := j.allocatePyTorchRoot(context.Background(), state, root)
+	state, _, err := j.allocateStagedRoot(context.Background(), pyTorchComponent, state, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestPyTorchSameArtifactRetainsOwnershipAcrossOtherSetupChoices(t *testing.T
 
 func TestPyTorchConfiguredModelRefusesWithdrawnRegistrationWithoutEffects(t *testing.T) {
 	j, state, a, _, root := pyTorchFixture(t)
-	state, _, err := j.allocatePyTorchRoot(context.Background(), state, root)
+	state, _, err := j.allocateStagedRoot(context.Background(), pyTorchComponent, state, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestPyTorchConfiguredModelRefusesWithdrawnRegistrationWithoutEffects(t *tes
 	e := state.Effects["pytorch-engine"]
 	e.Phase = Installed
 	state.Effects["pytorch-engine"] = e
-	d, err := expectedPyTorchDeclaration(a, []string{kleinCompact})
+	d, err := pyTorchDeclaration090At(a, []string{kleinCompact})
 	if err != nil {
 		t.Fatal(err)
 	}

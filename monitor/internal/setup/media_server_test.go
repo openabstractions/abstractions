@@ -73,10 +73,10 @@ func TestMediaServerSetupDeclaresTheSetManifest(t *testing.T) {
 	if err := m.Setup(context.Background()); !errors.Is(err, ErrMediaBundleMissing) {
 		t.Fatalf("without the bundle: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(tools, "engines"), 0o700); err != nil {
+	bundle := modelhost.LocalCopy(tools, modelhost.OAMediaPackage, pin.Archive)
+	if err := os.MkdirAll(filepath.Dir(bundle), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bundle := filepath.Join(tools, "engines", pin.Archive)
 	if err := os.WriteFile(bundle, []byte("zip"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,10 +131,10 @@ func TestMediaServerAdoptsASetPlacedEarlier(t *testing.T) {
 	if _, err := modelhost.PlaceVideoModels(context.Background(), set, []modelhost.ModelSearch{modelhost.FolderSearch(placedDir)}, modelhost.VideoModelPlaces(state, set)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(tools, "engines"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(modelhost.LocalCopy(tools, modelhost.OAMediaPackage, pin.Archive)), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tools, "engines", pin.Archive), []byte("zip"), 0o600); err != nil {
+	if err := os.WriteFile(modelhost.LocalCopy(tools, modelhost.OAMediaPackage, pin.Archive), []byte("zip"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m := MediaServer{Set: set, ModelHost: filepath.Join(tools, "modelhostd.exe"), State: state, Root: t.TempDir(), Transfer: noTransfer{},

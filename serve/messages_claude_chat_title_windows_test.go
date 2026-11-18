@@ -128,8 +128,7 @@ func TestClaudeRenameReachesTheListedChat(t *testing.T) {
 	}
 	for _, g := range gateways {
 		if g.application == claudeApp {
-			g.start(t, ctx, "oa_claude_session_start", map[string]any{"chat_title": g.title,
-				"launch": map[string]any{"cwd": project, "origin": "desktop", "mode": "default"}})
+			g.start(t, ctx, "oa_chat_start", map[string]any{"chat_title": g.title})
 		} else {
 			g.start(t, ctx, "oa_chat_start", map[string]any{})
 		}
@@ -183,8 +182,7 @@ func TestClaudeRenameReachesTheListedChat(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	const renamed = "Open Abstractions"
-	out, err := claude.session.CallTool(ctx, &mcp.CallToolParams{Name: "oa_claude_session_start", Arguments: map[string]any{
-		"chat_title": renamed, "launch": map[string]any{"cwd": project, "origin": "desktop", "mode": "default"}}})
+	out, err := claude.session.CallTool(ctx, &mcp.CallToolParams{Name: "oa_chat_start", Arguments: map[string]any{"chat_title": renamed}})
 	if err != nil {
 		t.Fatal("claude rename call", err, claude.diagnostics.String())
 	}

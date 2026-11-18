@@ -17,7 +17,7 @@ import (
 // contained applications before any listener constructor: every OA box
 // recorded under the runtime's box root, from the start and as each new
 // box's first session makes its folder (KIT-B7). Each pipe admits exactly
-// these AppContainers, never ALL APPLICATION PACKAGES; the fixed OpenCode
+// these AppContainers, never ALL APPLICATION PACKAGES; the fixed app
 // profile of earlier releases is admitted nowhere (box admission ruling §1).
 // Installation, code qualification and operation authority remain the
 // launch and rights owners' decisions; a boxed caller is its box subject to

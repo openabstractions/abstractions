@@ -36,8 +36,8 @@ func TestModelsHostRedactsTheEngineCheckRefusal(t *testing.T) {
 func TestModelsHostRedactsTheMediaEngineCheckRefusal(t *testing.T) {
 	program := refusingModelHost(t)
 	var diagnostics bytes.Buffer
-	settings := hostSettings{program: program, media: hostMedia{videoKind: videoKindSdCpp, videoModel: "fastwan2.2-ti2v-5b", videoEngine: "sd-server"}}
-	err := proveMediaEngine("models host", settings, &diagnostics)
+	settings := hostSettings{program: program, media: hostMedia{videoModel: "fastwan2.2-ti2v-5b", videoEngine: "sd-server"}}
+	err := proveVideoEngine("models host", settings, &diagnostics)
 	if err == nil {
 		t.Fatal("a refused media engine was accepted")
 	}

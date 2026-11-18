@@ -28,7 +28,7 @@ func TestOpenCodeConnectRequestsItsKeepThroughTheSharedEnrollment(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	image := &claudePanelFixtureImage{program: program, key: id.Key()}
+	image := &agentFixtureImage{program: program, key: id.Key()}
 	enrolled := applications.AgentEnrollmentResult{Outcome: applications.OutcomeApplied, Enrollment: &applications.AgentEnrollment{
 		Application: "oa-opencode-integration", Program: program, Revision: "kept", State: applications.AgentEnrollmentStateEnrolled}}
 	native := &agent1478PanelFake{read: applications.AgentEnrollmentResult{Outcome: applications.OutcomePage, Enrollment: &applications.AgentEnrollment{

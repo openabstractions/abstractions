@@ -62,7 +62,7 @@ func TestChatStartBindsTheHostChat(t *testing.T) {
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 	go func() {
-		done <- hostChatServe(metaHost{}, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+		done <- hostChatServe(metaHost{})(ctx, gateway.NewServer(b), b, agentServe{transport: st})
 	}()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
@@ -131,7 +131,7 @@ func TestChatStartLatchesNoKeyInAReplyOnlyTurn(t *testing.T) {
 	server := gateway.NewServer(b)
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() { done <- hostChatServe(metaHost{}, nil)(ctx, server, b, agentServe{transport: st}) }()
+	go func() { done <- hostChatServe(metaHost{})(ctx, server, b, agentServe{transport: st}) }()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestHostChatOpensWithTheHostsLaunch(t *testing.T) {
 			st, ct := mcp.NewInMemoryTransports()
 			done := make(chan error, 1)
 			go func() {
-				done <- hostChatServe(launchHost{cwd: reported}, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+				done <- hostChatServe(launchHost{cwd: reported})(ctx, gateway.NewServer(b), b, agentServe{transport: st})
 			}()
 			session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 			if err != nil {
@@ -338,7 +338,7 @@ func openHostChat(t *testing.T, host *wakingHost) (*chaosRuntime, string, func()
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 	go func() {
-		done <- hostChatServe(host, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+		done <- hostChatServe(host)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
 	}()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
@@ -457,7 +457,7 @@ func TestChatStartHeadersWatch(t *testing.T) {
 	}
 	ctx := testCaller(t)
 	server := mcp.NewServer(&mcp.Implementation{Name: "helper", Version: "1"}, nil)
-	addHostChatTools(server, &hostChatBinding{lifetime: ctx})
+	addHostChatTools(server, &hostChatBinding{lifetime: ctx, lifecycle: true})
 	st, ct := mcp.NewInMemoryTransports()
 	served, err := server.Connect(ctx, st, nil)
 	if err != nil {
@@ -540,7 +540,7 @@ func TestChatStartHeadersWatchFollowsTheAdapterKey(t *testing.T) {
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 	go func() {
-		done <- hostChatServe(metaHost{}, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+		done <- hostChatServe(metaHost{})(ctx, gateway.NewServer(b), b, agentServe{transport: st})
 	}()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
@@ -574,3 +574,9 @@ func TestChatStartHeadersWatchFollowsTheAdapterKey(t *testing.T) {
 		t.Fatalf("another key: %v, started %q", answer, started)
 	}
 }
+
+func (metaHost) ChatLifecycle() bool { return true }
+
+func (launchHost) ChatLifecycle() bool { return true }
+
+func (*wakingHost) ChatLifecycle() bool { return true }

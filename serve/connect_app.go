@@ -256,9 +256,13 @@ func (d *applicationDirectory) turnedOff(ctx context.Context, name string) bool 
 	return slices.ContainsFunc(removals.Removals, func(r applicationRemoval) bool { return r.Application == name })
 }
 
-// apply records a host entity answer.
+// apply records a host entity answer. Settings that start the helper end
+// an earlier failure.
 func (r *appConnection) apply(f hostFacts) {
 	r.Checked, r.CheckReason = true, ""
+	if f.Connected {
+		r.Failure = ""
+	}
 	r.Connected, r.Running, r.AppVersion, r.AppMissing = f.Connected, f.Running, f.Version, !f.Installed
 }
 

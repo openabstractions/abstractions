@@ -64,11 +64,11 @@ func (p *servicePanel) refreshModelHost(ctx context.Context, home setup.Home, pr
 	}
 	engine := p.modelHostEngineState(ctx, home, programs.ModelHost, pin)
 	if !engine.Staged {
-		bundled := p.modelHostBundledArchive(ctx, programs, pin)
-		if !bundled.Available {
-			return errors.New(bundled.Reason)
+		archive, err := p.modelHostEngineArchive(ctx, home, programs, pin)
+		if err != nil {
+			return err
 		}
-		if _, err := p.stageModelHostBundledEngine(ctx, home, programs, pin, modelHostBundledArchivePath(programs, pin)); err != nil {
+		if _, err := p.stageModelHostBundledEngine(ctx, home, programs, pin, archive); err != nil {
 			return err
 		}
 		if engine = p.modelHostEngineState(ctx, home, programs.ModelHost, pin); !engine.Staged {

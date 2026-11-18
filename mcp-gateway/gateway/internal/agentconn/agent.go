@@ -19,26 +19,24 @@ type Agent interface {
 	// Presence reports whether the agent announces its receiving interfaces
 	// and renews them when its routing changes.
 	Presence() bool
-	// ChatTools adds the chat lifecycle tools a plug of this agent serves
-	// in place of oa_chat_start and oa_chat_end, or is nil for those.
-	ChatTools() func(context.Context, *mcp.Server, *hostChatBinding) error
+	// ResultLimit is the host program's limit on one tool result in
+	// tokens, from the program's own setting; 0 states none.
+	ResultLimit() int
 }
 
 // agentValue is one agent's Agent: its connection server and its facts.
 type agentValue struct {
 	serve                func(context.Context, *mcp.Server, *messagesBackend, agentServe) error
 	personTurn, presence bool
-	chatTools            func(context.Context, *mcp.Server, *hostChatBinding) error
+	resultLimit          int
 }
 
 func (a agentValue) Serve(ctx context.Context, server *mcp.Server, b *messagesBackend, c agentServe) error {
 	return a.serve(ctx, server, b, c)
 }
-func (a agentValue) ChatTools() func(context.Context, *mcp.Server, *hostChatBinding) error {
-	return a.chatTools
-}
 func (a agentValue) PersonTurn() bool { return a.personTurn }
 func (a agentValue) Presence() bool   { return a.presence }
+func (a agentValue) ResultLimit() int { return a.resultLimit }
 
 // overTransport serves a connection with a server that needs only the MCP
 // transport.
@@ -48,13 +46,22 @@ func overTransport(serve func(context.Context, *mcp.Server, *messagesBackend, mc
 	}
 }
 
+// ServeAgentAs makes application serve as the application named as: a test
+// runs a plug under another name, its former tool names are filled with
+// as's name, and its successor receives the same binding calls. Only
+// plugtest calls it.
+func ServeAgentAs(application, as string) {
+	agentServedAs[nativecli.AgentApplicationBase(application)] = nativecli.AgentApplicationBase(as)
+}
+
+// agentServedAs maps an application's base to the base whose agent it
+// serves as.
+var agentServedAs = map[string]string{}
+
 // agentFor returns the Agent of an application name, or nil for a plain app.
 func agentFor(application string) Agent {
 	if h := hosted.Load(); h != nil && h.application == application {
 		return h.agent
-	}
-	if agent, ok := agentsByBase[nativecli.AgentApplicationBase(application)]; ok {
-		return agent
 	}
 	return nil
 }

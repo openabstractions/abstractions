@@ -15,17 +15,17 @@ func TestFindPictureChoiceKeepsTheControllerEngine(t *testing.T) {
 		want   ModelPlan
 		engine AppID
 	}{
-		{PyTorchFullModelPlan(), PyTorch},
-		{PyTorchModelPlan(), PyTorch},
+		{testOfferPlan("flux2-klein-4b"), PyTorch},
+		{testOfferPlan("flux2-klein-4b-compact"), PyTorch},
 		{PictureModelChoices()[0], SelectionEngine},
 	} {
-		plan, engine, ok := FindPictureChoice(test.want.ID)
+		plan, engine, ok := FindPictureChoice(Journal{}, test.want.ID)
 		if !ok || plan.ID != test.want.ID || plan.Engine != test.want.Engine || engine != test.engine {
 			t.Fatalf("choice %q: plan %q, plan engine %s, controller engine %s, found %v", test.want.ID, plan.ID, plan.Engine, engine, ok)
 		}
 	}
 	for _, id := range []string{"", "not-offered", ApprovedBF16Plan().ID} {
-		if _, _, ok := FindPictureChoice(id); ok {
+		if _, _, ok := FindPictureChoice(Journal{}, id); ok {
 			t.Fatalf("unoffered choice resolved: %q", id)
 		}
 	}
@@ -35,7 +35,7 @@ func TestPictureChoiceControllerKeepsTheJournalBoundary(t *testing.T) {
 	blocked := errors.New("unavailable Setup journal")
 	calls := 0
 	journal := func() (Journal, error) { calls++; return Journal{}, blocked }
-	if _, err := OpenPictureChoiceController(context.Background(), PyTorch, PyTorchFullModelPlan(), journal); !errors.Is(err, blocked) || calls != 1 {
+	if _, err := OpenPictureChoiceController(context.Background(), PyTorch, testOfferPlan("flux2-klein-4b"), journal); !errors.Is(err, blocked) || calls != 1 {
 		t.Fatalf("shared-engine journal use: %d, %v", calls, err)
 	}
 	if _, err := OpenPictureChoiceController(context.Background(), SelectionEngine, ModelPlan{}, journal); err == nil || errors.Is(err, blocked) || calls != 1 {
@@ -48,9 +48,9 @@ func TestPictureChoiceControllerKeepsTheJournalBoundary(t *testing.T) {
 // keeps the identity its prepared copies recorded. Each is its own toggle
 // with its own journal.
 func TestPyTorchPictureOffersAreSeparateToggles(t *testing.T) {
-	compact, full := PyTorchModelPlan(), PyTorchFullModelPlan()
-	if full.ID != "efce852a5085946e4eb4d4f61e520b81e5dbb3bef8c5d3d042f39bb89e572553" {
-		t.Fatalf("the full-precision Klein's recorded identity changed: %s", full.ID)
+	compact, full := testOfferPlan("flux2-klein-4b-compact"), testOfferPlan("flux2-klein-4b")
+	if recorded := testRecordedPlan("flux2-klein-4b"); recorded.ID != "efce852a5085946e4eb4d4f61e520b81e5dbb3bef8c5d3d042f39bb89e572553" {
+		t.Fatalf("the full-precision Klein's recorded identity changed: %s", recorded.ID)
 	}
 	if compact.Model != kleinCompact || compact.DownloadBytes != 8270932042 || full.DownloadBytes != 16148181284 {
 		t.Fatalf("plan sizes %s %d %d", compact.Model, compact.DownloadBytes, full.DownloadBytes)
@@ -59,7 +59,7 @@ func TestPyTorchPictureOffersAreSeparateToggles(t *testing.T) {
 		compact.Assets[0].Path != "split_files/diffusion_models/flux-2-klein-4b-fp8.safetensors" {
 		t.Fatalf("the FP8 transformer is fetched from %s and staged at %s", got, compact.Assets[0].Path)
 	}
-	offers := PictureModelOffers(PyTorch)
+	offers := PictureModelOffers(Journal{}, PyTorch)
 	if len(offers) != 3 || offers[0].Plan.ID != compact.ID || !offers[0].Recommended || offers[1].Plan.ID != full.ID || offers[1].Recommended || offers[2].Plan.Model != zImage || offers[2].Recommended {
 		t.Fatalf("offers %+v", offers)
 	}
@@ -80,7 +80,7 @@ func TestPyTorchPictureOffersAreSeparateToggles(t *testing.T) {
 			}
 		}
 	}
-	if selection := PictureModelOffers(SelectionEngine); len(selection) != 1 || !selection[0].Recommended {
+	if selection := PictureModelOffers(Journal{}, SelectionEngine); len(selection) != 1 || !selection[0].Recommended {
 		t.Fatalf("Lemonade offers %+v", selection)
 	}
 }
@@ -115,7 +115,7 @@ func TestPreparedFullKleinIsServedFromTheSharedFolders(t *testing.T) {
 	if has, err := PictureEngineHasModel(ctx, journal, PyTorch); err != nil || has {
 		t.Fatalf("an empty engine has a model: %v %v", has, err)
 	}
-	full := PyTorchFullModelPlan()
+	full := testOfferPlan("flux2-klein-4b")
 	writePictureState(t, journal, full, true)
 	if has, err := PictureEngineHasModel(ctx, journal, PyTorch); err != nil || !has {
 		t.Fatalf("a prepared full Klein is no model: %v %v", has, err)
@@ -140,7 +140,7 @@ func TestPreparedFullKleinIsServedFromTheSharedFolders(t *testing.T) {
 	}
 	want := map[string]string{"diffusion_models": filepath.Join(stage, "split_files", "diffusion_models"),
 		"text_encoders": filepath.Join(stage, "split_files", "text_encoders"), "vae": filepath.Join(stage, "split_files", "vae")}
-	for _, plan := range []ModelPlan{full, PyTorchModelPlan()} {
+	for _, plan := range []ModelPlan{full, testOfferPlan("flux2-klein-4b-compact")} {
 		c := ModelController{Plan: &plan, StageDir: stage}
 		for _, a := range plan.Assets {
 			got := filepath.Dir(c.modelStagePath(a))
@@ -159,7 +159,7 @@ func TestPreparedFullKleinIsServedFromTheSharedFolders(t *testing.T) {
 func TestPictureDefaultIsWrittenOncePerAccount(t *testing.T) {
 	ctx := context.Background()
 	journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	compact, full := PyTorchModelPlan(), PyTorchFullModelPlan()
+	compact, full := testOfferPlan("flux2-klein-4b-compact"), testOfferPlan("flux2-klein-4b")
 	if due, err := PictureDefaultDue(ctx, journal, compact, compact.Model); err != nil || !due {
 		t.Fatalf("the first Klein: %v %v", due, err)
 	}
@@ -173,8 +173,8 @@ func TestPictureDefaultIsWrittenOncePerAccount(t *testing.T) {
 	if due, err := PictureDefaultDue(ctx, journal, full, full.Model); err != nil || !due {
 		t.Fatalf("the newly served full Klein: %v %v", due, err)
 	}
-	if StarterPictureEngine(full.ID) != PyTorch || StarterPictureEngine(compact.ID) != PyTorch ||
-		StarterPictureEngine(ApprovedBF16Plan().ID) != SelectionEngine || StarterPictureEngine("") != "" {
+	if StarterPictureEngine(Journal{}, full.ID) != PyTorch || StarterPictureEngine(Journal{}, compact.ID) != PyTorch ||
+		StarterPictureEngine(Journal{}, ApprovedBF16Plan().ID) != SelectionEngine || StarterPictureEngine(Journal{}, "") != "" {
 		t.Fatal("an Install record's picture engine")
 	}
 }

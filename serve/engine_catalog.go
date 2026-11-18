@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -23,17 +22,11 @@ import (
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
-// engineCatalogJSON is OA's engine package Catalog: each engine package OA
-// publishes, by name and version, with its publisher, the SHA-256 of its
-// oa-engine.json and its archive. It travels inside the signed runtime
-// program, so the release signature covers it (design 3.8, ruling 46.4).
-//
-//go:embed engine_catalog.json
-var engineCatalogJSON []byte
-
-// engineCatalogEntry is one package of the Catalog.
+// engineCatalogEntry is one package of OA's engine package Catalog
+// (modelhost.EngineCatalogJSON).
 type engineCatalogEntry struct {
 	Name           string `json:"name"`
+	Title          string `json:"title,omitempty"`
 	Version        string `json:"version"`
 	Publisher      string `json:"publisher"`
 	ManifestSHA256 string `json:"manifest_sha256"`
@@ -51,7 +44,7 @@ var engineCatalog = func() []engineCatalogEntry {
 	var c struct {
 		Packages []engineCatalogEntry `json:"packages"`
 	}
-	if err := json.Unmarshal(engineCatalogJSON, &c); err != nil {
+	if err := json.Unmarshal(modelhost.EngineCatalogJSON, &c); err != nil {
 		panic(fmt.Sprintf("the engine catalog: %v", err))
 	}
 	return c.Packages

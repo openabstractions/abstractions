@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -25,19 +26,32 @@ func TestRuntimeStartWakesMessagesOnAPinMove(t *testing.T) {
 	if policy.policy.PinMoved == nil {
 		t.Fatal("the start gave Rights no follower for moved pins")
 	}
-	progress := &host.messages.progress
-	progress.take()
-	select {
-	case <-progress.wake:
-	default:
+	// A pass runs only over waiting messages. One waiting pointer whose
+	// record is gone gives each broad wake one pass and no retry.
+	host.messages.expiry.mu.Lock()
+	host.messages.expiry.addActive(messagePointer{Key: strings.Repeat("ab", 32), Token: strings.Repeat("cd", 16)})
+	host.messages.expiry.mu.Unlock()
+	passes := make(chan struct{}, 64)
+	host.messages.inspect = func(op string, _ int) {
+		if op == "progress_pass_done" {
+			passes <- struct{}{}
+		}
 	}
+	ctx, cancel := testWaitContext(t, t.Context())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- host.Serve(ctx) }()
+	pass := func(what string) {
+		t.Helper()
+		select {
+		case <-passes:
+		case err := <-served:
+			t.Fatal(what, "the host ended", err)
+		case <-ctx.Done():
+			t.Fatal(what)
+		}
+	}
+	pass("the served host made no first pass")
 	policy.policy.PinMoved(rights.Subject{Account: policy.owner, Program: `C:\Apps\Agent\agent.exe`}, "")
-	select {
-	case <-progress.wake:
-	case <-t.Context().Done():
-		t.Fatal("a moved pin did not wake message progress")
-	}
-	if _, _, _, all, _ := progress.take(); !all {
-		t.Fatal("a moved pin woke progress without asking for every record")
-	}
+	pass("a moved pin did not wake message progress")
 }

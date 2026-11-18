@@ -24,6 +24,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "-notify" {
+		if err := notify(); err != nil {
+			fmt.Fprintln(os.Stderr, "question-app:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "question-app:", err)
 		os.Exit(1)

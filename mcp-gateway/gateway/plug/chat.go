@@ -56,6 +56,22 @@ func (h hostChat) ChatRecord(ctx context.Context, id string) (string, string, er
 	return record.Title, record.Predecessor, err
 }
 
+// ChatLifecycle reports whether the Host's host pieces call the chat
+// lifecycle tools.
+func (h hostChat) ChatLifecycle() bool {
+	lifecycle, ok := h.host.(HostChatLifecycle)
+	return ok && lifecycle.ChatLifecycle()
+}
+
+// ResultLimit is the Host's limit on one tool result in tokens, or 0.
+func (h hostChat) ResultLimit() int {
+	limit, ok := h.host.(HostResultLimit)
+	if !ok {
+		return 0
+	}
+	return max(0, limit.ResultLimit())
+}
+
 // StartsOpenTurns reports whether the Host turns open chats itself.
 func (h hostChat) StartsOpenTurns() bool {
 	open, ok := h.host.(HostStartsOpenTurns)
@@ -92,6 +108,19 @@ func (h hostChat) FormerChatStart() (agentconn.FormerChatStart, bool) {
 		return agentconn.FormerChatStart{}, false
 	}
 	return agentconn.FormerChatStart{Schema: f.Schema, Arguments: f.Arguments, Answer: f.Answer}, true
+}
+
+// FormerChatEnd is the Host's translation of its earlier end tool.
+func (h hostChat) FormerChatEnd() (agentconn.FormerChatEnd, bool) {
+	former, ok := h.host.(HostFormerChatEnd)
+	if !ok {
+		return agentconn.FormerChatEnd{}, false
+	}
+	f := former.FormerChatEnd()
+	if f.Schema == nil || f.Arguments == nil || f.Answer == nil {
+		return agentconn.FormerChatEnd{}, false
+	}
+	return agentconn.FormerChatEnd{Schema: f.Schema, Arguments: f.Arguments, Answer: f.Answer}, true
 }
 
 // StartTurn runs one turn for a message in an open chat, through the host's

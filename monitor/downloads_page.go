@@ -124,9 +124,9 @@ function dlOrder(rows){return rows.map((r,i)=>[r,i]).sort((a,b)=>(dlFinished(a[0
 const dlWindowMs=30*24*3600*1000;let dlEarlier=false;let dlHasEarlier=false;
 function dlRecent(r){return dlEarlier||!dlFinished(r)||!dlTime(r)||Date.now()-dlTime(r)<=dlWindowMs}
 // dlWhen is a finished row's time in words.
-function dlWhen(r){const t=dlTime(r);if(!t)return '';const d=new Date(t);return 'Finished '+d.toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
+function dlWhen(r){const t=dlTime(r);if(!t)return '';const d=new Date(t);return 'Finished '+oaDateTimeText(d)}
 // dlWhenSaid is how a stopped row ended and its day: "Cancelled Dec 16".
-function dlWhenSaid(word,r){const t=dlTime(r);return t?word+' '+new Date(t).toLocaleString('en-US',{month:'short',day:'numeric'}):word}
+function dlWhenSaid(word,r){const t=dlTime(r);return t?word+' '+oaDateText(new Date(t)):word}
 const dlRowsByHead=new Map();
 let dlActivity=false;
 // dlShow writes one row: an existing row keeps its element, its status line
@@ -159,7 +159,7 @@ async function dlRead(){try{const p=await dlReadAll();dlActivity=!!p.Activity;
  el('downloads-empty').hidden=el('downloads-list').children.length>0}catch(e){fail('downloads-status',e)}}
 // dlEarlierRow counts the finished downloads from more than 30 days ago and names
 // the day the window starts.
-function dlEarlierRow(earlier){const row=el('downloads-more-row');row.hidden=!earlier.length;if(!earlier.length)return;const cap=row.querySelector?row.querySelector('.oa-row-caption'):null,since=new Date(Date.now()-dlWindowMs).toLocaleDateString('en-GB',{day:'numeric',month:'long'}),text=earlier.length+' more from before '+since;if(cap)cap.textContent=text}
+function dlEarlierRow(earlier){const row=el('downloads-more-row');row.hidden=!earlier.length;if(!earlier.length)return;const cap=row.querySelector?row.querySelector('.oa-row-caption'):null,since=oaDateText(new Date(Date.now()-dlWindowMs)),text=earlier.length+' more from before '+since;if(cap)cap.textContent=text}
 el('downloads-more').onclick=()=>{dlEarlier=true;return dlRead()};
 // dlArchive is the network folder's row: at the top while one is set, with
 // what it does and Change, and at the end while none is, with Choose

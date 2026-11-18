@@ -192,6 +192,7 @@ func startAgentHandoverHost(t *testing.T, application string, old, fresh *chatSe
 // old composition as main does, with the moved-image route reading its stdio.
 func startAgentHandoverHostWith(t *testing.T, application string, old, fresh *chatSendRuntime, index int, protocol string, routed bool) *handoverHost {
 	t.Helper()
+	hostChaosApplication(t, application, handoverFixtureHost{})
 	// Every composition's state is under base, which is removed last.
 	base := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -335,9 +336,24 @@ func (h *handoverHost) refusedWithin(key string) {
 	}
 }
 
+// handoverFixtureHost is a plug's host whose every call comes from the chat
+// OA_HANDOVER_FIXTURE_CHAT names, as a host's session variable fixes it for
+// its child.
+type handoverFixtureHost struct{}
+
+func (handoverFixtureHost) ChatOf(context.Context, []byte) (msg.ChatBinding, error) {
+	chat := os.Getenv("OA_HANDOVER_FIXTURE_CHAT")
+	if chat == "" {
+		return msg.ChatBinding{}, errors.New("the fixture names no chat")
+	}
+	return msg.ChatBinding{ChatID: chat}, nil
+}
+
+func (handoverFixtureHost) ChatLifecycle() bool { return true }
+
 func (h *handoverHost) bindChat() map[string]string {
 	h.t.Helper()
-	out, text := h.call(claudeSessionStartTool, map[string]any{"chat_title": "handover"})
+	out, text := h.call(ToolChatStart, map[string]any{"chat_title": "handover"})
 	var binding map[string]string
 	if out.IsError || json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &binding) != nil || binding["outcome"] != "observed" {
 		h.t.Fatal("host session binding failed", text)
@@ -372,7 +388,7 @@ func TestAgentHandoverMovedHelperKeepsHostSessionAndChat(t *testing.T) {
 	for _, protocol := range []string{"2025-06-18", ""} {
 		t.Run("protocol="+protocol, func(t *testing.T) {
 			shortenAgentTiming(t)
-			t.Setenv("CLAUDE_CODE_SESSION_ID", "local_handover_session")
+			t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_handover_session")
 			old, fresh := newChatSendRuntime(), newChatSendRuntime()
 			h := startHandoverHost(t, old, fresh, 1, protocol)
 			h.adopt()
@@ -419,7 +435,7 @@ func TestAgentHandoverMovedHelperKeepsHostSessionAndChat(t *testing.T) {
 
 func TestAgentParkedHandoverKeepsRetainedHostChat(t *testing.T) {
 	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_parked_handover")
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_parked_handover")
 	old, fresh := newChatSendRuntime(), newChatSendRuntime()
 	h := startHandoverHost(t, old, fresh, 1, "")
 	h.adopt()
@@ -447,7 +463,7 @@ func TestAgentParkedHandoverKeepsRetainedHostChat(t *testing.T) {
 // instance keeps the chat.
 func TestAgentHandoverAfterNewerChatOwnerIsFenced(t *testing.T) {
 	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_newer_owner")
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_newer_owner")
 	shared, fresh := newChatSendRuntime(), newChatSendRuntime()
 	older := startHandoverHost(t, shared, fresh, 1, "")
 	older.adopt()
@@ -491,37 +507,12 @@ func (h *handoverHost) wait() {
 	h.call(gateway.ToolMessagesWait, map[string]any{"wait_ms": 0})
 }
 
-// B2: the host retired its session binding; a later start is refused by the
-// retired helper and nothing is replayed to a successor.
-func TestAgentHandoverRetiredBindingIsNotReplayed(t *testing.T) {
-	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_retired")
-	old, fresh := newChatSendRuntime(), newChatSendRuntime()
-	h := startHandoverHost(t, old, fresh, 1, "")
-	h.adopt()
-	binding := h.bindChat()
-	if out, text := h.call(claudeSessionEndTool, map[string]any{"child_instance": binding["child_instance"], "session_id": binding["session_id"], "retire": true}); out.IsError {
-		t.Fatal("retire failed", text)
-	}
-	if out, _ := h.call(claudeSessionStartTool, map[string]any{"chat_title": "again"}); !out.IsError {
-		t.Fatal("a retired helper bound again")
-	}
-	h.moveImage(old)
-	if h.stdio.AwaitSuccessor(testCaller(t)) != nil || h.launched() != 1 {
-		t.Fatal("the moved helper did not hand over", h.launched())
-	}
-	time.Sleep(300 * time.Millisecond)
-	if allocations := allocationsOf(fresh); len(allocations) != 0 {
-		t.Fatal("a retired binding was replayed", allocations)
-	}
-}
-
 // B2: a final refusal while the image is current is the runtime's word on
 // this program (the person removed this app's messaging). A later move
 // hands nothing over, and Send keeps answering refused.
 func TestAgentHandoverFinalRefusalOfCurrentImageFences(t *testing.T) {
 	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_final_session")
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_final_session")
 	old, fresh := newChatSendRuntime(), newChatSendRuntime()
 	h := startHandoverHost(t, old, fresh, 1, "")
 	h.adopt()
@@ -541,6 +532,22 @@ func TestAgentHandoverFinalRefusalOfCurrentImageFences(t *testing.T) {
 	}
 }
 
+// The runtime refuses the chat's inbox while the connection's own inbox stays
+// admitted. A tool call answers that refusal, as it does when both are
+// refused.
+func TestARefusedChatAnswersRefusedWhileItsConnectionIsAdmitted(t *testing.T) {
+	shortenAgentTiming(t)
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_refused_chat")
+	old, fresh := newChatSendRuntime(), newChatSendRuntime()
+	h := startHandoverHost(t, old, fresh, 1, "")
+	h.adopt()
+	h.bindChat()
+	h.sendWithin("before-refusal")
+	old.set(func(r *chaosRuntime) { r.forbidChat = true })
+	old.restart(false)
+	h.refusedWithin("after-refusal")
+}
+
 // Owner, 0.9.0-preview.20261206.5 over 20261205: the first Claude call after
 // the update answered "Restart Claude to use the updated connector." A
 // background handover had failed before the update committed the connector's
@@ -554,7 +561,7 @@ func TestAgentHandoverCallDuringUpdateIsServedBySuccessor(t *testing.T) {
 		t.Skip("a moved helper image routes calls on Windows only")
 	}
 	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_call_during_update")
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_call_during_update")
 	old, fresh := newChatSendRuntime(), newChatSendRuntime()
 	h := startAgentHandoverHostWith(t, "oa-claude-integration", old, fresh, 1, "2025-06-18", true)
 	h.adopt()
@@ -636,7 +643,7 @@ func TestAgentHandoverCallDuringUpdateIsServedBySuccessor(t *testing.T) {
 // retry sends nothing again.
 func TestAgentHandoverUncertainSendIsNotSentTwice(t *testing.T) {
 	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_uncertain")
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_uncertain")
 	old, fresh := newChatSendRuntime(), newChatSendRuntime()
 	h := startHandoverHost(t, old, fresh, 1, "")
 	h.adopt()
@@ -672,7 +679,7 @@ func TestAgentHandoverUncertainSendIsNotSentTwice(t *testing.T) {
 // the launch runs, and the switch then ends with the host.
 func TestAgentHandoverSlowSwitchPassesHostLinesAndEnd(t *testing.T) {
 	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_slow_switch")
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_slow_switch")
 	old, fresh := newChatSendRuntime(), newChatSendRuntime()
 	h := startHandoverHost(t, old, fresh, 1, "")
 	h.adopt()
@@ -775,7 +782,7 @@ func TestAgentHandoverRefusingSuccessorIsNotRelaunchedOnItsExit(t *testing.T) {
 // host until a later attempt.
 func TestAgentHandoverFailedBindingReplayStopsSuccessor(t *testing.T) {
 	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_failed_replay")
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_failed_replay")
 	old, fresh := newChatSendRuntime(), newChatSendRuntime()
 	fresh.set(func(r *chaosRuntime) { r.forbid = true })
 	h := startHandoverHost(t, old, fresh, 1, "")
@@ -805,7 +812,7 @@ func TestAgentHandoverFailedBindingReplayStopsSuccessor(t *testing.T) {
 // process and MCP session.
 func TestAgentClaudeChatReadmitsAfterRuntimeRestart(t *testing.T) {
 	shortenAgentTiming(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "local_restart_session")
+	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_restart_session")
 	runtime := newChatSendRuntime()
 	h := startHandoverHost(t, runtime, newChatSendRuntime(), 1, "")
 	before := h.bindChat()
@@ -874,3 +881,5 @@ const handoverBindObservation = 3 * time.Second
 type eofReader struct{}
 
 func (eofReader) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (*handoverHost) ChatLifecycle() bool { return true }

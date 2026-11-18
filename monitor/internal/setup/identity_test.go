@@ -36,8 +36,9 @@ func TestPlanIdentitiesSurviveWordingChanges(t *testing.T) {
 		sum := sha256.Sum256(raw)
 		got["saved "+fmt.Sprint(selected)] = hex.EncodeToString(sum[:])
 	}
-	for _, offer := range PictureModelOffers(PyTorch) {
-		got[offer.Plan.Title] = offer.Plan.ID
+	for _, offer := range catalogImageOffers(string(PyTorch)) {
+		plan, _ := recordedOfferPlan(PyTorch, offer)
+		got[plan.Title] = plan.ID
 	}
 	got["coding"] = CodingModelPlan().ID
 	got["lemonade starter"] = ApprovedBF16Plan().ID

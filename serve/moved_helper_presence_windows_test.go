@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,6 +61,8 @@ type movedHelperRun struct {
 	firstKey string
 	// partnerProgram is the file the partner process runs from.
 	partnerProgram string
+	// later moves the message store's clock forward.
+	later *atomic.Int64
 }
 
 func newMovedHelperRun(t *testing.T) *movedHelperRun {
@@ -81,7 +84,8 @@ func newMovedHelperRun(t *testing.T) *movedHelperRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host.messages, err = openMessageStore(run.state, time.Now)
+	later := new(atomic.Int64)
+	host.messages, err = openMessageStore(run.state, func() time.Time { return time.Now().Add(time.Duration(later.Load())) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +104,7 @@ func newMovedHelperRun(t *testing.T) *movedHelperRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &movedHelperRun{run: run, program: program, endpoint: endpoint, host: host, exe: exe}
+	return &movedHelperRun{run: run, program: program, endpoint: endpoint, host: host, exe: exe, later: later}
 }
 
 // update replaces the helper program the way an integration package does

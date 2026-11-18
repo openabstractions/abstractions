@@ -13,7 +13,7 @@ import (
 
 // parkedWatchFixture is a connection with one chat receiver whose headers
 // session parks; change ends the parked Asks observation with one choice.
-func parkedWatchFixture() (*messagesBackend, *claudeParkedHeadersFixture, chan struct{}) {
+func parkedWatchFixture() (*messagesBackend, *parkedHeadersFixture, chan struct{}) {
 	status := func(name string) *messagesInboxStatus {
 		gate := newAgentToolAdmission()
 		gate.Confirm(time.Now().Add(codexHeadersTestAdmission))
@@ -22,7 +22,7 @@ func parkedWatchFixture() (*messagesBackend, *claudeParkedHeadersFixture, chan s
 		return s
 	}
 	responder := &asksWakeResponder{}
-	headers := &claudeParkedHeadersFixture{started: make(chan error, 1), closed: make(chan struct{})}
+	headers := &parkedHeadersFixture{started: make(chan error, 1), closed: make(chan struct{})}
 	change := make(chan struct{})
 	receiver := &messagesBackend{contextName: "exact-chat", status: status("chat")}
 	b := &messagesBackend{status: status("source"), chatReceiver: receiver, requireChat: true, asksAnswering: true,
@@ -33,9 +33,9 @@ func parkedWatchFixture() (*messagesBackend, *claudeParkedHeadersFixture, chan s
 		},
 		openResponderObserve: func(setup, lifetime context.Context) (*asksObserver, error) {
 			owner, stop := context.WithCancel(lifetime)
-			session := claudeAsksFixtureSession{&fixtureResponderObserveSession{negotiated: true,
+			session := asksFixtureSession{&fixtureResponderObserveSession{negotiated: true,
 				ResponderWaitDispatcher: &waitwire.ResponderWaitDispatcher{HandlerFor: func(request context.Context) waitwire.ResponderWait {
-					return claudeAsksSignal{request, change, func() {
+					return asksSignal{request, change, func() {
 						responder.choices = []asks.AnswerableChoice{{ID: "choice"}}
 					}}
 				}}}}

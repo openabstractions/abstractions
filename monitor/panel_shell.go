@@ -681,7 +681,7 @@ func panelPage(r *http.Request, key, active, title, fragment string) string {
 	// take over. width=device-width makes the layout viewport track the
 	// window's real width, so that rule engages at the width it names.
 	skin := panelSkin(r)
-	return `<!doctype html><html lang="en" data-platform="` + panelPlatform(r) + `" data-skin="` + skin + `" data-shell="` + shell + `"` + accentStyle(skin) + `><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>` + html.EscapeString(title) + `</title><link rel="stylesheet" href="/static/panel.css">` + skinStylesheet(skin) + panelRecordImports + `</head><body><div class="oa-shell">` + nav + actionPlainScript + panelProductTitleScript + "<script>" + panelRecordScript + "</script>" + plainScript + runtimeScript + `<main class="oa-content">` + withRuntimeBanner(fragment) + pageHelpFloat(active) + `</main></div>` + readyScript + `</body></html>`
+	return `<!doctype html><html lang="en"` + clockFormatAttributes() + ` data-platform="` + panelPlatform(r) + `" data-skin="` + skin + `" data-shell="` + shell + `"` + accentStyle(skin) + `><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>` + html.EscapeString(title) + `</title><link rel="stylesheet" href="/static/panel.css">` + skinStylesheet(skin) + panelRecordImports + `</head><body><div class="oa-shell">` + nav + actionPlainScript + panelProductTitleScript + "<script>" + panelRecordScript + "</script>" + plainScript + runtimeScript + `<main class="oa-content">` + withRuntimeBanner(fragment) + pageHelpFloat(active) + `</main></div>` + readyScript + `</body></html>`
 }
 
 // runtimeBanner is the page's one runtime-down sentence (owner, 2026-11-09:
@@ -1201,7 +1201,7 @@ function oaHoldLabel(resource){
 }
 // A rule the Panel words from a shared definition carries its Label and
 // Caption (rule_words.go). A duration shows only for a limited grant.
-function oaRuleWhen(r){return r.Stale?'Needs your answer':r.Expired?'Expired':r.Expires?'Until '+(typeof oaLocalTime==='function'?oaLocalTime(r.Expires):new Date(r.Expires).toLocaleString()):''}
+function oaRuleWhen(r){return r.Stale?'Needs your answer':r.Expired?'Expired':r.Expires?'Until '+(typeof oaLocalTime==='function'?oaLocalTime(r.Expires):oaDateTimeText(new Date(r.Expires))):''}
 function oaRuleWords(phrase,rule){
  var r=rule||{},when=oaRuleWhen(r);
  if(r.Label)return {label:r.Label,caption:[r.Caption,when].filter(Boolean).join(' · ')};
@@ -1220,15 +1220,38 @@ function oaRuleTargets(r){return [r].concat((r&&r.Also||[]).map(function(a){retu
 // identifiers they read (task 2026-09-23, tenth first-time visitor, finding
 // 2: "Issued 2026-09-23T15:09:12.464Z", "Checked at 2026-09-23T18:14:50+03:00"
 // and "at 2026-09-23T15:09:12.462974Z" were all a raw timestamp read aloud).
-// oaClockText is the one clock format every page shares (task 2026-09-23,
-// twelfth first-time visitor, minor: Logging read "20:32:56", a 24-hour
-// format built by hand, while Settings and everywhere else read oaLocalTime's
-// 12-hour "8:42 PM" through this same function): a caller that needs
-// second-level precision (Logging's own rows, several a minute) passes
-// seconds=true and gets the same hour:minute shape with :SS appended.
-function oaClockText(d,seconds){
- return d.toLocaleTimeString([],seconds?{hour:'numeric',minute:'2-digit',second:'2-digit'}:{hour:'numeric',minute:'2-digit'});
+// oaClockText is the one clock every page shares: the time in the
+// person's own system format (oaTimeText), with seconds when asked.
+function oaClockText(d,seconds){return oaTimeText(d,seconds)}
+// oaClock is the person's own date and time format as the Panel read it
+// from the system (clock_format.go): Windows patterns, or a locale for Intl. A
+// name Intl refuses leaves the browser's own locale.
+function oaClock(){var a=(typeof document!=='undefined'&&document.documentElement&&document.documentElement.dataset)||{};var locale=a.locale||undefined;try{Intl.getCanonicalLocales(locale)}catch(e){locale=undefined}return {locale:locale,longDate:a.longDate||'',shortDate:a.shortDate||'',shortTime:a.shortTime||'',longTime:a.longTime||'',hour12:a.hour12===undefined?undefined:a.hour12==='1'}}
+// oaPattern writes d with a Windows date or time pattern: d dd ddd dddd,
+// M MM MMM MMMM, y yy yyyy, h hh H HH, m mm, s ss, t tt and 'quoted text'.
+function oaPattern(d,pattern,locale){
+ var name=function(o){try{return new Intl.DateTimeFormat(locale,o).format(d)}catch(e){return new Intl.DateTimeFormat(undefined,o).format(d)}};
+ var two=function(n){return (n<10?'0':'')+n};
+ var ampm=function(){var p=name({hour:'numeric',hour12:true}).replace(/[\d\s]/g,'');return p||(d.getHours()<12?'AM':'PM')};
+ var h12=d.getHours()%12||12;
+ var tokens={dddd:function(){return name({weekday:'long'})},ddd:function(){return name({weekday:'short'})},dd:function(){return two(d.getDate())},d:function(){return String(d.getDate())},
+  MMMM:function(){return name({month:'long'})},MMM:function(){return name({month:'short'})},MM:function(){return two(d.getMonth()+1)},M:function(){return String(d.getMonth()+1)},
+  yyyyy:function(){return String(d.getFullYear())},yyyy:function(){return String(d.getFullYear())},yy:function(){return two(d.getFullYear()%100)},y:function(){return String(d.getFullYear()%100)},
+  HH:function(){return two(d.getHours())},H:function(){return String(d.getHours())},hh:function(){return two(h12)},h:function(){return String(h12)},
+  mm:function(){return two(d.getMinutes())},m:function(){return String(d.getMinutes())},ss:function(){return two(d.getSeconds())},s:function(){return String(d.getSeconds())},
+  tt:function(){return ampm()},t:function(){return ampm().charAt(0)}};
+ return String(pattern).replace(/'([^']*)'|yyyyy|dddd|ddd|dd|d|MMMM|MMM|MM|M|yyyy|yy|y|HH|H|hh|h|mm|m|ss|s|tt|t/g,function(m,quoted){if(quoted!==undefined)return quoted;return tokens[m]()});
 }
+// oaDayText is a day in the person's long date format, such as
+// "Thursday, 24 December, 2026".
+function oaDayText(d){var c=oaClock();if(c.longDate)return oaPattern(d,c.longDate,c.locale);return d.toLocaleDateString(c.locale,{dateStyle:'full'})}
+// oaDateText is a day in the person's short date format.
+function oaDateText(d){var c=oaClock();if(c.shortDate)return oaPattern(d,c.shortDate,c.locale);return d.toLocaleDateString(c.locale)}
+// oaTimeText is a time in the person's short time format, or with seconds
+// in their long one.
+function oaTimeText(d,seconds){var c=oaClock();var p=seconds?c.longTime:c.shortTime;if(p)return oaPattern(d,p,c.locale);var o=seconds?{hour:'numeric',minute:'2-digit',second:'2-digit'}:{hour:'numeric',minute:'2-digit'};if(c.hour12!==undefined)o.hour12=c.hour12;return d.toLocaleTimeString(c.locale,o)}
+// oaDateTimeText is a moment as the person's short date and time.
+function oaDateTimeText(d){return oaDateText(d)+' '+oaTimeText(d,false)}
 // The phrase reads "today at 1:10 PM", "yesterday at 1:10 PM" or "tomorrow
 // at 1:10 PM" (an expiry), and a locale date for any other day, so it fits
 // after "since", "Until" or in a table cell. oaWhen is the same phrase for a
@@ -1242,7 +1265,7 @@ function oaLocalTime(value){
  var words={};words[day(0)]='today';words[day(-1)]='yesterday';words[day(1)]='tomorrow';
  var word=words[d.toDateString()];
  if(word)return word+' at '+oaClockText(d,false);
- return d.toLocaleDateString();
+ return oaDateText(d);
 }
 function oaWhen(value){
  var phrase=oaLocalTime(value);

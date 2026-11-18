@@ -9,17 +9,16 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // errAgentNameHeld is an agent's name that another program still holds after
 // the installed helper registered for it.
 var errAgentNameHeld = errors.New("native assistant registration names a different image")
 
-// agentConnectionSetup owns native enrollment for Claude, Codex and OpenCode.
+// agentConnectionSetup owns an agent integration's native enrollment.
 // Each consumer supplies its captured image and presentation of service errors;
 // Applications alone creates the person's agent Keep receipt.
-func agentConnectionSetup(ctx context.Context, image claudePanelImage, client claudeEnrollmentClient, register func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error), base, title string, await bool, failure func(applications.AgentEnrollmentResult) error) (string, error) {
+func agentConnectionSetup(ctx context.Context, image agentImage, client agentEnrollmentClient, register func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error), base, title string, await bool, failure func(applications.AgentEnrollmentResult) error) (string, error) {
 	application := agentImageApplication(image, base)
 	if err := image.Check(ctx); err != nil {
 		return "unknown", err
@@ -73,7 +72,7 @@ func agentConnectionSetup(ctx context.Context, image claudePanelImage, client cl
 		return "enrolled", nil
 	}
 	request := applications.AgentEnrollmentRequest{Application: application, ExpectedRevision: entry.Revision, Enabled: true}
-	if application == integrations.HelperOf(product.InstalledAgentConnectionParty()) {
+	if e, ok := integrations.ForHelper(application); ok && e.SelfRegisters {
 		bind := true
 		request.BindCatalogueHost = &bind
 	}
@@ -97,7 +96,7 @@ func agentConnectionSetup(ctx context.Context, image claudePanelImage, client cl
 	case applications.AgentEnrollmentStatePending:
 		if await {
 			observeAgentEnrollment(ctx, "waiting", map[string]string{"application": application})
-			err := waitClaudeEnrollment(ctx, image, client, *requested.Enrollment)
+			err := waitIntegrationEnrollment(ctx, image, client, *requested.Enrollment)
 			waited := map[string]string{"application": application}
 			if err != nil {
 				waited["error"] = err.Error()
@@ -119,14 +118,14 @@ func agentConnectionSetup(ctx context.Context, image claudePanelImage, client cl
 	}
 }
 
-func agentEnrollmentMatchesImage(ctx context.Context, program string, image claudePanelImage) bool {
+func agentEnrollmentMatchesImage(ctx context.Context, program string, image agentImage) bool {
 	registered, err := fileid.Resolve(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})
 	return err == nil && registered.Key() == image.FileKey()
 }
 
 // The enrollment wait ends when the person answers the Keep question, the
 // question ends, or the caller ends the Connect.
-func waitClaudeEnrollment(ctx context.Context, image claudePanelImage, client claudeEnrollmentClient, pending applications.AgentEnrollment) error {
+func waitIntegrationEnrollment(ctx context.Context, image agentImage, client agentEnrollmentClient, pending applications.AgentEnrollment) error {
 	return waitAgentEnrollment(ctx, pending, func(poll context.Context) (applications.AgentEnrollmentResult, error) {
 		if err := image.Check(poll); err != nil {
 			return applications.AgentEnrollmentResult{}, err

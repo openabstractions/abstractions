@@ -112,6 +112,9 @@ func (h Host) TurnCommand(_ context.Context, t plug.Turn) (plug.Command, error) 
 	return plug.Command{Program: exe, Args: []string{"--home", h.Root, "queue", t.Inbox, t.Pointer}, Dir: h.Root}, nil
 }
 
+// ChatLifecycle: example-agent's hooks call oa_chat_start and oa_chat_end.
+func (Host) ChatLifecycle() bool { return true }
+
 // ChatOf reads the chat example-agent's hooks name in each call's _meta,
 // beside the other entries an MCP client adds there.
 func (Host) ChatOf(_ context.Context, meta []byte) (messages.ChatBinding, error) {

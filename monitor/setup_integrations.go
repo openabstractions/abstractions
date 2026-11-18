@@ -66,7 +66,7 @@ var integrationAgentPresent = nativecli.AgentProgramPresent
 // integrationEnrolledImage holds the party's enrolled OpenAbstractions
 // connector, the connection the agent pages save; the caller closes it. A
 // read that fails counts as not connected and writes a log line.
-var integrationEnrolledImage = func(ctx context.Context, party setup.AgentParty) (claudePanelImage, bool) {
+var integrationEnrolledImage = func(ctx context.Context, party setup.AgentParty) (agentImage, bool) {
 	image, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party)
 	if err != nil {
 		noteIntegrationReadFailure(ctx, party, err)
@@ -139,11 +139,8 @@ func agentIntegration(ctx context.Context, party setup.AgentParty, desktop setup
 	row.Download = integrationDownloads[party]
 	row.Installed = row.Connected || (desktop.App == setup.AppID(party) && desktop.Installed) || integrationAgentPresent(ctx, string(party))
 	if !row.Connected {
-		row.Attention = agentAttentionFor(string(party))
-		if row.Attention == "" {
-			if value, ok := agentReadBlocked.Load(string(party)); ok {
-				row.Attention, _ = value.(string)
-			}
+		if value, ok := agentReadBlocked.Load(string(party)); ok {
+			row.Attention, _ = value.(string)
 		}
 		row.Attention = firstSentence(row.Attention)
 	}

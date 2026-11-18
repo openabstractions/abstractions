@@ -22,7 +22,7 @@ type catalogSet struct {
 
 // pyTorchCatalogSet reads the named set from the catalog's PyTorch sets.
 func pyTorchCatalogSet(name string) catalogSet {
-	for _, set := range product.CatalogEngineSets(pyTorchPackage) {
+	for _, set := range product.CatalogEngineSets("pytorch") {
 		if set.Model != name {
 			continue
 		}

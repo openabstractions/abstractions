@@ -498,7 +498,11 @@ func (s *applicationV3Registrations) projectApplicationEntry(states map[string]r
 		s.programFacetConditions[key] = map[registration.FacetReference]registrationFacetCondition{}
 	}
 	if !exists || old.State != e.State || old.FileRevision != e.FileRevision {
-		s.programFacetConditions[key][facet] = registrationFacetCondition{Disabled: e.State == "disabled" || e.State == "removing", Pending: e.State == "pending"}
+		// An entry the person turned off that waits for their Keep stays
+		// off once kept.
+		turnedOff := e.State == "pending" && exists &&
+			(old.State == "disabled" || old.State == "pending" && s.programFacetConditions[key][facet].Disabled)
+		s.programFacetConditions[key][facet] = registrationFacetCondition{Disabled: e.State == "disabled" || e.State == "removing" || turnedOff, Pending: e.State == "pending"}
 	}
 	s.keepProgramSource(key, f.programImage())
 	states[key] = v

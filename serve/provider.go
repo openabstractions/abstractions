@@ -518,8 +518,8 @@ type runtimeProviders struct {
 	// enginePackageByPathReason.
 	packagesByPath bool
 	// pictureStoreRead is set once the inventory has read OA's picture
-	// store; the PyTorch set table applies to pytorchd hosts from then on
-	// (provider_pytorch_sets.go).
+	// store; offer recipes apply to package hosts from then on
+	// (offer_recipes.go).
 	pictureStoreRead atomic.Bool
 	// pathFolders is the folders the last inventory composition says other
 	// programs read, for the model catalogue's path-reader check
@@ -1617,8 +1617,8 @@ func (p *runtimeProviders) nativeInferenceHostsObserved(ctx context.Context, evi
 			projectHostedObjects(h, hosted, models, profiles, engineSource(s.file.bindingID()))
 			h.OutputLimits = modelHostOutputLimits(models, profiles)
 		}
-		if p.pictureStoreRead.Load() && p.shippedPyTorch(s.file) {
-			projectPyTorchSets(h, models, profiles)
+		if id, ok := p.offerPackage(ctx, s.file); ok && p.pictureStoreRead.Load() {
+			projectOfferRecipes(h, id, models, profiles)
 		}
 		// Each engine shows the binding its provider's last description
 		// states; supervision refreshes that description and notifies.
@@ -2130,6 +2130,9 @@ func (p *runtimeProviders) awaitProviderActivation(ctx context.Context, lookup f
 		if ready {
 			if ctx.Err() != nil {
 				return nil, "caller"
+			}
+			if s.file.Declaration.Activation == wire.ActivationOnDemand.String() && !s.takeReady() {
+				continue
 			}
 			s.wakeFollow()
 			return s, ""

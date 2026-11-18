@@ -67,17 +67,17 @@ type chaosRuntime struct {
 	holder               map[string]string
 	chatBindings         map[string]msg.ChatBinding
 	// onChatBinding, when set, sees each chat binding the runtime keeps.
-	onChatBinding func(msg.ChatBinding)
-	retired              map[string]bool
-	next                 int
-	revision             int
-	pendingUntil         int64
-	changed              chan struct{}
-	allocationFault      string
-	allocationFaults     int
-	lostChatStatus       string
-	allocations          []chaosAllocationCall
-	allocatedContexts    map[string]string
+	onChatBinding     func(msg.ChatBinding)
+	retired           map[string]bool
+	next              int
+	revision          int
+	pendingUntil      int64
+	changed           chan struct{}
+	allocationFault   string
+	allocationFaults  int
+	lostChatStatus    string
+	allocations       []chaosAllocationCall
+	allocatedContexts map[string]string
 	// woken is each chat record's last wake.
 	woken map[string]string
 	// epoch is part of every header revision, as serve's directory epoch is:
@@ -85,6 +85,9 @@ type chaosRuntime struct {
 	epoch int
 	// forbid answers InboxOpen forbidden, as a revoked enrollment does.
 	forbid bool
+	// forbidChat answers only a chat's inbox forbidden; the connection's own
+	// inbox stays admitted.
+	forbidChat bool
 	// opens counts every InboxOpen and InboxOpenChat call.
 	opens atomic.Int64
 	// actions counts every message call a model's tool could cause: Send,
@@ -520,7 +523,7 @@ func startChaosHelperConfigured(t *testing.T, runtime *chaosRuntime, queue *chao
 				return err
 			}
 			if application == "oa-opencode-integration" {
-				return hostChatServe(startedChatHost{hostID}, nil)(ctx, server, b.(*messagesBackend), agentServe{transport: handover.Guarded(fromHost, toHost, nil)})
+				return hostChatServe(startedChatHost{hostID})(ctx, server, b.(*messagesBackend), agentServe{transport: handover.Guarded(fromHost, toHost, nil)})
 			}
 			return runNativeMCPServerTransport(ctx, server, b, dir, handover.Guarded(fromHost, toHost, nil))
 		})
@@ -1472,7 +1475,7 @@ func (p *chaosRuntime) InboxOpenChat(i, c, s string, claim msg.ChatBinding) (msg
 	if p.retired[i] || p.retired[claim.SourceInstance] {
 		return msg.ChatInboxChange{Outcome: msg.OutcomeEnded}, nil
 	}
-	if p.forbid || !p.live(i, time.Now()) || !p.live(claim.SourceInstance, time.Now()) || p.holder[c] != claim.SourceInstance {
+	if p.forbid || p.forbidChat || !p.live(i, time.Now()) || !p.live(claim.SourceInstance, time.Now()) || p.holder[c] != claim.SourceInstance {
 		return msg.ChatInboxChange{Outcome: msg.OutcomeForbidden}, nil
 	}
 	canonical := fixtureNativeChatContext(claim.ChatID)

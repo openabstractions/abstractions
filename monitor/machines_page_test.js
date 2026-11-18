@@ -14,7 +14,7 @@ let rejectStart=false,holdList=null,failDetails=0;
 let addresses=['192.168.10.20'],permissions={Outcome:'page',Complete:true,Revision:'policy-one',Rules:[{Action:'actual.saved.rule',Resource:'host:owned',Permit:false,Expires:'2026-12-01T12:00:00Z'}],ActionPlain:{'actual.saved.rule':'Actual saved rule'}},holdDetails=null;
 const watches=[],pageHides=[],retryTimers=[];
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const context=vm.createContext({URL,URLSearchParams,AbortController,oaResourceLabel:value=>value,addEventListener:(event,fn)=>{if(event==='pagehide')pageHides.push(fn)},location:{href:'http://localhost/machines?k=inert'},document:{getElementById:element,createElement:node},crypto:{getRandomValues:v=>{v.set([1,2,2].slice(0,v.length));return v}},setTimeout:(fn,ms)=>{if(ms===2000)retryTimers.push(fn);return 1},clearTimeout(){},fetch:async(path,options)=>{
+const context=vm.createContext({URL,URLSearchParams,AbortController,oaResourceLabel:value=>value,oaDateTimeText:d=>d.toISOString(),addEventListener:(event,fn)=>{if(event==='pagehide')pageHides.push(fn)},location:{href:'http://localhost/machines?k=inert'},document:{getElementById:element,createElement:node},crypto:{getRandomValues:v=>{v.set([1,2,2].slice(0,v.length));return v}},setTimeout:(fn,ms)=>{if(ms===2000)retryTimers.push(fn);return 1},clearTimeout(){},fetch:async(path,options)=>{
  if(path.startsWith('/rights/observe'))return new Promise((resolve,reject)=>{watches.push({path,resolve:value=>resolve({ok:true,json:async()=>value})});options.signal.addEventListener('abort',()=>reject(Error('owned abort')),{once:true})});
  const body=JSON.parse(options.body);requests.push(body);let reply=page;
  if(body.action==='choices')reply={Hosts:['owned'],Addresses:addresses};

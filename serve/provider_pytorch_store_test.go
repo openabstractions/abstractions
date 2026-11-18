@@ -111,7 +111,7 @@ func TestKleinStaysListedThroughTheUpgradeSwap(t *testing.T) {
 			t.Fatal(err)
 		}
 		if p.pictureStoreRead.Load() {
-			projectPyTorchSets(h, models, profiles)
+			projectOfferRecipes(h, "pytorch", models, profiles)
 		}
 		return h
 	}

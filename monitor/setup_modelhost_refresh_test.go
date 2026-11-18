@@ -37,7 +37,7 @@ func TestAnUpgradeDeclaresTheHostedModelsAgainWithTheInstalledEngineAndLender(t 
 	pin := modelHostPin{Release: "b10825-oa.1", Archive: "llama-b10825-oa.1-build-win-vulkan-x64.zip", SHA256: strings.Repeat("a", 64),
 		Bundle:    modelHostBundlePin{Name: "llama-b10825-oa.1-win-vulkan-x64.zip", Size: int64(len(bundle)), SHA256: hex.EncodeToString(sum[:])},
 		EngineDir: filepath.Join(base, "data", "OpenAbstractions", "engines", "llama.cpp-b10825-oa.1")}
-	for _, dir := range []string{pin.EngineDir, filepath.Join(tools, "engines")} {
+	for _, dir := range []string{pin.EngineDir, filepath.Dir(modelHostBundledArchivePath(programs, pin))} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +140,7 @@ func TestThePresenterStartReconcilesTheHostedModelsOfItsInstallation(t *testing.
 	root := filepath.Join(base, "OA")
 	tools := filepath.Join(root, "tools")
 	programs := modelHostPrograms{ModelHost: filepath.Join(tools, "modelhostd.exe"), Inventory: filepath.Join(tools, "inventoryd.exe")}
-	if err := os.MkdirAll(filepath.Join(tools, "engines"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(tools, "engines", modelhost.ChatPackage), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, program := range []string{programs.ModelHost, programs.Inventory} {
@@ -160,7 +160,7 @@ func TestThePresenterStartReconcilesTheHostedModelsOfItsInstallation(t *testing.
 	sum := sha256.Sum256(bundle)
 	info.Bundle.SizeBytes, info.Bundle.SHA256 = int64(len(bundle)), hex.EncodeToString(sum[:])
 	release, bundleName := info.Release, info.Bundle.Name
-	if err := os.WriteFile(filepath.Join(tools, "engines", bundleName), bundle, 0o600); err != nil {
+	if err := os.WriteFile(modelhost.LocalCopy(tools, modelhost.ChatPackage, bundleName), bundle, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pinBytes, err := json.Marshal(info)
@@ -229,7 +229,7 @@ func TestThePresenterStartReconcilesTheHostedModelsOfItsInstallation(t *testing.
 
 	p.reconcileModelHost(context.Background())
 	if !slices.ContainsFunc(engineCommands, func(c []string) bool {
-		return c[1] == "install" && slices.Contains(c, filepath.Join(tools, "engines", bundleName))
+		return c[1] == "install" && slices.Contains(c, modelhost.LocalCopy(tools, modelhost.ChatPackage, bundleName))
 	}) {
 		t.Fatalf("the installed pin's bundle was not staged: %q; log %q", engineCommands, logged.String())
 	}

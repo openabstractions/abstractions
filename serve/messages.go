@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -380,8 +381,14 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	// A retired chat answers as an unknown one, except to a sender with a
 	// settled permit that may reach that chat.
 	mayLearnRetired := func() bool {
-		return !held && (messageSendTargetEligible(actor, senderInfo, target, receiver) ||
-			r.host.messageSameAppInProject(r.ctx, actor, receiver.Program, request.Context))
+		if held {
+			return false
+		}
+		if messageSendTargetEligible(actor, senderInfo, target, receiver) {
+			return true
+		}
+		same, err := r.host.messageSameAppInProject(r.ctx, actor, receiver.Program, request.Context)
+		return err == nil && same
 	}
 	if request.Kind != msg.KindReply && messageCanonicalChatContext(request.Context) {
 		known := false
@@ -413,6 +420,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 				return result, nil
 			}
 			if !known && found == nil {
+				log.Printf("messages: %s has no open, retained or discovered chat %s; held for a permit: %t", request.To, request.Context, held)
 				result.Outcome, result.Reason = msg.OutcomeUnavailable, "session_unknown"
 				return result, nil
 			}
@@ -420,9 +428,17 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 		}
 	}
 	// A same-app message reaches only chats of the sender's own project.
-	if !messageSendTargetEligible(actor, senderInfo, target, receiver) && !r.host.messageSameAppInProjectAfterDiscovery(r.ctx, actor, strings.TrimPrefix(request.To, "app:"), receiver.Program, request.Context) {
-		result.Outcome, result.Reason = msg.OutcomeUnavailable, "session_unknown"
-		return result, nil
+	if !messageSendTargetEligible(actor, senderInfo, target, receiver) {
+		same, err := r.host.messageSameAppInProjectAfterDiscovery(r.ctx, actor, strings.TrimPrefix(request.To, "app:"), receiver.Program, request.Context)
+		if err != nil {
+			log.Printf("messages: the projects of %s chats are unread: %v", request.To, err)
+			result.Outcome = msg.OutcomeUnavailable
+			return result, nil
+		}
+		if !same {
+			result.Outcome, result.Reason = msg.OutcomeUnavailable, "session_unknown"
+			return result, nil
+		}
 	}
 	allowed, err := r.host.directory.withNativeMessageOwner(r.ctx, r.call, instance, sourceContext, []applications.AgentEnrollment{target}, func(_ *nativeInbox) error {
 		if chat != nil && !r.host.directory.currentChatRouteLocked(actor) {

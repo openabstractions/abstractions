@@ -295,7 +295,7 @@ func fixedSetupEngine(engine setup.AppID) (setup.AppID, error) {
 }
 
 func (p *servicePanel) setupModelForEngine(ctx context.Context, engine setup.AppID) (setupModelController, setup.ModelPlan, error) {
-	plan, open, live, err := setup.FixedPictureController(engine)
+	plan, open, live, err := setup.FixedPictureController(p.pictureJournal(), engine)
 	if err != nil {
 		return nil, setup.ModelPlan{}, err
 	}
@@ -991,7 +991,7 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	selected := engineInPlan(state.Plan, engine)
 	plan := setup.ApprovedBF16Plan()
-	if starter, ok := setup.StarterPictureModel(engine); ok {
+	if starter, ok := setup.StarterPictureModel(p.pictureJournal(), engine); ok {
 		plan = starter
 	}
 	if setup.LivePictureController(engine) {
@@ -1000,7 +1000,7 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	reply := setupModelReply{Engine: engine, EngineInstalled: installedSetupEngine(state, engine), Enabled: selected && state.Approved, SetupPlanID: state.Plan.ID, Plan: plan, Progress: p.modelProgressSnapshot()}
-	reply.Choices = engineChoices(engine, plan.ID)
+	reply.Choices = p.engineChoices(engine, plan.ID)
 	writeReply := func() {
 		reply.observeCatalog(ctx, journal)
 		panelJSON(w, reply)
@@ -1086,14 +1086,14 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "trusted picture model setup is not available", http.StatusServiceUnavailable)
 		return
 	}
-	if !setup.SelectionHeld(engine) && request.PlanID != fixedPlan.ID && !isEngineChoice(engine, request.PlanID) {
+	if !setup.SelectionHeld(engine) && request.PlanID != fixedPlan.ID && !p.isEngineChoice(engine, request.PlanID) {
 		http.Error(w, "the reviewed model plan is bound to a different engine", http.StatusConflict)
 		return
 	}
 	// An offered plan's request names its plan; the starter plan's may not.
 	controller, plan, offered := starter, fixedPlan, request.PlanID != "" && request.PlanID != fixedPlan.ID
 	if offered {
-		if !isEngineChoice(engine, request.PlanID) {
+		if !p.isEngineChoice(engine, request.PlanID) {
 			http.Error(w, "model plan is bound to a different fixed engine", http.StatusConflict)
 			return
 		}
@@ -1203,7 +1203,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 			if err == nil && pending {
 				// Without a recorded registration the plan's own set is
 				// the one Setup registers.
-				if served, servedErr := setup.ServedPictureSet(ctx, journal); servedErr == nil && served != "" {
+				if served, servedErr := setup.ServedPictureSet(ctx, journal, engine); servedErr == nil && served != "" {
 					model = served
 				}
 				// The default is the account's: a second toggle
@@ -1243,7 +1243,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		// progress is in ChoiceStatus.
 		reply.Status, _ = starter.Status(ctx)
 	}
-	if reply.Choices = engineChoices(engine, fixedPlan.ID); len(reply.Choices) > 0 {
+	if reply.Choices = p.engineChoices(engine, fixedPlan.ID); len(reply.Choices) > 0 {
 		reply.ChoiceStatus = p.choiceStatuses(ctx, engine, fixedPlan.ID)
 	}
 	reply.Feature, _ = p.setupEngineFeatureState(engine)

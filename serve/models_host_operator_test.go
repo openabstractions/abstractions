@@ -6,13 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	asksservice "github.com/openabstractions/abstraction-asks/go/application"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
@@ -187,210 +184,12 @@ func TestModelHostOperatorConditionalMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change, err := writer.WriteConfigured(context.Background(), registration.RegistrationSpec{Program: program, Providers: []registration.ProviderFacet{selected}}, false)
+	change, err := writer.WriteConfigured(context.Background(), registration.RegistrationSpec{Program: program, Providers: []registration.ProviderFacet{selected}})
 	if err != nil || change.Outcome != wire.DeclarationEditOutcomeConflict || f.expected != "captured" || f.writes != 1 {
 		t.Fatalf("conditional update: %+v %+v %v", change, f, err)
 	}
 	if len(f.spec.Providers) != 2 || f.spec.Providers[0].Name != "unrelated" || len(f.spec.Servers) != 1 {
 		t.Fatalf("unrelated facets erased: %+v", f.spec)
-	}
-}
-
-func TestModelHostOperatorPyTorchKeepPinsFirstRegistration(t *testing.T) {
-	requireNativeModelHostRegistration(t)
-	if !statusTransportProvesProgram(t) {
-		t.Skip("Program proof unavailable on current native transport")
-	}
-	program := recordingModelHost(t, t.TempDir())
-	t.Setenv("STANDIN_ARGS", filepath.Join(t.TempDir(), "engine-check"))
-	run := newSelfRegisteredRunWith(t, true)
-	r, caller := registryObserverFixture(t)
-	r.operator.credentials.runtimeRights.applications = run.d
-	r.providers.registrationDirectory = func() *applicationDirectory { return run.d }
-	r.providers.installation = ""
-	endpoint := shortMediationEndpoint(t)
-	served, err := listenRegistry(endpoint, r, caller.Account, func(err error) { t.Log(err) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- served.Serve(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		_ = served.Close()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
-	principal, err := currentPrincipal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	native := modelHostOperatorNative{listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: self}}}
-	// The writer reads its registrations within the test's wait deadline;
-	// each later edit carries its own call's deadline.
-	calls, endCalls := testWaitContext(t, ctx)
-	t.Cleanup(endCalls)
-	settings := hostSettings{
-		torch: torchSettings{program: program, endpoint: "pytorch-recipe-review"},
-		media: hostMedia{imageModel: "z-image-turbo", torchPython: filepath.Join(t.TempDir(), "venv-python.exe")},
-	}
-	configure := func() (string, string, error) {
-		t.Helper()
-		writer, err := newModelHostRegistryWriter(calls, &modelHostOperatorFixture{}, native)
-		if err != nil {
-			t.Fatal(err)
-		}
-		check := settings
-		if err := proveConfiguredMedia("models host", &check, &bytes.Buffer{}); err != nil {
-			t.Fatal(err)
-		}
-		defer check.torch.proved.Close()
-		w := newWaiting(10 * time.Second)
-		defer w.stop()
-		var output bytes.Buffer
-		changeErr := declareHost(w, writer, wire.DeclarationList{}, check, nil, "models host", &output, false, "configured")
-		digest, err := registryHeldImageSHA256(ctx, check.torch.proved)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return digest, output.String(), changeErr
-	}
-	digest, _, err := configure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	page, err := native.Registrations(ctx, "", 64)
-	if err != nil || page.Outcome != registration.OutcomePage || len(page.Registrations) != 1 {
-		t.Fatalf("pending registration: %+v %v", page, err)
-	}
-	row := page.Registrations[0]
-	recipe, _ := pyTorchRecipe("z-image-turbo", router.ProfileImage)
-	if row.State != registration.StatePendingApproval || len(row.Spec.Providers) != 1 ||
-		len(row.Spec.Providers[0].Recipes) != 1 || !slices.Equal(row.Spec.Providers[0].Recipes[0].Objects, recipe.Objects) {
-		t.Fatalf("missing the configured registration's exact recipe: %+v", row)
-	}
-	question := programKeepQuestion(t, run, row.Key)
-	if same, output, err := configure(); err != nil || same != digest || !strings.Contains(output, "already says this") {
-		t.Fatalf("exact same pending image and configuration did not reuse its receipt: %q %v", output, err)
-	}
-	// A compatibility observation keeps the native program evidence but
-	// cannot supply a configured recipe's expected bytes.
-	if refreshed := run.d.editProgramRegistration(ctx, func(s *applicationV3Registrations, _ map[string]applicationV3Registration) (registration.Change, error) {
-		observed := s.programSources[row.Key]
-		observed.ImageSHA256 = ""
-		s.keepProgramSource(row.Key, observed)
-		return registration.Change{Outcome: registration.OutcomeApplied, Revision: row.Revision}, nil
-	}); refreshed.Outcome != registration.OutcomeApplied {
-		t.Fatal(refreshed)
-	}
-	run.start(t)
-	r.operator.credentials.runtimeRights.applications = run.d
-	_, source, mark, ok := run.d.programSelfEntry(row.Key)
-	if !ok || source.ImageSHA256 == "" || source.ImageSHA256 != digest || mark.Question != question.ID {
-		t.Fatalf("first registration's image pin or question was not durable: %+v %+v", source, mark)
-	}
-	// Modify the contents of the existing fixture file, leaving its ID and
-	// unsigned trust result intact. Keep has no live handle from Register.
-	image, err := os.OpenFile(program, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = image.WriteString("changed bytes")
-	if err = errors.Join(err, image.Close()); err != nil {
-		t.Fatal(err)
-	}
-	id, err := fileid.Resolve(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})
-	if err != nil || id.Key() != source.FileKey {
-		t.Fatalf("the fixture changed file identity: %v %v", id, err)
-	}
-	legacy := source
-	legacy.ImageSHA256 = ""
-	withoutPin, err := recaptureProgramKeepImage(ctx, legacy)
-	if err != nil {
-		t.Fatalf("the original file ID and signature evidence no longer match: %v", err)
-	}
-	if err := withoutPin.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !run.k.followed(question.ID) {
-		t.Fatal("the restarted runtime is not following the pending Keep")
-	}
-	answer(t, run.f, question.ID, "keep")
-	waitUnfollowed(t, run.k, question.ID)
-	before, capturedBefore, markBefore, ok := run.d.programSelfEntry(row.Key)
-	if !ok || before.State != registration.StatePendingApproval || capturedBefore.ImageSHA256 != digest {
-		t.Fatalf("the old Keep accepted rewritten bytes: %+v %+v", before, capturedBefore)
-	}
-	pendingBefore, answeredBefore := run.f.a.book.List(true), run.f.a.book.List(false)
-	current, _, err := configure()
-	if current == digest || err == nil || err.Error() != "models host: registration: forbidden: approval:panel_review" {
-		t.Fatalf("changed image without authenticated Panel review: digest %q, error %v", current, err)
-	}
-	after, captured, mark, ok := run.d.programSelfEntry(row.Key)
-	if !ok || !reflect.DeepEqual(after, before) || captured != capturedBefore || !reflect.DeepEqual(mark, markBefore) {
-		t.Fatalf("a refused CLI edit changed the pending registration: %+v %+v %+v", after, captured, mark)
-	}
-	if !reflect.DeepEqual(run.f.a.book.List(true), pendingBefore) || !reflect.DeepEqual(run.f.a.book.List(false), answeredBefore) {
-		t.Fatal("a refused CLI edit changed the Keep questions")
-	}
-
-	panelRegistry, panelAsks := modelHostReviewPanel(t, r, run, native.transport)
-	review, err := panelRegistry.Replace(ctx, after.Revision, after.Spec)
-	if err != nil || review.Outcome != registration.OutcomeApplied || review.Reason != "approval:pending" || review.Revision == after.Revision {
-		t.Fatalf("native Panel Review did not admit the changed image: %+v %v", review, err)
-	}
-	reviewed, reviewedImage, reviewedMark, ok := run.d.programSelfEntry(row.Key)
-	if !ok || reviewed.Revision != review.Revision || reviewed.Epoch == after.Epoch ||
-		!reflect.DeepEqual(reviewed.Spec, after.Spec) || reviewedImage.ImageSHA256 != current || reviewedImage.FileKey != source.FileKey ||
-		reviewedMark.Question == "" || reviewedMark.Question == question.ID {
-		t.Fatalf("review did not bind a new question to the exact managed recipe and image: %+v %+v %+v", reviewed, reviewedImage, reviewedMark)
-	}
-	reviewQuestion, found, err := run.f.a.book.ApplicationRecord(reviewedMark.Question)
-	if err != nil || !found || !reviewQuestion.Pending() || reviewQuestion.Key != question.Key {
-		t.Fatalf("native Panel Review did not create its Keep question: %+v %v %v", reviewQuestion, found, err)
-	}
-	decision, err := panelAsks.AnswerQuestionIfPendingContext(ctx, reviewQuestion.ID, "keep")
-	if err != nil || decision.Outcome != askswire.OperatorDecisionOutcomeAnswered ||
-		decision.Record == nil || decision.Record.ID != reviewQuestion.ID || decision.Record.Option != "keep" {
-		t.Fatalf("native Panel Keep: %+v %v", decision, err)
-	}
-	waitDirectory(t, run.d, func() bool {
-		kept, ok := programRegistrationNow(run.d, row.Key)
-		return ok && kept.State == registration.StateEnabled
-	})
-	waitUnfollowed(t, run.k, reviewQuestion.ID)
-	kept, ok := programRegistrationNow(run.d, row.Key)
-	keptImage, revision, err := run.d.programImage(ctx, row.Key)
-	if err != nil || !ok || kept.Revision == reviewed.Revision || kept.Revision != revision ||
-		kept.Epoch != reviewed.Epoch || !reflect.DeepEqual(kept.Spec, reviewed.Spec) || keptImage == nil || *keptImage != reviewedImage {
-		t.Fatalf("Keep did not retain the reviewed managed recipe and exact image: %+v %+v %v", kept, keptImage, err)
-	}
-	if !run.d.lock(ctx) {
-		t.Fatal("kept approval read did not reach the registry owner")
-	}
-	approval := run.d.v3.programApprovals[row.Key]
-	run.d.unlock()
-	if approval.KeptGeneration != kept.Epoch || approval.OwnKeep.Question != reviewQuestion.ID ||
-		approval.OwnKeep.RequestedRevision != reviewed.Revision || approval.OwnKeep.CommittedRevision != kept.Revision {
-		t.Fatalf("the saved Keep did not bind the exact native question and reviewed revision: %+v", approval)
-	}
-	pendingBefore, answeredBefore = run.f.a.book.List(true), run.f.a.book.List(false)
-	if same, output, err := configure(); err != nil || same != current || !strings.Contains(output, "already says this") {
-		t.Fatalf("CLI Configure did not reuse the kept current image: digest %q, output %q, error %v", same, output, err)
-	}
-	afterReuse, ok := programRegistrationNow(run.d, row.Key)
-	reusedImage, revision, err := run.d.programImage(ctx, row.Key)
-	if err != nil || !ok || !reflect.DeepEqual(afterReuse, kept) || revision != kept.Revision || reusedImage == nil || *reusedImage != *keptImage {
-		t.Fatalf("same-image CLI Configure changed the kept registration: %+v %+v %v", afterReuse, reusedImage, err)
-	}
-	if !reflect.DeepEqual(run.f.a.book.List(true), pendingBefore) || !reflect.DeepEqual(run.f.a.book.List(false), answeredBefore) {
-		t.Fatal("same-image CLI Configure changed the Keep questions")
 	}
 }
 

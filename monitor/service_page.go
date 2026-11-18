@@ -86,8 +86,13 @@ function appsRowsRow(r){
  if(r.page){const c=document.createElement('a');c.className='oa-row-chevron';c.href=text.href;c.setAttribute('aria-hidden','true');c.tabIndex=-1;control.append(c);row.classList.add('oa-row-nav');row.addEventListener('click',e=>appsOpenOnce(e,text.href),true);row.onclick=e=>{const t=e.target;if(t&&t.closest&&t.closest('button,a'))return;location.href=text.href}}
  if(r.page&&typeof oaAppTile==='function'){row.classList.add('app-row-tiled');row.append(oaAppTile(r.application,r.title))}
  row.append(text,control,status);return row}
-async function appsReadRows(){
- let v;try{v=await call('/apps/rows')}catch(e){return}
+// While a row says Connecting, one request waits for its end; its answer has
+// no such row.
+let appsConnecting=false;
+async function appsReadRows(settled){
+ let v;try{v=await call('/apps/rows'+(settled?'?settled=':''))}catch(e){if(settled)appsConnecting=false;return}
+ if(settled)appsConnecting=false;
+ if(v.served&&!settled&&!appsConnecting&&(v.yours||[]).some(r=>/^Connecting/.test(r.line))){appsConnecting=true;appsReadRows(true)}
  appsRowsServed=!!v.served;
  const yours=el('apps-yours');yours.hidden=!appsRowsServed;
  if(appsRowsServed){yours.replaceChildren(...(v.yours||[]).map(appsRowsRow));for(const id of ['apps-integrations','apps'])el(id).hidden=true;oaSetStatus('apps-status','idle','');renderAppsHealth();const install=el('apps-setup');if(install)install.hidden=true}

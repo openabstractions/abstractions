@@ -68,7 +68,7 @@ func stubEnrolled(t *testing.T, enrolled ...setup.AgentParty) {
 	t.Helper()
 	old := integrationEnrolledImage
 	t.Cleanup(func() { integrationEnrolledImage = old })
-	integrationEnrolledImage = func(_ context.Context, party setup.AgentParty) (claudePanelImage, bool) {
+	integrationEnrolledImage = func(_ context.Context, party setup.AgentParty) (agentImage, bool) {
 		for _, e := range enrolled {
 			if e == party {
 				return integrationFixtureImage{helperProgram(party)}, true
@@ -232,7 +232,7 @@ func TestSetupIntegrationsNeverConnectedAgentNeedsNoAttention(t *testing.T) {
 		agentReadBlocked.Delete("codex")
 	})
 	absent := fmt.Errorf("%w: %w", setup.ErrAgentNotConnected, os.ErrNotExist)
-	integrationEnrolledImage = func(ctx context.Context, party setup.AgentParty) (claudePanelImage, bool) {
+	integrationEnrolledImage = func(ctx context.Context, party setup.AgentParty) (agentImage, bool) {
 		switch party {
 		case setup.AgentClaude:
 			noteIntegrationReadFailure(ctx, party, absent)

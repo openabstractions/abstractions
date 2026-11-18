@@ -20,7 +20,9 @@ type turnOutput struct {
 	pending []byte
 	buf     []byte
 	ended   bool
-	answer  chan error
+	// closed is the pipe's read error: no more bytes come.
+	closed bool
+	answer chan error
 }
 
 func newTurnOutput() (*turnOutput, error) {
@@ -37,11 +39,16 @@ func newTurnOutput() (*turnOutput, error) {
 
 // read hands the output to succeeded, sends its answer, then reads and
 // drops the rest up to the end mark so the program never waits on a full
-// pipe, and closes the read end.
+// pipe. A program the turn started may still hold the pipe after the mark;
+// its output is read and dropped until it closes the pipe, so it never
+// writes into a closed one. Then the read end closes.
 func (o *turnOutput) read(ctx context.Context, succeeded func(context.Context, io.Reader) error) {
 	err := succeeded(ctx, o)
 	o.answer <- err
 	_, _ = io.Copy(io.Discard, o)
+	if !o.closed {
+		_, _ = io.Copy(io.Discard, o.r)
+	}
 	_ = o.r.Close()
 }
 
@@ -80,13 +87,18 @@ func (o *turnOutput) Read(p []byte) (int, error) {
 		if o.ended {
 			return 0, io.EOF
 		}
+		if o.closed {
+			// The pipe closed before the mark: what came is the whole output.
+			o.ended = true
+			continue
+		}
 		if o.buf == nil {
 			o.buf = make([]byte, 64<<10)
 		}
 		n, err := o.r.Read(o.buf)
 		o.pending = append(o.pending, o.buf[:n]...)
 		if err != nil {
-			o.ended = true
+			o.closed = true
 		}
 	}
 }

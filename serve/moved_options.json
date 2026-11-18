@@ -1,0 +1,8 @@
+{
+  "--image-model": "pytorch",
+  "--pytorch-program": "pytorch",
+  "--torch-python": "pytorch",
+  "--torch-source": "pytorch",
+  "--video-kind=torch": "pytorch",
+  "--video-model-option": "pytorch"
+}

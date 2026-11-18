@@ -66,6 +66,8 @@ func (h chaosHost) StartTurn(_ context.Context, _, pointer, chat string, _ WakeI
 func hostChaosApplication(t *testing.T, application string, host HostChat) {
 	t.Helper()
 	previous := hosted.Load()
-	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host, nil), personTurn: true}})
+	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host), personTurn: true}})
 	t.Cleanup(func() { hosted.Store(previous) })
 }
+
+func (chaosHost) ChatLifecycle() bool { return true }

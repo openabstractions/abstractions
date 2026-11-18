@@ -47,6 +47,9 @@ func appOffPageFragment(key, skin string, r applications.ApplicationConnection) 
 	}
 	keyed := func(path string) string { return path + "?" + url.Values{"k": {key}}.Encode() }
 	line, caption := title+" is turned off here", "It still runs, without its permissions. Turn it on to give them back."
+	if !r.Running {
+		caption = "Turn it on to give it its permissions."
+	}
 	if r.State == applications.ConnectionStateNotTurnedOn {
 		line, caption = title+" is not turned on yet", "Turn it on to give it its permissions."
 	}

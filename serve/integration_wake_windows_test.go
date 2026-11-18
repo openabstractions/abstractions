@@ -81,7 +81,11 @@ type exampleIntegrationHelper struct {
 	sessionErr error
 	// late, when set, records the wake and answers as a wake call that
 	// ended before the helper's answer arrived.
-	late  bool
+	late bool
+	// hold, when set, keeps each wake unanswered until it closes or the
+	// wake's caller leaves; held receives each held wake.
+	hold  chan struct{}
+	held  chan struct{}
 	wakes []*msg.WakeRequest
 }
 
@@ -110,7 +114,16 @@ func (e *exampleIntegrationHelper) wake(ctx context.Context, _, _, name string, 
 		answer = "unsupported:untested"
 	}
 	late := e.late
+	hold, held := e.hold, e.held
 	e.mu.Unlock()
+	if hold != nil {
+		held <- struct{}{}
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return applicationMessageStartResult{State: "unknown", Reason: "wake", Blocked: msg.WakeBlockedWakeFailed}
+		}
+	}
 	if late {
 		return applicationMessageStartResult{State: "unknown", Reason: "wake", Blocked: msg.WakeBlockedWakeFailed}
 	}
@@ -188,6 +201,11 @@ type exampleWakeFlow struct {
 	chat    string
 	later   *atomic.Int64
 	send    func(int) (string, *messageRecord, *msg.SendRequest)
+	// sendIn sends message n to the chat context in.
+	sendIn func(n int, in string) (string, *messageRecord, *msg.SendRequest)
+	// newChat retains another chat of the integration and returns its
+	// context.
+	newChat func(id string) string
 }
 
 func newExampleWakeFlow(t *testing.T, folder string) *exampleWakeFlow {
@@ -203,6 +221,28 @@ func exampleHostUnlimitedDocuments(t *testing.T) ([]byte, []byte) {
 }
 
 func newExampleWakeFlowOf(t *testing.T, folder string, app, panel []byte) *exampleWakeFlow {
+	return newExampleWakeFlowNamed(t, folder, exampleIntegrationApp, app, panel)
+}
+
+// newExampleWakeFlowNamed is newExampleWakeFlowOf for an integration
+// registered under name with these documents.
+func newExampleWakeFlowNamed(t *testing.T, folder, name string, app, panel []byte) *exampleWakeFlow {
+	return newExampleWakeFlowImageNamed(t, folder, name, func(program string) {
+		if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// newExampleWakeFlowImage is the example wake flow whose integration image
+// write places at the program path.
+func newExampleWakeFlowImage(t *testing.T, folder string, write func(program string)) *exampleWakeFlow {
+	return newExampleWakeFlowImageNamed(t, folder, exampleIntegrationApp, write)
+}
+
+// newExampleWakeFlowImageNamed is newExampleWakeFlowImage for an integration
+// registered under name.
+func newExampleWakeFlowImageNamed(t *testing.T, folder, name string, write func(program string)) *exampleWakeFlow {
 	run, subject, program := newPanelRun(t)
 	// later moves the directory's clock on, so a later wake falls outside the
 	// hourly start budget of the earlier ones.
@@ -212,25 +252,23 @@ func newExampleWakeFlowOf(t *testing.T, folder string, app, panel []byte) *examp
 	agent1478Attach(t, run)
 	panelProgram := run.f.panel.Program
 	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, panelProgram) }
-	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(program)
 	// The person's Connect click names the image; the integration's own
 	// registration of exactly that image is registered and nobody is asked.
 	pin, _ := imagePin(t, program)
-	if out := run.d.expectConnect(run.ctx, run.f.panel, applications.ConnectExpectation{Application: exampleIntegrationApp, Program: program, SHA256: pin}); out.Outcome != legacy.ApplicationOutcomeApplied {
+	if out := run.d.expectConnect(run.ctx, run.f.panel, applications.ConnectExpectation{Application: name, Program: program, SHA256: pin}); out.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatalf("Connect: %+v", out)
 	}
 	if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); out.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatalf("registration: %+v", out)
 	}
 	run.d.mu.RLock()
-	state := run.d.v3.entries[exampleIntegrationApp].State
+	state := run.d.v3.entries[name].State
 	run.d.mu.RUnlock()
 	if state != "enabled" {
 		t.Fatalf("the connected registration is %q", state)
 	}
-	declared, ok := run.d.keptIntegrationWake(run.ctx, exampleIntegrationApp)
+	declared, ok := run.d.keptIntegrationWake(run.ctx, name)
 	if !ok || declared.proven || declared.manifest == nil {
 		t.Fatalf("the wake declaration: %+v %v", declared, ok)
 	}
@@ -240,8 +278,8 @@ func newExampleWakeFlowOf(t *testing.T, folder string, app, panel []byte) *examp
 		t.Fatal(err)
 	}
 	agent1478Register(t, run, "sender", sender)
-	for _, name := range []string{"sender", exampleIntegrationApp} {
-		exampleIntegrationEnroll(t, run, name)
+	for _, enrolled := range []string{"sender", name} {
+		exampleIntegrationEnroll(t, run, enrolled)
 	}
 	run.d.messageStartSession = func() (string, error) { return "windows:1", nil }
 
@@ -252,14 +290,14 @@ func newExampleWakeFlowOf(t *testing.T, folder string, app, panel []byte) *examp
 		}
 	}
 	actor := messageActor{Account: policy.owner, Program: sender, Application: "sender", Context: "source"}
-	if err := policy.policy.Set(rights.Subject{Account: actor.Account, Program: actor.Program}, ActionApplicationMessage, "app:"+exampleIntegrationApp, true); err != nil {
+	if err := policy.policy.Set(rights.Subject{Account: actor.Account, Program: actor.Program}, ActionApplicationMessage, "app:"+name, true); err != nil {
 		t.Fatal(err)
 	}
 	store, err := openMessageStore(t.TempDir(), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := &exampleIntegrationHelper{version: "1.5"}
+	helper := &exampleIntegrationHelper{version: "1.5", app: name}
 	ctx, cancel := context.WithCancel(run.ctx)
 	h := &applicationsHost{directory: run.d, messages: store, messageRights: policy, ctx: ctx, cancel: cancel, integrations: helper, report: func(err error) { t.Log(err) }}
 	t.Cleanup(func() {
@@ -283,9 +321,9 @@ func newExampleWakeFlowOf(t *testing.T, folder string, app, panel []byte) *examp
 	if err != nil {
 		t.Fatal(err)
 	}
-	send := func(n int) (string, *messageRecord, *msg.SendRequest) {
+	sendIn := func(n int, in string) (string, *messageRecord, *msg.SendRequest) {
 		t.Helper()
-		request := msg.SendRequest{To: "app:" + exampleIntegrationApp, Context: chat, Kind: msg.KindQuestion, Subject: "question", Body: "private body",
+		request := msg.SendRequest{To: "app:" + name, Context: in, Kind: msg.KindQuestion, Subject: "question", Body: "private body",
 			IdempotencyKey: "question-" + string(rune('a'+n)), ExpiresUnixMs: time.Now().Add(exampleMessageLifetime).UnixMilli(), AnswerByUnixMs: time.Now().Add(exampleAnswerBy).UnixMilli()}
 		if got := store.accept(run.ctx, actor, subject.Program, request, false, ""); got.Outcome != msg.OutcomeSent {
 			t.Fatal(got)
@@ -297,7 +335,19 @@ func newExampleWakeFlowOf(t *testing.T, folder string, app, panel []byte) *examp
 		}
 		return key, r, &request
 	}
-	return &exampleWakeFlow{run: run, h: h, store: store, helper: helper, policy: policy, actor: actor, program: program, chat: chat, later: later, send: send}
+	send := func(n int) (string, *messageRecord, *msg.SendRequest) {
+		t.Helper()
+		return sendIn(n, chat)
+	}
+	newChat := func(id string) string {
+		t.Helper()
+		other, err := store.contextForChat(run.ctx, run.d.owner, subject.Program, id, &msg.ChatBinding{ChatID: id, ChatTitle: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return other
+	}
+	return &exampleWakeFlow{run: run, h: h, store: store, helper: helper, policy: policy, actor: actor, program: program, chat: chat, later: later, send: send, sendIn: sendIn, newChat: newChat}
 }
 
 // exampleIntegrationWakeFlow registers, enrolls and wakes the example

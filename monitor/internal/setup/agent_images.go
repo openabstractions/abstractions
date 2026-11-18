@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
-	"github.com/openabstractions/abstraction-facade/go/bootstrap"
+	"github.com/openabstractions/abstraction-facade/go/manifest"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -48,34 +48,12 @@ func newAgentImage(file *os.File, directory *programfiles.Hold, program, key str
 
 func (a *AgentImage) PreviousEnrollment() AgentEnrollmentCapture { return a.previous }
 
-// AgentGatewayProgram selects and holds the installed gateway for read-only
-// inventory. It creates no integration image and starts no process.
-func AgentGatewayProgram(ctx context.Context) (*AgentImage, error) {
-	home, err := CurrentHome()
-	if err != nil {
-		return nil, err
-	}
-	if home.Isolated {
-		return nil, errors.New("agent integration requires the installed runtime")
-	}
-	selected, err := bootstrap.SelectInstalled(ctx)
-	if err != nil {
-		return nil, err
-	}
-	path := agentGatewayPath(selected.Server.Program)
-	directory, err := programfiles.HoldDirectory(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-	input, key, err := openAgentImage(ctx, path)
-	if err != nil {
-		return nil, errors.Join(err, directory.Release())
-	}
-	result := newAgentImage(input, directory, path, key)
-	if err := result.Check(ctx); err != nil {
-		return nil, errors.Join(err, result.Close())
-	}
-	return result, nil
+// agentHelperSource holds the helper party's integration installer placed:
+// the bytes every per-account helper copy is made from and updated to. It
+// creates no image and starts no process; without an installed helper its
+// error wraps ErrNoInstalledAgentImage.
+func agentHelperSource(ctx context.Context, party AgentParty) (*AgentImage, error) {
+	return HoldInstalledAgentImage(ctx, party)
 }
 
 func invalidAgentImageParty(party AgentParty) bool {
@@ -85,7 +63,7 @@ func invalidAgentImageParty(party AgentParty) bool {
 	return false
 }
 
-// PrepareAgentImage copies only the selected installed runtime's gateway. It
+// PrepareAgentImage copies only the helper party's integration installed. It
 // performs no registration, vendor command, runtime activation or enrollment.
 func PrepareAgentImage(ctx context.Context, party AgentParty) (*AgentImage, error) {
 	if invalidAgentImageParty(party) {
@@ -105,7 +83,7 @@ func PrepareAgentImage(ctx context.Context, party AgentParty) (*AgentImage, erro
 	} else if !errors.Is(err, ErrNoInstalledAgentImage) {
 		return nil, err
 	}
-	source, err := AgentGatewayProgram(ctx)
+	source, err := agentHelperSource(ctx, party)
 	if err != nil {
 		return nil, err
 	}
@@ -205,20 +183,49 @@ func copyAgentImageNamed(ctx context.Context, source, root string, party AgentPa
 	return result, nil
 }
 
-// copyAgentSignature puts the installed helper's detached signature,
-// <source>.p7s, beside its copy at path, so the copy keeps the helper's
-// signed standing on Linux. A helper without one leaves none; a failed copy
-// leaves the copy unsigned, with one log line.
+// agentBesideFiles are the files a Linux helper carries beside its image,
+// each with its bound: its detached signature, which the installed gateway
+// carries, and its application manifest and Panel manifest with their own
+// signatures, which the package places beside the gateway under the helper's
+// name.
+var agentBesideFiles = []struct {
+	leaf     string
+	limit    int64
+	document bool
+}{
+	{identity.DetachedSignatureSuffix, identity.MaxDetachedSignatureBytes, false},
+	{".OA_APPLICATION_MANIFEST.json", manifest.MaxApplicationManifestBytes, true},
+	{".OA_APPLICATION_MANIFEST.json" + identity.DetachedSignatureSuffix, identity.MaxDetachedSignatureBytes, true},
+	{".OA_PANEL_MANIFEST.json", manifest.MaxPanelManifestBytes, true},
+	{".OA_PANEL_MANIFEST.json" + identity.DetachedSignatureSuffix, identity.MaxDetachedSignatureBytes, true},
+}
+
+// copyAgentSignature puts the installed gateway's detached signature,
+// <source>.p7s, and the helper's documents, <gateway folder>/<helper
+// name>.OA_*_MANIFEST.json with their signatures, beside the copy at path,
+// so the copy keeps the helper's signed standing and declarations on Linux.
+// A file the package lacks is removed beside the copy. A failed copy leaves
+// that file missing, with one log line.
 func copyAgentSignature(source, path string) {
-	raw, err := cas.ReadLimit(source+identity.DetachedSignatureSuffix, identity.MaxDetachedSignatureBytes)
-	if errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	if err == nil {
-		err = cas.ReplaceLimit(path+identity.DetachedSignatureSuffix, identity.MaxDetachedSignatureBytes, raw)
-	}
-	if err != nil {
-		log.Printf("setup: the helper copy %s has no signature beside it: %v", path, err)
+	named := filepath.Join(filepath.Dir(source), filepath.Base(path))
+	for _, f := range agentBesideFiles {
+		from := source + f.leaf
+		if f.document {
+			from = named + f.leaf
+		}
+		raw, err := cas.ReadLimit(from, f.limit)
+		if raw == nil && err == nil || errors.Is(err, os.ErrNotExist) {
+			if err := os.Remove(path + f.leaf); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("setup: the helper copy %s keeps a stale %s: %v", path, f.leaf, err)
+			}
+			continue
+		}
+		if err == nil {
+			err = cas.ReplaceLimit(path+f.leaf, f.limit, raw)
+		}
+		if err != nil {
+			log.Printf("setup: the helper copy %s has no %s beside it: %v", path, f.leaf, err)
+		}
 	}
 }
 

@@ -28,7 +28,7 @@ func TestPictureStorePinsEveryFileOfEveryOfferedImageSet(t *testing.T) {
 		sets[m.Name] = m.Files
 	}
 	offered := 0
-	for _, offer := range PictureModelOffers(PyTorch) {
+	for _, offer := range PictureModelOffers(Journal{}, PyTorch) {
 		set, ok := catalogOffer(pyTorchPackage, offer.Plan.Model)
 		if !ok || !slices.Contains(set.Modalities, "image") {
 			t.Fatalf("offer %s names no PyTorch image set", offer.Plan.Model)

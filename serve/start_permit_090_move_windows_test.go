@@ -56,7 +56,7 @@ func startPermitFrom090AfterMove(t *testing.T, codex bool) {
 			t.Fatal(err)
 		}
 	}
-	run.d.messageStartProfile = messageStartProfileResolver(func(context.Context, wire.ApplicationDescriptor, startprofile.Profile) error { return nil })
+	run.d.messageStartProfile = recipeStartStandIn(func(context.Context, wire.ApplicationDescriptor, startprofile.Profile) error { return nil })
 	run.d.messageStartSession = func() (string, error) { return "windows:1", nil }
 
 	// 0.9.0's records: the integration's helper and the sender, each

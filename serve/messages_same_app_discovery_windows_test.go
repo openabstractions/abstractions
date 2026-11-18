@@ -40,10 +40,10 @@ func sameAppDiscoveryFixture(t *testing.T, found bool) (*applicationsHost, messa
 // within the caller's time and then reaches it.
 func TestSameAppSendToANewOpenCodeChatWaitsForDiscovery(t *testing.T) {
 	h, actor, target, warmed := sameAppDiscoveryFixture(t, true)
-	if h.messageSameAppInProject(t.Context(), actor, actor.Program, target) {
+	if known, err := h.messageSameAppInProject(t.Context(), actor, actor.Program, target); known || err != nil {
 		t.Fatal("the new chat was known before discovery")
 	}
-	if !h.messageSameAppInProjectAfterDiscovery(t.Context(), actor, "native-agent", actor.Program, target) || warmed.Load() != 1 {
+	if known, err := h.messageSameAppInProjectAfterDiscovery(t.Context(), actor, "native-agent", actor.Program, target); !known || err != nil || warmed.Load() != 1 {
 		t.Fatalf("the send did not wait for discovery (warmed %d)", warmed.Load())
 	}
 }
@@ -51,7 +51,21 @@ func TestSameAppSendToANewOpenCodeChatWaitsForDiscovery(t *testing.T) {
 // A chat whose project is still unknown after discovery is refused.
 func TestSameAppSendToAChatStillUnknownAfterDiscovery(t *testing.T) {
 	h, actor, target, warmed := sameAppDiscoveryFixture(t, false)
-	if h.messageSameAppInProjectAfterDiscovery(t.Context(), actor, "native-agent", actor.Program, target) || warmed.Load() != 1 {
+	if known, err := h.messageSameAppInProjectAfterDiscovery(t.Context(), actor, "native-agent", actor.Program, target); known || err != nil || warmed.Load() != 1 {
 		t.Fatalf("a chat of unknown project was admitted (warmed %d)", warmed.Load())
+	}
+}
+
+// A chat list that could not be read is an error of the send, never an
+// unknown chat.
+func TestSameAppSendWithAnUnreadChatListIsUnread(t *testing.T) {
+	h, actor, target, _ := sameAppDiscoveryFixture(t, true)
+	ended, end := context.WithCancel(t.Context())
+	end()
+	h.messages.chatsMu.Lock()
+	h.messages.retainedRead = false
+	h.messages.chatsMu.Unlock()
+	if known, err := h.messageSameAppInProjectAfterDiscovery(ended, actor, "native-agent", actor.Program, target); known || err == nil {
+		t.Fatalf("an unread chat list answered known %t, error %v", known, err)
 	}
 }

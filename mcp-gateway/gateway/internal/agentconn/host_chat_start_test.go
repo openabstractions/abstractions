@@ -82,7 +82,7 @@ func serveStartHostOn(t *testing.T, host HostChat, application string, prepare f
 		if prepare != nil {
 			prepare(server)
 		}
-		done <- hostChatServe(host, nil)(ctx, server, b, agentServe{transport: st})
+		done <- hostChatServe(host)(ctx, server, b, agentServe{transport: st})
 	}()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
@@ -228,3 +228,5 @@ func TestCallsWithoutAChatServeTheChatNamedAtStart(t *testing.T) {
 		t.Fatalf("a call naming another chat: %s", text)
 	}
 }
+
+func (startHost) ChatLifecycle() bool { return true }

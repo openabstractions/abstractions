@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -25,7 +26,15 @@ type IntegrationRelease struct {
 	// serves, copied by the build from the package it pins.
 	Contracts []string `json:"contracts,omitempty"`
 	// Title is the app's title from the integration's application manifest.
-	Title       string `json:"title,omitempty"`
+	Title string `json:"title,omitempty"`
+	// EarlierCopy is whether cores up to 0.9.0 placed this integration's
+	// helper as a copy in each account. Setup installs the package over an
+	// account that holds a file of the helper's name; the file is only
+	// tested for existence.
+	EarlierCopy bool `json:"earlier_copy,omitempty"`
+	// Machine is whether the package installs per machine. Setup's
+	// elevated chain installs it; the per-account pass never tries.
+	Machine     bool   `json:"machine,omitempty"`
 	File        string `json:"file,omitempty"`
 	SHA256      string `json:"sha256,omitempty"`
 	Bytes       int64  `json:"bytes,omitempty"`
@@ -37,6 +46,9 @@ func (r IntegrationRelease) validate() error {
 		(r.CoreBelow != "" && (!fixupVersion.MatchString(r.CoreBelow) || !coreVersionBelow(r.MinCore, r.CoreBelow))) {
 		return fmt.Errorf("invalid integration release %s %s", r.UpgradeCode, r.Version)
 	}
+	if r.EarlierCopy && r.App == "" {
+		return fmt.Errorf("integration release %s %s names an earlier copy and no app", r.UpgradeCode, r.Version)
+	}
 	if r.File == "" && r.SHA256 == "" && r.Bytes == 0 && r.ProductCode == "" {
 		return nil
 	}
@@ -45,6 +57,45 @@ func (r IntegrationRelease) validate() error {
 		return fmt.Errorf("invalid integration package %s %s", r.UpgradeCode, r.Version)
 	}
 	return nil
+}
+
+// installedIntegrationRows is the integrations table Setup installed
+// beside the Panel for this release, each row checked as an embedded row
+// is; a row that fails is left out with a log line. ok is false when the
+// installation holds no table for this release. Tests replace it.
+var installedIntegrationRows = func() ([]IntegrationRelease, bool) {
+	rows, ok := releases.InstalledRows()
+	return installedReleases(rows, ok)
+}
+
+// InstalledIntegrationRowsAt makes the catalog read the integrations table
+// installed beside a program at exe, as that program would; tests call it.
+func InstalledIntegrationRowsAt(exe string) (restore func()) {
+	saved := installedIntegrationRows
+	installedIntegrationRows = func() ([]IntegrationRelease, bool) { return installedReleases(releases.InstalledRowsAt(exe)) }
+	return func() { installedIntegrationRows = saved }
+}
+
+func installedReleases(rows []releases.Row, ok bool) ([]IntegrationRelease, bool) {
+	if !ok {
+		return nil, false
+	}
+	return integrationReleasesOf(rows), true
+}
+
+func integrationReleasesOf(rows []releases.Row) []IntegrationRelease {
+	out := make([]IntegrationRelease, 0, len(rows))
+	for _, row := range rows {
+		r := IntegrationRelease{UpgradeCode: row.UpgradeCode, App: AppID(row.App), Version: row.Version, MinCore: row.MinCore,
+			CoreBelow: row.CoreBelow, Contracts: row.Contracts, Title: row.Title, EarlierCopy: row.EarlierCopy,
+			Machine: row.Machine, File: row.File, SHA256: row.SHA256, Bytes: row.Bytes, ProductCode: row.ProductCode}
+		if err := r.validate(); err != nil {
+			log.Printf("integration releases: installed row left out: %v", err)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // shared is the release table in the shared reader's form.
@@ -84,6 +135,11 @@ func (c Catalog) integrationPackage(r IntegrationRelease, title string) DesktopI
 	return p
 }
 
+// ErrMachineIntegrationPackage is the pass's answer for an update whose
+// package installs per machine: OpenAbstractions Setup installs it with its
+// one administrator question, and the account's pass changes nothing.
+var ErrMachineIntegrationPackage = errors.New("OpenAbstractions Setup installs this integration's update; run Setup again to install it")
+
 // IntegrationMaintenance is one installed integration Setup checked after a
 // core upgrade: Updated when it installed Target, NeedsUpdate when the
 // installed release no longer works with core and no release replaced it.
@@ -99,7 +155,10 @@ type IntegrationMaintenance struct {
 
 // Ready is whether Setup can run the update now: the catalog holds the
 // release that replaces the installed one.
-func (m IntegrationMaintenance) Ready() bool { return m.NeedsUpdate && m.Target != nil }
+// A package that installs per machine is Setup's to install.
+func (m IntegrationMaintenance) Ready() bool {
+	return m.NeedsUpdate && m.Target != nil && !m.Target.Machine
+}
 
 // The installed release and the update of one integration package; tests
 // replace them.
@@ -148,6 +207,11 @@ func (c Catalog) MaintainIntegrations(ctx context.Context, core string, transfer
 	notePlacedPackages(ctx, sharedReleases(c.IntegrationReleases))
 	results := c.PendingIntegrationUpdates(ctx, core)
 	for i, result := range results {
+		if result.Target != nil && result.Target.Machine {
+			result.Err = ErrMachineIntegrationPackage
+			results[i] = result
+			continue
+		}
 		if result.Target != nil {
 			result.Err = applyIntegrationUpdate(ctx, c.integrationPackage(*result.Target, result.Title), transfer)
 			result.Updated, result.NeedsUpdate = result.Err == nil, result.Err != nil

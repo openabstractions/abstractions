@@ -9,7 +9,6 @@ import (
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-storage/go/digest"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // pyTorchPackage is the PyTorch engine package's engines.tsv id.
@@ -59,85 +58,6 @@ func (p ModelPlan) stagePath(root string, asset ModelAsset) string {
 		return asset.reviewedStagePath(root)
 	}
 	return asset.digestStagePath(root)
-}
-
-// PyTorchModelPlan is the PyTorch engine's starter picture model: FLUX.2
-// Klein 4B from its compact files (8.26 GB), which the engine turns to BF16
-// at load and the engine's own loaders read through Setup's model-paths file.
-func PyTorchModelPlan() ModelPlan {
-	// The name is identity (the plan ID hashes it), never shown; Title is.
-	plan := pyTorchModelPlanFor("flux2-klein-4b-compact", "FLUX.2 Klein 4B compact on PyTorch",
-		"https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8",
-		"Black Forest Labs publishes the FP8 model and Comfy-Org the FP8/NVFP4 Qwen3 4B text encoder, VAE and tokenizer under Apache-2.0. The runtime package and these model files require separate approval.")
-	plan.Title = "FLUX.2 Klein 4B compact"
-	return plan
-}
-
-// PyTorchFullModelPlan is FLUX.2 Klein 4B at full precision (16.13 GB), the
-// PyTorch starter model up to 2026-11-09. Its identity and journal are kept,
-// so a prepared copy stays prepared.
-func PyTorchFullModelPlan() ModelPlan {
-	// The name is identity (the plan ID hashes it), never shown; Title is.
-	plan := pyTorchModelPlanFor("flux2-klein-4b", "FLUX.2 Klein on PyTorch (Windows x64, Strix Halo)",
-		"https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
-		"Black Forest Labs and Qwen publish these model and tokenizer files under Apache-2.0. The runtime package and these model files require separate approval.")
-	plan.Title = "FLUX.2 Klein 4B full precision"
-	return plan
-}
-
-// PyTorchZImageModelPlan is Tongyi-MAI's Z-Image-Turbo, a model the PyTorch
-// provider declares in its models.json (batch-2 ruling 2026-12-05 item 5).
-func PyTorchZImageModelPlan() ModelPlan {
-	// The name is identity (the plan ID hashes it), never shown; Title is.
-	plan := pyTorchModelPlanFor("z-image-turbo", "Z-Image-Turbo on PyTorch",
-		"https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
-		"Tongyi-MAI publishes Z-Image-Turbo and Comfy-Org its single files under Apache-2.0. The runtime package and these model files require separate approval.")
-	plan.Title = "Z-Image-Turbo"
-	return plan
-}
-
-// pyTorchModelPlanFor projects the PyTorch package's offer of model,
-// including the tokenizer files. Runtime inputs are approved in the separate
-// package plan. Each file is staged at the path the engine reads it at, below
-// split_files/<category> for the engine's loaders, and downloaded from its
-// offered source. The plan's repository and revision are those of the
-// source of the offer's main weights, its first file. Title is set after the
-// identity, so it names the plan without changing a recorded approval.
-func pyTorchModelPlanFor(model, name, source, licenseText string) ModelPlan {
-	plan := ModelPlan{Engine: PyTorch, Model: model, Name: name, Source: source, Licenses: []string{bf16License}, LicenseText: licenseText}
-	offer, ok := catalogOffer(pyTorchPackage, model)
-	if !ok {
-		return ModelPlan{}
-	}
-	for i, file := range offer.Files {
-		locator := file.Sources[0].Locator
-		repo, published, _ := strings.Cut(locator, "/resolve/")
-		revision, _, _ := strings.Cut(published, "/")
-		if i == 0 {
-			plan.Repository, plan.Revision = strings.TrimPrefix(repo, "https://huggingface.co/"), revision
-		}
-		plan.Assets = append(plan.Assets, ModelAsset{ID: file.Role, Role: file.Role, Path: file.Path,
-			License: offer.License, LicenseURL: bf16LicenseURL,
-			Download: PinnedDownload{URL: locator,
-				SHA256: strings.TrimPrefix(file.Artifact.Digest, "sha256:"), Bytes: file.Artifact.Size, Label: file.Name}})
-		plan.DownloadBytes += file.Artifact.Size
-	}
-	plan.PeakBytes = plan.DownloadBytes + bf16DiskHeadroom
-	encoded, _ := json.Marshal(plan)
-	id := sha256.Sum256(encoded)
-	plan.ID = hex.EncodeToString(id[:])
-	return plan
-}
-
-// catalogOffer is the catalog's offer of model by the engine package whose
-// engines.tsv id is engine.
-func catalogOffer(engine, model string) (registration.ModelOffer, bool) {
-	for _, offer := range product.CatalogEngineOffers(engine) {
-		if offer.Model == model {
-			return offer, true
-		}
-	}
-	return registration.ModelOffer{}, false
 }
 
 type ModelPlan struct {

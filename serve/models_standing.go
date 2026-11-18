@@ -74,7 +74,7 @@ var standingEngineInstall = func(ctx context.Context, modelhostd, engine, state 
 	if !ok || pin.Bundle.Name == "" {
 		return errors.New("no bundled llama.cpp engine is pinned for this platform")
 	}
-	bundle := filepath.Join(filepath.Dir(modelhostd), "engines", pin.Bundle.Name)
+	bundle := modelhost.LocalCopy(filepath.Dir(modelhostd), modelhost.ChatPackage, pin.Bundle.Name)
 	if _, err := os.Lstat(bundle); err != nil {
 		return fmt.Errorf("the bundled engine %s is absent: %w", bundle, err)
 	}
@@ -226,7 +226,7 @@ func (p *runtimeProviders) declareStandingModelHost(ctx context.Context, files [
 	settings.configs = hostStoreConfigs(list, nil, next)
 	var writes []wire.Declaration
 	if !slices.ContainsFunc(files, func(f providerFile) bool { return f.Declaration.Name == residencyName }) {
-		if lender := residencyDeclaration(settings); lender != nil && installedProgram(residencyProgram) != "" &&
+		if lender := residencyDeclaration(settings, residencyBorrowers(list, program)); lender != nil && installedProgram(residencyProgram) != "" &&
 			identity.SameSubjectProgram(lender.Program, installedProgram(residencyProgram)) {
 			writes = append(writes, *lender)
 		}

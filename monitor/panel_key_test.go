@@ -46,7 +46,7 @@ func TestPanelDocumentRoutesAdmitURLKeysOnlyForGET(t *testing.T) {
 	}
 	keyed := "?k=" + key
 	documents := []string{
-		"/", "/work", "/setup", "/downloads", "/logs", "/connections/claude",
+		"/", "/work", "/setup", "/downloads", "/logs",
 		"/credentials-page", "/card", "/inference", "/machines", "/registry", "/storage", "/app/fixture",
 	}
 	for _, path := range documents {

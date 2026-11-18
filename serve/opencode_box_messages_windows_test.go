@@ -481,7 +481,7 @@ func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 		}
 		return strings.Join(text, "\n")
 	}
-	if text := claudeCall("oa_claude_session_start", map[string]any{"chat_title": "Box review"}); strings.Contains(text, "unavailable") || strings.HasPrefix(text, "error") {
+	if text := claudeCall("oa_chat_start", map[string]any{"chat_title": "Box review"}); strings.Contains(text, "unavailable") || strings.HasPrefix(text, "error") {
 		t.Fatalf("Claude's chat: %s\n%s", text, claudeErr.String())
 	}
 	opened := ""

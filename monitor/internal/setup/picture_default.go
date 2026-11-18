@@ -11,7 +11,7 @@ import "context"
 func InstalledPictureModel(ctx context.Context, journal Journal) (model string, ok bool, err error) {
 	for _, recipe := range defaultPictureRecipes {
 		var first, recommended string
-		for _, offer := range PictureModelOffers(recipe.engine) {
+		for _, offer := range PictureModelOffers(journal, recipe.engine) {
 			prepared, err := PictureModelConfigured(ctx, journal, offer.Plan)
 			if err != nil {
 				return "", false, err

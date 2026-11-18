@@ -239,13 +239,49 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 		if resolveErr != nil {
 			return notResolved(command, source, resolveErr)
 		}
+		held, holdErr := holdRegistrationProgram(w.ctx, *spec)
+		if holdErr != nil {
+			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, holdErr)}
+		}
+		if held != nil {
+			defer held.Close()
+		}
+		prepareProviderFacets(w.ctx, spec)
+		var undoLend func(context.Context) error
+		if readsContent(*spec) {
+			call, done = w.call()
+			var lendErr error
+			undoLend, lendErr = residencyLendsFirst(call, machine, spec.Program)
+			done()
+			if lendErr != nil {
+				fmt.Fprintf(diagnostics, "%s: model residency keeps its borrowers: %v\n", command, lendErr)
+			}
+		}
+		unlend := func() {
+			if undoLend == nil {
+				return
+			}
+			call, done := w.call()
+			defer done()
+			if err := undoLend(call); err != nil {
+				fmt.Fprintf(diagnostics, "%s: model residency keeps the new borrower: %v\n", command, err)
+			}
+		}
+		if held != nil {
+			if err := held.Recheck(w.ctx); err != nil {
+				unlend()
+				return &exitError{exitNotResolved, fmt.Errorf("%s: the registered program changed before its registration: %w", command, err)}
+			}
+		}
 		call, done = w.call()
 		change, registerErr := writeProviderRegistration(call, registryV3Editor{registry}, *spec)
 		done()
 		if registerErr != nil {
+			unlend()
 			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, registerErr)}
 		}
 		if change.Outcome != registration.OutcomeApplied {
+			unlend()
 			return refusal(command, change.Outcome.String(), change.Reason)
 		}
 		return credentialReport(output, options.asJSON, change, fmt.Sprintf("registered; revision %s", change.Revision))
@@ -440,6 +476,7 @@ func writeProviderRegistration(ctx context.Context, registry providerRegistratio
 			cursor = page.Cursor
 		}
 		if matched != nil {
+			keepEarlierRecipes(matched.Spec.Providers, spec.Providers)
 			spec.Providers = mergeProviderFacets(matched.Spec.Providers, spec.Providers, func(v registration.ProviderFacet) string { return v.Name })
 			spec.Servers = mergeProviderFacets(matched.Spec.Servers, spec.Servers, func(v registration.ServerFacet) string { return v.Name })
 			spec.Remotes = mergeProviderFacets(matched.Spec.Remotes, spec.Remotes, func(v registration.RemoteFacet) string { return v.Name })

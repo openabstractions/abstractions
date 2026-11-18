@@ -52,7 +52,7 @@ const lgContext={before_error:'Before an error',after_error:'After an error',con
 function lgNode(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n}
 function lgLevelWord(level){return level>=12?'Crash':level>=8?'Error':level>=4?'Warning':level>=0?'Info':'Debug'}
 // lgWhen is a row's time with seconds, and its date when not today.
-function lgWhen(t){const d=new Date(t);if(isNaN(d.getTime()))return String(t||'');const clock=oaClockText(d,true);return d.toDateString()===new Date().toDateString()?clock:d.toLocaleDateString()+' '+clock}
+function lgWhen(t){const d=new Date(t);if(isNaN(d.getTime()))return String(t||'');const clock=oaClockText(d,true);return d.toDateString()===new Date().toDateString()?clock:oaDateText(d)+' '+clock}
 // lgWho names a row's writer: the program for an OA record, the claimed
 // writer and its source for a native one.
 function lgWho(r){if(r.source==='oa')return r.program?shortName(r.program):'OpenAbstractions';return [r.writer,r.sourceName||r.source].filter(Boolean).join(' in ')}

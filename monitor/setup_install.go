@@ -119,7 +119,7 @@ func setupPictureSelection(ctx context.Context, journal setup.Journal, plan setu
 
 // setupPictureOffers is setupPictureSelection for engine's offers.
 func setupPictureOffers(ctx context.Context, journal setup.Journal, engine setup.AppID, requested []string) (starter *setup.ModelPlan, others []string, offers []setupPictureOffer, err error) {
-	all := setup.PictureModelOffers(engine)
+	all := setup.PictureModelOffers(journal, engine)
 	for _, id := range requested {
 		if id == "" || !slices.ContainsFunc(all, func(offer setup.PictureOffer) bool { return offer.Plan.ID == id }) {
 			return nil, nil, nil, errors.New("the reviewed picture models changed; review them again")
@@ -167,10 +167,13 @@ type setupInstallReply struct {
 	ModelEngine setup.AppID `json:"model_engine,omitempty"`
 }
 
-func newSetupInstallReply(state setupPanelStatus, record setup.InstallRecord) setupInstallReply {
-	engine := setup.StarterPictureEngine(record.ModelPlanID)
-	if engine == "" && len(record.PictureModelPlanIDs) > 0 {
+func newSetupInstallReply(journal setup.Journal, state setupPanelStatus, record setup.InstallRecord) setupInstallReply {
+	engine := setup.StarterPictureEngine(journal, record.ModelPlanID)
+	if engine == "" && (record.ModelPlanID != "" || len(record.PictureModelPlanIDs) > 0) {
 		engine, _ = setup.PictureEngineOf(state.Plan)
+		if record.ModelPlanID != "" {
+			log.Printf("setup: the Install record's picture plan %.16s matches no offered plan; Setup drives %s's page", record.ModelPlanID, engine)
+		}
 	}
 	return setupInstallReply{setupPanelStatus: state, Install: record, ModelEngine: engine}
 }
@@ -273,7 +276,7 @@ func (p *servicePanel) setupInstall(w http.ResponseWriter, r *http.Request) {
 		panelError(w, err)
 		return
 	}
-	panelJSON(w, newSetupInstallReply(state, record))
+	panelJSON(w, newSetupInstallReply(journal, state, record))
 }
 
 func codingOnlyInstallReply(review setupPlanReview, record setup.InstallRecord) setupInstallReply {
@@ -425,7 +428,7 @@ func (p *servicePanel) writeInstallState(w http.ResponseWriter, ctx context.Cont
 		}
 	}
 	state.Actions, state.Outcomes = p.setupActionsNow(), p.setupOutcomesNow()
-	panelJSON(w, newSetupInstallReply(state, record))
+	panelJSON(w, newSetupInstallReply(journal, state, record))
 }
 
 type setupInstallStep struct {

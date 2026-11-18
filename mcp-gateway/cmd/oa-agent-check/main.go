@@ -54,6 +54,13 @@ type agentResult struct {
 	Text     string   `json:"text"`
 	Error    string   `json:"error,omitempty"`
 	Tools    []string `json:"tools,omitempty"`
+	// StartTool is the start call the chat was opened with, and StartFrom
+	// the placed host piece it was read from, or why the generic call was
+	// used.
+	StartTool string `json:"start_tool"`
+	StartFrom string `json:"start_from"`
+	// Context is the chat the start call bound, as its answer names it.
+	Context string `json:"context,omitempty"`
 }
 
 const chatStateSchema = "oa-agent-check-chats@1"
@@ -92,6 +99,8 @@ type peerRoundResult struct {
 	Text          string   `json:"text"`
 	Error         string   `json:"error,omitempty"`
 	Tools         []string `json:"tools,omitempty"`
+	StartTool     string   `json:"start_tool"`
+	StartFrom     string   `json:"start_from"`
 }
 
 // integrationFacts are the agent's name and its facts read from the
@@ -406,7 +415,7 @@ func thirdRound(ctx context.Context, work, helper string, facts integrationFacts
 	s := &session{ClientSession: cs, agent: facts.Slug, facts: facts, meta: mcp.Meta{"threadId": thread}}
 	defer s.Close()
 	o.Tools = listTools(ctx, cs, facts.Slug)
-	s.start = sessionStartTool(o.Tools)
+	s.start, o.StartTool, o.StartFrom = withTool(placedStartTool(facts.Slug, o.Tools))
 	if _, err := gateway.DiscloseAll(ctx, cs); err != nil {
 		o.Error = err.Error()
 		return o
@@ -430,7 +439,7 @@ func thirdRound(ctx context.Context, work, helper string, facts integrationFacts
 	}
 	body := "Install check: hello " + facts.Slug + " from " + peerName + " " + newID()[:8]
 	r := &agentResult{Agent: peerName, Receiver: facts.Slug, Message: body}
-	sendBody(ctx, peer, r, body, true, "")
+	sendBody(ctx, peer, r, body, true, "", "")
 	o.Sent, o.Accepted, o.Text = r.Outcome, r.Accepted, r.Text
 	if !o.Accepted {
 		return o
@@ -453,7 +462,7 @@ func thirdRound(ctx context.Context, work, helper string, facts integrationFacts
 	}
 	own := "Install check: " + facts.Slug + " asks " + peerName + " " + newID()[:8]
 	sent := &agentResult{Agent: facts.Slug, Receiver: peerName, Message: own}
-	sendBody(ctx, s, sent, own, true, "")
+	sendBody(ctx, s, sent, own, true, "", "")
 	o.OwnSent, o.OwnAccepted, o.Text = sent.Outcome, sent.Accepted, sent.Text
 	if !o.OwnAccepted {
 		return o
@@ -463,20 +472,9 @@ func thirdRound(ctx context.Context, work, helper string, facts integrationFacts
 	return o
 }
 
-// sessionStartTool picks the helper's chat lifecycle start tool from its list.
-func sessionStartTool(tools []string) string {
-	for _, name := range tools {
-		if strings.HasSuffix(name, "_session_start") {
-			return name
-		}
-	}
-	for _, name := range tools {
-		if name == "oa_chat_start" {
-			return name
-		}
-	}
-	return "oa_chat_start"
-}
+// withTool repeats the tool so one assignment sets the session's call and
+// the result's fields.
+func withTool(tool, from string) (string, string, string) { return tool, tool, from }
 
 // receive waits on s's inbox until a message carrying body arrives and
 // returns its ID with the last page text.
@@ -566,16 +564,19 @@ func openChat(ctx context.Context, work string, r *agentResult, facts integratio
 	}
 	s.ClientSession = cs
 	r.Tools = listTools(ctx, cs, r.Agent)
-	s.start = sessionStartTool(r.Tools)
+	s.start, r.StartTool, r.StartFrom = withTool(placedStartTool(r.Agent, r.Tools))
 	if _, err := gateway.DiscloseAll(ctx, cs); err != nil {
 		return s, entry, fmt.Errorf("list tools: %w", err)
 	}
 	bind, stopBind := stepContext(ctx)
 	defer stopBind()
 	for !r.Bound && bind.Err() == nil {
-		text, _, err := s.call(bind, s.start, map[string]any{})
+		text, out, err := s.call(bind, s.start, map[string]any{})
 		r.Text = firstNonEmpty(text, errString(err))
 		r.Bound = err == nil && strings.Contains(text, `"observed"`)
+		if r.Bound {
+			r.Context, _ = out["context"].(string)
+		}
 		if !r.Bound {
 			pause(bind)
 		}
@@ -599,10 +600,12 @@ func openChat(ctx context.Context, work string, r *agentResult, facts integratio
 // permission question there is recorded and never requested.
 func send(ctx context.Context, s *session, r *agentResult, allowAccess bool, part string) {
 	r.Message = "Install check: hello from " + r.Agent + " " + newID()[:8]
-	sendBody(ctx, s, r, r.Message, allowAccess, part)
+	sendBody(ctx, s, r, r.Message, allowAccess, part, "")
 }
 
-func sendBody(ctx context.Context, s *session, r *agentResult, body string, allowAccess bool, part string) {
+// sendBody sends body to r.Receiver. meant is the context of the chat the
+// sender means, or "" when it has none in mind.
+func sendBody(ctx context.Context, s *session, r *agentResult, body string, allowAccess bool, part, meant string) {
 	args := map[string]any{"receiver": r.Receiver, "body": body, "idempotency_key": "install-check-" + part + "-" + r.Agent + "-" + r.Receiver + "-" + newID()}
 	ctx, stop := stepContext(ctx)
 	defer stop()
@@ -614,10 +617,20 @@ func sendBody(ctx context.Context, s *session, r *agentResult, body string, allo
 			r.Accepted = true
 			return
 		}
-		// With several open chats the receiver needs one named: the first
-		// choice of the receiver's program is the chat the person means.
+		// A receiver the runtime does not name (an app turned off) is the final answer to this send.
+		if err == nil && r.Outcome == "not_found" {
+			return
+		}
+		// With several known chats the receiver needs one named: the chat the
+		// sender means, which the choices list, or the first choice of the
+		// receiver's program.
 		if r.Outcome == "chat_required" {
-			if chosen := chosenContext(out, r.Receiver); chosen != "" && args["context"] != chosen {
+			chosen := chosenContext(out, r.Receiver, meant)
+			if meant != "" && chosen != meant {
+				r.Error = "the choices leave out the chat " + meant
+				return
+			}
+			if chosen != "" && args["context"] != chosen {
 				args["context"] = chosen
 				continue
 			}
@@ -637,9 +650,10 @@ func sendBody(ctx context.Context, s *session, r *agentResult, body string, allo
 
 // chosenContext is the context of the first chat_required choice whose
 // program is the receiver's app, or of the first choice when none names it.
-func chosenContext(out map[string]any, receiver string) string {
+// The choice whose context is meant comes before both.
+func chosenContext(out map[string]any, receiver, meant string) string {
 	choices, _ := out["choices"].([]any)
-	first := ""
+	first, named := "", ""
 	for _, c := range choices {
 		m, _ := c.(map[string]any)
 		context, _ := m["Context"].(string)
@@ -649,11 +663,14 @@ func chosenContext(out map[string]any, receiver string) string {
 		if first == "" {
 			first = context
 		}
-		if program, _ := m["Program"].(string); program == "app:"+receiver {
+		if context == meant {
 			return context
 		}
+		if program, _ := m["Program"].(string); program == "app:"+receiver && named == "" {
+			named = context
+		}
 	}
-	return first
+	return firstNonEmpty(named, first)
 }
 
 func (s *session) call(ctx context.Context, name string, args map[string]any) (string, map[string]any, error) {

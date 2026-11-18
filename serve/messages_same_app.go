@@ -1,6 +1,9 @@
 package main
 
-import "context"
+import (
+	"context"
+	"log"
+)
 
 // Same-app messaging reaches only the chats of the sender's own project
 // (coordinator decision E2 on the architect ruling 2026-11-09, AB-1s): the
@@ -10,11 +13,12 @@ import "context"
 
 // messageSameAppProjects maps each known conversation of one app to its
 // project: a retained chat's launch folder, otherwise its discovered row.
-// A conversation of unknown project is absent.
-func (h *applicationsHost) messageSameAppProjects(ctx context.Context, application, program string) map[string]string {
+// A conversation of unknown project is absent; retained chats that could not
+// be read are an error.
+func (h *applicationsHost) messageSameAppProjects(ctx context.Context, application, program string) (map[string]string, error) {
 	out := map[string]string{}
 	if h.directory == nil || application == "" {
-		return out
+		return out, nil
 	}
 	for _, s := range h.directory.messageAttachSessionsFor(ctx, application) {
 		if s.Project != "" {
@@ -22,18 +26,20 @@ func (h *applicationsHost) messageSameAppProjects(ctx context.Context, applicati
 		}
 	}
 	if h.messages != nil {
-		if rows, err := h.messages.retainedChats(ctx, h.directory.owner, program); err == nil {
-			for _, row := range rows {
-				if row.Launch == nil || row.Launch.Cwd == "" {
-					continue
-				}
-				if project := messageProject(row.Launch.Cwd); project != "" {
-					out[row.Context] = project
-				}
+		rows, err := h.messages.retainedChats(ctx, h.directory.owner, program)
+		if err != nil {
+			return out, err
+		}
+		for _, row := range rows {
+			if row.Launch == nil || row.Launch.Cwd == "" {
+				continue
+			}
+			if project := messageProject(row.Launch.Cwd); project != "" {
+				out[row.Context] = project
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // messageSameAppSenderProject is the sender's project among projects: its own
@@ -52,25 +58,32 @@ func messageSameAppSenderProject(actor messageActor, projects map[string]string,
 
 // messageSameAppInProject admits a same-app target conversation in the
 // sender's project; an unknown project on either side admits nothing.
-func (h *applicationsHost) messageSameAppInProject(ctx context.Context, actor messageActor, program, contextName string) bool {
-	projects := h.messageSameAppProjects(ctx, actor.Application, program)
+func (h *applicationsHost) messageSameAppInProject(ctx context.Context, actor messageActor, program, contextName string) (bool, error) {
+	projects, err := h.messageSameAppProjects(ctx, actor.Application, program)
+	if err != nil {
+		return false, err
+	}
 	sender := messageSameAppSenderProject(actor, projects, nil)
-	return sender != "" && projects[contextName] == sender
+	return sender != "" && projects[contextName] == sender, nil
 }
 
 // messageSameAppInProjectAfterDiscovery is messageSameAppInProject. When the
 // sender's or the target's project is unknown, as for a chat its host has
 // not saved yet, it first waits for discovery of both apps within the
-// caller's context, and then decides.
-func (h *applicationsHost) messageSameAppInProjectAfterDiscovery(ctx context.Context, actor messageActor, application, program, contextName string) bool {
-	projects := h.messageSameAppProjects(ctx, actor.Application, program)
+// caller's context, and then decides. A refusal logs which side is unknown.
+func (h *applicationsHost) messageSameAppInProjectAfterDiscovery(ctx context.Context, actor messageActor, application, program, contextName string) (bool, error) {
+	projects, err := h.messageSameAppProjects(ctx, actor.Application, program)
+	if err != nil {
+		return false, err
+	}
 	sender := messageSameAppSenderProject(actor, projects, nil)
 	if sender != "" && projects[contextName] != "" {
-		return projects[contextName] == sender
+		return projects[contextName] == sender, nil
 	}
+	log.Printf("messages: a chat of %s sends to chat %s of its own app; project known: sender %t, receiver %t", actor.Application, contextName, sender != "", projects[contextName] != "")
 	d := h.directory
 	if d == nil || d.messageAttachWarm == nil {
-		return false
+		return false, nil
 	}
 	apps := []string{actor.Application}
 	if application != "" && application != actor.Application {

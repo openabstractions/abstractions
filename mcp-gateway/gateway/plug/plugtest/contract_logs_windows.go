@@ -27,6 +27,36 @@ func readShared(name string) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
+// ownedProcesses is the image of each running process whose program lies
+// under dir, by PID. A process this account cannot query is another's.
+func ownedProcesses(dir string) map[int]string {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(snapshot)
+	owned := map[int]string{}
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.ProcessID)
+		if err != nil {
+			continue
+		}
+		buf := make([]uint16, 1024)
+		size := uint32(len(buf))
+		err = windows.QueryFullProcessImageName(h, 0, &buf[0], &size)
+		_ = windows.CloseHandle(h)
+		if err != nil {
+			continue
+		}
+		image := windows.UTF16ToString(buf[:size])
+		if inside, err := fileid.Within(image, dir); err == nil && inside && int(entry.ProcessID) != os.Getpid() {
+			owned[int(entry.ProcessID)] = image
+		}
+	}
+	return owned
+}
+
 var queryFullProcessImageName = windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryFullProcessImageNameW")
 
 // endOwnedProcess ends pid when its program lies under dir, the run's own

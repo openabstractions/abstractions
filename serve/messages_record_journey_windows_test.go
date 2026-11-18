@@ -270,7 +270,7 @@ func (j *recordJourney) bind(c *recordChat) {
 	t.Helper()
 	tool, args := "oa_chat_start", map[string]any{}
 	if c.application == routingClaude {
-		tool, args = "oa_claude_session_start", map[string]any{"chat_title": c.title, "adapter_key": c.adapterKey, "launch": map[string]any{"cwd": j.project, "origin": "desktop", "mode": "default"}}
+		args = map[string]any{"chat_title": c.title, "adapter_key": c.adapterKey}
 	}
 	for deadline := testWaitDeadline(t); ; {
 		out, err := c.session.CallTool(j.ctx, &mcp.CallToolParams{Name: tool, Arguments: args, Meta: c.meta})

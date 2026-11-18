@@ -19,7 +19,7 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
-// MCPG-T1 and architect ruling 27 (2026-11-24): the real Claude helper main,
+// MCPG-T1 and architect ruling 27 (2026-11-24): the real helper main,
 // in its own process on a test home with an isolated runtime endpoint, lists
 // the core, keeps its catalogue under the owner's ceiling, adds a group
 // through oa_tools_more with the added tools' schemas and a
@@ -85,11 +85,9 @@ func TestToolDisclosureOnTheRealHelper(t *testing.T) {
 			slices.Sort(names)
 			// No runtime answers the policy reads, so picture and video are
 			// listed (a read that gets no answer lists the tool).
-			// The Mod's parked background watch is offered to unsigned
-			// helpers too (1dfd518c0d).
-			want := []string{"oa_applications_describe", claudeSessionEndTool, claudeSessionStartTool, modBackgroundWatchTool, "oa_image_generate",
+			want := []string{"oa_applications_describe", "oa_image_generate",
 				"oa_inference_complete", "oa_messages_inbox_open", "oa_messages_inboxes_list", "oa_messages_prepare", gateway.ToolMessagesRead,
-				"oa_messages_reply", "oa_messages_request_access", gateway.ToolMessagesRequestFullTools, "oa_messages_send", "oa_messages_wait", gateway.ToolMessagesWatch, "oa_models_list",
+				"oa_messages_reply", "oa_messages_request_access", gateway.ToolMessagesRequestFullTools, "oa_messages_send", "oa_messages_wait", "oa_models_list",
 				gateway.ToolToolsCall, gateway.ToolToolsMore, "oa_video_generate"}
 			slices.Sort(want)
 			if !slices.Equal(names, want) {
@@ -101,7 +99,7 @@ func TestToolDisclosureOnTheRealHelper(t *testing.T) {
 			var public []*mcp.Tool
 			for _, tool := range core.Tools {
 				switch tool.Name {
-				case claudeSessionStartTool, claudeSessionEndTool, gateway.ToolMessagesWatch:
+				case gateway.ToolMessagesWatch:
 				default:
 					public = append(public, tool)
 				}
@@ -125,7 +123,7 @@ func TestToolDisclosureOnTheRealHelper(t *testing.T) {
 					t.Fatalf("group %+v", group)
 				}
 			}
-			if want := []string{"api", "applications", "asks", "claude", "inference", "jobs", "logs", "messages", "models"}; listedGroups.Outcome != "groups" || !slices.Equal(groups, want) {
+			if want := []string{"api", "applications", "asks", "inference", "jobs", "logs", "messages", "models"}; listedGroups.Outcome != "groups" || !slices.Equal(groups, want) {
 				t.Fatalf("groups = %s %v, want %v", listedGroups.Outcome, groups, want)
 			}
 			select {

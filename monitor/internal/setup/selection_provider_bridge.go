@@ -288,7 +288,7 @@ func activeSelectionProvider(ctx context.Context) (*Artifact, error) {
 
 func portablePictureRuntime() starterPictureRecipe {
 	return starterPictureRecipe{
-		engine: SelectionEngine, plan: ApprovedBF16Plan, fixedController: panelPictureController,
+		engine: SelectionEngine, plan: func(Journal) ModelPlan { return ApprovedBF16Plan() }, fixedController: panelPictureController,
 		starterJournal: portableStarterModelJournal, providerChoices: PictureModelChoices, recordInstalled: RecordInstalledSelectionProvider,
 		catalog: catalogPictureRecipe{packageProof: portablePicturePackageProof, installedDeclaration: true},
 	}

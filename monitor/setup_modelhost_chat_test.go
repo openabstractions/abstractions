@@ -18,6 +18,7 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -490,12 +491,12 @@ func TestModelHostBundledEngineStagesWithBundlePinAndState(t *testing.T) {
 	}}
 	receipt, err := p.stageModelHostBundledEngine(context.Background(), home,
 		modelHostPrograms{ModelHost: filepath.Join(base, "tools", "modelhostd.exe")}, pin,
-		filepath.Join(base, "tools", "engines", pin.Bundle.Name))
+		modelhost.LocalCopy(filepath.Join(base, "tools"), modelhost.ChatPackage, pin.Bundle.Name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	statePath := filepath.Join(home.Data, "OpenAbstractions", "providers", "modelhost")
-	wantInstall := []string{"engine", "install", "--bundle", filepath.Join(base, "tools", "engines", pin.Bundle.Name), "--dir", engineDir, "--state", statePath}
+	wantInstall := []string{"engine", "install", "--bundle", modelhost.LocalCopy(filepath.Join(base, "tools"), modelhost.ChatPackage, pin.Bundle.Name), "--dir", engineDir, "--state", statePath}
 	wantCheck := []string{"engine", "check", "--engine", enginePath, "--state", statePath}
 	if len(commands) != 2 || !slices.Equal(commands[0], wantInstall) || !slices.Equal(commands[1], wantCheck) {
 		t.Fatalf("bundled engine commands = %#v, want install/check %#v / %#v", commands, wantInstall, wantCheck)
@@ -519,7 +520,7 @@ func TestModelHostBundledArchiveUsesReducedBundleBytes(t *testing.T) {
 	}
 	base := t.TempDir()
 	tools := filepath.Join(base, "tools")
-	engines := filepath.Join(tools, "engines")
+	engines := filepath.Join(tools, "engines", modelhost.ChatPackage)
 	if err := os.MkdirAll(engines, 0o700); err != nil {
 		t.Fatal(err)
 	}

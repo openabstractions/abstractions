@@ -34,6 +34,9 @@ func (image ownedApplicationImage) admit(ctx context.Context) error {
 	if err := image.recheck(ctx); err != nil {
 		return err
 	}
+	if err := image.admitNative(image.program); err != nil {
+		return err
+	}
 	// VerifyFile's Code does not populate script-host facts. Use their existing
 	// owner against this still-held image rather than trusting zero flags.
 	if identity.ScriptHostProgram(image.program, image.code) {

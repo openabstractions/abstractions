@@ -167,3 +167,14 @@ func TestCatalogArchiveIsFetchedThroughTheDownloadService(t *testing.T) {
 		t.Fatal("bytes other than the Catalog's pin were fetched")
 	}
 }
+
+func TestEngineInstallLeavesCoreStagedPackagesToSetup(t *testing.T) {
+	var out, diagnostics bytes.Buffer
+	err := engineInstall([]string{"llama.cpp-vulkan"}, &out, &diagnostics)
+	if err == nil || !strings.Contains(diagnostics.String(), `the engine Catalog has no package "llama.cpp-vulkan"`) {
+		t.Fatalf("engine install llama.cpp-vulkan: %v %q", err, diagnostics.String())
+	}
+	if _, ok := catalogEntry("llama.cpp-vulkan", ""); !ok {
+		t.Fatal("the catalogue no longer lists llama.cpp-vulkan for Setup")
+	}
+}

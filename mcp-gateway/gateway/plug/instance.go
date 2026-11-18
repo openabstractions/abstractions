@@ -342,7 +342,7 @@ func (i *plugInstance) call(ctx context.Context, tool string, arguments json.Raw
 				{Name: connectionRemove, Title: "Disconnect", Class: appmodel.CommandClassDestroy, InputSchema: `{"type":"object","additionalProperties":false}`, OutputSchema: `{"type":"object"}`, Targets: []string{hostEntity}},
 			},
 			Extensions: []string{},
-			Bounds:     appmodel.ContextBounds{SnapshotBytes: 65536, ChangeBytes: 16384, RetainedRevisions: 1, PendingProposals: 1, CallsInFlight: 4}}})
+			Bounds:     appmodel.ContextBounds{SnapshotBytes: 65536, ChangeBytes: 16384, RetainedRevisions: 16, PendingProposals: 1, CallsInFlight: 4}}})
 	case "app_contexts":
 		return encode(&appmodel.ContextPage{Outcome: appmodel.ReadingOutcomePage, Contexts: []appmodel.ContextEntry{{Context: connection, Title: "Connection", Revision: "r1"}}})
 	case "app_read":

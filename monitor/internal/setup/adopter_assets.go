@@ -31,6 +31,9 @@ type adopterAssetPins struct {
 	// ReleaseAdmission is passive release metadata. The release facts owner
 	// validates it; Setup derives its catalog exclusively from the app pins.
 	ReleaseAdmission json.RawMessage `json:"release_admission,omitempty"`
+	// LinuxPackages are the release's Linux app packages: passive release
+	// metadata the release steps validate and publish attaches.
+	LinuxPackages json.RawMessage `json:"linux_packages,omitempty"`
 }
 
 type adopterAssetPin struct {

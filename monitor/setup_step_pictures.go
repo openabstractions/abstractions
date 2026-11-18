@@ -58,53 +58,51 @@ type stepPictureModel interface {
 // plan: the starter plan for the fallback engine, the engine's own plan for
 // an optimized one.
 func (p *servicePanel) stepPictureModel(ctx context.Context, engine setup.AppID) (setup.ModelController, error) {
-	if engine == setup.PyTorch {
+	if setup.SeparatePictureOffers(engine) {
 		journal, err := p.setupJournalForPanel()
 		if err != nil {
 			return setup.ModelController{}, err
 		}
-		// A prepared full-precision Klein is the engine's model; the step
-		// prepares the compact starter only for an engine with neither.
-		return setup.PyTorchServedController(ctx, journal)
+		return setup.ServedPictureController(ctx, journal, engine)
 	}
 	return setup.DefaultStepBF16Controller(ctx)
 }
 
 // stepPictureLive is the runtime's reading of engine's prepared picture
-// model: the PyTorch engine's registration, then the router's route for the
+// model: a staged engine's registration, then the router's route for the
 // model by the name apps ask for it with. The engine's own check runs once,
 // in prepare (stepPictureCheck).
 func (p *servicePanel) stepPictureLive(ctx context.Context, engine setup.AppID, model string) error {
-	if engine == setup.PyTorch {
+	if setup.SeparatePictureOffers(engine) {
 		journal, err := p.setupJournalForPanel()
 		if err != nil {
 			return err
 		}
-		registered, err := setup.PyTorchEngineRegistered(ctx, journal)
+		registered, err := setup.PictureEngineRegistered(ctx, journal, engine)
 		if err != nil {
 			return err
 		}
 		if !registered {
 			return errors.New("the picture engine is not registered")
 		}
-		if served, err := setup.PyTorchServedModel(ctx, journal); err == nil && served != "" {
+		if served, err := setup.ServedPictureSet(ctx, journal, engine); err == nil && served != "" {
 			model = served
 		}
 	}
 	return stepPictureRouted(ctx, model)
 }
 
-// stepPictureCheck is the PyTorch engine's own check of its registration,
+// stepPictureCheck is a staged engine's own check of its registration,
 // run once after preparation. The fallback controller probes in Configure.
 func (p *servicePanel) stepPictureCheck(ctx context.Context, engine setup.AppID) error {
-	if engine != setup.PyTorch {
+	if !setup.SeparatePictureOffers(engine) {
 		return nil
 	}
 	journal, err := p.setupJournalForPanel()
 	if err != nil {
 		return err
 	}
-	checked, err := setup.PyTorchEngineChecked(ctx, journal)
+	checked, err := setup.PictureEngineChecked(ctx, journal, engine)
 	if err != nil {
 		return fmt.Errorf("the picture engine's check failed: %w", err)
 	}
@@ -193,7 +191,7 @@ func (p *servicePanel) stepRequestedPictures(ctx context.Context) (*setup.StepPi
 
 // stepInstalledPicture is a picture model the router routes on this
 // computer now: the account's picture default, or, when the account has no
-// picture default, the model the PyTorch engine serves. It answers "" when
+// picture default, the model a staged engine serves. It answers "" when
 // neither is routed.
 func (p *servicePanel) stepInstalledPicture(ctx context.Context, journal setup.Journal) (string, error) {
 	var defaults []string
@@ -202,7 +200,7 @@ func (p *servicePanel) stepInstalledPicture(ctx context.Context, journal setup.J
 			defaults = append(defaults, c.Model)
 		}
 	}
-	served, _ := setup.PyTorchServedModel(ctx, journal)
+	served, _ := setup.ServedPictureSet(ctx, journal, setup.PyTorch)
 	return installedPictureChoice(defaults, served, func(model string) error { return stepPictureRouted(ctx, model) }), nil
 }
 
@@ -253,12 +251,12 @@ func (p *servicePanel) stepPictures(ctx context.Context) (*setup.StepPictures, e
 		if !feature.Installed {
 			continue
 		}
-		if engine == setup.PyTorch {
+		if setup.SeparatePictureOffers(engine) {
 			journal, err := p.setupJournalForPanel()
 			if err != nil {
 				return nil, err
 			}
-			if !setup.PyTorchEngineInstalled(ctx, journal) {
+			if !setup.PictureEngineInstalled(ctx, journal, engine) {
 				continue
 			}
 		}
@@ -356,9 +354,9 @@ func (o stepPictureOwners) prepare(ctx context.Context) error {
 	}
 	// Configure resolves a preparing marker under the provider operation
 	// lock: a finished preparation is recorded, an ended one runs again.
-	// A prepared PyTorch model whose registration serves fewer prepared
-	// models than it should is registered again (ModelController.Refresh).
-	if !status.ProviderConfigured || !status.Ready && o.model.ReviewedPlan().PictureEngine() == setup.PyTorch {
+	// A prepared model whose registration serves fewer prepared models
+	// than it should is registered again (ModelController.Refresh).
+	if !status.ProviderConfigured || !status.Ready && setup.SeparatePictureOffers(o.model.ReviewedPlan().PictureEngine()) {
 		status, err = o.model.Configure(ctx, false, nil)
 	}
 	if err != nil {

@@ -121,8 +121,8 @@ func TestMessagesAgentDirectionsThroughGatewayProcesses(t *testing.T) {
 
 	// Each session is the actual gateway process serving the dedicated chat
 	// server of its program. Its host binds the chat as the shipped
-	// integrations do: Claude's plugin hook calls oa_claude_session_start with
-	// the session ID and launch folder, the OpenCode stand-in plug sends its
+	// integrations do: Claude's plugin hook calls oa_chat_start with
+	// the chat's title, the OpenCode stand-in plug sends its
 	// session as request metadata on oa_chat_start, and the Codex host sends
 	// the thread ID as request metadata. Both Claude chats
 	// run in one project folder.
@@ -183,7 +183,7 @@ func TestMessagesAgentDirectionsThroughGatewayProcesses(t *testing.T) {
 		g := gateways[name]
 		switch g.application {
 		case claudeApp:
-			g.start(t, ctx, "oa_claude_session_start", map[string]any{"chat_title": g.title, "launch": map[string]any{"cwd": project, "origin": "desktop", "mode": "default"}})
+			g.start(t, ctx, "oa_chat_start", map[string]any{"chat_title": g.title})
 		case opencodeApp:
 			g.start(t, ctx, "oa_chat_start", map[string]any{})
 		case codexApp:

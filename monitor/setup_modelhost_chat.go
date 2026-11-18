@@ -29,6 +29,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	contentdigest "github.com/openabstractions/abstraction-storage/go/digest"
 	"github.com/openabstractions/abstraction-storage/go/layout"
@@ -482,7 +483,7 @@ func modelHostEngineApprovalDigest(pin modelHostPin) string {
 }
 
 func modelHostBundledArchivePath(programs modelHostPrograms, pin modelHostPin) string {
-	return filepath.Join(filepath.Dir(programs.ModelHost), "engines", pin.Bundle.Name)
+	return modelhost.LocalCopy(filepath.Dir(programs.ModelHost), modelhost.ChatPackage, pin.Bundle.Name)
 }
 
 func modelHostBundledEngineApproval(pin modelHostPin, archivePath string) string {
@@ -1209,14 +1210,13 @@ func (p *servicePanel) stageCheckedModelHostBundle(ctx context.Context, approve 
 	if err != nil {
 		return modelHostEngineReceipt{}, modelHostPin{}, err
 	}
-	bundled := p.modelHostBundledArchive(ctx, programs, pin)
-	if !bundled.Available {
-		return modelHostEngineReceipt{}, modelHostPin{}, modelHostFail(http.StatusConflict, errors.New(bundled.Reason))
+	archivePath, err := p.modelHostEngineArchive(ctx, home, programs, pin)
+	if err != nil {
+		return modelHostEngineReceipt{}, modelHostPin{}, modelHostFail(http.StatusConflict, err)
 	}
-	if !approve(bundled.ApprovalDigest) {
+	if !approve(modelHostBundledEngineApprovalDigest(pin, archivePath)) {
 		return modelHostEngineReceipt{}, modelHostPin{}, modelHostFail(http.StatusConflict, errors.New("the bundled archive, destination or installed pin changed; review the operation again"))
 	}
-	archivePath := modelHostBundledArchivePath(programs, pin)
 	receipt, err := p.stageModelHostBundledEngine(ctx, home, programs, pin, archivePath)
 	if err != nil {
 		return modelHostEngineReceipt{}, modelHostPin{}, modelHostFail(http.StatusConflict, err)

@@ -32,6 +32,9 @@ type helperChat struct {
 	program  string
 	context  string
 	chatInst string
+	// process makes the presences name the caller's process, as the
+	// native announce does, so the presence can be held.
+	process bool
 }
 
 func (h *helperChat) announce(instance string, contexts ...string) wire.ApplicationChange {
@@ -41,7 +44,7 @@ func (h *helperChat) announce(instance string, contexts ...string) wire.Applicat
 		h.t.Fatal(err)
 	}
 	defer pin.Close()
-	_, subject, session, _, err := nativeInboxPeer(pin, time.Now())
+	_, subject, session, proc, err := nativeInboxPeer(pin, time.Now())
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -49,7 +52,11 @@ func (h *helperChat) announce(instance string, contexts ...string) wire.Applicat
 	for _, c := range contexts {
 		list = append(list, wire.ApplicationContext{Name: c})
 	}
-	return h.f.run.d.announceInSession(h.f.run.ctx, subject, session, wire.ApplicationPresence{Application: h.app, Instance: instance, LeaseMs: 60000, Interfaces: []wire.ApplicationInterface{}, Contexts: list})
+	presence := wire.ApplicationPresence{Application: h.app, Instance: instance, LeaseMs: 60000, Interfaces: []wire.ApplicationInterface{}, Contexts: list}
+	if h.process {
+		return h.f.run.d.announceFromProcess(h.f.run.ctx, subject, session, &proc, presence)
+	}
+	return h.f.run.d.announceInSession(h.f.run.ctx, subject, session, presence)
 }
 
 // admitProgram announces the program and opens its source context.
@@ -488,5 +495,121 @@ func TestClosedChatReopensAfterTurnOffAndTurnOn(t *testing.T) {
 	}
 	if n := queued(); n != 1 {
 		t.Fatalf("the closed chat holds %d messages after Turn on", n)
+	}
+}
+
+// holdPresence is the helper's Hold on the chat's presence: the runtime
+// keeps the lease while the hold lasts. It answers nil when the runtime
+// refused the hold.
+func (h *helperChat) holdPresence() *applicationPresenceHold {
+	h.t.Helper()
+	pin, err := h.f.other.call.RetainProcess()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer pin.Close()
+	_, subject, session, proc, err := nativeInboxPeer(pin, time.Now())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	d := h.f.run.d
+	if !d.lock(h.f.run.ctx) {
+		h.t.Fatal(h.f.run.ctx.Err())
+	}
+	defer d.unlock()
+	hold, _ := d.installPresenceHoldLocked(subject, session, h.app, h.chatInst, proc)
+	return hold
+}
+
+// renewHold is the end of one Hold's wait, answered as the Hold call
+// answers it while Rights still permits the announcement, and the
+// helper's next Hold. It reports false when the runtime ended the hold.
+func (h *helperChat) renewHold(hold *applicationPresenceHold) (*applicationPresenceHold, bool) {
+	h.t.Helper()
+	d := h.f.run.d
+	if !d.lock(h.f.run.ctx) {
+		h.t.Fatal(h.f.run.ctx.Err())
+	}
+	result := d.settlePresenceHoldLocked(hold, wire.ApplicationOutcomeApplied)
+	d.unlock()
+	if result.Outcome != wire.ApplicationOutcomeApplied {
+		return nil, false
+	}
+	next := h.holdPresence()
+	return next, next != nil
+}
+
+// A chat that stays open and idle while its app is turned off and on again
+// sends and receives once more after Turn on, without the person reopening
+// it. The idle chat's helper only holds its presence: no renewal of the
+// presence and no inbox open while the app is off.
+func TestIdleChatSendsAndReceivesAfterTurnOffAndTurnOn(t *testing.T) {
+	c := newTurnOffChat(t, map[string]identity.Code{})
+	c.h.process = true
+	c.openBeforeTurnOff(t)
+	before := c.h.context
+	hold := c.h.holdPresence()
+	if hold == nil {
+		t.Fatal("the open chat could not hold its presence")
+	}
+	c.turnOff(t)
+	// The helper's holds end and start again while the app is off, for
+	// longer than the presence lease.
+	d := c.u.run.d
+	live := true
+	for range 3 {
+		if hold, live = c.h.renewHold(hold); !live {
+			break
+		}
+		if !d.lock(c.u.run.ctx) {
+			t.Fatal(c.u.run.ctx.Err())
+		}
+		d.expireLockedAt(d.now().Add(2 * time.Minute))
+		d.unlock()
+	}
+	if live {
+		t.Error("a turned-off app's idle chat kept its presence")
+	}
+	c.turnOn(t)
+	if live {
+		// The helper believes its chat is still open.
+		if out := c.h.renew(); out.Outcome != msg.OutcomeOpened {
+			t.Fatalf("the idle chat's open after Turn on answered %v %q", out.Outcome, out.Reason)
+		}
+	} else {
+		// The ended hold makes the helper admit again.
+		if p, out := c.h.admitProgram(); out.Outcome != msg.OutcomeOpened {
+			t.Fatal("program after Turn on", p, out)
+		}
+		allocated, announced, opened := c.h.openChat()
+		if opened.Outcome != msg.OutcomeOpened || c.h.context != before {
+			t.Fatalf("the idle chat after Turn on: allocation %+v, presence %+v, open %+v at %q, before %q", allocated, announced, opened, c.h.context, before)
+		}
+	}
+	owner, _, _, ok := c.f.other.owner(c.h.chatInst, c.h.context)
+	if !ok {
+		t.Fatal("the idle chat owns no sender place after Turn on")
+	}
+	prepared, err := c.f.other.Prepare(c.h.chatInst, c.h.context, msg.PrepareRequest{Receiver: "app:sender-agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Outcome == msg.OutcomeForbidden && prepared.Reason == "sender_not_connected" {
+		t.Fatalf("a send from the idle chat after Turn on answered %v %q", prepared.Outcome, prepared.Reason)
+	}
+	now := time.Now()
+	actor := messageActor{Account: d.owner, Program: c.u.run.f.answerer.Program, Application: "sender-agent", Context: "source"}
+	request := msg.SendRequest{To: "app:" + fixturePanelApp, Context: before, Kind: msg.KindNote, Body: "after Turn on", IdempotencyKey: "idle-after-turn-on", ExpiresUnixMs: now.Add(24 * time.Hour).UnixMilli()}
+	if sent := c.host.messages.accept(c.u.run.ctx, actor, c.u.program, request, false, ""); sent.Outcome != msg.OutcomeSent {
+		t.Fatalf("the message to the idle chat: %+v", sent)
+	}
+	// The chat's owner reads its incoming queue; the sender's message
+	// right is outside this test.
+	refs, err := c.host.messages.queueCandidates(c.u.run.ctx, owner.Account, owner.Program, c.h.context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 {
+		t.Fatalf("the idle chat's queue holds %d messages after Turn on, want 1", len(refs))
 	}
 }

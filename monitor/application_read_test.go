@@ -252,13 +252,8 @@ func TestOnlyPersonActionsCallAllowPanelRead(t *testing.T) {
 		},
 		"registerApplication": {
 			"application_pending.go:appsPendingConnect",
-			"opencode_connection.go:connectInstalledAgentConnection",
 		},
-		"appsPendingConnect":              {"application_register.go:applicationRoutes"},
-		"connectInstalledAgentConnection": {"opencode_connection_panel.go:installedAgentConnectionRoutes"},
-		"installedAgentConnectionRoutesWith": {
-			"opencode_connection_panel.go:installedAgentConnectionRoutes",
-		},
+		"appsPendingConnect": {"application_register.go:applicationRoutes"},
 	}
 	callers := make(map[string][]string, len(want))
 	for _, path := range paths {
@@ -283,10 +278,6 @@ func TestOnlyPersonActionsCallAllowPanelRead(t *testing.T) {
 				case *ast.SelectorExpr:
 					if _, tracked := want[ref.Sel.Name]; tracked {
 						callers[ref.Sel.Name] = append(callers[ref.Sel.Name], path+":"+scope)
-					}
-				case *ast.Ident:
-					if ref.Name == "connectInstalledAgentConnection" {
-						callers[ref.Name] = append(callers[ref.Name], path+":"+scope)
 					}
 				}
 				return true

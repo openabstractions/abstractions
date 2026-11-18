@@ -16,9 +16,9 @@ func TestConnectEnrollsOnlyTheKeptOrInstalledHelper(t *testing.T) {
 	for _, connected := range []bool{false, true} {
 		image, err := agentConnectionImage(t.Context(), connected, agentImageSteps{
 			installed: func(context.Context) (heldAgentImage, error) {
-				return &claudePanelFixtureImage{program: "installed"}, nil
+				return &agentFixtureImage{program: "installed"}, nil
 			},
-			kept: func(context.Context) (heldAgentImage, error) { return &claudePanelFixtureImage{program: "kept"}, nil },
+			kept: func(context.Context) (heldAgentImage, error) { return &agentFixtureImage{program: "kept"}, nil },
 		})
 		want := "installed"
 		if err != nil || image.Program() != want {
@@ -43,7 +43,7 @@ func TestConnectWithPerUserCopiesCreatesACopyWithoutAnInstalledHelper(t *testing
 		installed:   func(context.Context) (heldAgentImage, error) { return nil, setup.ErrNoInstalledAgentImage },
 		kept:        func(context.Context) (heldAgentImage, error) { return nil, errors.New("no kept helper") },
 		stale:       func(context.Context, heldAgentImage) bool { return false },
-		create:      func(context.Context) (heldAgentImage, error) { return &claudePanelFixtureImage{program: "copy"}, nil },
+		create:      func(context.Context) (heldAgentImage, error) { return &agentFixtureImage{program: "copy"}, nil },
 		review:      func(context.Context) (heldAgentImage, error) { return nil, errors.New("review") },
 	})
 	if err != nil || image.Program() != "copy" {
@@ -65,7 +65,7 @@ func TestConnectPlatformChoosesPerUserCopiesOffWindows(t *testing.T) {
 func TestConnectKeepsTheKeptHelperWithoutAnInstalledOne(t *testing.T) {
 	image, err := agentConnectionImage(t.Context(), true, agentImageSteps{
 		installed: func(context.Context) (heldAgentImage, error) { return nil, setup.ErrNoInstalledAgentImage },
-		kept:      func(context.Context) (heldAgentImage, error) { return &claudePanelFixtureImage{program: "kept"}, nil },
+		kept:      func(context.Context) (heldAgentImage, error) { return &agentFixtureImage{program: "kept"}, nil },
 	})
 	if err != nil || image.Program() != "kept" {
 		t.Fatal(image, err)

@@ -284,6 +284,7 @@ func (g *applicationV3Gateway) integrationSession(ctx context.Context, account, 
 // integrationSessionWithin is integrationSession; with readiness false the
 // start lasts as long as the caller's own deadline allows.
 func (g *applicationV3Gateway) integrationSessionWithin(ctx context.Context, account, desktop, name string, readiness bool) (*applicationV3Kept, *ownedApplicationSession, func(context.Context) error, error) {
+	g.directory.followIntegrationBeforeStart(ctx, name)
 	k, err := g.load(ctx, nil, name)
 	if err != nil {
 		return nil, nil, nil, err
@@ -333,6 +334,7 @@ func (g *applicationV3Gateway) integrationSessionWithin(ctx context.Context, acc
 func (g *applicationV3Gateway) wake(ctx context.Context, account, desktop, name string, payload []byte, authority func(context.Context) error) applicationMessageStartResult {
 	k, s, authorize, err := g.integrationSession(ctx, account, desktop, name)
 	if err != nil {
+		log.Printf("applications: %s's helper did not start for a wake: %v", name, err)
 		return integrationSessionFailed(ctx, err)
 	}
 	// The wake verb answers within the helper's declared readiness deadline,

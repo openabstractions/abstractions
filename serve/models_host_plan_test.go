@@ -100,9 +100,4 @@ func TestPlanRefusesAnotherProgramsModelHostDeclaration(t *testing.T) {
 			t.Errorf("%s: refused %v, want %v", name, got, row.refused)
 		}
 	}
-	pytorch := state(filepath.Join(tools, "pytorchd.exe"), 0, "--torch-source", filepath.Join(elsewhere, "infer"))
-	pytorch.state.Declaration.Name = pytorchName
-	if !plannedFromAnotherProgram(pytorch.state, pytorch.shipped) {
-		t.Error("a pytorch declaration with a torch source elsewhere was carried forward")
-	}
 }

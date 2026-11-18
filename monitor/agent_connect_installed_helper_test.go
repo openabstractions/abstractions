@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -12,8 +11,6 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstraction-identity/go/privatedir"
-	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 // shippedAgentPrograms builds the programs an installation has: the gateway,
@@ -70,87 +67,11 @@ func shippedAgentPrograms(t *testing.T) (gateway, claude, codex, vendor string) 
 	return gateway, claude, codex, vendor
 }
 
-func fileImage(t *testing.T, program string) *claudePanelFixtureImage {
+func fileImage(t *testing.T, program string) *agentFixtureImage {
 	t.Helper()
 	id, err := fileid.Resolve(t.Context(), fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &claudePanelFixtureImage{program: id.Path(), key: id.Key()}
-}
-
-// standInCommands keeps the connection commands in the test's stand-in
-// account: the production environment names the person's own folders.
-func standInCommands(t *testing.T) {
-	t.Helper()
-	production := panelConfigurationEnvironment
-	t.Cleanup(func() { panelConfigurationEnvironment = production })
-	panelConfigurationEnvironment = func(temporary string, codex bool) ([]string, error) {
-		env, err := production(temporary, codex)
-		for i, pair := range env {
-			name, _, _ := strings.Cut(pair, "=")
-			switch name {
-			case "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA":
-				env[i] = name + "=" + os.Getenv(name)
-			}
-		}
-		return env, err
-	}
-}
-
-type fileCLI struct{ *claudePanelFixtureImage }
-
-func (fileCLI) Version() string { return "fixture" }
-
-// Connect writes the installed helper into the agent's own settings, and the
-// page reads it back as connected.
-func TestConnectSavesTheInstalledHelper(t *testing.T) {
-	gateway, claude, _, vendor := shippedAgentPrograms(t)
-	standInCommands(t)
-	state := func(t *testing.T) func() (string, error) {
-		dir := filepath.Join(t.TempDir(), "connections")
-		if err := privatedir.Make(dir); err != nil {
-			t.Fatal(err)
-		}
-		return func() (string, error) { return dir, nil }
-	}
-	hold := func(t *testing.T, program string) func(context.Context) (claudePanelImage, error) {
-		return func(context.Context) (claudePanelImage, error) { return fileImage(t, program), nil }
-	}
-	enrolled := func(context.Context, claudePanelImage) (string, error) { return "enrolled", nil }
-	saved := startsEarlierHelper
-	startsEarlierHelper = func(setup.AgentParty, string) bool { return false }
-	t.Cleanup(func() { startsEarlierHelper = saved })
-
-	t.Run("claude", func(t *testing.T) {
-		profile := t.TempDir()
-		t.Setenv("CLAUDE_CONFIG_DIR", profile)
-		c := &claudePanelConnections{title: claudeConnectionTitle, image: hold(t, gateway), command: runClaudePanelCommand, state: state(t),
-			prepare: hold(t, claude), enroll: enrolled,
-			admit: func(ctx context.Context, image claudePanelImage) (claudePanelImage, error) {
-				return fileImage(t, image.Program()), nil
-			},
-			cli: func(context.Context) (claudePanelCLI, error) { return fileCLI{fileImage(t, vendor)}, nil }}
-		c.declare, c.register = c.declareCompanion, c.saveProject
-		defer c.close()
-		for range 2 { // the second Connect finds its own link
-			if result, err := c.connect(t.Context(), ""); err != nil || result.Outcome != "saved" {
-				t.Fatalf("Connect: %+v %v", result, err)
-			}
-			raw, err := os.ReadFile(filepath.Join(profile, ".claude.json"))
-			if err != nil {
-				t.Fatalf("Connect reported %q and Claude's settings hold nothing: %v", "saved", err)
-			}
-			var settings struct {
-				Servers map[string]struct{ Command string } `json:"mcpServers"`
-			}
-			if err := json.Unmarshal(raw, &settings); err != nil || settings.Servers["OpenAbstractions"].Command != fileImage(t, claude).Program() {
-				t.Fatalf("Claude's settings: %s %v", raw, err)
-			}
-		}
-		view, err := c.read(t.Context())
-		if err != nil || len(view.Connections) != 1 || view.Connections[0].Registration != "saved" {
-			t.Fatalf("the page reads %+v %v", view, err)
-		}
-	})
+	return &agentFixtureImage{program: id.Path(), key: id.Key()}
 }

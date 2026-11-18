@@ -32,14 +32,13 @@ import (
 // A panel process retains its selected binding. Failed calls never select a
 // different owner; starting a new process requires matching saved recovery data.
 type servicePanel struct {
-	claudeConnections *claudePanelConnections
-	directoryPicker   func(context.Context) (string, error)
-	windowTitle       string
-	mu                sync.Mutex
-	programRegistry   panelProgramRegistry
-	jobs              *client.JobsClient
-	inventory         *client.InventoryClient
-	history           api.HistoryWindow
+	directoryPicker func(context.Context) (string, error)
+	windowTitle     string
+	mu              sync.Mutex
+	programRegistry panelProgramRegistry
+	jobs            *client.JobsClient
+	inventory       *client.InventoryClient
+	history         api.HistoryWindow
 	// appRequests are the registrations Apps lists as not connected
 	// (application_pending.go); the zero value reads this account's records.
 	appRequests applicationRequestRecords
@@ -377,9 +376,7 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/downloads/rows", guard(key, p.downloadsHandler))
 	mux.HandleFunc("/models/free", guard(key, p.freeMemoryHandler))
 	mux.HandleFunc("/setup", panelHTMLPage(key, "setup", "OpenAbstractions Setup", setupPage))
-	p.claudeConnectionRoutes(mux, key)
 	connectionPagesMoved(mux, key)
-	p.agentHelperUpdateRoutes(mux, key)
 	for alias, target := range navAliases {
 		mux.HandleFunc(alias, redirectAlias(target))
 	}

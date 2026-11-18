@@ -67,7 +67,7 @@ func TestReviewAddsTheStarterModelOnlyWhileTheEngineHasNone(t *testing.T) {
 		}
 		return r
 	}
-	if got := review(); got.PictureModel == nil || got.PictureModel.ID != setup.PyTorchModelPlan().ID {
+	if got := review(); got.PictureModel == nil || got.PictureModel.ID != pyTorchTestPlan("flux2-klein-4b-compact").ID {
 		t.Fatalf("an engine without a model offers none: %+v", got.PictureModel)
 	}
 	if err := os.MkdirAll(filepath.Dir(journal.Path), 0o755); err != nil {
@@ -87,7 +87,7 @@ func TestReviewAddsTheStarterModelOnlyWhileTheEngineHasNone(t *testing.T) {
 // every asset verified and configured as given.
 func writeStarterJournal(t *testing.T, journal setup.Journal, engine setup.AppID, configured bool) {
 	t.Helper()
-	plan, _ := setup.StarterPictureModel(engine)
+	plan, _ := setup.StarterPictureModel(setup.Journal{}, engine)
 	effects := map[string]any{}
 	for _, a := range plan.Assets {
 		effects[a.ID] = map[string]any{"phase": "verified"}
@@ -254,7 +254,7 @@ func TestOneInstallRecordsTheWholeApprovalAndResumes(t *testing.T) {
 	if plan.PictureModel == nil {
 		t.Fatalf("the screen lacks the model: %+v", plan)
 	}
-	modelID := setup.PyTorchModelPlan().ID
+	modelID := pyTorchTestPlan("flux2-klein-4b-compact").ID
 	body := func(model string, confirm bool) string {
 		raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.PyTorch}, PlanID: plan.ID, ModelPlanID: model, Confirm: confirm})
 		return string(raw)

@@ -27,6 +27,19 @@ import (
 // chat's own record, and the recipe never runs: the chat is found under the
 // integration's program.
 func TestClaude090ChatWakesThroughTheIntegration(t *testing.T) {
+	claude090Chat(t, true)
+}
+
+// The same update before the integration's image is placed, or when its
+// package failed to install: the runtime composes no recipe start, so the
+// message to the retained chat waits there, unread and unacknowledged, and
+// the sender's inbox list shows the chat as queued. The person's start
+// permit stays as 0.9.0 stored it.
+func TestClaude090ChatWaitsWithoutTheIntegration(t *testing.T) {
+	claude090Chat(t, false)
+}
+
+func claude090Chat(t *testing.T, placed bool) {
 	const app = "oa-claude-integration"
 	run, root := newIntegrationRun(t)
 	run.d.panelProof = func(context.Context, string) bool { return true }
@@ -41,7 +54,7 @@ func TestClaude090ChatWakesThroughTheIntegration(t *testing.T) {
 		}
 	}
 	recipeStarts := 0
-	run.d.messageStartProfile = messageStartProfileResolver(func(context.Context, wire.ApplicationDescriptor, startprofile.Profile) error {
+	run.d.messageStartProfile = recipeStartStandIn(func(context.Context, wire.ApplicationDescriptor, startprofile.Profile) error {
 		recipeStarts++
 		return nil
 	})
@@ -83,6 +96,7 @@ func TestClaude090ChatWakesThroughTheIntegration(t *testing.T) {
 	if err := policy.Set(senderSubject, grants.ApplicationMessageStartAction, earlierStartResourceWorded(capturedMessageAgent(*source.Enrollment, image), target, messageStartWording()), true); err != nil {
 		t.Fatal(err)
 	}
+	permit := earlierStartResourceWorded(capturedMessageAgent(*source.Enrollment, image), target, messageStartWording())
 	// 0.9.0 retained a chat of its helper.
 	store, err := openMessageStore(t.TempDir(), time.Now)
 	if err != nil {
@@ -93,7 +107,11 @@ func TestClaude090ChatWakesThroughTheIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The 0.9.1 runtime starts, and the integration's image is placed.
+	// The 0.9.1 runtime starts as runtime composition does: no recipe start,
+	// and a start permit's earlier form read from the registered recipe.
+	run.d.messageStartProfile = nil
+	run.d.messageStartForm = messageStartRecipeForm(run.d.nativeStartSession)
+	recipeStarts = 0
 	if err := run.d.upgradeReceiverGrants(ctx, r.permitReceiverOnUpgrade); err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +121,11 @@ func TestClaude090ChatWakesThroughTheIntegration(t *testing.T) {
 	r.startCarries = func(ctx context.Context, name string) ([]rights.RuleCarry, error) {
 		return run.d.startCarries(ctx, r, name)
 	}
+	if !placed {
+		claude090ChatWaits(t, run, store, old, chat, sender, permit)
+		return
+	}
+	// The integration's image is placed.
 	manifest, panel := exampleIntegrationDocumentsNamed(t, app)
 	installed := filepath.Join(root, app, app+".exe")
 	if err := os.MkdirAll(filepath.Dir(installed), 0o700); err != nil {
@@ -147,7 +170,6 @@ func TestClaude090ChatWakesThroughTheIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recipeStarts = 0
 	if err := h.progressMessageStartSettled(ctx, key, rec); err != nil {
 		t.Fatal(err)
 	}
@@ -156,5 +178,55 @@ func TestClaude090ChatWakesThroughTheIntegration(t *testing.T) {
 	if len(calls) != 1 || calls[0].Chat.ChatID != "chat-1" || calls[0].Context != chat || recipeStarts != 0 {
 		rec, _ = store.readRecord(ctx, key)
 		t.Fatalf("the retained chat: wake calls %+v, recipe starts %d, start %+v", calls, recipeStarts, rec.Start)
+	}
+}
+
+// claude090ChatWaits sends to the retained chat of a 0.9.0 helper whose
+// integration is not placed and checks that the message waits.
+func claude090ChatWaits(t *testing.T, run *unsignedRun, store *messageStore, old, chat, sender, permit string) {
+	const app = "oa-claude-integration"
+	ctx := run.ctx
+	r := run.f.a.rights
+	program := identity.NormalizeSubjectProgram(old)
+	if _, err := run.d.prepareMessageStart(ctx, app); err == nil {
+		t.Fatal("a 0.9.0 helper without an integration has a start target")
+	}
+	helper := &exampleIntegrationHelper{version: "1.2", app: app}
+	hctx, cancel := context.WithCancel(ctx)
+	h := &applicationsHost{directory: run.d, messages: store, messageRights: r, ctx: hctx, cancel: cancel, integrations: helper, report: func(err error) { t.Log(err) }}
+	t.Cleanup(func() {
+		cancel()
+		h.personStops.Wait()
+	})
+	r.firstUse = func(context.Context, rwire.Subject, func() asks.Publisher, string, string) string { return "pending" }
+	actor := messageActor{Account: r.owner, Program: sender, Application: "sender", Context: "source"}
+	request := msg.SendRequest{To: "app:" + app, Context: chat, Kind: msg.KindQuestion, Subject: "question", Body: "private body",
+		IdempotencyKey: "question-a", ExpiresUnixMs: time.Now().Add(exampleMessageLifetime).UnixMilli(), AnswerByUnixMs: time.Now().Add(exampleAnswerBy).UnixMilli()}
+	if got := store.accept(ctx, actor, program, request, false, ""); got.Outcome != msg.OutcomeSent {
+		t.Fatal(got)
+	}
+	key := store.key(actor, request.IdempotencyKey)
+	rec, err := store.readRecord(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.progressMessageStartSettled(ctx, key, rec); err != nil {
+		t.Fatal(err)
+	}
+	h.messageStarts.wait()
+	rec, err = store.readRecord(ctx, key)
+	if err != nil || rec == nil || rec.Acked || rec.Start != nil || len(helper.calls()) != 0 {
+		t.Fatalf("the message did not wait: %+v %v", rec, err)
+	}
+	rows, err := store.retainedChats(ctx, r.owner, program)
+	if err != nil || len(rows) != 1 || rows[0].Context != chat {
+		t.Fatalf("the retained chat: %+v %v", rows, err)
+	}
+	if inbox := retainedChatInbox(app, rows[0]); *inbox.Reach != msg.InboxReachQueued {
+		t.Fatalf("the sender's list: %+v", inbox)
+	}
+	senderSubject := rwire.Subject{Account: r.owner, Program: sender}
+	if got := r.policy.ReadRule(senderSubject, grants.ApplicationMessageStartAction, permit); got.Record == nil || !got.Record.Rule.Permit {
+		t.Fatalf("the 0.9.0 start permit did not stay: %+v", got)
 	}
 }

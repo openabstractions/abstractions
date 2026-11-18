@@ -63,9 +63,6 @@ func TestDarwinAgentImagesAreDistinctExecutableAndRevalidateNames(t *testing.T) 
 	if err := image.Check(context.Background()); err == nil {
 		t.Fatal("closed image accepted")
 	}
-	if agentGatewayPath("/private/fixture/bin/openabstractions") != "/private/fixture/bin/openabstractions-mcp" {
-		t.Fatal("installer sibling layout")
-	}
 }
 
 func TestDarwinEnrolledAgentImageRestartRequiresCurrentEnrollment(t *testing.T) {

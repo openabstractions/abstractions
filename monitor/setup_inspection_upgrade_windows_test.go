@@ -43,7 +43,7 @@ func TestSetupInspectionShowsAppsAnEarlierReleaseRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reply map[string]json.RawMessage
-	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || len(reply) != 4 {
+	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || len(reply) != 5 || reply[integrationReleasesInspection] == nil {
 		t.Fatalf("integrations readback %s: %v", output.Bytes(), err)
 	}
 	var integrations struct {

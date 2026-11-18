@@ -520,6 +520,7 @@ async function modelsPage() {
  }
  const dom = load();
  assert.strictEqual(dom.context.libraryRunsOn({engines: ['hf', 'pytorchd', 'unknown-provider']}), 'Runs on Diffusers');
+ assert.strictEqual(dom.context.libraryRunsOn({engines: ['pytorch']}), 'Runs on Diffusers', 'a recipe fact with the engine ID pytorch reads by its engine name');
  assert.strictEqual(dom.context.libraryRunsOn({runs_on: ['unknown-provider']}), 'Runs on Unknown provider');
  const {element} = dom;
  const text = id => element(id).textContent;

@@ -48,10 +48,10 @@ func TestReadHistoricalPendingPictureJournals(t *testing.T) {
 		key     string
 		journal string
 		planID  string
-		plan    func() ModelPlan
+		model   string
 	}{
-		{"compact-klein", "setup/model-pytorch-compact.json", "fb55c30b3a2033b9d15f2c3b892110684189c0381cd33110532dc585736ef707", PyTorchModelPlan},
-		{"full-klein", "setup/model-pytorch.json", "efce852a5085946e4eb4d4f61e520b81e5dbb3bef8c5d3d042f39bb89e572553", PyTorchFullModelPlan},
+		{"compact-klein", "setup/model-pytorch-compact.json", "fb55c30b3a2033b9d15f2c3b892110684189c0381cd33110532dc585736ef707", "flux2-klein-4b-compact"},
+		{"full-klein", "setup/model-pytorch.json", "efce852a5085946e4eb4d4f61e520b81e5dbb3bef8c5d3d042f39bb89e572553", "flux2-klein-4b"},
 	}
 
 	for _, old := range versions {
@@ -78,7 +78,8 @@ func TestReadHistoricalPendingPictureJournals(t *testing.T) {
 			}
 			for _, expected := range plans {
 				t.Run(expected.key, func(t *testing.T) {
-					plan := expected.plan()
+					setupJournal := Journal{Path: filepath.Join(capture, "setup", "plan.json")}
+					plan, _ := PictureOfferPlan(setupJournal, PyTorch, expected.model)
 					if plan.ID != expected.planID {
 						t.Fatalf("current plan ID = %s, want %s", plan.ID, expected.planID)
 					}
@@ -87,7 +88,6 @@ func TestReadHistoricalPendingPictureJournals(t *testing.T) {
 						t.Fatalf("unexpected journal pin: %+v", pin)
 					}
 					journalPath := filepath.Join(capture, filepath.FromSlash(expected.journal))
-					setupJournal := Journal{Path: filepath.Join(capture, "setup", "plan.json")}
 					if got := PictureModelJournal(setupJournal, plan); got != journalPath {
 						t.Fatalf("receiving journal path = %q, want %q", got, journalPath)
 					}

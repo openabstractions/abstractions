@@ -23,7 +23,7 @@ const ownerCompactJournalID = "fb55c30b3a2033b9d15f2c3b892110684189c0381cd331105
 // no failure. Only the account's paths and SID differ.
 func ownerStaleCompactJournal(t *testing.T, dir string) (ModelPlan, string) {
 	t.Helper()
-	plan := PyTorchModelPlan()
+	plan := testRecordedPlan("flux2-klein-4b-compact")
 	if plan.ID != ownerCompactJournalID {
 		t.Fatalf("compact plan id %s differs from the owner's journal", plan.ID)
 	}

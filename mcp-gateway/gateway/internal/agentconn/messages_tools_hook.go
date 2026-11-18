@@ -68,6 +68,12 @@ func sanitizedWakeSender(value string) string {
 }
 
 func messagesTicketPointer(ticket, sender string, repeated bool) (string, error) {
+	return messagesTicketPointerForm(ticket, sender, repeated, false)
+}
+
+// messagesTicketPointerForm is messagesTicketPointer, in the oa_messages_wait
+// form when wait is set.
+func messagesTicketPointerForm(ticket, sender string, repeated, wait bool) (string, error) {
 	if !validWakeTicket(ticket) {
 		return "", errors.New("invalid wake ticket")
 	}
@@ -75,10 +81,14 @@ func messagesTicketPointer(ticket, sender string, repeated bool) (string, error)
 	if err != nil {
 		return "", err
 	}
-	template := templates.First
+	first, anonymous := templates.First, templates.Anonymous
+	if wait {
+		first, anonymous = templates.Wait.First, templates.Wait.Anonymous
+	}
+	template := first
 	sender = sanitizedWakeSender(sender)
 	if sender == "" {
-		template = templates.Anonymous
+		template = anonymous
 	}
 	if repeated {
 		template = templates.Repeat
@@ -368,6 +378,7 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 	if in.Turn != "" {
 		// The adapter's turn signal ends this inbox's woken turn chain.
 		ended := b.turnWake(c, "")
+		b.unansweredPages().endTurn(b.contextName)
 		// A person's prompt replaces the prompt-bound mark; the end of a
 		// woken turn keeps it for a retried prompt.
 		if in.Turn == "person" {
@@ -445,6 +456,10 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		}
 		if ticket != "" && pointer != nil {
 			out.WakePointer, err = pointer(ctx, ticket, out.WakeSender)
+			if err == nil && b.waitPointers != nil && b.waitPointers.Load() {
+				repeat, _ := messagesTicketPointer(ticket, "", true)
+				out.WakePointer, err = messagesTicketPointerForm(ticket, out.WakeSender, out.WakePointer == repeat, true)
+			}
 			if err != nil || out.WakePointer == "" {
 				return gateway.MessagesWatchResult{Page: wire.Page{Outcome: wire.OutcomeUnavailable}, WatchMetadata: gateway.WatchMetadata{HealthSupported: true}}, nil
 			}

@@ -513,15 +513,6 @@ func startSessionDuties(lifetime context.Context) {
 	// An app's setup request (applications@3 RequestSetup) starts the
 	// same step, naming the app.
 	startSetupRequestWatch(lifetime)
-	// Saved agent connections keep their start recipe on the agent's
-	// current command, also after the agent updated itself.
-	go func() {
-		ctx, cancel := context.WithTimeout(lifetime, 2*time.Minute)
-		defer cancel()
-		if err := ensureSavedAgentStartRecipes(ctx, new(servicePanel)); err != nil && lifetime.Err() == nil {
-			log.Printf("agent start recipes: %v", err)
-		}
-	}()
 	// After an install or an upgrade, Setup's picture engine serves this
 	// version's picture models and OA's picture folder is a store the
 	// router reads, with no Setup step.

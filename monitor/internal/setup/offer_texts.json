@@ -1,0 +1,27 @@
+{
+  "_about": "Setup's picture-offer texts held in the core. captions: the caption a toggle shows beside an offer's title, by offer model. recorded_identities: the plan identities 0.9.0 and the 0.9.1 previews recorded for these three offers, copied byte for byte; an approved journal holding one keeps its plan. No entry is ever added.",
+  "captions": {
+    "flux2-klein-4b": "Full precision, larger",
+    "z-image-turbo": "Photorealistic"
+  },
+  "recorded_identities": {
+    "flux2-klein-4b-compact": {
+      "name": "FLUX.2 Klein 4B compact on PyTorch",
+      "source": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8",
+      "license_text": "Black Forest Labs publishes the FP8 model and Comfy-Org the FP8/NVFP4 Qwen3 4B text encoder, VAE and tokenizer under Apache-2.0. The runtime package and these model files require separate approval.",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+    },
+    "flux2-klein-4b": {
+      "name": "FLUX.2 Klein on PyTorch (Windows x64, Strix Halo)",
+      "source": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+      "license_text": "Black Forest Labs and Qwen publish these model and tokenizer files under Apache-2.0. The runtime package and these model files require separate approval.",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+    },
+    "z-image-turbo": {
+      "name": "Z-Image-Turbo on PyTorch",
+      "source": "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
+      "license_text": "Tongyi-MAI publishes Z-Image-Turbo and Comfy-Org its single files under Apache-2.0. The runtime package and these model files require separate approval.",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+    }
+  }
+}

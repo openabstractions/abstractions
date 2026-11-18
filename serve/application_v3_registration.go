@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -262,6 +263,23 @@ func sameApplicationV3Continuity(old, next applicationV3ManifestFile) bool {
 		return old.Source.signed() && next.Source.signed() && a.Subject == b.Subject && a.Issuer == b.Issuer && a.TeamID == b.TeamID
 	}
 	return old.Image == next.Image && old.ImageSize == next.ImageSize
+}
+
+// documentsWaitQuestion marks an entry whose unsigned program changed the
+// documents beside it: the entry waits on its program registration's
+// question, across restarts, until the person keeps the program.
+const documentsWaitQuestion = "documents-changed:"
+
+func waitsForChangedDocuments(e applicationV3Registration) bool {
+	return e.State == "pending" && strings.HasPrefix(e.Question, documentsWaitQuestion)
+}
+
+// unsignedDocumentsChanged reports that old and next are the same unsigned
+// image with another application or Panel manifest beside it. A Windows
+// image carries its documents inside the pinned image.
+func unsignedDocumentsChanged(old, next applicationV3ManifestFile) bool {
+	return runtime.GOOS != "windows" && !old.Source.signed() && !next.Source.signed() && sameApplicationV3Continuity(old, next) &&
+		(!bytes.Equal(old.Raw, next.Raw) || !bytes.Equal(old.Panel, next.Panel))
 }
 
 func (s *applicationV3Registrations) filePath(revision string) string {
@@ -1045,7 +1063,7 @@ func (d *applicationDirectory) registerWaitingApplicationsV3Locked(ctx context.C
 	next := maps.Clone(d.v3.entries)
 	var names []string
 	for name, e := range next {
-		if e.State != "pending" || e.Source != "self" || !e.servesApplication(name) {
+		if e.State != "pending" || e.Source != "self" || !e.servesApplication(name) || waitsForChangedDocuments(e) {
 			continue
 		}
 		if e.Question != "" {
@@ -1055,6 +1073,11 @@ func (d *applicationDirectory) registerWaitingApplicationsV3Locked(ctx context.C
 			e.KeepIdentity = e.FileRevision
 		}
 		e.State, e.Question = "enabled", ""
+		key := identity.NormalizeSubjectProgram(d.v3.files[name].Source.Program)
+		if d.v3.programFacetConditions[key][registration.FacetReference{Kind: registration.FacetKindApplication, Name: name}].Disabled {
+			// The app the person turned off stays off.
+			e.State = "disabled"
+		}
 		next[name] = e
 		names = append(names, name)
 		d.noteWaitedAtOpen(name)
@@ -1209,8 +1232,15 @@ func (d *applicationDirectory) registerApplicationV3Checked(ctx context.Context,
 		}
 		grantCtx := withDeclaredHostCaller(rightspolicy.WithBoundPeer(ctx, live), source == "self")
 		if source == "self" {
+			// An installed copy registering before discovery's pass takes
+			// its name through the same admission.
+			if err := d.installedNameForSelf(ctx, v.Name, program); err != nil {
+				slog.Warn("applications: an installed integration's registration waits for its name", "app", v.Name, "program", program, "error", err)
+				return applicationV3Change(wire.ApplicationOutcomeUnavailable, "name_unread"), nil
+			}
 			// Only the program's own registration takes the admin answer.
 			grantCtx = withAdminConnectPath(grantCtx, held)
+			grantCtx = withPlacedCopy(grantCtx, held, d.turnedOff)
 		}
 		if refusal, question := grant(grantCtx, named, publisher, v.Name, held.Code, held.Proof); refusal != "" {
 			if refusal == receiveNamePending && pending == nil {
@@ -1480,8 +1510,14 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 		// Activity line. Any other identity
 		// at the same path is a different program: conflict, and the entry
 		// stays as it is.
-		current, silent := expected, false
-		if exists && expected == "" && old.Source == source && sameProgram {
+		// A program's own registration keeps the state the person chose,
+		// whether or not it names the entry's revision.
+		current, silent, documentsChanged := expected, false, false
+		if exists && (expected == "" || source == "self") && old.Source == source && sameProgram {
+			if expected != "" && expected != old.Revision {
+				out = applicationV3Change(wire.ApplicationOutcomeConflict, "revision")
+				return nil
+			}
 			repinned = !d.v3.files[v.Name].Source.signed() && !f.Source.signed() && !sameApplicationV3Continuity(d.v3.files[v.Name], f)
 			if !repinned && !sameApplicationV3Continuity(d.v3.files[v.Name], f) {
 				out = applicationV3Change(wire.ApplicationOutcomeConflict, "identity")
@@ -1494,6 +1530,7 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 				return nil
 			}
 			current, silent = old.Revision, true
+			documentsChanged = unsignedDocumentsChanged(d.v3.files[v.Name], f)
 			if (old.State == "enabled" || old.State == "disabled") && sameApplicationV3Candidate(d.v3.files[v.Name], f) {
 				// The same image registering again applies without a write: the entry
 				// keeps its revision, so enrollments bound to it hold.
@@ -1501,6 +1538,13 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 				out.Revision = old.Revision
 				carried = d.finishLegacyCarryLocked(ctx, legacy, v.Name, f)
 				allowedImage = d.allowedImageUnfollowedLocked(ctx, v.Name, f)
+				return nil
+			}
+			if waitsForChangedDocuments(old) && sameApplicationV3Candidate(d.v3.files[v.Name], f) {
+				// The same image registering again while it waits for the
+				// person keeps its revision and its one question.
+				out = applicationV3Change(wire.ApplicationOutcomeApplied, "")
+				out.Revision = old.Revision
 				return nil
 			}
 		}
@@ -1594,6 +1638,9 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 		if silent && (old.State == "enabled" || old.State == "disabled") {
 			state = old.State
 		}
+		if silent && waitsForChangedDocuments(old) {
+			state, question = "pending", old.Question
+		}
 		// The installed integration that took over the legacy entry of its
 		// name continues it: no message reservation stands between them.
 		_, carriedLegacy := legacyEnrollmentFor(ctx, v.Name, f.Source.Program)
@@ -1603,7 +1650,14 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 			state, question = "removing", messageRemovalQuestion+expected
 		}
 		var before movedAgentEntry
-		if silent && (moved || old.State == "enabled") {
+		if documentsChanged {
+			// The person's Keep of an unsigned program covers its image and
+			// both documents: changed documents wait for the person, and
+			// the app's permissions stay recorded for that Keep.
+			state, question = "pending", documentsWaitQuestion+old.Revision
+			log.Printf("applications: %s's unsigned program changed its manifest documents; it waits for the person to keep it", v.Name)
+		}
+		if silent && !documentsChanged && !waitsForChangedDocuments(old) && (moved || old.State == "enabled") {
 			before = d.movedAgentEntryLocked(legacy, v.Name)
 		}
 		next := maps.Clone(d.v3.entries)
@@ -1686,7 +1740,7 @@ func (d *applicationDirectory) applicationV3SelfEntryLocked(name string, e appli
 	f := d.v3.files[name]
 	m := newSelfMark(f.Source.Program, asks.Publisher{Subject: f.Source.Code.Subject, Trusted: f.Source.Code.Trusted, Description: f.Source.Code.Description, OriginalName: f.Source.Code.OriginalName})
 	m.Question, m.V3Revision, m.ProgramKey = e.Question, e.Revision, f.Source.FileKey
-	if strings.HasPrefix(m.Question, messageRemovalQuestion) {
+	if strings.HasPrefix(m.Question, messageRemovalQuestion) || strings.HasPrefix(m.Question, documentsWaitQuestion) {
 		m.Question = ""
 	}
 	m.Removing = e.State == "removing"
@@ -1928,6 +1982,22 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 		return false
 	}
 	if changed {
+		if state == "remove" {
+			// A removed or turned-off app's presences end with it, held
+			// ones included: their helpers admit again and learn why.
+			ended := false
+			for key, l := range d.instances {
+				if l.application == name {
+					d.recordPresenceEndLocked(l, applicationPresenceWithdrawn)
+					d.removeInstanceLocked(key)
+					ended = true
+				}
+			}
+			if ended {
+				d.expireNativeInboxesLocked()
+				d.recheckMessageReceiverLocked(name)
+			}
+		}
 		d.generations[name]++
 		d.notifyLocked()
 	}

@@ -696,6 +696,14 @@ func orApps(who string) string {
 // the outcomes they know, Setup's own for a stopped download, and one
 // general sentence otherwise. No raw error text, hash or path reaches it.
 func (s SetupStep) failureNotice(err error, subject StepTitles) StepNotice {
+	var missing *EngineMissing
+	if errors.As(err, &missing) {
+		who := subject.Chat
+		if who == "" {
+			who = subject.All()
+		}
+		return StepNotice{Title: stoppedTitle(who), Body: missing.Sentence + " " + openModels, Tag: "setup"}
+	}
 	if errors.Is(err, errStepVideo) && s.Requester != nil {
 		return StepNotice{Title: stoppedTitle(s.Requester.App + " video"), Body: stoppedReason(stageVideo) + " " + s.Requester.App + " can ask again.", Tag: "setup"}
 	}

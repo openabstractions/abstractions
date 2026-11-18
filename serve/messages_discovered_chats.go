@@ -18,7 +18,6 @@ import (
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 // Architect ruling 1 (AB-1s, 2026-11-09): every existing conversation of an
@@ -160,13 +159,12 @@ func (m *messageDiscovery) refresh(application string, snap *messageDiscoverySna
 	close(done)
 }
 
-// fetchAgentSessions runs the agent's registered launcher for its read-only
-// listing and names each conversation by its chat-* context. While the
-// person's Agent starts setting is off for the agent, no launcher runs.
+// fetchAgentSessions asks the agent's integration for its chats and names
+// each conversation by its chat-* context. While the person's Agent starts
+// setting is off for the agent, nothing is asked.
 func (d *applicationDirectory) fetchAgentSessions(name func(program, chat string) string, enabled func(context.Context, string) bool) func(context.Context, string) ([]applicationAttachSession, error) {
 	return func(ctx context.Context, application string) ([]applicationAttachSession, error) {
-		b := d.messageStartOwned
-		if b == nil || name == nil {
+		if name == nil {
 			return nil, errors.New("messages: discovery unavailable")
 		}
 		if enabled != nil && !enabled(ctx, application) {
@@ -176,37 +174,22 @@ func (d *applicationDirectory) fetchAgentSessions(name func(program, chat string
 		if err != nil {
 			return nil, err
 		}
-		return d.listAgentChats(ctx, target, name, func(ctx context.Context) (applicationMessageStartRequest, error) {
-			return d.launcherMessageStart(ctx, application)
-		}, b.list)
+		return d.listAgentChats(ctx, target, name)
 	}
 }
 
-// listAgentChats lists the chats of the receiver target names. An
-// integration's instance lists them through its chats tool. An instance that
-// lists none, or that does not know the tool, leaves the listing to the
-// receiver's stored start recipe, whose launcher lists them; without a
-// recipe it lists none.
-func (d *applicationDirectory) listAgentChats(ctx context.Context, target applicationMessageStartRequest, name func(program, chat string) string, launcher func(context.Context) (applicationMessageStartRequest, error), list func(context.Context, applicationMessageStartRequest) ([]byte, error)) ([]applicationAttachSession, error) {
-	if target.Integration != nil {
-		listed, err := d.integrationChatSessions(ctx, target, name)
-		if err == nil && len(listed) > 0 {
-			return listed, nil
-		}
-		recipe, recipeErr := launcher(ctx)
-		if recipeErr != nil {
-			if err != nil && !errors.Is(err, errIntegrationChatsUnknown) {
-				return nil, err
-			}
-			return nil, nil
-		}
-		target = recipe
+// listAgentChats lists the chats of the receiver target names, through its
+// integration instance's chats tool. An instance that does not know the
+// tool lists none.
+func (d *applicationDirectory) listAgentChats(ctx context.Context, target applicationMessageStartRequest, name func(program, chat string) string) ([]applicationAttachSession, error) {
+	if target.Integration == nil {
+		return nil, nil
 	}
-	raw, err := list(ctx, target)
-	if err != nil {
-		return nil, err
+	listed, err := d.integrationChatSessions(ctx, target, name)
+	if errors.Is(err, errIntegrationChatsUnknown) {
+		return nil, nil
 	}
-	return discoveredSessions(raw, func(chat string) string { return name(target.Program, chat) })
+	return listed, err
 }
 
 // messageProjectOf is the project function discovery uses; tests observe it.
@@ -288,43 +271,19 @@ func discoveredChatRecord(s applicationAttachSession) messageChatBindingRecord {
 	return row
 }
 
-// discoveredChatSelection is the start selection of a discovered
-// conversation from its stored facts; it reads no file.
-func discoveredChatSelection(row messageChatBindingRecord) *startprofile.Resume {
-	c := &startprofile.Resume{Context: row.Context, Binding: string(msg.EncodeChatBinding(&msg.ChatBinding{ChatID: row.Chat, Launch: row.Launch})), Host: row.CwdKey, Revision: messageColdRevision(row)}
-	if startprofile.Valid(c) != nil {
-		return nil
-	}
-	return c
-}
-
 // discoveredChatInbox lists a discovered conversation as a chat that is not
-// open: a question starts it when its recipe can wake it now.
-func discoveredChatInbox(application string, s applicationAttachSession, profile applicationMessageStartRequest, profileErr error) msg.Inbox {
+// open. A message waits there; the integration's wake decides at send.
+func discoveredChatInbox(application string, s applicationAttachSession) msg.Inbox {
 	title := s.Title
 	if title == "" {
 		title = s.Folder
 	}
-	row := discoveredChatRecord(s)
 	seen := s.Updated - s.Updated%60000
 	status := "Not open"
 	if s.Folder != "" {
 		status = "Not open in " + s.Folder
 	}
-	inbox := msg.Inbox{Program: "app:" + application, Context: s.Context, ChatTitle: title, Status: nativeMessageHeader(status), LastSeenUnixMs: seen, Revision: "chat." + strconv.FormatInt(seen, 10), Watching: true, Reach: new(msg.InboxReachQueued)}
-	if profileErr != nil || profile.Descriptor.Activation == nil {
-		return inbox
-	}
-	p, err := startprofile.Parse(profile.Descriptor.Activation.Arguments)
-	if err != nil {
-		return inbox
-	}
-	if cold := discoveredChatSelection(row); cold != nil {
-		if _, startable := messageChatStart(p.Name, cold); startable {
-			inbox.Reach = new(msg.InboxReachStartsOnQuestion)
-		}
-	}
-	return inbox
+	return msg.Inbox{Program: "app:" + application, Context: s.Context, ChatTitle: title, Status: nativeMessageHeader(status), LastSeenUnixMs: seen, Revision: "chat." + strconv.FormatInt(seen, 10), Watching: true, Reach: new(msg.InboxReachQueued)}
 }
 
 // messageProject names the project holding a folder: the main working folder

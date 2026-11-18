@@ -19,7 +19,7 @@ func HoldRetainedAgentUpdate(ctx context.Context, machine *client.Machine, party
 	if err != nil {
 		return nil, err
 	}
-	source, err := AgentGatewayProgram(ctx)
+	source, err := agentHelperSource(ctx, party)
 	if err != nil {
 		return nil, errors.Join(err, old.Close())
 	}

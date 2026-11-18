@@ -989,9 +989,12 @@ func (p *runtimeProviders) selectedHostDeclarations() ([]providerFile, error) {
 	return servingView(files), nil
 }
 
+// hostRightsDeclaration reports a declaration the router can list as a host,
+// which has a binding in the host view. A native engine is listed for its
+// declared models or for the models it states itself.
 func hostRightsDeclaration(f providerFile) bool {
 	d := f.Declaration
-	return d.host() || d.remote() || len(d.Models) > 0 && len(d.mediatedInferenceProfiles()) > 0
+	return d.host() || d.remote() || (len(d.Models) > 0 || d.liveModels()) && len(d.mediatedInferenceProfiles()) > 0
 }
 
 func (p *runtimeProviders) hostBindingView(ctx context.Context) (hostBindingView, error) {

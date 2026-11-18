@@ -56,7 +56,7 @@ func TestSetupFillImageDefault(t *testing.T) {
 		t.Fatalf("no picture model wrote %v: %v", f.puts, err)
 	}
 
-	klein := setup.PyTorchModelPlan()
+	klein := pyTorchTestPlan("flux2-klein-4b-compact")
 	preparePictureModel(t, journal, klein)
 	if err := setupFillImageDefault(ctx, journal); err != nil {
 		t.Fatal(err)

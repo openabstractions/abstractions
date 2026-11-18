@@ -31,7 +31,7 @@ import (
 
 const (
 	secret        = "sk-REMOTE-FIXTURE-7c1d"
-	remoteProgram = "/opt/openabstractions/remote/openabstractions"
+	remoteProgram = "/home/remote-runtime/.local/lib/openabstractions/tools/openabstractions"
 	localProgram  = "/usr/local/bin/aider"
 	namespace     = "lab-peer/origin-runtime"
 	model         = "anthropic/claude-sonnet-5"

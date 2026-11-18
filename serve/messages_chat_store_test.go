@@ -59,9 +59,6 @@ func TestMessagesChatEnrollmentSurvivesReopenAndKeepsEarlierChatTerminal(t *test
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("legacy history changed", err)
 	}
-	if _, err := reopened.coldResumeForChat(ctx, actor.Account, actor.Program, original); !errors.Is(err, errMessageStartIneligible) {
-		t.Fatal("legacy history remained a cold-start target", err)
-	}
 	if got, err := reopened.contextForAdmittedChat(ctx, actor.Account, actor.Program, legacy.ChatID, messageChatAdmission{Identity: keep}, legacy); !errors.Is(err, errMessageChatEnrollmentChanged) || got != "" {
 		t.Fatal("a different Keep acquired the replacement chat", got, err)
 	}

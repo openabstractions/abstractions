@@ -102,22 +102,7 @@ func (b *ownedMessageStarts) launch(wait context.Context, request applicationMes
 	})
 }
 
-// list runs the registered launcher once to list the agent's existing
-// conversations (receiver_sessions). It needs no question, reservation or
-// start permit: the launcher starts nothing. The live enrollment and recipe
-// checks guard the invocation like a start's.
-func (b *ownedMessageStarts) list(wait context.Context, request applicationMessageStartRequest) ([]byte, error) {
-	var page []byte
-	authority := func(ctx context.Context) error { return b.d.recheckMessageStart(ctx, request) }
-	err := b.run(wait, request, authority, func(ctx context.Context, session *ownedApplicationSession) error {
-		var err error
-		page, err = session.dispatchReceiverSessions(ctx, authority, request)
-		return err
-	}, true)
-	return page, err
-}
-
-func (b *ownedMessageStarts) run(wait context.Context, request applicationMessageStartRequest, authority func(context.Context) error, dispatch func(context.Context, *ownedApplicationSession) error, bounded ...bool) error {
+func (b *ownedMessageStarts) run(wait context.Context, request applicationMessageStartRequest, authority func(context.Context) error, dispatch func(context.Context, *ownedApplicationSession) error) error {
 	if authority == nil || b.ctx == nil || b.open == nil || b.start == nil || request.Descriptor.Activation == nil || request.Descriptor.Activation.ReadinessTimeoutMs <= 0 || request.Descriptor.Activation.ReadinessTimeoutMs > 60000 || !messageStartDigest(request.ProfileFingerprint) {
 		return errors.New("message start: owned admission unavailable")
 	}
@@ -130,13 +115,7 @@ func (b *ownedMessageStarts) run(wait context.Context, request applicationMessag
 	}
 	// Accepted work belongs to the runtime and its registered bound, independently
 	// of a progress pass's wait deadline or its observation of native availability.
-	parent := b.ctx
-	if len(bounded) == 1 && bounded[0] {
-		// A listing runs within its caller's context (the discovery
-		// refresh's, the runtime's lifetime) and ends with the host as well.
-		parent = wait
-	}
-	lifetime, cancel := context.WithTimeout(parent, time.Duration(profile.TimeoutMS+uint64(request.Descriptor.Activation.ReadinessTimeoutMs))*time.Millisecond)
+	lifetime, cancel := context.WithTimeout(b.ctx, time.Duration(profile.TimeoutMS+uint64(request.Descriptor.Activation.ReadinessTimeoutMs))*time.Millisecond)
 	defer context.AfterFunc(b.ctx, cancel)()
 	defer cancel()
 	// The woken turn ends at the first refused check: a stop from Activity or
@@ -206,38 +185,6 @@ func (b *ownedMessageStarts) run(wait context.Context, request applicationMessag
 		return errors.New("message start: native invocation unconfirmed")
 	}
 	return dispatch(lifetime, session)
-}
-
-// dispatchReceiverSessions asks the confirmed launcher for its read-only
-// listing and returns its JSON page.
-func (s *ownedApplicationSession) dispatchReceiverSessions(ctx context.Context, authority func(context.Context) error, request applicationMessageStartRequest) ([]byte, error) {
-	if err := s.lock(ctx); err != nil {
-		return nil, err
-	}
-	defer func() { s.turn <- struct{}{} }()
-	if s.protocol != "2025-11-25" || s.next != 1 {
-		return nil, errors.New("message sessions: one initialized dispatch required")
-	}
-	binding := startprofile.Custody{Account: request.Account, ProgramKey: request.ProgramKey, EnrollmentRevision: request.EnrollmentRevision, RecipeDigest: request.ProfileFingerprint}
-	if !binding.Valid() {
-		return nil, errors.New("message sessions: custody binding unavailable")
-	}
-	parameters, _ := json.Marshal(map[string]any{"name": "receiver_sessions", "arguments": map[string]any{}, "_meta": binding.Metadata()})
-	result, err := s.exchange(ctx, "tools/call", ownedApplicationParams(parameters), func() error { return authority(ctx) })
-	if err != nil {
-		return nil, err
-	}
-	var reply struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
-	}
-	if err := json.Unmarshal(result, &reply); err != nil || reply.IsError || len(reply.Content) != 1 || reply.Content[0].Type != "text" {
-		return nil, errors.New("message sessions: malformed owned result")
-	}
-	return []byte(reply.Content[0].Text), nil
 }
 
 // The helper's native request proves its actual occurrence. The digest is an
@@ -329,17 +276,8 @@ func (s *ownedApplicationSession) dispatchReceiverStart(ctx context.Context, aut
 		return errors.New("message start: custody binding unavailable")
 	}
 	meta := binding.Metadata()
-	if request.Cold != nil {
-		if !validMessageStartSelectedTarget(request) {
-			return errors.New("message start: cold target invalid")
-		}
-		meta[startprofile.ResumeMetaKey] = request.Cold.Metadata()
-		if request.Wake != "" {
-			meta[startprofile.WakeMetaKey] = request.Wake
-		}
-	}
 	if request.Target != "" {
-		if !validMessageStartSelectedTarget(request) {
+		if !messageCanonicalChatContext(request.Target) {
 			return errors.New("message start: attach target invalid")
 		}
 		meta[startprofile.TargetMetaKey] = request.Target
@@ -363,11 +301,6 @@ func (s *ownedApplicationSession) dispatchReceiverStart(ctx context.Context, aut
 	answer, err := appservice.ParseHostActivationResult([]byte(reply.Content[0].Text))
 	if err != nil {
 		return errors.Join(errOwnedApplicationUncertain, err)
-	}
-	// An addressed session's delivery is shown in Activity, whatever the
-	// outcome: a turn queued into the running Codex app is the app's own.
-	if mode, ok := reply.Meta[messageStartDeliveryKey].(string); ok && request.Target != "" && request.Delivered != nil && validMessageStartDelivery(mode) {
-		request.Delivered(mode)
 	}
 	if answer.Outcome != applications.HostActivationOutcomeApplied {
 		return errors.New("message start: program reported no completion")

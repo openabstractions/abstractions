@@ -178,7 +178,7 @@ func TestShippedProviderHeldNativeProof(t *testing.T) {
 func TestUnsignedPyTorchSetupRecipesRequireEmbeddedImage(t *testing.T) {
 	runtime, provider, _ := shippedImageFixture(t)
 	tools := filepath.Dir(runtime)
-	name := oaProgramFiles([]string{pytorchProgram})[0]
+	name := oaProgramFiles([]string{"pytorchd"})[0]
 	installed := filepath.Join(tools, name)
 	if err := os.Rename(provider, installed); err != nil {
 		t.Fatal(err)
@@ -197,7 +197,7 @@ func TestUnsignedPyTorchSetupRecipesRequireEmbeddedImage(t *testing.T) {
 	executable := func() (string, error) { return runtime, nil }
 	p := &runtimeProviders{installation: filepath.Join(tools, installationDeclarationsDir)}
 	file := providerFile{Declaration: providerDeclaration{Name: pytorchName, Program: installed}}
-	if p.shippedProvider(file) || !p.shippedPyTorchAt(file, executable, record) {
+	if p.shippedProvider(file) || !p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], executable, record) {
 		t.Fatal("the private unsigned Setup image did not use its embedded recipe proof")
 	}
 	observed := 0
@@ -208,10 +208,10 @@ func TestUnsignedPyTorchSetupRecipesRequireEmbeddedImage(t *testing.T) {
 		}
 		return installed, nil
 	}
-	if p.shippedPyTorchAt(file, moved, record) || observed != 2 {
+	if p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], moved, record) || observed != 2 {
 		t.Fatalf("embedded recipe proof accepted a changed runtime image name, observations %d", observed)
 	}
-	if p.shippedPyTorchAt(file, executable, "") {
+	if p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], executable, "") {
 		t.Fatal("an unsigned local image acquired recipes without an embedded record")
 	}
 	foreignTools := t.TempDir()
@@ -221,11 +221,11 @@ func TestUnsignedPyTorchSetupRecipesRequireEmbeddedImage(t *testing.T) {
 	}
 	foreignFile := file
 	foreignFile.Declaration.Program = foreign
-	if p.shippedPyTorchAt(foreignFile, executable, record) {
+	if p.installedPackageProgram(t.Context(), foreignFile, oaProgramFiles([]string{"pytorchd"})[0], executable, record) {
 		t.Fatal("foreign file with the same name and bytes acquired shipped recipes")
 	}
 	foreignInstallation := &runtimeProviders{installation: filepath.Join(foreignTools, installationDeclarationsDir)}
-	if foreignInstallation.shippedPyTorchAt(foreignFile, executable, record) {
+	if foreignInstallation.installedPackageProgram(t.Context(), foreignFile, oaProgramFiles([]string{"pytorchd"})[0], executable, record) {
 		t.Fatal("a separate tools folder acquired the current runtime's shipped recipes")
 	}
 	key, err := fileid.FileKey(installed)
@@ -238,7 +238,7 @@ func TestUnsignedPyTorchSetupRecipesRequireEmbeddedImage(t *testing.T) {
 	if changedKey, err := fileid.FileKey(installed); err != nil || changedKey != key {
 		t.Fatal("the revision fixture must retain file identity", changedKey, err)
 	}
-	if p.shippedPyTorchAt(file, executable, record) {
+	if p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], executable, record) {
 		t.Fatal("a rewrite of the deployed unsigned file kept its old recipe proof")
 	}
 }

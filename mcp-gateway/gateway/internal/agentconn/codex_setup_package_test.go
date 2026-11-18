@@ -3,6 +3,7 @@ package agentconn
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -23,8 +24,11 @@ func (f *setupPackageFixture) Check(context.Context) error {
 }
 
 func TestSetupRegisteredPackageRechecksOwningRegistration(t *testing.T) {
-	options, _, _ := claudeSetupFixture(t)
-	held, _, err := setupIdentity(context.Background(), options.cli, false)
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, _, err := setupIdentity(context.Background(), program, false)
 	if err != nil {
 		t.Fatal(err)
 	}

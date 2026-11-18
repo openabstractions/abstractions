@@ -111,7 +111,7 @@ func TestTakeoverCompletesBesideAppsThatCannotStart(t *testing.T) {
 	r.startCarries = func(ctx context.Context, name string) ([]rights.RuleCarry, error) {
 		return run.d.startCarries(ctx, r, name)
 	}
-	run.d.messageStartProfile = messageStartProfileResolver(func(context.Context, wire.ApplicationDescriptor, startprofile.Profile) error { return nil })
+	run.d.messageStartProfile = recipeStartStandIn(func(context.Context, wire.ApplicationDescriptor, startprofile.Profile) error { return nil })
 	policy := r.policy
 	if err := policy.RegisterAction(grants.ApplicationMessageStartAction); err != nil {
 		t.Fatal(err)

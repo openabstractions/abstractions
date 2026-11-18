@@ -38,7 +38,7 @@ func chatsFixtureName(program, chat string) string { return "chat-" + program + 
 
 // TestDiscoveryAsksIntegrationInstance: an integration's chats come from its
 // instance's pages until the cursor is empty, each named by its chat-*
-// context and carrying its folder and launch facts; the launcher is not run.
+// context and carrying its folder and launch facts.
 func TestDiscoveryAsksIntegrationInstance(t *testing.T) {
 	folder := t.TempDir()
 	var chats []msg.ListedChat
@@ -48,11 +48,7 @@ func TestDiscoveryAsksIntegrationInstance(t *testing.T) {
 	}
 	calls := 0
 	d := &applicationDirectory{integrationChats: integrationChatsStandIn(chats, nil, &calls)}
-	launcher := func(context.Context) (applicationMessageStartRequest, error) {
-		t.Fatal("the launcher ran for an integration that lists its chats")
-		return applicationMessageStartRequest{}, nil
-	}
-	got, err := d.listAgentChats(t.Context(), chatsFixtureTarget(), chatsFixtureName, launcher, nil)
+	got, err := d.listAgentChats(t.Context(), chatsFixtureTarget(), chatsFixtureName)
 	if err != nil || len(got) != 5 || calls != 3 {
 		t.Fatalf("%d chats in %d pages: %v", len(got), calls, err)
 	}
@@ -64,36 +60,20 @@ func TestDiscoveryAsksIntegrationInstance(t *testing.T) {
 	}
 }
 
-// TestUnknownChatsToolFallsBackToLauncher: an instance that answers that it
-// has no chats tool, with a stored recipe, lists through the launcher;
-// without a recipe it lists none. An instance that cannot answer now and
-// has no recipe keeps the error, so the earlier snapshot stays.
-func TestUnknownChatsToolFallsBackToLauncher(t *testing.T) {
+// TestUnknownChatsToolListsNone: an instance that answers that it has no
+// chats tool lists none. An instance that cannot answer now keeps the error,
+// so the earlier snapshot stays.
+func TestUnknownChatsToolListsNone(t *testing.T) {
 	calls := 0
 	d := &applicationDirectory{integrationChats: integrationChatsStandIn(nil, errIntegrationChatsUnknown, &calls)}
-	recipe := func(context.Context) (applicationMessageStartRequest, error) {
-		return applicationMessageStartRequest{Program: "fixture-program"}, nil
-	}
-	listed := 0
-	list := func(_ context.Context, target applicationMessageStartRequest) ([]byte, error) {
-		listed++
-		return []byte(`{"sessions":[{"chat":"c9","title":"From the launcher","updated":5}]}`), nil
-	}
-	got, err := d.listAgentChats(t.Context(), chatsFixtureTarget(), chatsFixtureName, recipe, list)
-	if err != nil || listed != 1 || len(got) != 1 || got[0].Context != "chat-fixture-program-c9" {
-		t.Fatalf("fallback listing: %+v %v", got, err)
-	}
-	none := func(context.Context) (applicationMessageStartRequest, error) {
-		return applicationMessageStartRequest{}, errMessageStartIneligible
-	}
-	got, err = d.listAgentChats(t.Context(), chatsFixtureTarget(), chatsFixtureName, none, list)
-	if err != nil || len(got) != 0 || listed != 1 {
-		t.Fatalf("without a recipe: %+v %v", got, err)
+	got, err := d.listAgentChats(t.Context(), chatsFixtureTarget(), chatsFixtureName)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("an instance without the chats tool: %+v %v", got, err)
 	}
 	busy := errors.New("instance did not answer")
 	d.integrationChats = integrationChatsStandIn(nil, busy, &calls)
-	if _, err := d.listAgentChats(t.Context(), chatsFixtureTarget(), chatsFixtureName, none, list); !errors.Is(err, busy) {
-		t.Fatalf("an unanswered listing without a recipe: %v", err)
+	if _, err := d.listAgentChats(t.Context(), chatsFixtureTarget(), chatsFixtureName); !errors.Is(err, busy) {
+		t.Fatalf("an unanswered listing: %v", err)
 	}
 }
 

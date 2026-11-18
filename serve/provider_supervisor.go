@@ -70,7 +70,8 @@ var defaultProviderTiming = providerTiming{probeWaiting: 200 * time.Millisecond,
 type providerSupervisor struct {
 	p *runtimeProviders
 	// readingOnly is set while run launches the provider once for its
-	// first model reading; only run's goroutine reads it.
+	// first model reading. Only run's goroutine writes it, under mu; other
+	// goroutines read it under mu.
 	readingOnly bool
 	// firstRead asks run for another first reading.
 	firstRead chan struct{}
@@ -610,9 +611,9 @@ func (s *providerSupervisor) run() {
 			// Started once to be read, then stopped; requests start it again.
 			// A start that keeps no reading spaces the next one, so the
 			// surveys its own readiness changes cause cannot restart it.
-			s.readingOnly = true
+			s.setReadingOnly(true)
 			s.launch(0)
-			s.readingOnly = false
+			s.setReadingOnly(false)
 			if s.wantsFirstReading() {
 				s.firstReadingMissed()
 			}
@@ -945,7 +946,7 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 		if s.readingOnly && s.wantedNow() {
 			// A request arrived during the reading-only start: the started
 			// provider is handed over to it and keeps running.
-			s.readingOnly = false
+			s.setReadingOnly(false)
 			if ready {
 				s.takeFirstReading()
 			}
@@ -968,6 +969,10 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 		}
 		if ready && s.readingOnly {
 			s.takeFirstReading()
+			if !s.endReadingOnly() {
+				s.setReadingOnly(false)
+				continue
+			}
 			stopErr := child.Stop()
 			outcome := <-exited
 			if outcome.err != nil {
@@ -980,6 +985,44 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 			return false, everReady
 		}
 	}
+}
+
+// setReadingOnly records whether the running start is for the first reading.
+func (s *providerSupervisor) setReadingOnly(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readingOnly = on
+}
+
+// takeReady takes a ready provider for a request: a start made for the first
+// reading becomes wanted and keeps running. It is false when the provider is
+// no longer ready; the request then waits for the next start.
+func (s *providerSupervisor) takeReady() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readiness != wire.DeclarationReadinessReady {
+		return false
+	}
+	if s.readingOnly {
+		s.wantedOnce.Do(func() { close(s.wanted) })
+	}
+	return true
+}
+
+// endReadingOnly ends the readiness of a start made for the first reading. It
+// is false when a request has taken the provider, which then keeps running.
+func (s *providerSupervisor) endReadingOnly() bool {
+	s.mu.Lock()
+	if s.wantedNow() {
+		s.mu.Unlock()
+		return false
+	}
+	changed := s.setLocked(wire.DeclarationReadinessIdle, "read")
+	s.mu.Unlock()
+	if changed {
+		s.p.notify("provider first reading ended")
+	}
+	return true
 }
 
 // wantedNow reports whether a request has asked for the provider.

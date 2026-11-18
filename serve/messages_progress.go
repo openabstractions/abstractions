@@ -49,16 +49,21 @@ func (h *applicationsHost) releaseHeldMessages(ctx context.Context, account, rec
 	return nil
 }
 
+// errMessageAgentUnavailable is the error of a message whose sender's or
+// receiver's enrollment could not be read.
+var errMessageAgentUnavailable = errors.New("messages: current agent metadata unavailable")
+
 // errMessageSenderWaits is a kept message that waits only for its sender's
 // image to be the one Rights pinned. A read leaves it out of its page; the
 // progress worker tries it again, further apart each time.
 var errMessageSenderWaits = errors.New("messages: the message waits until its sender's changed program is accepted")
 
 // reconcileForRead is reconcileMessageStateIn for a read: a message that waits
-// for its sender's image is left out, with no error.
+// for its sender's image, or for its receiver's enrollment to follow a
+// replaced file, is left out, with no error.
 func (h *applicationsHost) reconcileForRead(ctx context.Context, key string, record *messageRecord, pass *messageProgressPass) (messageState, bool, error) {
 	state, allowed, err := h.reconcileMessageStateIn(ctx, key, record, pass)
-	if errors.Is(err, errMessageSenderWaits) {
+	if errors.Is(err, errMessageSenderWaits) || errors.Is(err, errMessageReceiverFollowing) {
 		return state, false, nil
 	}
 	return state, allowed, err
@@ -126,6 +131,10 @@ func (h *applicationsHost) agentEnrollment(ctx context.Context, pass *messagePro
 	return v.result
 }
 
+// errMessageReceiverFollowing is a record whose receiver's enrollment has
+// not followed its replaced file yet.
+var errMessageReceiverFollowing = errors.New("messages: the receiver's enrollment is following its replaced file")
+
 func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key string, record *messageRecord, pass *messageProgressPass) (messageState, bool, error) {
 	if record.Actor.Remote != nil {
 		return h.reconcileRemoteMessage(ctx, key, record)
@@ -155,9 +164,13 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 	var sourceImage, targetImage applicationAgentImage
 	source := h.agentEnrollment(ctx, pass, record.Actor.Application, &sourceImage)
 	target := h.agentEnrollment(ctx, pass, strings.TrimPrefix(request.To, "app:"), &targetImage)
-	if source.Outcome == applications.OutcomeUnavailable || target.Outcome == applications.OutcomeUnavailable {
-		return state, false, errors.Join(errors.New("messages: current agent metadata unavailable"), ctx.Err())
+	if source.Outcome == applications.OutcomeUnavailable {
+		return state, false, errors.Join(errMessageAgentUnavailable, ctx.Err())
 	}
+	// A receiver whose enrollment cannot be read is unknown: its message is
+	// neither delivered nor refused for the receiver, and the checks that
+	// depend on the sender and the clock alone still run.
+	targetUnknown := target.Outcome == applications.OutcomeUnavailable
 	sourceEnrolled := source.Enrollment != nil && source.Enrollment.State == applications.AgentEnrollmentStateEnrolled
 	targetEnrolled := target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled
 	sourceCurrent := sourceEnrolled && samePrograms(sourceImage.Program, record.Actor.Program)
@@ -179,13 +192,16 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 	// An app that still stands and keeps its connection, while its current
 	// image waits for the person's Connect, is still registered: a message
 	// it sent or is to receive waits, and the next pass after the Connect
-	// carries it on.
+	// carries it on. So does a message to a receiver that is unknown. Its
+	// question still fails at answer_by, and a refused permission still
+	// refuses it.
+	sidesWait := false
 	if !current && !record.Refused {
 		waits := true
 		for _, side := range []struct {
 			current bool
 			name    string
-		}{{sourceCurrent || sourceMoved, record.Actor.Application}, {targetCurrent, strings.TrimPrefix(request.To, "app:")}} {
+		}{{sourceCurrent || sourceMoved, record.Actor.Application}, {targetCurrent || targetUnknown, strings.TrimPrefix(request.To, "app:")}} {
 			if side.current || !waits {
 				continue
 			}
@@ -195,9 +211,7 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 			}
 			waits = w
 		}
-		if waits {
-			return state, false, nil
-		}
+		sidesWait = waits
 	}
 	subject := rights.Subject{Account: record.Actor.Account, Program: record.Actor.ObservedProgram}
 	if subject.Program == "" {
@@ -254,12 +268,19 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 			invalidReply = !authorized && (intent == "cancel" || (messageTerminal(qstate.TaskState) && qstate.TaskState != msg.TaskStateCompleted) || qrequest.AnswerByUnixMs <= store.now().UnixMilli())
 		}
 	}
+	// A receiver whose replaced file its enrollment may still follow is no
+	// cause for a refusal: the record waits, and the follow's change or the
+	// growing retry decides it again. Its question still fails at answer_by.
+	follow := sourceCurrent && !targetCurrent && !record.Refused && !invalidReply &&
+		(decision.Outcome == rights.DecisionOutcomePermitted || state.Held && decision.Outcome == rights.DecisionOutcomeNotGranted) &&
+		h.directory.agentImageFollowing(ctx, strings.TrimPrefix(request.To, "app:"), record.Receiver, targetImage.Key)
+	sidesWaitOn := sidesWait && !invalidReply && decision.Outcome != rights.DecisionOutcomeDenied
 	operation, cause := "", ""
 	if messageAwaitsFirstUse(record, state, current, invalidReply, decision, h.messageRights.firstUse != nil) {
 		operation = "hold"
-	} else if record.Refused || invalidReply || !current || decision.Outcome == rights.DecisionOutcomeDenied || (!state.Held && decision.Outcome == rights.DecisionOutcomeNotGranted) {
+	} else if record.Refused || invalidReply || !current && !follow && !sidesWaitOn || decision.Outcome == rights.DecisionOutcomeDenied || (!state.Held && decision.Outcome == rights.DecisionOutcomeNotGranted && !sidesWaitOn) {
 		operation = "refuse"
-		cause = messageRefusalCheck(record.Refused, invalidReply, sourceCurrent, targetCurrent)
+		cause = messageRefusalCheck(record.Refused, invalidReply, sourceCurrent || sidesWait, targetCurrent || sidesWait)
 		if invalidReply {
 			permitted = false
 		}
@@ -269,10 +290,10 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 	if operation != "" {
 		if operation == "refuse" && !record.Alias {
 			reason := msg.UndeliveredReasonRefused
-			if !targetCurrent {
+			if !targetCurrent && !sidesWait {
 				reason = msg.UndeliveredReasonReceiverRemoved
 			}
-			if !sourceCurrent {
+			if !sourceCurrent && !sidesWait {
 				if err = store.markSenderRemoved(ctx, key, record.Token); err != nil {
 					return state, false, err
 				}
@@ -337,6 +358,12 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 	}
 	if err == nil && state.Refused && !record.Alias && !record.Control {
 		err = store.finishDelivery(ctx, key, record.Token, msg.DeliveryUndelivered, msg.UndeliveredReasonRefused)
+	}
+	if err == nil && follow && !state.Refused && !messageTerminal(state.TaskState) {
+		err = errMessageReceiverFollowing
+	}
+	if err == nil && sidesWaitOn && targetUnknown && !follow && !state.Refused && !messageTerminal(state.TaskState) {
+		err = errors.Join(errMessageAgentUnavailable, ctx.Err())
 	}
 	return state, permitted, err
 }

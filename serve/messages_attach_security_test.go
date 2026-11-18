@@ -2,13 +2,10 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -88,59 +85,5 @@ func TestMessageStartResourceBindsSentenceAndPairing(t *testing.T) {
 	}
 	if messageStartResource("receiver") == messageStartResource("other") || messageStartResource("receiver") == messageStartResourceWorded("receiver", messageStartPreviousWording()) {
 		t.Fatal("resource not tied to the receiver name and the sentence")
-	}
-}
-
-// Every woken turn has an Activity row naming the conversation's folder
-// label, never a path, and carrying the exact start permit the person can
-// revoke from that row.
-func TestMessageStartActivityNamesFolderAndPermit(t *testing.T) {
-	work := filepath.Join(t.TempDir(), "work")
-	if err := os.Mkdir(work, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	launch := &msg.ChatLaunch{Session: "11111111-1111-4111-8111-111111111111", Cwd: work, Origin: msg.ChatOriginDesktop, Mode: msg.ChatModePlan}
-	h, key, r, calls, _ := messagesStartProgressFixtureWith(t, "", "claude-v1", &msg.ChatBinding{ChatID: launch.Session, Launch: launch})
-	sink := &messageAuditSink{}
-	if err := h.configureMessageAudit(sink); err != nil {
-		t.Fatal(err)
-	}
-	defer h.messageAudit.close()
-	if err := h.messages.updateMessageNotice(context.Background(), key, r.Token, func(current *messageRecord) {
-		entry, err := h.messageAudit.prepare(current)
-		if err != nil {
-			t.Fatal(err)
-		}
-		current.Audit = entry
-	}); err != nil {
-		t.Fatal(err)
-	}
-	current, err := h.messages.readRecord(context.Background(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resource := allowMessageStartFixture(t, h, key, current)
-	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 1 {
-		t.Fatal("attach start", calls.Load())
-	}
-	var row map[string]string
-	for _, record := range sink.records {
-		if record.Attrs["message_id"] == r.ID+":start" {
-			row = record.Attrs
-		}
-	}
-	if row == nil || row["to_folder"] != "work" || row["permit_action"] != grants.ApplicationMessageStartAction || row["permit_resource"] != resource || row["permit_program"] != r.Actor.Program || row["account"] != r.Actor.Account {
-		t.Fatal("start Activity row", row)
-	}
-	// The row's permit is the one the start ran under: revoking it ends the
-	// direction, and the next question asks the person again.
-	if err := h.messageRights.policy.Revoke(rights.Subject{Account: row["account"], Program: row["permit_program"]}, row["permit_action"], row["permit_resource"]); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.messageRights.decide(context.Background(), rights.Subject{Account: r.Actor.Account, Program: r.Actor.Program}, grants.ApplicationMessageStartAction, resource).Outcome; got != rights.DecisionOutcomeNotGranted {
-		t.Fatal("revoked from the Activity row but still", got)
 	}
 }

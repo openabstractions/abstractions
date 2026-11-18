@@ -9,20 +9,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"sync"
 
+	"github.com/openabstractions/abstraction-facade/go/manifest"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"golang.org/x/sys/unix"
 )
 
 // heldApplicationManifest on Linux is a held program image: an open
 // descriptor of a regular file in any folder, with the standing its detached
-// signature <program>.p7s gives it. Linux images carry no embedded manifest;
-// Bytes holds <program>.OA_APPLICATION_MANIFEST.json and Panel stays empty.
+// signature <program>.p7s gives it. Linux images carry no embedded manifest:
+// Bytes holds <program>.OA_APPLICATION_MANIFEST.json and Panel holds
+// <program>.OA_PANEL_MANIFEST.json, each read beside the program.
 type heldApplicationManifest struct {
 	Bytes       []byte
 	Panel       []byte
@@ -40,11 +44,16 @@ type heldApplicationManifest struct {
 	// leaf is the DER of the certificate whose signature stands, nil for an
 	// unsigned image.
 	leaf []byte
-	// manifest is the held <program>.OA_APPLICATION_MANIFEST.json, nil when
-	// the program declares nothing.
-	manifest      *os.File
-	manifestPath  string
-	manifestStamp unix.Stat_t
+	// beside holds the documents read beside the program, kept open with the
+	// image so Recheck sees a change to any of them.
+	beside []besideDocument
+}
+
+// besideDocument is one document held open beside a Linux program.
+type besideDocument struct {
+	file  *os.File
+	path  string
+	stamp unix.Stat_t
 }
 
 func (h *heldApplicationManifest) Close() error {
@@ -58,10 +67,10 @@ func (h *heldApplicationManifest) Close() error {
 	}
 	err := h.file.Close()
 	h.file = nil
-	if h.manifest != nil {
-		err = errors.Join(err, h.manifest.Close())
-		h.manifest = nil
+	for _, d := range h.beside {
+		err = errors.Join(err, d.file.Close())
 	}
+	h.beside = nil
 	return err
 }
 
@@ -86,13 +95,13 @@ func (h *heldApplicationManifest) Recheck(ctx context.Context) error {
 	if !sameStat(now, h.stamp) {
 		return errors.New("application manifest: held file metadata changed")
 	}
-	if h.manifest != nil {
+	for _, d := range h.beside {
 		var m unix.Stat_t
-		if err := unix.Fstat(int(h.manifest.Fd()), &m); err != nil {
+		if err := unix.Fstat(int(d.file.Fd()), &m); err != nil {
 			return err
 		}
-		if !sameStat(m, h.manifestStamp) {
-			return errors.New("application manifest: held manifest metadata changed")
+		if !sameStat(m, d.stamp) {
+			return fmt.Errorf("application manifest: held document %s changed", d.path)
 		}
 	}
 	return nil
@@ -103,18 +112,18 @@ func sameStat(a, b unix.Stat_t) bool {
 		a.Mode == b.Mode && a.Uid == b.Uid
 }
 
-// applicationManifestBeside is the leaf a Linux program's manifest file adds
-// to the program's path: the macOS sealed resource's name.
-const applicationManifestBeside = ".OA_APPLICATION_MANIFEST.json"
+// applicationManifestBeside and panelManifestBeside are the leaves a Linux
+// program's documents add to the program's path: the macOS sealed
+// resources' names.
+const (
+	applicationManifestBeside = ".OA_APPLICATION_MANIFEST.json"
+	panelManifestBeside       = ".OA_PANEL_MANIFEST.json"
+)
 
 // openSignedApplicationManifest holds a Linux program image
-// (openHeldApplicationImage) and reads its manifest from
-// <program>.OA_APPLICATION_MANIFEST.json: opened without following links, a
-// regular file read through the descriptor it keeps open with the image. A
-// signed image's manifest counts only when its own .p7s carries the image's
-// certificate. A missing, linked or unsigned manifest of a signed image
-// declares nothing, with one log line. The image's SHA-256 and size are its
-// pin.
+// (openHeldApplicationImage) and reads its application manifest and Panel
+// manifest beside it (readBesideDocument). The image's SHA-256 and size are
+// its pin.
 func openSignedApplicationManifest(ctx context.Context, peer fileid.Peer, program string) (_ *heldApplicationManifest, err error) {
 	h, err := openHeldApplicationImage(ctx, peer, program)
 	if err != nil {
@@ -128,17 +137,50 @@ func openSignedApplicationManifest(ctx context.Context, peer fileid.Peer, progra
 	if h.ImageSHA256, h.ImageSize, err = applicationHeldPin(ctx, h); err != nil {
 		return nil, err
 	}
-	path := h.program + applicationManifestBeside
+	if h.Bytes, err = h.readBesideDocument(ctx, applicationManifestBeside, applicationManifestMaxBytes); err != nil {
+		return nil, err
+	}
+	if h.Panel, err = h.readBesideDocument(ctx, panelManifestBeside, manifest.MaxPanelManifestBytes); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// readBesideDocument reads <program><leaf>: opened without following links,
+// a regular file of at most limit bytes, read through the descriptor the
+// hold keeps open with the image. A signed image's document counts only when
+// its own .p7s verifies by the image's certificate. A linked or unsigned
+// document of a signed image declares nothing (nil data), with one log line.
+// An unsigned image's document is read as it is; the registration pins its
+// bytes. A document under a folder another account may change declares
+// nothing, with one log line; one whose folder chain does not read answers
+// errFolderChainUnread.
+func (h *heldApplicationManifest) readBesideDocument(ctx context.Context, leaf string, limit int64) ([]byte, error) {
+	path := h.program + leaf
 	file, stamp, err := openHeldRegularFile(path)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("application manifest %s declares nothing: %v", path, err)
+		}
+		return nil, h.Recheck(ctx)
+	}
+	if err := privatedir.CheckHeldChain(file, path); err != nil {
+		_ = file.Close()
+		if unread := chainUnread(err); unread != nil {
+			return nil, unread
+		}
 		log.Printf("application manifest %s declares nothing: %v", path, err)
-		return h, h.Recheck(ctx)
+		return nil, h.Recheck(ctx)
 	}
 	h.mu.Lock()
-	h.manifest, h.manifestStamp, h.manifestPath = file, stamp, path
+	h.beside = append(h.beside, besideDocument{file: file, path: path, stamp: stamp})
 	h.mu.Unlock()
-	if stamp.Size > applicationManifestMaxBytes {
-		return nil, fmt.Errorf("application manifest: %s is larger than %d bytes", path, applicationManifestMaxBytes)
+	if stamp.Size > limit {
+		if limit == manifest.MaxPanelManifestBytes {
+			log.Printf("application manifest %s declares nothing: it is larger than %d bytes", path, limit)
+			return nil, h.Recheck(ctx)
+		}
+		return nil, fmt.Errorf("application manifest: %s is larger than %d bytes", path, limit)
 	}
 	data, err := io.ReadAll(io.NewSectionReader(file, 0, stamp.Size))
 	if err != nil {
@@ -151,11 +193,10 @@ func openSignedApplicationManifest(ctx context.Context, peer fileid.Peer, progra
 		sig, sigErr := readDetachedSignature(path + identity.DetachedSignatureSuffix)
 		if sigErr != nil || !identity.DetachedSignedBy(data, sig, h.leaf) {
 			log.Printf("application manifest %s declares nothing: it is not signed by its program's certificate (%v)", path, sigErr)
-			return h, nil
+			return nil, nil
 		}
 	}
-	h.Bytes = data
-	return h, nil
+	return data, nil
 }
 
 // openHeldRegularFile opens path without following a link and admits it when

@@ -22,6 +22,7 @@ type heldApplicationManifest struct {
 	// file, program and image are the trust check's hold on systems
 	// whose manifests are not read.
 	file    *os.File
+	key     string
 	program string
 	image   fileid.Handle
 }

@@ -50,7 +50,7 @@ const maxBoxTitle = product.MaxSourceTitle
 const boxTitleWait = 200 * time.Millisecond
 
 // boxAppTitle is the person-facing title of a box's app: its registered
-// title, else its catalogue title ("OpenCode"), else its name.
+// title, else its catalogue title, else its name.
 func (a *runtimeAsks) boxAppTitle(ctx context.Context, app string) string {
 	title := ""
 	ctx, cancel := context.WithTimeout(ctx, boxTitleWait)
@@ -75,7 +75,7 @@ func (a *runtimeAsks) boxAppTitle(ctx context.Context, app string) string {
 }
 
 // boxDisplay resolves how the person knows the box subject names, from the
-// box's record under the runtime's box root (ASK-B1): "OpenCode in site",
+// box's record under the runtime's box root (ASK-B1): "<app> in site",
 // with the parent folder when another box of the app has a workspace of that
 // name. An unreadable record shows the app alone and writes one log line.
 // recorded reports whether the box root holds the box at all.

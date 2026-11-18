@@ -127,29 +127,3 @@ func TestMessagesColdRefusalUsesDurableNoticeForAddressedChat(t *testing.T) {
 		})
 	}
 }
-
-func TestMessagesColdSelectionUsesReceiverOwnerBeforeSenderConsent(t *testing.T) {
-	launch := &msg.ChatLaunch{Session: "11111111-1111-4111-8111-111111111111", Cwd: t.TempDir(), Origin: msg.ChatOriginDesktop, Mode: msg.ChatModePlan}
-	h, key, record, calls, _ := messagesStartProgressFixtureFor(t, "chat-owner", launch)
-	profile := h.directory.messageStartProfile
-	validated := false
-	h.directory.messageStartProfile = func(ctx context.Context, d wire.ApplicationDescriptor) (applicationMessageStartRequest, error) {
-		selected, err := profile(ctx, d)
-		if err != nil {
-			return selected, err
-		}
-		check := selected.Validate
-		selected.Validate = func(ctx context.Context) error { validated = true; return check(ctx) }
-		return selected, nil
-	}
-	// The receiver selection precedes sender consent and must use the receiver's
-	// owner even when the supplied sender snapshot names another account.
-	snapshot := *record
-	snapshot.Actor.Account = "foreign-sender-account"
-	if err := h.progressMessageStartSettled(t.Context(), key, &snapshot); err != nil {
-		t.Fatal(err)
-	}
-	if !validated || calls.Load() != 0 {
-		t.Fatal("receiver lookup used sender account or granted start", validated, calls.Load())
-	}
-}

@@ -58,7 +58,7 @@ func PrepareInstallerAgentImage(ctx context.Context, party AgentParty) (*AgentIm
 	} else if !errors.Is(err, ErrNoInstalledAgentImage) {
 		return nil, err
 	}
-	source, err := AgentGatewayProgram(ctx)
+	source, err := agentHelperSource(ctx, party)
 	if err != nil {
 		return nil, err
 	}

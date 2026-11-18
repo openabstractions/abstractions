@@ -104,6 +104,7 @@ struct EngineManifest
   std::optional<EngineLimits> limits
   std::map<std::string, std::string> folders
   std::vector<std::string> engine_ids
+  std::string title
 inline std::string encode(const EngineManifest& v)
 inline EngineManifest decode(std::string_view data)
 T from_json(std::string_view data)

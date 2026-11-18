@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -40,30 +39,6 @@ func agentSetupBlocker(err error, agent string) string {
 	return ""
 }
 
-// agentAttention keeps, by party, the sentence of the last connection
-// failure an agent page met, so the Catalog and Apps rows say Needs
-// attention instead of a plain Not connected. A read that works clears it.
-// It lives as long as the Panel.
-var agentAttention sync.Map
-
-// noteAgentAttention records party's failure sentence; "" clears it.
-func noteAgentAttention(party, sentence string) {
-	if sentence == "" {
-		agentAttention.Delete(party)
-		return
-	}
-	agentAttention.Store(party, sentence)
-}
-
-// agentAttentionFor is party's recorded failure sentence, or "".
-func agentAttentionFor(party string) string {
-	if value, ok := agentAttention.Load(party); ok {
-		sentence, _ := value.(string)
-		return sentence
-	}
-	return ""
-}
-
 // firstSentence is the reason part of a guidance sentence: its text up to
 // the first ". ", which drops the next step a page's own button offers.
 func firstSentence(text string) string {
@@ -71,22 +46,4 @@ func firstSentence(text string) string {
 		return text[:at+1]
 	}
 	return text
-}
-
-// connectFailed records a Connect that failed: the Catalog and Apps rows
-// read Needs attention with its reason, and Activity gets one line for the
-// attempt (agent-ux 2026-11-22).
-func (p *servicePanel) connectFailed(party, title, sentence string) {
-	noteAgentAttention(party, sentence)
-	p.appActivity.add(applicationActivity{App: title, What: "Connect stopped. " + firstSentence(sentence), Outcome: "Not connected"})
-}
-
-// disconnectDone records the outcome of a Disconnect press as one Activity
-// line in the words of the action the person chose.
-func (p *servicePanel) disconnectDone(title string, err error) {
-	if err != nil {
-		p.appActivity.add(applicationActivity{App: title, What: "Disconnect stopped. " + title + " is still connected to OpenAbstractions.", Outcome: "Connected"})
-		return
-	}
-	p.appActivity.add(applicationActivity{App: title, What: "Disconnected " + title + " from OpenAbstractions.", Outcome: "Not connected"})
 }

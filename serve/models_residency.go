@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -15,13 +16,13 @@ import (
 )
 
 // Model residency (oa:residency) is the model host's lender: residencyd
-// holds model memory and lends it to modelhostd and pytorchd through
-// abstraction.storage/loan@1 on the per-account endpoint residency
-// (provider kit KIT-MR1, KIT-MR15; architect ruling R1 of 2026-11-24).
+// holds model memory and lends it to modelhostd and the engine providers
+// that read model files through storage, over abstraction.storage/loan@1 on
+// the per-account endpoint residency (provider kit KIT-MR1, KIT-MR15).
 // `models host` declares it ahead of modelhost whenever residencyd sits
-// beside modelhostd, and withdraws it with the last of modelhost and
-// pytorch. The runtime starts it as soon as it serves
-// (providerSupervisor.start), since no runtime route carries loan@1.
+// beside modelhostd, and withdraws it with the model host. The runtime
+// starts it as soon as it serves (providerSupervisor.start), since no
+// runtime route carries loan@1.
 const (
 	// residencyName is its declaration's name (product.Residency).
 	residencyName = product.Residency
@@ -59,7 +60,7 @@ func residencyProgramBeside(program string) string {
 }
 
 // residencyState is residencyd's state folder: residency inside the model
-// host's, beside pytorch's. A model host with no named state folder keeps
+// host's. A model host with no named state folder keeps
 // modelhostd's default, OpenAbstractions/providers/modelhost.
 func residencyState(settings hostSettings) string {
 	if settings.state != "" {
@@ -87,24 +88,11 @@ func residencyCard(settings hostSettings) string {
 // card it holds device parts on (KIT-MR9), the engine providers it lends to
 // and the store configurations the model host reads, so both resolve one
 // manifest alike.
-func residencyArguments(settings hostSettings, state string) []string {
+func residencyArguments(settings hostSettings, state string, borrowers []string) []string {
 	arguments := []string{"serve", argEndpoint, residencyEndpoint, argState, state, argHoldResidency, resourceMemory,
-		argHoldResidency, residencyCard(settings), argBorrower, settings.program}
-	// pytorchd borrows as the Diffusers provider's declaration names it, or
-	// as the installation placed it beside modelhostd.
-	pytorch := settings.torch.program
-	if pytorch == "" {
-		name := pytorchProgram
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		beside := filepath.Join(filepath.Dir(filepath.Clean(settings.program)), name)
-		if info, err := os.Stat(beside); err == nil && info.Mode().IsRegular() {
-			pytorch = beside
-		}
-	}
-	if pytorch != "" && !samePrograms(pytorch, settings.program) {
-		arguments = append(arguments, argBorrower, pytorch)
+		argHoldResidency, residencyCard(settings)}
+	for _, borrower := range borrowers {
+		arguments = append(arguments, argBorrower, borrower)
 	}
 	for _, config := range settings.configs {
 		arguments = append(arguments, argConfig, config)
@@ -112,19 +100,105 @@ func residencyArguments(settings hostSettings, state string) []string {
 	return arguments
 }
 
+// residencyBorrowers are the programs residencyd lends to: the model host's
+// program, then the program of every registered native provider residency
+// lends to (residencyLendsTo). With no model host named, the tools folder is
+// the folder of the declared residencyd. A loan still needs the Rights
+// decision the runtime makes for the borrowing program.
+func residencyBorrowers(list wire.DeclarationList, host string) []string {
+	tools := ""
+	if host != "" {
+		tools = filepath.Dir(filepath.Clean(host))
+	}
+	for _, state := range list.Declarations {
+		if d := state.Declaration; tools == "" && d.Name == residencyName && filepath.IsAbs(d.Program) {
+			tools = filepath.Dir(filepath.Clean(d.Program))
+		}
+	}
+	var borrowers []string
+	add := func(program string) {
+		if residencyLendsTo(program, tools) && !slices.ContainsFunc(borrowers, func(p string) bool { return samePrograms(p, program) }) {
+			borrowers = append(borrowers, program)
+		}
+	}
+	add(host)
+	for _, state := range list.Declarations {
+		d := state.Declaration
+		if d.Name == residencyName || d.Name == modelHostName || d.Transport != wire.DeclarationTransportNative {
+			continue
+		}
+		if residencyLendsToDeclaration(d.Name, d.Contracts) {
+			add(d.Program)
+		}
+	}
+	return borrowers
+}
+
+// residencyLendsToDeclaration reports a declaration residency lends to by
+// what it serves: abstraction.storage/content-reader@1, or a name the
+// runtime's borrow rule covers.
+func residencyLendsToDeclaration(name string, contracts []string) bool {
+	return slices.Contains(contracts, contentReaderContract) || borrowRuleNames[name]
+}
+
+// residencyLendsTo is the one rule for the programs residency lends to: an
+// engine program OpenAbstractions installed, a regular file in the tools
+// folder that holds the model host and residencyd, and never a script host.
+// residencyd lends to that folder's programs when no borrower is named.
+func residencyLendsTo(program, tools string) bool {
+	if program == "" || tools == "" || !filepath.IsAbs(program) || !identity.ValidSubjectProgram(program) {
+		return false
+	}
+	if !identity.SameSubjectProgram(filepath.Dir(filepath.Clean(program)), filepath.Clean(tools)) {
+		return false
+	}
+	if identity.ScriptHostProgram(program, identity.Code{}) {
+		return false
+	}
+	// A link in the folder is another program's file.
+	info, err := os.Lstat(program)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// contentReaderContract is the contract an engine provider that reads model
+// files through storage serves.
+const contentReaderContract = "abstraction.storage/content-reader@1"
+
+// borrowRuleNames are the declaration names besides the model host's that
+// the runtime writes borrow rules for (runtimeBorrow.shippedPrograms).
+var borrowRuleNames = map[string]bool{pytorchName: true}
+
+// withBorrower is a residency serve line that names program after its last
+// borrower, or the line as it is when it names program already.
+func withBorrower(arguments []string, program string) []string {
+	at := slices.Index(arguments, argBorrower)
+	for i := 0; i+1 < len(arguments); i++ {
+		if arguments[i] == argBorrower {
+			if samePrograms(arguments[i+1], program) {
+				return arguments
+			}
+			at = i + 2
+		}
+	}
+	if at < 0 {
+		at = len(arguments)
+	}
+	return slices.Concat(arguments[:at], []string{argBorrower, program}, arguments[at:])
+}
+
 // residencyDeclaration is residency's declaration beside the model host's,
 // or nil when no residencyd sits beside modelhostd or its state folder has
 // no place.
 // Its resources name the card it holds; memory, which no declaration's
 // resources name, follows from its contract (lenderHolds).
-func residencyDeclaration(settings hostSettings) *wire.Declaration {
+func residencyDeclaration(settings hostSettings, borrowers []string) *wire.Declaration {
 	program := residencyProgramBeside(settings.program)
 	state := residencyState(settings)
 	if program == "" || state == "" {
 		return nil
 	}
 	return &wire.Declaration{Name: residencyName, Program: identity.NormalizeSubjectProgram(filepath.Clean(program)),
-		Arguments: residencyArguments(settings, state), Endpoint: residencyEndpoint, Transport: wire.DeclarationTransportNative,
+		Arguments: residencyArguments(settings, state, borrowers), Endpoint: residencyEndpoint, Transport: wire.DeclarationTransportNative,
 		Contracts: []string{storageLoan}, Guarantees: []string{inference.GuaranteeLocalOnly}, Resources: []string{residencyCard(settings)}, Models: []string{},
 		Activation: wire.ActivationOnDemand, Role: wire.DeclarationRoleProvider}
 }

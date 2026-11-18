@@ -176,17 +176,17 @@ function withoutRegistrationSources(context) {
   const src=fs.readFileSync(__dirname+'/service_page.go','utf8'),marker='const runtimeSupportScript = `',start=src.indexOf(marker)+marker.length;
   const support=src.slice(start,src.indexOf('`',start));
   const context={URLSearchParams,document:{getElementById:element,createElement:node},location:{search:'?k=test'},console,
-   fetch:async(path)=>{requests++;assert.equal(path,'/runtime');return {ok:true,json:async()=>({explicit:{program:'/opt/openabstractions/openabstractions',endpoint:'//./pipe/openabstractions-user-S-1-5-21-3833002460-2194338898-3510754826-1001-panel9-runtime'},capabilities:[{name:'Work submission',contract:'abstraction.job/acceptance@1',status:'unavailable',label:'Unavailable'},{name:'Logging',contract:'abstraction.logging/sink@1',status:'resolved',label:'Ready'}]})}}};
+   fetch:async(path)=>{requests++;assert.equal(path,'/runtime');return {ok:true,json:async()=>({explicit:{program:'/home/person/.local/lib/openabstractions/tools/openabstractions',endpoint:'//./pipe/openabstractions-user-S-1-5-21-3833002460-2194338898-3510754826-1001-panel9-runtime'},capabilities:[{name:'Work submission',contract:'abstraction.job/acceptance@1',status:'unavailable',label:'Unavailable'},{name:'Logging',contract:'abstraction.logging/sink@1',status:'resolved',label:'Ready'}]})}}};
   context.window=context;vm.runInNewContext(plainScript(),context);vm.runInNewContext(commonScript()+support,context);
   context.runtimeSupportStart();
   assert.equal(requests,0,'the support check waits for an explicit click');
   await element('status').onclick();
   const shown=element('runtime').children.map(c=>c.textContent||'').join(' | ');
   assert(shown.includes('Connected to OpenAbstractions.'));
-  assert(!shown.includes('S-1-5-21')&&!shown.includes('/opt/openabstractions'));
+  assert(!shown.includes('S-1-5-21')&&!shown.includes('.local/lib/openabstractions'));
   assert(!shown.includes('Work submission')&&!shown.includes('Logging: Ready'),'service diagnostics stay within support details');
   const details=element('runtime').children.find(c=>c.children&&c.children[0]&&c.children[0].textContent==='Technical details');
-  assert(details.children.some(c=>c.textContent.includes('/opt/openabstractions/openabstractions')));
+  assert(details.children.some(c=>c.textContent.includes('/home/person/.local/lib/openabstractions/tools/openabstractions')));
   assert(details.children.some(c=>c.textContent.includes("OpenAbstractions is running but doesn't provide background work on this account.")));
   assert(element('check-status').textContent.startsWith('Checked today at '));
   const settings=fs.readFileSync(__dirname+'/settings_page.go','utf8');

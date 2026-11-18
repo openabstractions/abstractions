@@ -56,7 +56,7 @@ func TestChatOpensWithTheHostsRecord(t *testing.T) {
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 	go func() {
-		done <- hostChatServe(recordHost{}, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+		done <- hostChatServe(recordHost{})(ctx, gateway.NewServer(b), b, agentServe{transport: st})
 	}()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
@@ -123,7 +123,7 @@ func TestPersonTurnReadsTheHostsRecordAgain(t *testing.T) {
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 	go func() {
-		done <- hostChatServe(renamedHost{title: title}, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+		done <- hostChatServe(renamedHost{title: title})(ctx, gateway.NewServer(b), b, agentServe{transport: st})
 	}()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {

@@ -34,7 +34,7 @@ type Facts struct {
 	Failure      string    // the last connection's failure sentence, or ""
 	UpdatedAt    time.Time // the last successful connection.update
 	RunningAtUpd bool      // the app ran when that update was written
-	AttachedAt   time.Time // the last attach of the helper from a chat
+	AttachedAt   time.Time // the start of the newest helper a chat attached
 	Running      bool
 	Chats        int
 }

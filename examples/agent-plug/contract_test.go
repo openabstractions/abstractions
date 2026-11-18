@@ -122,9 +122,13 @@ func runReferenceContract(t *testing.T, release contractRelease) {
 		t.Fatal(err)
 	}
 	plugtest.RunContract(t, plugtest.ContractCase{
-		Runtime:          oa,
-		Plug:             plugProgram,
-		Application:      contractApplication,
+		Runtime:     oa,
+		Plug:        plugProgram,
+		Application: contractApplication,
+		// example-agent's hooks call these plug tools. Its person-turn hook
+		// calls ToolPersonTurn, which no plug serves; that call is left out
+		// here until the person-turn signal of a hook is decided.
+		HostPieceCalls:   []string{ToolChatStart, ToolChatEnd},
 		Panel:            contractPanel,
 		NextPlugAdmitted: release.machineOwned,
 		NextPlug:         release.next,

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
@@ -29,7 +31,6 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
@@ -58,13 +59,9 @@ const (
 	// modelHostEmbed is the embedding profile this provider publishes when the
 	// engine was started with embeddings.
 	modelHostEmbed = "abstraction.inference/embed@1"
-	// pytorchName is the Diffusers provider as the models host declares it:
-	// its declaration, router host and provider identity (pytorch CONTRACT.md
-	// PYTORCH-D1; product.DiffusersModelsHost).
+	// pytorchName is the declaration name 0.9.0's models host wrote for an
+	// engine package's provider (product.DiffusersModelsHost).
 	pytorchName = product.DiffusersModelsHost
-	// pytorchProgram is that provider's program, beside the runtime's own
-	// operator programs when Setup installed it.
-	pytorchProgram = "pytorchd"
 	// residencyProgram is model residency (oa:residency, provider kit
 	// KIT-MR1), the model host's lender, installed beside modelhostd by the
 	// ModelHost feature.
@@ -92,12 +89,7 @@ const (
 	argVideoModel     = "--video-model"
 	argVideoKind      = "--video-kind"
 	argVideoEngine    = "--video-engine"
-	argTorchPython    = "--torch-python"
-	argTorchSource    = "--torch-source"
-	argVideoOption    = "--video-model-option"
 	argVideoEngineArg = "--video-engine-arg"
-	argImageModel     = "--image-model"
-	argImageTimeLimit = "--image-time-limit"
 	// argResidency names the lender modelhostd borrows model memory from
 	// (modelhostd serve --residency NAME).
 	argResidency = "--residency"
@@ -108,56 +100,26 @@ const (
 	// it from credentialsEndpointVar.
 	argKeyWrap      = "--key-wrap"
 	keyWrapEndpoint = "credentials-v1"
-	// pytorchd serve's names for the venv's python and AMD's source.
-	argPython = "--python"
-	argSource = "--source"
 )
 
-// The video engine kinds modelhostd serves (its --video-kind).
-const (
-	videoKindSdCpp = "sdcpp"
-	videoKindTorch = "torch"
-)
+// videoKindSdCpp is the video engine kind modelhostd serves (its
+// --video-kind).
+const videoKindSdCpp = "sdcpp"
 
-// hostMedia is the video and image engine this command sets beside the chat
-// models: an sd-server video in the model host's declaration (modelhost
-// README "Video"), the PyTorch sets in the PyTorch provider's (pytorch
-// CONTRACT.md PYTORCH-D1).
+// hostMedia is the sd-server video this command sets beside the chat models
+// (modelhost README "Video").
 type hostMedia struct {
 	// videoModel is the video model set served for profile video; empty
 	// serves no video.
-	videoModel string
-	// videoKind is sdcpp (sd-server at videoEngine) or torch (the OA PyTorch
-	// engine on torchPython with AMD's source at torchSource).
-	videoKind                string
-	videoEngine              string
-	torchPython, torchSource string
-	// options are the torch model set's options, NAME=VALUE.
-	options []string
+	videoModel  string
+	videoEngine string
 	// engineArgs are sd-server's extra arguments (modelhostd serve
-	// --video-engine-arg), which a hand-made declaration may carry; only the
-	// sdcpp kind reads them.
+	// --video-engine-arg), which a hand-made declaration may carry.
 	engineArgs []string
-	// imageModel is the image model set served for profile image on the
-	// PyTorch engine; empty serves no image.
-	imageModel string
 }
 
-func (m hostMedia) any() bool { return m.videoModel != "" || m.imageModel != "" }
-
-// hostVideo reports a video the model host serves: one on sd-server.
-func (m hostMedia) hostVideo() bool { return m.videoModel != "" && m.kind() == videoKindSdCpp }
-
-// torchAny reports a set the PyTorch provider serves.
-func (m hostMedia) torchAny() bool { return m.torchVideo() || m.imageModel != "" }
-
-// kind is the video kind, sdcpp when none was named.
-func (m hostMedia) kind() string {
-	if m.videoKind == "" {
-		return videoKindSdCpp
-	}
-	return m.videoKind
-}
+// hostVideo reports a video the model host serves.
+func (m hostMedia) hostVideo() bool { return m.videoModel != "" }
 
 // hostedModel is one entry of the allowlist as the declaration spells it.
 type hostedModel struct {
@@ -189,7 +151,7 @@ type hostSettings struct {
 	// state is the model host's private state folder, where engine install
 	// wrote the engine folder's record; empty is the provider's default.
 	state string
-	// media is the video and image engine the provider also serves.
+	// media is the sd-server video the provider also serves.
 	media hostMedia
 	// card is the number of the card the engines load into; empty is 0. The
 	// serve line carries it as --resource card:N, the declaration as the
@@ -203,32 +165,10 @@ type hostSettings struct {
 	// declared is what an existing declaration said that this command does
 	// not decide; a hand-made declaration keeps it.
 	declared declaredFields
-	// torch is the PyTorch provider's declaration beside the model host's,
-	// which media's PyTorch sets are written to.
-	torch torchSettings
-	// legacyTorch reports a model host serve line that still carries the
-	// PyTorch engine's options, which modelhostd refuses since the engine is
-	// its own provider; the next declaration moves them to that provider.
-	legacyTorch bool
-}
-
-// torchSettings are what the PyTorch provider's declaration carries besides
-// its sets: read from an existing declaration, then overridden by this
-// command's flags.
-type torchSettings struct {
-	program  string
-	endpoint string
-	resource string
-	proved   *heldApplicationManifest
-	// card is the card its engine loads into; empty takes the model host's.
-	card        string
-	invalidHold string
-	// state is pytorchd's state folder, where pytorchd models install
-	// recorded the sets' places; empty is the provider's default. Only a
-	// hand-made declaration names one.
-	state       string
-	passthrough []string
-	declared    declaredFields
+	// dropped are an engine package's words a model host serve line still
+	// carried; modelhostd refuses them, and the next declaration leaves them
+	// out with one log line.
+	dropped []string
 }
 
 // declaredFields are the parts of an existing model host declaration this
@@ -249,17 +189,10 @@ type declaredFields struct {
 }
 
 // hostContracts are the contracts this command declares for the model host
-// from its settings; image@1 among them is the one a declaration written
-// before the PyTorch provider carried.
+// from its settings; image@1 among them is the one an older declaration
+// carried.
 var hostContracts = []string{inference.Contract, modelHostEmbed, inference.PreloadContract, inference.VideoContract, inference.ImageContract}
 
-// pytorchContracts are the contracts this command declares for the PyTorch
-// provider.
-var pytorchContracts = []string{inference.VideoContract, inference.ImageContract}
-
-// modelsHostCommand declares one object as hosted, or takes one back, and
-// sets the video and image engine: an sd-server video on the model host, the
-// PyTorch sets on the PyTorch provider.
 // nativeProviderLimit is why this platform runs no native provider, or ""
 // where it runs them. A macOS socket endpoint cannot carry the Program proof a
 // provider requires of the runtime; the macOS package ships no model host.
@@ -288,6 +221,9 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	if command == "models host" && nativeProviderLimit != "" {
 		return &exitError{exitRefusedCall, fmt.Errorf("%s: %s", command, nativeProviderLimit)}
 	}
+	if moved := movedOption(args); moved != "" {
+		return movedOptionMistake(diagnostics, command, moved)
+	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	// badFlag below prints this program's own three-line mistake shape;
@@ -296,7 +232,6 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	options.bind(flags)
 	engine := flags.String("engine", "", "absolute path of the llama-server that modelhostd engine install staged")
 	program := flags.String("program", "", "the model host provider's program")
-	torchProgram := flags.String("pytorch-program", "", "the Diffusers provider's program")
 	providerEndpointName := flags.String("provider-endpoint", "", "the provider's own OA endpoint name; the declaration's own, else modelhost")
 	resourceEndpoint := flags.String("resource-endpoint", "", "where abstraction.resource/leases@1 answers")
 	as := flags.String("as", "", "the name callers ask for; the store's own name by default")
@@ -307,15 +242,10 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	flags.Var(&engineArgs, "engine-arg", "one extra argument for the engine")
 	stateDir := flags.String("state", "", "the model host's state folder, where engine install recorded the engine")
 	videoModel := flags.String("video-model", "", "the video model set the model host serves")
-	videoKind := flags.String("video-kind", "", "sdcpp or torch, the engine the video runs on")
+	videoKind := flags.String("video-kind", "", "sdcpp, the engine the video runs on")
 	videoEngine := flags.String("video-engine", "", "absolute path of the sd-server engine install staged")
 	getVideo := flags.Bool("get", false, "get the pinned sd-server and the video set's files through download jobs first")
 	credential := flags.String("credential", "", "a registered Hugging Face credential for gated video files")
-	torchPython := flags.String("torch-python", "", "absolute path of the reviewed venv's python")
-	torchSource := flags.String("torch-source", "", "AMD's Hummingbird-XT infer folder")
-	var videoOptions repeated
-	flags.Var(&videoOptions, "video-model-option", "one torch model set option, NAME=VALUE")
-	imageModel := flags.String("image-model", "", "the image model set the Diffusers provider serves")
 	card := flags.String("card", "", "the card the engines load into")
 	planOnly := flags.Bool("plan", false, "print the registry edits this command would make, as JSON, and write nothing")
 	positional, err := parsePositional(flags, args)
@@ -327,14 +257,13 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	if contentGiven && *contentPin == "" {
 		return flagMistake(diagnostics, command, modelsUsage, "--content requires a reviewed catalogue SHA-256")
 	}
-	if *getVideo && (*videoModel == "" || *videoEngine != "" || *videoKind == videoKindTorch) {
+	if *getVideo && (*videoModel == "" || *videoEngine != "") {
 		return flagMistake(diagnostics, command, modelsUsage, "--get takes --video-model SET of an sd-server set, and no --video-engine")
 	}
 	if *credential != "" && (!*getVideo || !validCredentialName(*credential)) {
 		return flagMistake(diagnostics, command, modelsUsage, "--credential names a registered credential and goes with --get")
 	}
-	mediaFlags := *videoModel != "" || *videoKind != "" || *videoEngine != "" || *torchPython != "" || *torchSource != "" ||
-		len(videoOptions) > 0 || *imageModel != ""
+	mediaFlags := *videoModel != "" || *videoKind != "" || *videoEngine != ""
 	if contentGiven && (command != "models host" || len(positional) != 1) {
 		return flagMistake(diagnostics, command, modelsUsage, "--content requires one models host object")
 	}
@@ -353,7 +282,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		// start duty does this after an upgrade changed the pin.
 	case len(positional) != 1:
 		if command == "models host" {
-			return flagMistake(diagnostics, command, modelsUsage, "name exactly one object, as <store>/<id>, or set --engine, --video-model or --image-model")
+			return flagMistake(diagnostics, command, modelsUsage, "name exactly one object, as <store>/<id>, or set --engine or --video-model")
 		}
 		return flagMistake(diagnostics, command, modelsUsage, "name exactly one object, as <store>/<id>")
 	}
@@ -368,24 +297,19 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	if *program != "" && !filepath.IsAbs(*program) {
 		return flagMistake(diagnostics, command, modelsUsage, "--program must be an absolute path")
 	}
-	if *torchProgram != "" && !filepath.IsAbs(*torchProgram) {
-		return flagMistake(diagnostics, command, modelsUsage, "--pytorch-program must be an absolute path")
-	}
 	if *stateDir != "" && !filepath.IsAbs(*stateDir) {
 		return flagMistake(diagnostics, command, modelsUsage, "--state must be an absolute path")
 	}
-	if *videoKind != "" && *videoKind != videoKindSdCpp && *videoKind != videoKindTorch {
-		return flagMistake(diagnostics, command, modelsUsage, "--video-kind is sdcpp or torch")
+	if *videoKind != "" && *videoKind != videoKindSdCpp {
+		return flagMistake(diagnostics, command, modelsUsage, "--video-kind is sdcpp")
 	}
 	if *card != "" {
 		if !validHostCardNumber(*card) {
 			return flagMistake(diagnostics, command, modelsUsage, "--card is a card number: 0, 1, ...")
 		}
 	}
-	for _, path := range []struct{ flag, value string }{{"--video-engine", *videoEngine}, {"--torch-python", *torchPython}, {"--torch-source", *torchSource}} {
-		if path.value != "" && !filepath.IsAbs(path.value) {
-			return flagMistake(diagnostics, command, modelsUsage, path.flag+" must be an absolute path")
-		}
+	if *videoEngine != "" && !filepath.IsAbs(*videoEngine) {
+		return flagMistake(diagnostics, command, modelsUsage, "--video-engine must be an absolute path")
 	}
 	// An engine named on the command line is proven against the model
 	// host's pin, with its state folder and engine arguments, before any
@@ -468,16 +392,9 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		}
 		settings, models := readHostDeclaration(list)
 		for _, entry := range page.Declarations {
-			var kept *declaredFields
-			switch entry.State.Declaration.Name {
-			case modelHostName:
-				kept = &settings.declared
-			case pytorchName:
-				kept = &settings.torch.declared
-			}
-			if kept != nil {
-				kept.extensions = slices.Clone(entry.SupportedExtensions)
-				kept.remotePin = entry.RemoteServerKeySHA256
+			if entry.State.Declaration.Name == modelHostName {
+				settings.declared.extensions = slices.Clone(entry.SupportedExtensions)
+				settings.declared.remotePin = entry.RemoteServerKeySHA256
 			}
 		}
 
@@ -489,7 +406,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			done()
 			for _, entry := range page.Declarations {
 				name := entry.State.Declaration.Name
-				if (name == modelHostName || name == pytorchName || name == residencyName) && plannedFromAnotherProgram(entry.State, appservice.ShippedDeclaration(standings.Standings, entry.State.Declaration)) {
+				if (name == modelHostName || name == residencyName) && plannedFromAnotherProgram(entry.State, appservice.ShippedDeclaration(standings.Standings, entry.State.Declaration)) {
 					return refusal(command, "forbidden", name+" was declared by another program; Setup replaces it explicitly")
 				}
 			}
@@ -521,8 +438,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			if len(kept) == count {
 				return refusal(command, "unknown", store+"/"+id+" is not hosted")
 			}
-			// The last model with no sd-server video withdraws the model host;
-			// the PyTorch provider's declaration stays as it is.
+			// The last model with no sd-server video withdraws the model host.
 			if plan != nil {
 				return plan.write(declareHost(w, writer, list, settings, kept, command, io.Discard, true, ""), output)
 			}
@@ -537,66 +453,40 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		// one. An earlier one that names this runtime's own is recognized by
 		// asking the runtime where it serves leases@1, and dropped.
 		runtimeLease := ""
-		if *resourceEndpoint == "" && (settings.resource != "" || settings.torch.resource != "") {
+		if *resourceEndpoint == "" && settings.resource != "" {
 			call, done = w.call()
 			//unchecked: a runtime that cannot answer leaves only the derived endpoints to compare against
 			runtimeLease, _ = runtimeLeaseEndpoint(call, machine)
 			done()
 		}
 		settings = settings.with(*program, *providerEndpointName, *engine, *resourceEndpoint, *idle, *embeddings, engineArgs, options.endpoint, runtimeLease)
-		// The PyTorch provider's declaration takes the same lease endpoint
-		// rule as the model host's.
-		settings.torch.resource = leaseEndpointFor(settings.torch.resource, *resourceEndpoint, options.endpoint, runtimeLease)
 		if *stateDir != "" {
-			// The PyTorch provider keeps its own state under the folder named
-			// for this runtime (withTorchDefaults).
-			settings.state, settings.torch.state = *stateDir, filepath.Join(*stateDir, pytorchName)
+			settings.state = *stateDir
 		}
 		if *card != "" {
-			settings.card, settings.torch.card = *card, *card
-			settings.invalidHold, settings.torch.invalidHold = "", ""
-		}
-		if *torchProgram != "" {
-			settings.torch.program = *torchProgram
+			settings.card, settings.invalidHold = *card, ""
 		}
 		var said []string
-		if mediaFlags || settings.legacyTorch {
-			media, note, mistake := settings.media.with(*videoModel, *videoKind, *videoEngine, *torchPython, *torchSource, videoOptions, *imageModel)
+		if mediaFlags {
+			media, mistake := settings.media.with(*videoModel, *videoEngine)
 			if mistake != "" {
 				return flagMistake(diagnostics, command, modelsUsage, mistake)
 			}
 			settings.media = media
-			if settings.legacyTorch && media.torchAny() {
-				said = append(said, "the Diffusers sets move from the model host's declaration to the Diffusers provider's ("+pytorchProgram+")")
-			}
-			if note != "" {
-				said = append(said, note)
-			}
-		}
-		settings = settings.withTorchDefaults()
-		// Each program is needed only for what it serves: a PyTorch set alone
-		// is the PyTorch provider's, a chat model or an sd-server video the
-		// model host's.
-		if settings.media.torchAny() && settings.torch.program == "" {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: the Diffusers sets are the Diffusers provider's, and no %s is beside this command; pass --pytorch-program",
-				command, pytorchProgram)}
 		}
 		if settings.program == "" && (len(positional) == 1 || len(models) > 0 || settings.media.hostVideo()) {
 			return &exitError{exitNotResolved, fmt.Errorf("%s: no %s beside this command; pass --program", command, modelHostProgram)}
 		}
-		checkMedia := mediaFlags || settings.legacyTorch
-		if checkMedia || *torchProgram != "" && settings.media.torchAny() {
-			if err := proveConfiguredMedia(command, &settings, diagnostics); err != nil {
+		if mediaFlags {
+			if err := proveVideoEngine(command, settings, diagnostics); err != nil {
 				return err
 			}
-			if settings.torch.proved != nil {
-				defer settings.torch.proved.Close()
+			if settings.media.hostVideo() {
+				said = append(said, "serving video "+settings.media.videoModel+" on "+videoKindSdCpp)
 			}
 		}
-		if checkMedia {
-			if settings.media.any() {
-				said = append(said, settings.media.describe())
-			}
+		if len(settings.dropped) > 0 {
+			slog.Warn("models host: the model host's declaration drops words its provider refuses; set them with the engine package's own command", "flags", strings.Join(droppedFlagNames(settings.dropped), " "), "command", movedCommand(settings.dropped))
 		}
 
 		if len(positional) == 1 {
@@ -686,86 +576,19 @@ func retryHostConflict(run func() error) error {
 	return err
 }
 
-// with applies this command's video and image flags over what the
-// declaration already carried. A change of kind drops what only the other
-// kind reads: sd-server's path and arguments for torch, and the PyTorch
-// interpreter, source, options and image model for sdcpp, which the note
-// names. An image set runs on the PyTorch engine with its venv alone, or
-// beside a PyTorch video. The mistake is a configuration that cannot run.
-func (m hostMedia) with(videoModel, videoKind, videoEngine, torchPython, torchSource string, options []string, imageModel string) (hostMedia, string, string) {
-	note := ""
-	// An image set alone reads as kind sdcpp, since no video names a kind;
-	// naming sdcpp beside it is the switch away from the PyTorch engine.
-	if videoKind != "" && (videoKind != m.kind() || videoKind == videoKindSdCpp && m.imageModel != "") {
-		switch videoKind {
-		case videoKindTorch:
-			// sd-server's path and arguments stay unwritten: the serve line
-			// names them only for the sdcpp kind (hostArguments).
-			if len(m.engineArgs) > 0 {
-				note = "sd-server arguments " + strings.Join(m.engineArgs, " ") + " dropped: only sd-server reads them"
-			}
-		case videoKindSdCpp:
-			if m.imageModel != "" && imageModel == "" {
-				note = "image model " + m.imageModel + " dropped: it runs on the Diffusers provider"
-			}
-			m.torchPython, m.torchSource, m.options, m.imageModel = "", "", nil, ""
-		}
-		m.videoKind = videoKind
-	}
+// with applies this command's video flags over what the declaration already
+// carried. The mistake is a configuration that cannot run.
+func (m hostMedia) with(videoModel, videoEngine string) (hostMedia, string) {
 	if videoModel != "" {
 		m.videoModel = videoModel
 	}
 	if videoEngine != "" {
 		m.videoEngine = videoEngine
 	}
-	if torchPython != "" {
-		m.torchPython = torchPython
+	if m.videoModel != "" && m.videoEngine == "" {
+		return m, "--video-engine names the sd-server that modelhostd engine install --kind sdcpp staged"
 	}
-	if torchSource != "" {
-		m.torchSource = torchSource
-	}
-	if len(options) > 0 {
-		m.options = append([]string(nil), options...)
-	}
-	if imageModel != "" {
-		m.imageModel = imageModel
-	}
-	if m.kind() == videoKindSdCpp {
-		m.videoKind = videoKindSdCpp
-	}
-	switch {
-	case m.imageModel != "" && m.videoModel != "" && m.kind() != videoKindTorch:
-		return m, note, "--image-model runs on the Diffusers provider, which a video runs on only with --video-kind torch; sd-server serves no image"
-	case m.imageModel != "" && m.torchPython == "":
-		return m, note, "--image-model needs --torch-python, the reviewed venv's python"
-	case m.torchVideo() && (m.torchPython == "" || m.torchSource == ""):
-		return m, note, "--video-kind torch needs --torch-python and --torch-source"
-	case m.kind() == videoKindSdCpp && m.videoModel != "" && m.videoEngine == "":
-		return m, note, "--video-engine names the sd-server that modelhostd engine install --kind sdcpp staged"
-	case !m.torchVideo() && len(m.options) > 0:
-		return m, note, "--video-model-option belongs to --video-kind torch"
-	}
-	return m, note, ""
-}
-
-// torchVideo reports a video served on the OA PyTorch engine.
-func (m hostMedia) torchVideo() bool { return m.videoModel != "" && m.kind() == videoKindTorch }
-
-// describe says what the model host serves besides chat.
-func (m hostMedia) describe() string {
-	var parts []string
-	diffusers, _ := product.EngineTitle(product.DiffusersModelsHost)
-	if m.videoModel != "" {
-		on := m.kind()
-		if on == videoKindTorch {
-			on = diffusers
-		}
-		parts = append(parts, "video "+m.videoModel+" on "+on)
-	}
-	if m.imageModel != "" {
-		parts = append(parts, "image "+m.imageModel+" on "+diffusers)
-	}
-	return "serving " + strings.Join(parts, " and ")
+	return m, ""
 }
 
 // waitingSaid is what the command says when the runtime keeps the model
@@ -773,142 +596,52 @@ func (m hostMedia) describe() string {
 // once the person allows the change. The last approved declaration keeps
 // serving meanwhile.
 func (m hostMedia) waitingSaid() string {
-	var names []string
-	if m.videoModel != "" {
-		title := m.videoModel
-		if set, ok := modelhost.ModelSetNamed(m.videoModel); ok {
-			title, _, _ = strings.Cut(set.DisplayTitle(), " (")
-		}
-		names = append(names, title)
-	}
-	if m.imageModel != "" {
-		names = append(names, m.imageModel)
-	}
-	if len(names) == 0 {
+	if m.videoModel == "" {
 		return "The model host is updated. The change starts once you allow the model host change in the OpenAbstractions question."
 	}
-	return strings.Join(names, " and ") + " is set up. It starts once you allow the model host change in the OpenAbstractions question."
+	title := m.videoModel
+	if set, ok := modelhost.ModelSetNamed(m.videoModel); ok {
+		title, _, _ = strings.Cut(set.DisplayTitle(), " (")
+	}
+	return title + " is set up. It starts once you allow the model host change in the OpenAbstractions question."
 }
 
-// proveMediaEngine asks the program the declaration will launch whether the
-// engine it names is the one it would start: modelhostd for sd-server against
-// its pin (modelhost MODELHOST-V1), pytorchd for the PyTorch venv and AMD's
-// source for a configured PyTorch video, or the venv and dependencies for a
-// configured PyTorch image (pytorch PYTORCH-T1).
-func proveMediaEngine(command string, settings hostSettings, diagnostics io.Writer) error {
+// proveVideoEngine asks modelhostd whether the sd-server the declaration
+// names is the one its pin allows (modelhost MODELHOST-V1).
+func proveVideoEngine(command string, settings hostSettings, diagnostics io.Writer) error {
 	m := settings.media
-	var args []string
-	program, state := settings.torch.program, settings.torch.state
-	what := m.kind() + " video"
-	switch {
-	case m.torchVideo():
-		what = "Diffusers video"
-		args = []string{"engine", "check", "--set", m.videoModel, argPython, m.torchPython, argSource, m.torchSource}
-	case m.videoModel != "" && m.videoEngine != "":
-		program, state = settings.program, settings.state
-		args = []string{"engine", "check", "--kind", videoKindSdCpp, "--engine", m.videoEngine}
-	case m.imageModel != "":
-		what = "Diffusers image"
-		args = []string{"engine", "check", "--set", m.imageModel, argPython, m.torchPython}
-	default:
+	if m.videoModel == "" || m.videoEngine == "" {
 		return nil
 	}
-	if state != "" {
-		args = append(args, argState, state)
+	args := []string{"engine", "check", "--kind", videoKindSdCpp, "--engine", m.videoEngine}
+	if settings.state != "" {
+		args = append(args, argState, settings.state)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	releaseSettings, guardErr := selectedStateGuard(ctx, state)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	releaseSettings, guardErr := selectedStateGuard(ctx, settings.state)
 	if guardErr != nil {
 		return guardErr
 	}
 	defer releaseSettings()
 	var stderr strings.Builder
-	check := childproc.Hidden(exec.CommandContext(ctx, program, args...))
+	check := childproc.Hidden(exec.CommandContext(ctx, settings.program, args...))
 	check.Stdout, check.Stderr = io.Discard, &stderr
 	if err := check.Run(); err != nil {
-		// The model host's words can quote the engine's output; they are
-		// shown only as redact.Line makes them.
-		first, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
 		// The provider's words can quote the engine's output; they are shown
 		// only as redact.Line makes them.
-		first = strings.TrimSpace(first)
-		for _, prefix := range []string{"modelhostd engine check:", "pytorchd engine check:"} {
-			first = strings.TrimSpace(strings.TrimPrefix(first, prefix))
-		}
+		first, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		first = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(first), "modelhostd engine check:"))
 		if first = redact.Line(first, 0); first == "" {
 			first = err.Error()
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return flagMistake(diagnostics, command, modelsUsage, fmt.Sprintf("the %s engine is refused engine:none: %s", what, first))
+			return flagMistake(diagnostics, command, modelsUsage, fmt.Sprintf("the sdcpp video engine is refused engine:none: %s", first))
 		}
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %s cannot check the %s engine: %s", command, program, what, first)}
+		return &exitError{exitNotResolved, fmt.Errorf("%s: %s cannot check the sdcpp video engine: %s", command, settings.program, first)}
 	}
 	return nil
-}
-
-// Retain the exact local Diffusers image through the check and Registry write.
-// Other platforms retain their existing media check and registration path.
-func proveConfiguredMedia(command string, settings *hostSettings, diagnostics io.Writer) error {
-	if !settings.media.torchAny() || runtime.GOOS != "windows" {
-		return proveMediaEngine(command, *settings, diagnostics)
-	}
-	ctx := context.Background()
-	program, err := openRegistryProgramImage(ctx, fileid.Self, settings.torch.program)
-	if err != nil {
-		return fmt.Errorf("%s: resolve the configured Diffusers provider: %w", command, err)
-	}
-	defer func() {
-		if settings.torch.proved != program {
-			program.Close()
-		}
-	}()
-	check := *settings
-	check.torch.program = applicationV3HeldProgram(program)
-	if err := proveMediaEngine(command, check, diagnostics); err != nil {
-		return err
-	}
-	if check.media.imageModel != "" && (check.media.hostVideo() || check.media.torchVideo()) {
-		check.media.videoModel = ""
-		if err := proveMediaEngine(command, check, diagnostics); err != nil {
-			return err
-		}
-	}
-	if err := program.Recheck(ctx); err != nil {
-		return fmt.Errorf("%s: the configured Diffusers provider changed during its engine check: %w", command, err)
-	}
-	settings.torch.proved = program
-	settings.torch.program = check.torch.program
-	return nil
-}
-
-// withTorchDefaults fills what the PyTorch provider's declaration takes from
-// the runtime and the model host when nothing named it: pytorchd beside this
-// command, its own endpoint name, the model host's lease endpoint and card,
-// and a state folder of its own inside the model host's when that one is
-// named. An isolated runtime names the model host's state folder; inside it
-// the PyTorch provider's places, quarantine and engine files stay that
-// runtime's, apart from the person's default folder and from the model
-// host's own files.
-func (s hostSettings) withTorchDefaults() hostSettings {
-	t := &s.torch
-	if t.program == "" {
-		t.program = siblingProgram(pytorchProgram)
-	}
-	if t.endpoint == "" {
-		t.endpoint = pytorchName
-	}
-	if t.resource == "" {
-		t.resource = s.resource
-	}
-	if t.card == "" {
-		t.card = s.card
-	}
-	if t.state == "" && s.state != "" {
-		t.state = filepath.Join(s.state, pytorchName)
-	}
-	return s
 }
 
 // with applies this command's flags over what the declaration already carried.
@@ -1013,8 +746,8 @@ func proveHostEngine(command string, settings hostSettings, diagnostics io.Write
 	if _, err := os.Stat(engine); err != nil {
 		return flagMistake(diagnostics, command, modelsUsage, fmt.Sprintf("no engine at %s", engine))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	releaseSettings, guardErr := selectedStateGuard(ctx, settings.state)
 	if guardErr != nil {
 		return guardErr
@@ -1077,12 +810,10 @@ func siblingProgram(name string) string {
 	return path
 }
 
-// readHostDeclaration reads the model host's and the PyTorch provider's
-// declarations back: what they were given and what they host, the video and
-// image engine and the card among it, and the fields this command keeps as
-// they were. The PyTorch provider's declaration, when there is one, is the
-// record of the PyTorch sets; a model host serve line that still carries them
-// is read as legacyTorch. A registry with neither reads empty.
+// readHostDeclaration reads the model host's declaration back: what it was
+// given and what it hosts, the video and the card among it, and the fields
+// this command keeps as they were. A registry without one reads empty. No
+// other provider's declaration is read.
 func readHostDeclaration(list wire.DeclarationList) (hostSettings, []hostedModel) {
 	var settings hostSettings
 	var models []hostedModel
@@ -1097,28 +828,6 @@ func readHostDeclaration(list wire.DeclarationList) (hostSettings, []hostedModel
 			settings.card = card
 		}
 	}
-	d := existingDeclaration(list, pytorchName)
-	if d == nil {
-		return settings, models
-	}
-	torch, media := readPytorchArguments(d.Arguments)
-	torch.program, torch.endpoint = d.Program, d.Endpoint
-	var card string
-	torch.declared, card = readDeclared(d, pytorchContracts)
-	if torch.card == "" {
-		torch.card = card
-	}
-	// The PyTorch provider's own declaration names the PyTorch sets; what a
-	// model host line still carried of them is dropped.
-	settings.torch = torch
-	if settings.media.torchVideo() {
-		settings.media.videoModel, settings.media.videoKind = "", ""
-	}
-	if media.videoModel != "" {
-		settings.media.videoModel, settings.media.videoKind = media.videoModel, videoKindTorch
-	}
-	settings.media.torchPython, settings.media.torchSource = media.torchPython, media.torchSource
-	settings.media.options, settings.media.imageModel = media.options, media.imageModel
 	return settings, models
 }
 
@@ -1159,21 +868,14 @@ func readDeclared(d *wire.Declaration, declares []string) (declaredFields, strin
 }
 
 // serveFlags are the modelhostd serve flags this command writes itself, each
-// taking one value; a repeatable one gathers every value. The PyTorch
-// engine's flags are read from a line written before the PyTorch provider,
-// to move them to its declaration.
+// taking one value; a repeatable one gathers every value. The words an older
+// line carries for an engine package's provider are among them, to be
+// dropped.
 var serveFlags = map[string]bool{
 	argEndpoint: false, argRuntimeProgram: true, argEngine: false, argResource: false, argHold: false,
 	argIdle: false, argState: false, argEngineArg: true, argModel: true, argModelContent: true, argVideoModel: false, argConfig: true,
-	argVideoKind: false, argVideoEngine: false, argTorchPython: false, argTorchSource: false,
-	argVideoOption: true, argVideoEngineArg: true, argImageModel: false, argImageTimeLimit: false, argResidency: false,
-	argKeyWrap: false,
-}
-
-// pytorchServeFlags are the pytorchd serve flags this command writes itself.
-var pytorchServeFlags = map[string]bool{
-	argEndpoint: false, argRuntimeProgram: true, argResource: false, argHold: false, argState: false,
-	argPython: false, argSource: false, argVideoModel: false, argVideoOption: true, argImageModel: false,
+	argVideoKind: false, argVideoEngine: false, argVideoEngineArg: true, argResidency: false, argKeyWrap: false,
+	"--torch-python": false, "--torch-source": false, "--video-model-option": true, "--image-model": false, "--image-time-limit": false,
 }
 
 // walkServeLine is the one reader of a provider's serve line, the arguments
@@ -1224,8 +926,8 @@ func walkServeLine(args []string, known map[string]bool, boolean string, take fu
 
 // readServeArguments reads a model host's serve line. A flag this command
 // writes is taken, so a duplicate cannot survive beside the value this
-// command writes; the PyTorch engine's flags a line written before the
-// PyTorch provider carries are read as legacyTorch.
+// command writes; an engine package's words an older line carries are
+// gathered in dropped.
 func readServeArguments(args []string) (hostSettings, []hostedModel) {
 	var settings hostSettings
 	var models []hostedModel
@@ -1260,21 +962,15 @@ func readServeArguments(args []string) (hostSettings, []hostedModel) {
 		case argVideoModel:
 			settings.media.videoModel = value
 		case argVideoKind:
-			settings.media.videoKind = value
+			if value != videoKindSdCpp {
+				settings.dropped = append(settings.dropped, name, value)
+			}
 		case argVideoEngine:
 			settings.media.videoEngine = value
-		case argTorchPython:
-			settings.media.torchPython = value
-		case argTorchSource:
-			settings.media.torchSource = value
-		case argVideoOption:
-			settings.media.options = append(settings.media.options, value)
 		case argVideoEngineArg:
 			settings.media.engineArgs = append(settings.media.engineArgs, value)
-		case argImageModel:
-			settings.media.imageModel = value
-		case argImageTimeLimit:
-			settings.torch.passthrough = append(settings.torch.passthrough, argImageTimeLimit, value)
+		default:
+			settings.dropped = append(settings.dropped, name, value)
 		}
 	})
 	seenContent := map[string]bool{}
@@ -1296,40 +992,15 @@ func readServeArguments(args []string) (hostSettings, []hostedModel) {
 		}
 		seenContent[object] = true
 	}
-	m := settings.media
-	settings.legacyTorch = m.torchPython != "" || m.torchSource != "" || len(m.options) > 0 || m.imageModel != "" ||
-		m.videoKind == videoKindTorch || len(settings.torch.passthrough) > 0
-	return settings, models
-}
-
-// readPytorchArguments reads the PyTorch provider's serve line: its
-// settings, and its sets with the venv and source they run on.
-func readPytorchArguments(args []string) (torchSettings, hostMedia) {
-	var settings torchSettings
-	var media hostMedia
-	settings.passthrough = walkServeLine(args, pytorchServeFlags, "", func(name, value string, _ bool) {
-		switch name {
-		case argEndpoint, argRuntimeProgram:
-			// Rewritten from this runtime at every declaration.
-		case argResource:
-			settings.resource = value
-		case argHold:
-			settings.card, settings.invalidHold = readHostHold(value)
-		case argState:
-			settings.state = value
-		case argPython:
-			media.torchPython = value
-		case argSource:
-			media.torchSource = value
-		case argVideoModel:
-			media.videoModel, media.videoKind = value, videoKindTorch
-		case argVideoOption:
-			media.options = append(media.options, value)
-		case argImageModel:
-			media.imageModel = value
+	if len(settings.dropped) > 0 {
+		// A video an older line ran on another engine is that engine's;
+		// the model host serves no video for it.
+		if slices.Contains(settings.dropped, argVideoKind) {
+			settings.dropped = append(settings.dropped, argVideoModel, settings.media.videoModel)
+			settings.media = hostMedia{}
 		}
-	})
-	return settings, media
+	}
+	return settings, models
 }
 
 // serveFlag reads one argument as a flag: its name in this command's --name
@@ -1384,8 +1055,7 @@ func parseHostedModel(entry string) (hostedModel, bool) {
 }
 
 // hostArguments is the model host's declared serve command line for these
-// settings and models; readHostDeclaration reads it back. It names no
-// PyTorch engine option: those are the PyTorch provider's (pytorchArguments).
+// settings and models; readHostDeclaration reads it back.
 func hostArguments(settings hostSettings, models []hostedModel, runtimePrograms []string) []string {
 	arguments := []string{"serve", argEndpoint, providerEndpointToken}
 	if settings.engine != "" {
@@ -1444,37 +1114,6 @@ func hostArguments(settings hostSettings, models []hostedModel, runtimePrograms 
 	return append(arguments, settings.passthrough...)
 }
 
-// pytorchArguments is the PyTorch provider's declared serve command line:
-// pytorchd serve with the venv, AMD's source for a video, the sets and the
-// card (pytorch PYTORCH-D1).
-func pytorchArguments(settings hostSettings, runtimePrograms []string) []string {
-	t, media := settings.torch, settings.media
-	arguments := []string{"serve", argEndpoint, providerEndpointToken}
-	// A lease endpoint only when the person named one; otherwise the runtime
-	// that starts the provider names its own (ABSTRACTION_RESOURCE_ENDPOINT).
-	if t.resource != "" {
-		arguments = append(arguments, argResource, t.resource)
-	}
-	arguments = append(arguments, argHold, ResourceCard(t.cardNumber()))
-	for _, program := range runtimePrograms {
-		arguments = append(arguments, argRuntimeProgram, program)
-	}
-	if t.state != "" {
-		arguments = append(arguments, argState, t.state)
-	}
-	arguments = append(arguments, argPython, media.torchPython)
-	if media.torchVideo() {
-		arguments = append(arguments, argSource, media.torchSource, argVideoModel, media.videoModel)
-		for _, option := range media.options {
-			arguments = append(arguments, argVideoOption, option)
-		}
-	}
-	if media.imageModel != "" {
-		arguments = append(arguments, argImageModel, media.imageModel)
-	}
-	return append(arguments, t.passthrough...)
-}
-
 // modelHostDeclaration is the one model host declaration the settings and models
 // describe: chat and embed for the hosted objects, video for an sd-server
 // video, each profile with its own models, and the card its engines load
@@ -1512,25 +1151,6 @@ func modelHostDeclaration(settings hostSettings, models []hostedModel, runtimePr
 		settings.cardNumber(), contracts, profiles, names, settings.declared)
 }
 
-// pytorchDeclaration is the PyTorch provider's declaration: video@1 for a
-// PyTorch video and image@1 for an image set, each model scoped to its
-// profile, and the card its engine loads into (pytorch PYTORCH-D1).
-func pytorchDeclaration(settings hostSettings, runtimePrograms []string) wire.Declaration {
-	var contracts, profiles, names []string
-	media := settings.media
-	if media.torchVideo() {
-		contracts, profiles = append(contracts, inference.VideoContract), append(profiles, router.ProfileVideo)
-		names = append(names, router.ProfileVideo+":"+media.videoModel)
-	}
-	if media.imageModel != "" {
-		contracts, profiles = append(contracts, inference.ImageContract), append(profiles, router.ProfileImage)
-		names = append(names, router.ProfileImage+":"+media.imageModel)
-	}
-	t := settings.torch
-	return nativeCardDeclaration(pytorchName, t.program, t.endpoint, pytorchArguments(settings, runtimePrograms),
-		t.cardNumber(), contracts, profiles, names, t.declared)
-}
-
 // nativeCardDeclaration is a native provider's declaration that names the card its
 // engines load weights into beside its profiles, so Declare writes the
 // program its card rules through the one card-rules writer (facade
@@ -1557,21 +1177,7 @@ func nativeCardDeclaration(name, program, endpoint string, arguments []string, c
 }
 
 // cardNumber is the card the engines load into, 0 unless one was named.
-func (s hostSettings) cardNumber() string {
-	if s.card == "" {
-		return "0"
-	}
-	return s.card
-}
-
-// cardNumber is the card the PyTorch engine loads into, 0 unless one was
-// named.
-func (t torchSettings) cardNumber() string {
-	if t.card == "" {
-		return "0"
-	}
-	return t.card
-}
+func (s hostSettings) cardNumber() string { return cmp.Or(s.card, "0") }
 
 // sameHostDeclaration reports whether a declaration already says everything
 // the new one would, so declaring it again would change nothing.
@@ -1586,48 +1192,33 @@ func sameHostDeclaration(existing *wire.Declaration, next wire.Declaration) bool
 }
 
 // declareHost writes the declarations the settings and the models describe:
-// the model host's for the hosted objects and an sd-server video, and the
-// PyTorch provider's for the PyTorch sets, each in place of its existing one.
-// A declaration with nothing left to serve is withdrawn, and one that would
-// change nothing is not written again. The PyTorch provider's is written
-// first, so a model host declaration that still carried the PyTorch sets
-// loses them only once they are declared there.
+// model residency's and the model host's for the hosted objects and an
+// sd-server video, each in place of its existing one. A declaration with
+// nothing left to serve is withdrawn, and one that would change nothing is
+// not written again. No other provider's declaration is read or written.
 func declareHost(w *waiting, registry modelHostRegistryEditor, list wire.DeclarationList, settings hostSettings, models []hostedModel,
 	command string, output io.Writer, asJSON bool, said string) error {
-	for _, hold := range []string{settings.invalidHold, settings.torch.invalidHold} {
-		if hold != "" {
-			return refusal(command, "invalid", "the declared --resource "+redact.Line(hold, 0)+" is unsupported; name card:0, card:1, ... or explicitly select --card")
-		}
+	if settings.invalidHold != "" {
+		return refusal(command, "invalid", "the declared --resource "+redact.Line(settings.invalidHold, 0)+" is unsupported; name card:0, card:1, ... or explicitly select --card")
 	}
 	programs, err := modelHostRuntimePrograms()
 	if err != nil {
 		return fmt.Errorf("%s: runtime program: %w", command, err)
 	}
-	settings = settings.withTorchDefaults()
 	settings.configs = hostStoreConfigs(list, settings.configs, models)
 	// Model residency is declared ahead of the model host, whose serve line
-	// names it, and withdrawn with the last engine provider it lends to
-	// (architect ruling R1 of 2026-11-24).
+	// names it, and withdrawn with the last provider it lends to.
 	steps := []declarationStep{
-		{name: pytorchName, who: "the Diffusers provider", existing: existingDeclaration(list, pytorchName), extensions: settings.torch.declared.extensions, remotePin: settings.torch.declared.remotePin},
 		{name: residencyName, who: "model residency", existing: existingDeclaration(list, residencyName)},
 		{name: modelHostName, who: "the model host", existing: existingDeclaration(list, modelHostName), extensions: settings.declared.extensions, remotePin: settings.declared.remotePin},
 	}
-	const torchStep, residencyStep, hostStep = 0, 1, 2
-	if settings.media.torchAny() || len(settings.torch.declared.contracts) > 0 {
-		if settings.torch.program == "" {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: the Diffusers sets are the Diffusers provider's, and no %s is beside this command; pass --pytorch-program",
-				command, pytorchProgram)}
-		}
-		d := pytorchDeclaration(settings, programs)
-		steps[torchStep].next = &d
-	}
+	const residencyStep, hostStep = 0, 1
 	if len(models) > 0 || settings.media.hostVideo() || len(settings.declared.contracts) > 0 {
 		d := modelHostDeclaration(settings, models, programs)
 		steps[hostStep].next = &d
-	}
-	if steps[hostStep].next != nil || steps[torchStep].next != nil {
-		steps[residencyStep].next = residencyDeclaration(settings)
+		steps[residencyStep].next = residencyDeclaration(settings, residencyBorrowers(list, settings.program))
+	} else if len(residencyBorrowers(list, "")) > 0 {
+		steps[residencyStep].next = steps[residencyStep].existing
 	}
 	// Validate the complete plan before generating its typed declaration or
 	// making its first edit. Scoped retention must keep the existing field refusal.
@@ -1636,20 +1227,6 @@ func declareHost(w *waiting, registry modelHostRegistryEditor, list wire.Declara
 			if field := validProviderDeclaration(declarationOf(*step.next)); field != "" {
 				return refusal(command, "invalid", step.name+":"+field)
 			}
-		}
-	}
-	if steps[torchStep].next != nil {
-		step := &steps[torchStep]
-		if command == "models unhost" {
-			step.next = step.existing
-		} else if writer, ok := registry.(*modelHostRegistryWriter); ok &&
-			(step.existing == nil || samePrograms(step.existing.Program, step.next.Program)) {
-			spec, buildErr := writer.pyTorchSpec(*step.next, settings.torch)
-			if buildErr != nil {
-				return buildErr
-			}
-			step.spec = spec
-			step.recheckImage = settings.torch.proved != nil && spec != nil && managedPyTorchRecipes(*spec)
 		}
 	}
 	if steps[hostStep].next != nil {
@@ -1669,8 +1246,8 @@ func declareHost(w *waiting, registry modelHostRegistryEditor, list wire.Declara
 		}
 		steps[hostStep].spec = &built
 	}
-	if steps[torchStep].next == nil && steps[hostStep].next == nil && steps[torchStep].existing == nil && steps[hostStep].existing == nil {
-		return refusal(command, "invalid", "the model host would serve nothing: host an object, or set --video-model or --image-model")
+	if steps[hostStep].next == nil && steps[hostStep].existing == nil {
+		return refusal(command, "invalid", "the model host would serve nothing: host an object, or set --video-model")
 	}
 	revision := list.Revision
 	var last *wire.DeclarationChange
@@ -1700,7 +1277,7 @@ func declareHost(w *waiting, registry modelHostRegistryEditor, list wire.Declara
 		var kept []string
 		for _, note := range notes {
 			for _, part := range strings.Split(note, "; ") {
-				if part != "" && part != settings.media.describe() {
+				if part != "" && !strings.HasPrefix(part, "serving video ") {
 					kept = append(kept, part)
 				}
 			}
@@ -1808,7 +1385,6 @@ type declarationStep struct {
 	extensions     []wire.DeclarationExtension
 	remotePin      string
 	spec           *registration.RegistrationSpec
-	recheckImage   bool
 }
 
 // modelHostRegistryEditor is the existing registry edit surface used by one
@@ -1849,52 +1425,7 @@ func newModelHostRegistryWriter(ctx context.Context, legacy modelHostRegistryEdi
 	}
 }
 
-func (w *modelHostRegistryWriter) pyTorchSpec(next wire.Declaration, settings torchSettings) (*registration.RegistrationSpec, error) {
-	var prior *registration.ProviderFacet
-	ref := registration.FacetReference{Kind: registration.FacetKindProvider, Name: pytorchName}
-	for _, row := range w.current {
-		if samePrograms(row.Spec.Program, next.Program) {
-			if facet, ok := registrationFacetValue(row.Spec, ref).(registration.ProviderFacet); ok {
-				prior = &facet
-				break
-			}
-		}
-	}
-	if settings.proved == nil && (prior == nil || len(prior.Recipes) == 0 && len(prior.Engines) == 0 && len(prior.ConfigKeys) == 0) {
-		return nil, nil
-	}
-	if settings.proved != nil {
-		if err := settings.proved.Recheck(context.Background()); err != nil {
-			return nil, fmt.Errorf("the configured Diffusers provider changed before registration: %w", err)
-		}
-	}
-	file := providerFile{Version: providerFileVersion, Declaration: declarationOf(next)}
-	file.Declaration.SupportedExtensions = extensionsOf(settings.declared.extensions)
-	_, spec, err := legacyRegistrationSpec(file)
-	if err != nil {
-		return nil, err
-	}
-	facet := &spec.Providers[0]
-	if prior != nil {
-		facet.ConfigKeys = slices.Clone(prior.ConfigKeys)
-		facet.Engines = slices.Clone(prior.Engines)
-		for _, recipe := range prior.Recipes {
-			scope := slices.DeleteFunc(slices.Clone(recipe.Modalities), func(modality string) bool {
-				return !slices.Contains(facet.Models, registration.ScopedModel{Model: recipe.Model, Modality: modality})
-			})
-			if len(scope) != 0 {
-				recipe.Modalities = scope
-				facet.Recipes = append(facet.Recipes, recipe)
-			}
-		}
-	}
-	if settings.proved != nil {
-		attachPyTorchRecipes(facet)
-	}
-	return &spec, nil
-}
-
-func (w *modelHostRegistryWriter) WriteConfigured(ctx context.Context, spec registration.RegistrationSpec, recheckImage bool) (wire.DeclarationChange, error) {
+func (w *modelHostRegistryWriter) WriteConfigured(ctx context.Context, spec registration.RegistrationSpec) (wire.DeclarationChange, error) {
 	var matched *registration.Registration
 	for i := range w.current {
 		if samePrograms(w.current[i].Spec.Program, spec.Program) {
@@ -1924,9 +1455,7 @@ func (w *modelHostRegistryWriter) WriteConfigured(ctx context.Context, spec regi
 		if encodeErr != nil {
 			return wire.DeclarationChange{}, encodeErr
 		}
-		// Explicit Diffusers reconfiguration must reach the native receiver
-		// even when only the verified image bytes have changed.
-		if !recheckImage && slices.Equal(after, before) {
+		if slices.Equal(after, before) {
 			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeApplied, Revision: matched.Revision, Reason: "unchanged"}, nil
 		}
 		change, err = w.typed.Replace(ctx, matched.Revision, *copy)
@@ -1954,7 +1483,7 @@ func (w *modelHostRegistryWriter) WriteConfigured(ctx context.Context, spec regi
 // written is a hostConflict when first is set, so the command reads again.
 func (step declarationStep) apply(w *waiting, registry modelHostRegistryEditor, revision, command string, first bool) (*wire.DeclarationChange, string, error) {
 	typed, typedWrite := registry.(interface {
-		WriteConfigured(context.Context, registration.RegistrationSpec, bool) (wire.DeclarationChange, error)
+		WriteConfigured(context.Context, registration.RegistrationSpec) (wire.DeclarationChange, error)
 	})
 	typedWrite = typedWrite && step.spec != nil
 	if !typedWrite && (step.next == nil && step.existing == nil || step.next != nil && sameHostDeclaration(step.existing, *step.next)) {
@@ -1966,7 +1495,7 @@ func (step declarationStep) apply(w *waiting, registry modelHostRegistryEditor, 
 	var change wire.DeclarationChange
 	var err error
 	if typedWrite {
-		change, err = typed.WriteConfigured(call, *step.spec, step.recheckImage)
+		change, err = typed.WriteConfigured(call, *step.spec)
 		if err == nil && change.Reason == "unchanged" {
 			return nil, "", nil
 		}
@@ -2152,8 +1681,8 @@ func hostedManifestNamed(m content.Manifest, id string) bool {
 }
 
 func printHosted(output io.Writer, settings hostSettings, models []hostedModel) error {
-	if settings.media.any() {
-		if _, err := fmt.Fprintln(output, settings.media.describe()); err != nil {
+	if settings.media.hostVideo() {
+		if _, err := fmt.Fprintln(output, "serving video "+settings.media.videoModel+" on "+videoKindSdCpp); err != nil {
 			return err
 		}
 	}
@@ -2387,4 +1916,17 @@ func writeHostedApplyRules(ctx context.Context, operator *inferenceOperator, pro
 			report(err)
 		}
 	}
+}
+
+// droppedFlagNames are the flag names of dropped, which holds name and value
+// pairs. A log line names the flags and never their values, which may name
+// a person's folders.
+func droppedFlagNames(dropped []string) []string {
+	var names []string
+	for i := 0; i < len(dropped); i += 2 {
+		if !slices.Contains(names, dropped[i]) {
+			names = append(names, dropped[i])
+		}
+	}
+	return names
 }

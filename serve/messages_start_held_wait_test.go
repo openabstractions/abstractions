@@ -9,10 +9,6 @@ import (
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
 
-// A message for a receiver whose earlier start is kept with an unknown
-// outcome waits for that attempt's expiry: it counts no try and gets no
-// woken gap. This holds for another chat of the receiver and for the same
-// closed chat.
 // The second question's stored lifetimes. They are record fields that
 // outlast the test; nothing waits on them.
 const (
@@ -20,63 +16,50 @@ const (
 	heldTestAnswerWindow = time.Minute
 )
 
+// A message for a receiver whose earlier start is kept with an unknown
+// outcome waits for that attempt's expiry: it counts no try and gets no
+// woken gap.
 func TestMessagesStartHeldAttemptIsAWait(t *testing.T) {
-	for _, same := range []bool{false, true} {
-		name := "other chat"
-		if same {
-			name = "same chat"
-		}
-		t.Run(name, func(t *testing.T) {
-			h, key, r, calls, _ := chatStartFixture(t)
-			allowMessageStartFixture(t, h, key, r)
-			contextName := chatFixtureContext(t, r)
-			if !same {
-				other, err := h.messages.contextForChat(context.Background(), h.directory.owner, r.Receiver, "22222222-2222-4222-8222-222222222222", retainedChatOf(t, "22222222-2222-4222-8222-222222222222"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				contextName = other
-			}
-			if err := h.progressMessageStartSettled(context.Background(), key, r); err != nil || calls.Load() != 1 {
-				t.Fatal("first start", err, calls.Load())
-			}
-			if !h.directory.lock(context.Background()) {
-				t.Fatal("lock")
-			}
-			held := h.directory.attempts["receiver"]
-			h.directory.unlock()
-			if held == nil || !held.completed || held.expires.IsZero() {
-				t.Fatal("the first start is not kept with an unknown outcome", held)
-			}
-			request := msg.SendRequest{To: "app:receiver", Context: contextName, Kind: msg.KindQuestion, Subject: "s", Body: "b", IdempotencyKey: "second", ExpiresUnixMs: time.Now().Add(heldTestMessageLife).UnixMilli(), AnswerByUnixMs: time.Now().Add(heldTestAnswerWindow).UnixMilli()}
-			if got := h.messages.accept(context.Background(), r.Actor, r.Receiver, request, false, ""); got.Outcome != msg.OutcomeSent {
-				t.Fatal(got)
-			}
-			secondKey := h.messages.key(r.Actor, "second")
-			second, err := h.messages.readRecord(context.Background(), secondKey)
-			if err != nil || second == nil {
-				t.Fatal(err)
-			}
-			if err := h.progressMessageStartSettled(context.Background(), secondKey, second); err != nil {
-				t.Fatal(err)
-			}
-			if calls.Load() != 1 {
-				t.Fatal("the receiver started twice", calls.Load())
-			}
-			stored, err := h.messages.readRecord(context.Background(), secondKey)
-			if err != nil || stored == nil {
-				t.Fatal(stored, err)
-			}
-			if stored.Start == nil {
-				t.Fatal("the second message has no start")
-			}
-			if stored.Start.Tries != 0 {
-				t.Fatal("a held start counted a try", stored.Start.Tries)
-			}
-			if again := stored.Start.Again - held.expires.UnixMilli(); stored.Start.State != "unknown" || again < -1 || again > 1 {
-				t.Fatal("the held start does not wait for the kept attempt's expiry", stored.Start.State, stored.Start.Reason, stored.Start.Again, held.expires.UnixMilli())
-			}
-		})
+	h, key, r, calls, _ := messagesStartProgressFixture(t)
+	allowMessageStartFixture(t, h, key, r)
+	if err := h.progressMessageStartSettled(context.Background(), key, r); err != nil || calls.Load() != 1 {
+		t.Fatal("first start", err, calls.Load())
+	}
+	if !h.directory.lock(context.Background()) {
+		t.Fatal("lock")
+	}
+	held := h.directory.attempts["receiver"]
+	h.directory.unlock()
+	if held == nil || !held.completed || held.expires.IsZero() {
+		t.Fatal("the first start is not kept with an unknown outcome", held)
+	}
+	request := heldSecondRequest(t, r)
+	if got := h.messages.accept(context.Background(), r.Actor, r.Receiver, request, false, ""); got.Outcome != msg.OutcomeSent {
+		t.Fatal(got)
+	}
+	secondKey := h.messages.key(r.Actor, "second")
+	second, err := h.messages.readRecord(context.Background(), secondKey)
+	if err != nil || second == nil {
+		t.Fatal(err)
+	}
+	if err := h.progressMessageStartSettled(context.Background(), secondKey, second); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("the receiver started twice", calls.Load())
+	}
+	stored, err := h.messages.readRecord(context.Background(), secondKey)
+	if err != nil || stored == nil {
+		t.Fatal(stored, err)
+	}
+	if stored.Start == nil {
+		t.Fatal("the second message has no start")
+	}
+	if stored.Start.Tries != 0 {
+		t.Fatal("a held start counted a try", stored.Start.Tries)
+	}
+	if again := stored.Start.Again - held.expires.UnixMilli(); stored.Start.State != "unknown" || again < -1 || again > 1 {
+		t.Fatal("the held start does not wait for the kept attempt's expiry", stored.Start.State, stored.Start.Reason, stored.Start.Again, held.expires.UnixMilli())
 	}
 }
 
@@ -84,12 +67,8 @@ func TestMessagesStartHeldAttemptIsAWait(t *testing.T) {
 // that start to end and is decided by its outcome: here the kept attempt's
 // expiry, read after the launch was released.
 func TestMessagesStartWaitsForAStartInFlight(t *testing.T) {
-	h, key, r, calls, _ := chatStartFixture(t)
+	h, key, r, calls, _ := messagesStartProgressFixture(t)
 	allowMessageStartFixture(t, h, key, r)
-	other, err := h.messages.contextForChat(context.Background(), h.directory.owner, r.Receiver, "22222222-2222-4222-8222-222222222222", retainedChatOf(t, "22222222-2222-4222-8222-222222222222"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once atomic.Bool
 	launch := h.directory.launchMessageStart
@@ -112,7 +91,7 @@ func TestMessagesStartWaitsForAStartInFlight(t *testing.T) {
 	case <-testWait(t):
 		t.Fatal("the first start never launched")
 	}
-	request := msg.SendRequest{To: "app:receiver", Context: other, Kind: msg.KindQuestion, Subject: "s", Body: "b", IdempotencyKey: "second", ExpiresUnixMs: time.Now().Add(heldTestMessageLife).UnixMilli(), AnswerByUnixMs: time.Now().Add(heldTestAnswerWindow).UnixMilli()}
+	request := heldSecondRequest(t, r)
 	if got := h.messages.accept(context.Background(), r.Actor, r.Receiver, request, false, ""); got.Outcome != msg.OutcomeSent {
 		t.Fatal(got)
 	}
@@ -173,7 +152,7 @@ func TestMessageStartHeldAgainAtKeepsTheRemainder(t *testing.T) {
 // for another start of its receiver is refused "starting", which is no
 // final answer.
 func TestMessagesStartRecheckOutOfTimeIsStarting(t *testing.T) {
-	h, key, r, _, _ := chatStartFixture(t)
+	h, key, r, _, _ := messagesStartProgressFixture(t)
 	allowMessageStartFixture(t, h, key, r)
 	entered, release := make(chan applicationMessageStartRequest, 1), make(chan struct{})
 	var once atomic.Bool
@@ -218,4 +197,18 @@ func TestMessagesStartRecheckOutOfTimeIsStarting(t *testing.T) {
 	if checks != 2 || got.State != "refused" || got.Reason != "starting" {
 		t.Fatal("a recheck out of time was not answered starting", checks, got.State, got.Reason)
 	}
+}
+
+// heldSecondRequest is a second question to the fixture question's receiver
+// and context.
+func heldSecondRequest(t *testing.T, r *messageRecord) msg.SendRequest {
+	t.Helper()
+	first, err := decodeRetainedMessageRequest(r.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := *first
+	request.Subject, request.Body, request.IdempotencyKey = "s", "b", "second"
+	request.ExpiresUnixMs, request.AnswerByUnixMs = time.Now().Add(heldTestMessageLife).UnixMilli(), time.Now().Add(heldTestAnswerWindow).UnixMilli()
+	return request
 }

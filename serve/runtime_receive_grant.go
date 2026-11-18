@@ -132,6 +132,19 @@ func (r *runtimeRights) receiveGrantAsked(ctx context.Context, subject rwire.Sub
 			return "", ""
 		}
 	}
+	if placedCopyAnswer(ctx, subject, name) {
+		// The account's package placed this copy: installing it was the
+		// person's consent. A Block, another holder and the person's
+		// removal decided above.
+		if err := r.setRuleOnce(subject, installationRule{Action: grants.ApplicationReceiveAction, Resource: resource}, installedWithPackageWhy); err != nil {
+			slog.Warn("applications: the receiver name was refused: the package's grant could not be written", "app", name, "error", err)
+			return "name", ""
+		}
+		r.writeActivity("application.integration.package", name+" was installed with its OpenAbstractions package", map[string]string{
+			"app": name, "program": subject.Program,
+		})
+		return "", ""
+	}
 	if r.firstUse != nil {
 		question = r.firstUse(ctx, subject, publisher, grants.ApplicationReceiveAction, resource)
 		if question == "" {

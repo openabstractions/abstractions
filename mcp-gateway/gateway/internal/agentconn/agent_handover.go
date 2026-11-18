@@ -24,14 +24,11 @@ import (
 // share the relay's output.
 
 // agentStdio is a dedicated helper's relay with this host's own observations
-// of it. The relay's output lock guards headersWatch and claudeBackground.
+// of it. The relay's output lock guards headersWatch.
 type agentStdio struct {
 	*handover.Relay
 	// The output lock also owns the local helper's private header hints.
 	headersWatch *headersWatch
-	// The old local output and host request share one Claude observation.
-	claudeBackgroundEnabled bool
-	claudeBackground        *claudeBackgroundRouteWatch
 	// parked are the connection's parked long watches, under parkedMu.
 	parkedMu sync.Mutex
 	parked   map[*parkedHold]struct{}
@@ -130,16 +127,7 @@ func (s *agentStdio) endParked() <-chan struct{} {
 // agentBindingTools record the host's session binding, which a successor needs
 // before it can serve the same chat, with the tool that ends it.
 var agentBindingTools = map[string]string{
-	claudeSessionStartTool: claudeSessionEndTool,
-	ToolChatStart:          ToolChatEnd,
-}
-
-// agentsByBase maps an integration's base application name to its Agent. The
-// agents' servers reach agentFor, so the map is filled in init.
-var agentsByBase map[string]Agent
-
-func init() {
-	agentsByBase = map[string]Agent{"oa-claude-integration": agentValue{serve: overTransport(runClaudeChatServer), personTurn: true, presence: true, chatTools: addHostSessionTools}}
+	ToolChatStart: ToolChatEnd,
 }
 
 // agentPrivateStart reports a chat start carrying a headers watch: the
@@ -169,9 +157,8 @@ func newAgentStdioBinding(in io.Reader, out io.Writer, report func(string), laun
 		BindingTools: binding,
 		PrivateStart: private,
 		HostCall: func(message handover.RPC) bool {
-			return s.answerReplayedInitialize(message) && s.queueClaudeBackground(message)
+			return s.answerReplayedInitialize(message)
 		},
-		LocalLine:   s.claudeBackgroundReplyLocked,
 		Transferred: s.retireLocalLocked,
 		UnreadPage:  s.shownPage,
 	}
@@ -181,24 +168,10 @@ func newAgentStdioBinding(in io.Reader, out io.Writer, report func(string), laun
 
 // retireLocalLocked ends the local helper's private observations as the
 // successor takes the connection. It runs under the relay's output lock and
-// returns the Claude observation to join, or nil.
+// returns the parked watches to join, or nil.
 func (s *agentStdio) retireLocalLocked() <-chan struct{} {
 	s.endHeadersWatchLocked("transferred")
-	parked := s.endParked()
-	if watch := s.claudeBackground; watch != nil && watch.cancel != nil {
-		watch.cancel()
-		if parked == nil {
-			return watch.done
-		}
-		both := make(chan struct{})
-		go func() {
-			<-watch.done
-			<-parked
-			close(both)
-		}()
-		return both
-	}
-	return parked
+	return s.endParked()
 }
 
 type agentStdioKey struct{}
@@ -255,7 +228,7 @@ func startAgentStdio(ctx context.Context, program string, args, environment []st
 		}
 	}
 	if mode == agentStdioPlug {
-		binding, private = plugBindingTools(hostedApplication()), plugPrivateStart
+		binding, private = hostedBindingTools(), plugPrivateStart
 	}
 	stdio := newAgentStdioBinding(os.Stdin, stdoutCloser{os.Stdout}, reportStdioLine, launch, nil, binding, private)
 	stdio.plug = mode == agentStdioPlug

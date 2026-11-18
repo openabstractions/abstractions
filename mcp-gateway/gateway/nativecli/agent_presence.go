@@ -16,7 +16,7 @@ func AgentProgramPresent(ctx context.Context, party string) bool {
 	var family, bundle string
 	switch party {
 	case "claude":
-		family, bundle = claudeProductFamily, "Claude.app"
+		family, bundle = "Claude_pzs8sxrjxfjjc", "Claude.app"
 	case "codex":
 		family, bundle = codexProductFamily, "ChatGPT.app"
 	default:

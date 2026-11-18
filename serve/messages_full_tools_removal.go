@@ -37,6 +37,18 @@ type fullToolsRemovals struct {
 	// unread names the receiving programs whose registration the last
 	// sweep could not read. Their full-tools rules are not in force.
 	unread map[string]bool
+	// changed is told when the first sweep of this process has run.
+	changed func()
+}
+
+// onSwept sets the function told when the first sweep has run.
+func (f *fullToolsRemovals) onSwept(changed func()) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.changed = changed
+	f.mu.Unlock()
 }
 
 // newFullToolsRemovals opens the removals record at path. A record found
@@ -384,7 +396,17 @@ func (f *fullToolsRemovals) recordLost() bool {
 // registration ends the loss.
 func (f *fullToolsRemovals) swept(unread map[string]bool) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	changed := f.changed
+	if f.sweptOnce {
+		changed = nil
+	}
+	defer func() {
+		f.mu.Unlock()
+		if changed != nil {
+			// Decisions that waited for the rules are made again.
+			changed()
+		}
+	}()
 	f.unread = unread
 	f.sweptOnce = true
 	if len(unread) > 0 {

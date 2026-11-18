@@ -31,15 +31,6 @@ func chatReceivingPresence(ctx context.Context, b *messagesBackend) error {
 	return nil
 }
 
-// receivingRetired reports a connection whose admission is closed or final.
-func receivingRetired(b *messagesBackend) bool {
-	if b.status == nil || b.status.admission == nil {
-		return true
-	}
-	state := b.status.admission.Snapshot()
-	return state.Closed || state.Final
-}
-
 // Run returns only after the listener is cancelled and joined. Its caller's
 // admitted-agent owner then withdraws the original native inbox association.
 func runNativeMCPServer(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string) error {

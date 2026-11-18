@@ -35,7 +35,7 @@ func TestHandOverReplaysFormerBindingFromData(t *testing.T) {
 	if len(former) == 0 {
 		t.Fatal("the fixture app has no former-name row")
 	}
-	binding := plugBindingTools(application)
+	binding := plugBindingTools(application, false)
 	if binding[former[0]] != ToolChatEnd || binding[ToolChatStart] != ToolChatEnd {
 		t.Fatalf("binding calls %v lack oa_chat_start or the former row %s", binding, former[0])
 	}
@@ -128,7 +128,7 @@ func handOverToPlugSuccessor(t *testing.T, initialize, refused bool) {
 		successorIn, toSuccessor := io.Pipe()
 		fromSuccessor, successorOut := io.Pipe()
 		exited := make(chan struct{})
-		next := newAgentStdioBinding(successorIn, successorOut, nil, nil, nil, plugBindingTools("fixture-plug"), plugPrivateStart)
+		next := newAgentStdioBinding(successorIn, successorOut, nil, nil, nil, plugBindingTools("fixture-plug", false), plugPrivateStart)
 		next.firstPresence = newFirstPresence()
 		go func() {
 			// The successor's own MCP server answers every request.
@@ -158,7 +158,7 @@ func handOverToPlugSuccessor(t *testing.T, initialize, refused bool) {
 	}
 	hostIn, host := io.Pipe()
 	defer host.Close()
-	s := newAgentStdioBinding(hostIn, io.Discard, nil, launch, func() bool { return true }, plugBindingTools("fixture-plug"), plugPrivateStart)
+	s := newAgentStdioBinding(hostIn, io.Discard, nil, launch, func() bool { return true }, plugBindingTools("fixture-plug", false), plugPrivateStart)
 	local := bufio.NewReader(s.Transport().Reader)
 	first := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`
 	if !initialize {
@@ -187,7 +187,7 @@ func plugSuccessorFixture(settle func(*firstPresence)) (*handover.Successor, <-c
 	successorIn, toSuccessor := io.Pipe()
 	fromSuccessor, successorOut := io.Pipe()
 	exited := make(chan struct{})
-	next := newAgentStdioBinding(successorIn, successorOut, nil, nil, nil, plugBindingTools("fixture-plug"), plugPrivateStart)
+	next := newAgentStdioBinding(successorIn, successorOut, nil, nil, nil, plugBindingTools("fixture-plug", false), plugPrivateStart)
 	next.firstPresence = newFirstPresence()
 	go func() {
 		lines := bufio.NewReader(next.Transport().Reader)
@@ -240,7 +240,7 @@ func TestImageWatchEndsSuccessorThatNeverSettles(t *testing.T) {
 	}
 	hostIn, host := io.Pipe()
 	defer host.Close()
-	s := newAgentStdioBinding(hostIn, io.Discard, nil, launch, func() bool { return true }, plugBindingTools("fixture-plug"), plugPrivateStart)
+	s := newAgentStdioBinding(hostIn, io.Discard, nil, launch, func() bool { return true }, plugBindingTools("fixture-plug", false), plugPrivateStart)
 	s.plug = true
 	local := bufio.NewReader(s.Transport().Reader)
 	go func() {
@@ -377,7 +377,7 @@ func TestOtherChatsFinalRefusalLeavesHandOver(t *testing.T) {
 	defer host.Close()
 	stdio := newAgentStdioBinding(hostIn, io.Discard, nil, func(context.Context) (*handover.Successor, error) {
 		return nil, errors.New("unused")
-	}, func() bool { return false }, plugBindingTools("fixture-plug"), plugPrivateStart)
+	}, func() bool { return false }, plugBindingTools("fixture-plug", false), plugPrivateStart)
 	stdio.firstPresence = newFirstPresence()
 	setProcessAgentStdio(stdio)
 	t.Cleanup(func() { setProcessAgentStdio(nil) })
@@ -404,7 +404,7 @@ func TestHandOverEndsTheOldPresence(t *testing.T) {
 	}
 	hostIn, host := io.Pipe()
 	defer host.Close()
-	s := newAgentStdioBinding(hostIn, io.Discard, nil, launch, func() bool { return true }, plugBindingTools("fixture-plug"), plugPrivateStart)
+	s := newAgentStdioBinding(hostIn, io.Discard, nil, launch, func() bool { return true }, plugBindingTools("fixture-plug", false), plugPrivateStart)
 	local := bufio.NewReader(s.Transport().Reader)
 	go func() {
 		_, _ = io.WriteString(host, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`+"\n")
@@ -566,7 +566,7 @@ func TestImageWatchTriesRefusedSuccessorOnlyAfterEnrollmentChange(t *testing.T) 
 	}
 	hostIn, host := io.Pipe()
 	defer host.Close()
-	s := newAgentStdioBinding(hostIn, io.Discard, nil, launch, func() bool { return true }, plugBindingTools("fixture-plug"), plugPrivateStart)
+	s := newAgentStdioBinding(hostIn, io.Discard, nil, launch, func() bool { return true }, plugBindingTools("fixture-plug", false), plugPrivateStart)
 	s.plug = true
 	local := bufio.NewReader(s.Transport().Reader)
 	go func() {

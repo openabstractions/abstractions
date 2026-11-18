@@ -426,7 +426,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 				}
 				if !found {
 					starts[messageInboxStartKey("app:"+agent.name, chat.Context)] = messageInboxStart{at: time.UnixMilli(chat.LastSeenUnixMs), word: messageLastSeenWord, first: r.host.messages.retainedChatStarted(r.ctx, chat)}
-					inbox := retainedChatInbox(agent.name, chat, profile, profileErr)
+					inbox := retainedChatInbox(agent.name, chat)
 					if !chat.Archived {
 						inbox.WakeBlocked = r.host.messages.chatWakeBlocked(r.ctx, chat.Account, chat.Program, chat.Context)
 						if inbox.WakeBlocked != nil {
@@ -451,7 +451,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 					listed = listed || row.Program == "app:"+agent.name && row.Context == s.Context
 				}
 				if !listed {
-					inbox := discoveredChatInbox(agent.name, s, profile, profileErr)
+					inbox := discoveredChatInbox(agent.name, s)
 					starts[messageInboxStartKey(inbox.Program, inbox.Context)] = messageInboxStart{at: time.UnixMilli(inbox.LastSeenUnixMs), word: messageLastActiveWord}
 					visible = append(visible, inbox)
 				}

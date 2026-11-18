@@ -93,12 +93,12 @@ func catalogNormalPictureRoute(ctx context.Context, pick func(context.Context, r
 func (r catalogPictureRoute) selection(ctx context.Context, engine AppID, plan ModelPlan) (catalogPictureSelection, error) {
 	var out catalogPictureSelection
 	recipe, ok := catalogPictureRecipeFor(engine)
-	offer, offered := PictureOfferNamed(engine, plan.ID)
+	offer, offered := PictureOfferNamed(r.journal, engine, plan.ID)
 	if !ok || !offered || offer.Plan.Model != plan.Model || r.state.Plan.ID == "" || r.state.ApprovedPlanID != r.state.Plan.ID {
 		return out, errors.New("The current picture Setup record does not own this reviewed model plan.")
 	}
 	name := PictureHost(engine)
-	row, err := pictureRegistryRow(r.page, name)
+	row, err := registryRow(r.page, name)
 	if err != nil || row == nil || !slices.Contains(row.State.Declaration.Models, "image:"+plan.Model) {
 		return out, errors.New("The exact picture model is not declared by this engine.")
 	}

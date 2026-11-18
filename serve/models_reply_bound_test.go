@@ -72,7 +72,7 @@ func TestModelsReplyFitsManyStoresAndEngineFacts(t *testing.T) {
 	}
 	picture.BindingID = pictureFile.bindingID()
 	setProviderEngineGuide(picture, pictureFile)
-	projectPyTorchSets(picture, pictureModels, []string{router.ProfileImage})
+	projectOfferRecipes(picture, "pytorch", pictureModels, []string{router.ProfileImage})
 
 	facet := &registration.ProviderFacet{Engines: []registration.EngineFact{{ID: "llama.cpp", Name: "llama.cpp", Version: "b6000"}}}
 	var chatModels []string

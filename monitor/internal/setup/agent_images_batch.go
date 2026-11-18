@@ -21,76 +21,16 @@ import (
 // match the installed source. It authorizes no replacement or enrollment.
 var ErrAgentImageCurrent = errors.New("connection image is current")
 
-// CurrentAgentImage holds the existing Keep and identical installed source for
-// companion restoration. It owns no staged image or publication authority.
-type CurrentAgentImage struct {
-	Old               *EnrolledAgentImage
-	Source            *AgentImage
-	oldPin, sourcePin agentImagePin
-	verify            func(context.Context, string, string) error
-}
-
-func HoldCurrentPublishedAgentImage(ctx context.Context, machine *client.Machine, party AgentParty, program string, verify func(context.Context, string, string) error) (*CurrentAgentImage, error) {
+func StageAgentUpdate(ctx context.Context, machine *client.Machine, party AgentParty, program string, verify func(context.Context, string, string) error) (*StagedAgentUpdate, error) {
 	old, err := HoldEnrolledAgentImageFrom(ctx, machine, party, program)
 	if err != nil {
 		return nil, err
 	}
-	source, err := AgentGatewayProgram(ctx)
+	source, err := agentHelperSource(ctx, party)
 	if err != nil {
 		return nil, errors.Join(err, old.Close())
 	}
-	c := &CurrentAgentImage{Old: old, Source: source, verify: verify}
-	c.oldPin, err = pinAgentImage(ctx, old.image)
-	if err == nil {
-		c.sourcePin, err = pinAgentImage(ctx, source)
-	}
-	if err == nil && (c.oldPin.Hash != c.sourcePin.Hash || c.oldPin.Bytes != c.sourcePin.Bytes) {
-		err = AgentStop(ErrAgentStopCheck, errors.New("companion repair requires current published helper bytes"))
-	}
-	if err == nil {
-		err = c.Check(ctx)
-	}
-	if err != nil {
-		return nil, errors.Join(err, c.Close())
-	}
-	return c, nil
-}
-
-func (c *CurrentAgentImage) Close() error { return errors.Join(c.Old.Close(), c.Source.Close()) }
-func (c *CurrentAgentImage) Check(ctx context.Context) error {
-	if c.verify == nil {
-		return errors.New("positive connection ownership required")
-	}
-	if c.oldPin.Hash != c.sourcePin.Hash || c.oldPin.Bytes != c.sourcePin.Bytes {
-		return AgentStop(ErrAgentStopCheck, errors.New("companion repair requires current published helper bytes"))
-	}
-	if err := errors.Join(c.Old.Check(ctx), c.Source.Check(ctx), c.verify(ctx, c.Old.Program(), c.Old.FileKey())); err != nil {
-		return err
-	}
-	old, err := pinAgentImage(ctx, c.Old.image)
-	if err != nil {
-		return err
-	}
-	source, err := pinAgentImage(ctx, c.Source)
-	if err != nil {
-		return err
-	}
-	if !sameAgentPin(old, c.oldPin) || !sameAgentPin(source, c.sourcePin) {
-		return AgentStop(ErrAgentStopChanged, errors.New("current helper or published source changed; companion preserved"))
-	}
-	return ctx.Err()
-}
-
-func StageAgentUpdate(ctx context.Context, machine *client.Machine, party AgentParty, program string, verify func(context.Context, string, string) error, claudeCompanionDrift ...func(context.Context, string, string) error) (*StagedAgentUpdate, error) {
-	old, err := HoldEnrolledAgentImageFrom(ctx, machine, party, program)
-	if err != nil {
-		return nil, err
-	}
-	source, err := AgentGatewayProgram(ctx)
-	if err != nil {
-		return nil, errors.Join(err, old.Close())
-	}
-	stage, err := stageHeldAgentUpdate(ctx, old, source, party, verify, claudeCompanionDrift...)
+	stage, err := stageHeldAgentUpdate(ctx, old, source, party, verify)
 	if err != nil {
 		closed := errors.Join(old.Close(), source.Close())
 		if err == ErrAgentImageCurrent {
@@ -208,7 +148,7 @@ func (s *StagedAgentUpdate) Check(ctx context.Context) error {
 
 // stageHeldAgentUpdate creates a separate verified image before any question.
 // Publication is a later operation authorized by the service's native answer.
-func stageHeldAgentUpdate(ctx context.Context, old *EnrolledAgentImage, source *AgentImage, party AgentParty, verify func(context.Context, string, string) error, claudeCompanionDrift ...func(context.Context, string, string) error) (*StagedAgentUpdate, error) {
+func stageHeldAgentUpdate(ctx context.Context, old *EnrolledAgentImage, source *AgentImage, party AgentParty, verify func(context.Context, string, string) error) (*StagedAgentUpdate, error) {
 	if verify == nil {
 		return nil, errors.New("positive connection ownership required")
 	}

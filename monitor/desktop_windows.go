@@ -122,15 +122,9 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 			screenshotMu.Unlock()
 		},
 		BindDirectoryPicker: func(window context.Context, pick func(context.Context) (string, error)) {
-			control := run.panel.claudeConnectionsForPanel()
 			run.panel.mu.Lock()
 			run.panel.directoryPicker = pick
 			run.panel.mu.Unlock()
-			control.mu.Lock()
-			control.picker = pick
-			control.window = window
-			control.mu.Unlock()
-			context.AfterFunc(window, control.close)
 		},
 		Serve: func(ctx context.Context, r win.ResourceRequest) win.ResourceResponse {
 			if screenshot && r.URL == panelResourceOriginWindows+panelScreenshotReadyPath {

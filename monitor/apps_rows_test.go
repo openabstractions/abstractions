@@ -239,3 +239,41 @@ func TestAnIntegrationsRowNamesTheAppThatIsMissing(t *testing.T) {
 		}
 	}
 }
+
+// Connecting ends on the page when it ends in the runtime: the read with
+// ?settled= returns after the change, with the row the change left.
+func TestAppsRowsWaitUntilAConnectionSettles(t *testing.T) {
+	savedStates, savedObserver := appStates, appStatesObserver
+	t.Cleanup(func() { appStates, appStatesObserver = savedStates, savedObserver })
+	row := applications.ApplicationConnection{Application: "oa-claude-integration", Title: "Claude", State: applications.ConnectionStateConnecting}
+	var waits []int64
+	appStatesObserver = func(context.Context) (observeAppStates, error) {
+		return func(cursor string, waitMs int64) (applications.ApplicationConnectionPage, error) {
+			waits = append(waits, waitMs)
+			switch len(waits) {
+			case 2:
+				if cursor != "s1" {
+					t.Errorf("the wait names snapshot %q", cursor)
+				}
+				return applications.ApplicationConnectionPage{Outcome: applications.OutcomePage, Cursor: "s1", Applications: []applications.ApplicationConnection{row}}, nil
+			case 3:
+				row.State = applications.ConnectionStateCouldntCheck
+				return applications.ApplicationConnectionPage{Outcome: applications.OutcomePage, Cursor: "s2", Applications: []applications.ApplicationConnection{row}}, nil
+			}
+			return applications.ApplicationConnectionPage{Outcome: applications.OutcomePage, Cursor: "s1", Applications: []applications.ApplicationConnection{row}}, nil
+		}, nil
+	}
+	// A connection that starts again after the wait belongs to the next answer.
+	appStates = func(context.Context) ([]applications.ApplicationConnection, error) {
+		again := row
+		again.State = applications.ConnectionStateConnecting
+		return []applications.ApplicationConnection{again}, nil
+	}
+	body := downloadsRequest(t, (&servicePanel{}).handler("test-key"), "GET", "/apps/rows?settled=oa-claude-integration", "").Body.String()
+	if !slices.Equal(waits, []int64{0, appStatesWaitMs, appStatesWaitMs}) {
+		t.Errorf("waits %v", waits)
+	}
+	if strings.Contains(body, `"line":"Connecting"`) || !strings.Contains(body, "Couldn't check Claude just now") {
+		t.Errorf("rows after the connection settled: %s", body)
+	}
+}

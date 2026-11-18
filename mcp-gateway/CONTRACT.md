@@ -267,10 +267,13 @@ Setup's connector registration; another kept app reads by a plain-ASCII title
 that names no agent, and anything else reads as no sender.
 
 A plug's host piece calls `oa_chat_start` when a chat opens or is renamed,
-and `oa_chat_end` when it closes. `oa_chat_start` takes `chat_title`,
+and `oa_chat_end` when it closes. The plug serves and lists both only when
+its Host reports that its host pieces call them (`HostChatLifecycle`); on
+any other plug a call answers unknown tool and no adapter key latches.
+`oa_messages_watch` is listed in every plug session. `oa_chat_start` takes `chat_title`,
 `adapter_key` and `headers_watch: {watch, stop}`, all optional, and answers
-`outcome` (`observed`, `invalid`, `refused` with `reason: adapter_key`, or
-`unavailable`), `context`, and `adapter: accepted` while a key is latched.
+`outcome` (`observed`, `invalid`, `refused` with `reason: adapter_key`,
+`inbox_refused` or `lifecycle_form`, or `unavailable`), `context`, and `adapter: accepted` while a key is latched.
 `headers_watch` asks the plug to push `notifications/openabstractions/headers`
 with `{watch, state}` when the chat's headers change. It needs the call's
 accepted `adapter_key` and a `watch` id that differs from that key; the
@@ -279,10 +282,18 @@ id once a watch runs. `stop: true` ends the host's own earlier watch. A start
 with `headers_watch` is never replayed to a successor helper.
 
 A plug whose integration's host pieces of an earlier release call
-`oa_<name>_session_start`, `<name>` being its catalogue name, serves that name
-as `oa_chat_start` with the integration's own translation of the arguments and
-the answer. The name is served for as long as updates from 0.9.0 are
-supported.
+`oa_<name>_session_start` or `oa_<name>_session_end`, `<name>` being its
+catalogue name, serves those names as `oa_chat_start` and `oa_chat_end` with
+the integration's own translation of the arguments and the answer. Once a
+key is latched, the holder's start and end are accepted under either name,
+another key or none on an end answers `refused` with `reason: adapter_key`,
+and a start without a key binds the chat. A start without a key sets no
+form; a keyed start fixes it. While no key is latched, a keyed start of the
+other form answers `refused` with `reason: adapter_key` and latches nothing,
+an end of the other form answers `refused` with `reason: lifecycle_form`, and
+while no form is set an end of either form ends the binding. A successor
+helper treats either end as the end of either start. The names are served
+for as long as updates from 0.9.0 are supported.
 
 An admitted, nonempty Claude composer prompt signals a person turn through the
 keyed watch. An idle submission counts immediately. A submission that joins a
@@ -494,7 +505,9 @@ closed chat) while it re-admits, and keeps the same process, MCP connection and
 context: a fresh Announce and InboxOpen, after the same service resolution as at
 start, open that context under a new instance, retried with backoff from one to
 30 seconds. The runtime lets the same process take its context back from its
-own older instance at once; another process still reads `held`. A Send or
+own older instance at once; another process still reads `held`. After a
+runtime restart the runtime treats the helper's chat as reconnecting until it
+re-admits or exits (FAC-PRES3). A Send or
 Reply already admitted runs to the runtime's answer when admission is
 suspended meanwhile; the host's own cancellation still ends it. Re-admission
 MUST reuse the same application label, context and process; the service MUST
@@ -1041,7 +1054,7 @@ delegates personal setup for that project to the native Claude Code CLI's LOCAL
 plugin/marketplace modes. Its selected local settings and private ownership
 record must match before update or removal; shared project settings are preserved.
 This opt-in package lifecycle supplies no session, permission, message-delivery
-or wake proof. Held by: `mcp-gateway/gateway/internal/agentconn/claude_plugin_test.go`.
+or wake proof. Held by: `mcp-gateway/gateway/internal/agentconn/claude_plugin_test.go@c926e63007`.
 
 The Codex companion uses the selected native CLI's user-scoped MCP configuration,
 shared by desktop, CLI and IDE. `connect codex --state-dir ABS --codex ABS_EXE`,
@@ -1101,21 +1114,21 @@ Missing, changed, corrupt or over-bound ownership is unavailable, never a partia
 empty-success claim. It creates no state, runs no vendor command and scans no
 projects or agent profiles. It makes no host approval, live connection, permission
 or Messages claim. A complete page exits 0; unavailable exits 1 with no current
-connection claims. Held by: `mcp-gateway/gateway/internal/agentconn/claude_connections_test.go`.
+connection claims. Held by: `mcp-gateway/gateway/internal/agentconn/claude_connections_test.go@c926e63007`.
 
 An unavailable target image leaves its owned configuration visible with an empty
 program key. That row supplies configuration-removal provenance only; it supplies
 no native image identity, enrollment or execution authority. The installed
 management gateway performs the existing positive-marker removal without opening
-or executing that target. Held by: `mcp-gateway/gateway/internal/agentconn/claude_connections_test.go` and
-`mcp-gateway/gateway/internal/agentconn/claude_setup_management_test.go`.
+or executing that target. Held by: `mcp-gateway/gateway/internal/agentconn/claude_connections_test.go@c926e63007` and
+`mcp-gateway/gateway/internal/agentconn/claude_setup_management_test.go@c926e63007`.
 
 Unknown flags or arguments outside these explicit modes exit 2; recognized help
 exits 0. A state folder that cannot be created, failed server or failed setup
 operation exits 1. The default stdio form and existing state-directory behavior
 remain compatible. Held by: `mcp-gateway/gateway/internal/agentconn/main_test.go`
 (`TestHelpInventoriesToolsAndAuthorityBoundary`), `mcp-gateway/gateway/internal/agentconn/check_test.go`
-and `mcp-gateway/gateway/internal/agentconn/claude_setup_test.go`.
+and `mcp-gateway/gateway/internal/agentconn/claude_setup_test.go@c926e63007`.
 
 ## Divergences
 

@@ -696,7 +696,7 @@ func (p *inventoryProvenance) refresh(ctx context.Context, observation inventory
 	p.providers.notePathFolders(composed, observation.complete, observation.generation)
 	p.router.SetHeld(append(slices.Clone(held), p.alsoHeld(ctx, observation.fileStores)...))
 	if pictureStoreReadIn(current) && p.providers.pictureStoreRead.CompareAndSwap(false, true) {
-		// The router's hosts are built again with the PyTorch set table,
+		// The router's hosts are built again with the offer recipes,
 		// now that the store's holdings are what the router was told.
 		p.providers.notify("picture store read")
 	}

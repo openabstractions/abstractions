@@ -17,10 +17,13 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
+	"github.com/openabstractions/abstraction-resource/go/wake"
+	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 )
 
@@ -48,7 +51,7 @@ type pictureStoreRecord struct {
 }
 
 // pictureStoreRoot is OA's picture model folder, the parent of every set
-// folder Setup stages picture models in (pyTorchModelStage).
+// folder Setup stages picture models in (stagedRuntime.modelStage).
 func pictureStoreRoot(home Home) string { return filepath.Join(home.Data, "OA", "m", "pt") }
 
 // pictureStoreConfig is the inventoryd configuration Setup writes for it.
@@ -57,16 +60,17 @@ func pictureStoreConfig(home Home) string {
 }
 
 // pictureStoreCatalogue is the picture store's catalogue: every file of
-// every PyTorch image set Setup offers and of every model host picture set, at the path it is staged at below
-// the store root, with the engine table's size, SHA-256 and role, and each
-// set as a model made of its files.
+// every image set a staged engine offers and of every model host picture
+// set, at the path it is staged at below the store root, with the engine
+// table's size, SHA-256 and role, and each set as a model made of its files.
 func pictureStoreCatalogue() ([]storeconfig.PinnedFile, []storeconfig.PinnedModel) {
-	stage := filepath.Base(pyTorchModelStage(Home{}))
 	var files []storeconfig.PinnedFile
 	var models []storeconfig.PinnedModel
 	seen := map[string]bool{}
-	for _, offer := range PictureModelOffers(PyTorch) {
-		set, ok := catalogOffer(pyTorchPackage, offer.Plan.Model)
+	rt, _ := pictureStoreRuntime()
+	stage := filepath.Base(rt.modelStage(Home{}))
+	for _, offer := range PictureModelOffers(Journal{}, rt.engine) {
+		set, ok := catalogOffer(rt.pkg, offer.Plan.Model)
 		if !ok || !slices.Contains(set.Modalities, "image") {
 			continue
 		}
@@ -161,7 +165,7 @@ func registerPictureStoreAt(ctx context.Context, journal Journal, home Home, pro
 		return fmt.Errorf("%w: the verified picture folder is missing", errPictureStoreInventory)
 	}
 	declaration := wireEmptyLists(pictureStoreDeclaration(program, pictureStoreConfig(home)))
-	row, err := pictureRegistryRow(page, pictureStoreProvider)
+	row, err := registryRow(page, pictureStoreProvider)
 	if err != nil {
 		return err
 	}
@@ -359,7 +363,7 @@ func pictureSetupDeclarations(ctx context.Context, registry engineRegistry) (fwi
 	return page, nil
 }
 
-func pictureRegistryRow(page fwire.DeclarationListV2, name string) (*fwire.DeclarationStateV2, error) {
+func registryRow(page fwire.DeclarationListV2, name string) (*fwire.DeclarationStateV2, error) {
 	var found *fwire.DeclarationStateV2
 	for _, row := range page.Declarations {
 		if row.State.Declaration.Name != name {
@@ -373,7 +377,7 @@ func pictureRegistryRow(page fwire.DeclarationListV2, name string) (*fwire.Decla
 	return found, nil
 }
 
-func pictureRegistrationBlocked(row fwire.DeclarationState) error {
+func registrationBlocked(row fwire.DeclarationState) error {
 	if (row.Readiness == fwire.DeclarationReadinessReady || row.Readiness == fwire.DeclarationReadinessIdle) && row.Why == "" {
 		return nil
 	}
@@ -384,7 +388,7 @@ func pictureRegistrationBlocked(row fwire.DeclarationState) error {
 }
 
 func diagnoseListedPictureStore(page fwire.DeclarationListV2, wanted fwire.DeclarationWithExtensions) error {
-	row, err := pictureRegistryRow(page, pictureStoreProvider)
+	row, err := registryRow(page, pictureStoreProvider)
 	if err != nil {
 		return err
 	}
@@ -395,7 +399,7 @@ func checkListedPictureStore(row *fwire.DeclarationStateV2, wanted fwire.Declara
 	if row == nil {
 		return errPictureStoreRegistrationMissing
 	}
-	if err := pictureRegistrationBlocked(row.State); err != nil {
+	if err := registrationBlocked(row.State); err != nil {
 		if !startingPictureStore(row.State.Readiness) || row.State.Readiness == fwire.DeclarationReadinessIdle {
 			return err
 		}
@@ -438,7 +442,7 @@ func samePictureStoreDeclaration(actual, wanted fwire.DeclarationWithExtensions)
 }
 
 func acceptedPictureStore(page fwire.DeclarationListV2, wanted fwire.DeclarationWithExtensions) (*fwire.DeclarationStateV2, error) {
-	row, err := pictureRegistryRow(page, pictureStoreProvider)
+	row, err := registryRow(page, pictureStoreProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -489,7 +493,7 @@ func confirmPictureStoreForWrite(ctx context.Context, registry engineRegistry, w
 		return err
 	}
 	if page.Revision != revision {
-		return fmt.Errorf("%w: the registry changed before the PyTorch write", errPictureStoreInventory)
+		return fmt.Errorf("%w: the registry changed before the engine write", errPictureStoreInventory)
 	}
 	return nil
 }
@@ -543,10 +547,14 @@ func ReconcilePictureEngine(ctx context.Context, journal Journal) error {
 	if err != nil {
 		return err
 	}
-	if state.Effects["pytorch-engine"].Removing {
-		return errors.New("PyTorch removal is in progress")
+	rt, ok := pictureStoreRuntime()
+	if !ok {
+		return nil
 	}
-	if !presenterPictureInstalled(state) {
+	if state.Effects[rt.component].Removing {
+		return errors.New(rt.title + " removal is in progress")
+	}
+	if !presenterPictureInstalled(rt, state) {
 		return nil
 	}
 	home, err := CurrentHome()
@@ -564,15 +572,30 @@ func ReconcilePictureEngine(ctx context.Context, journal Journal) error {
 	return reconcilePresenterPictureEngineAt(ctx, journal, home, program)
 }
 
-func presenterPictureInstalled(state State) bool {
-	effect := state.Effects["pytorch-engine"]
-	return state.Plan.ID != "" && planHasPyTorch(state.Plan) && effect.Phase == Installed && !effect.Removing
+// pictureStoreRuntime is the staged engine whose picture sets OA's picture
+// store holds: the one whose sets are separate offers.
+func pictureStoreRuntime() (stagedRuntime, bool) {
+	for _, choice := range compiledCatalog().Choices {
+		if rt, ok := stagedEngineRuntime(choice.ID); ok && SeparatePictureOffers(choice.ID) {
+			return rt, true
+		}
+	}
+	return stagedRuntime{}, false
+}
+
+func presenterPictureInstalled(rt stagedRuntime, state State) bool {
+	_, planned := planComponent(state.Plan, rt.component)
+	return state.Plan.ID != "" && planned && rt.installedEffect(state)
 }
 
 func reconcilePresenterPictureEngineAt(ctx context.Context, journal Journal, home Home, program string) error {
+	rt, ok := pictureStoreRuntime()
+	if !ok {
+		return nil
+	}
 	// Configure and removal use the same native CAS lock. Presenter only
 	// takes the lock and leaves the operation's state record untouched.
-	unlock, err := cas.LockContext(ctx, pyTorchOperationLock(journal), false)
+	unlock, err := cas.LockContext(ctx, rt.operationLock(journal), false)
 	if err != nil {
 		return err
 	}
@@ -581,7 +604,7 @@ func reconcilePresenterPictureEngineAt(ctx context.Context, journal Journal, hom
 	if err != nil {
 		return err
 	}
-	if !presenterPictureInstalled(state) {
+	if !presenterPictureInstalled(rt, state) {
 		return errors.New("picture Setup state changed before Presenter startup")
 	}
 
@@ -606,41 +629,8 @@ func reconcilePresenterPictureEngineAt(ctx context.Context, journal Journal, hom
 		}
 		storeErr = err
 	}
-	torchErr := diagnoseListedPyTorch(page, state, state.EngineDeclarations[PyTorch])
-	return errors.Join(configErr, storeErr, torchErr)
-}
-
-func diagnoseListedPyTorch(page fwire.DeclarationListV2, state State, recorded fwire.DeclarationWithExtensions) error {
-	if err := checkListedPyTorchRegistration(page, recorded); err != nil {
-		return err
-	}
-	a, err := activeArtifact(state, "pytorch-engine")
-	if err != nil {
-		return fmt.Errorf("PyTorch: %w", err)
-	}
-	_, err = recordedPyTorchSets(recorded, a)
-	return err
-}
-
-func checkListedPyTorchRegistration(page fwire.DeclarationListV2, recorded fwire.DeclarationWithExtensions) error {
-	row, err := pictureRegistryRow(page, pyTorchProviderID)
-	if err != nil {
-		return err
-	}
-	if row == nil {
-		return errPyTorchRegistrationMissing
-	}
-	if row.State.Readiness == fwire.DeclarationReadinessDisabled && row.State.Why == registryProgramMissing {
-		return fmt.Errorf("PyTorch: %w (%s)", errRegistryProgramMissing, registryProgramMissing)
-	}
-	if err := pictureRegistrationBlocked(row.State); err != nil {
-		return fmt.Errorf("PyTorch: %w", err)
-	}
-	actual := fwire.DeclarationWithExtensions{Declaration: row.State.Declaration, SupportedExtensions: row.SupportedExtensions}
-	if !sameEngineDeclaration(actual, recorded) {
-		return fmt.Errorf("PyTorch: %w", errForeignDeclaration)
-	}
-	return nil
+	engineErr := rt.diagnoseListed(page, state, state.EngineDeclarations[rt.engine])
+	return errors.Join(configErr, storeErr, engineErr)
 }
 
 // picturesComplete is the pinned models every file of which lies beneath
@@ -700,3 +690,91 @@ var picturePackaged = func(ctx context.Context) (map[string]bool, error) {
 	}
 	return held, nil
 }
+
+// pictureSetsInstalled is the image sets every file of which lies in OA's
+// picture folder at its pinned size, by the store's own rule
+// (pictureCatalogue.complete), or is held as an admitted package in OA's
+// model store once the runtime removed its plain file (provider kit
+// INF-MP16, "Listing"). A model store that cannot be read is the error;
+// the caller then counts the sets on disk and the sets it serves. An
+// isolated home reads no model store. Tests replace it.
+var pictureSetsInstalled = func(ctx context.Context, home Home) ([]string, error) {
+	files, models := pictureStoreCatalogue()
+	var packaged map[string]bool
+	if !home.Isolated {
+		var err error
+		if packaged, err = picturePackaged(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return picturesComplete(newPictureCatalogue(files, models), pictureStoreRoot(home), packaged), nil
+}
+
+// pictureSetsOnDisk is the image sets every file of which lies in OA's
+// picture folder at its pinned size. Tests replace it.
+var pictureSetsOnDisk = func(home Home) []string {
+	files, models := pictureStoreCatalogue()
+	return newPictureCatalogue(files, models).completeAt(pictureStoreRoot(home))
+}
+
+// pictureStoreRead verifies every page of the storage inventory's current
+// picture snapshot. Its caller separately brackets the snapshot in Registry.
+var pictureStoreRead = func(ctx context.Context) (bool, error) {
+	inventory, err := discoverRuntime().ResolveStorageInventory(ctx, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return false, err
+	}
+	return readPictureInventorySnapshot(ctx, inventory)
+}
+
+type pictureInventoryReader interface {
+	ListStore(context.Context, string, string, int64) (content.InventoryPage, error)
+}
+
+func readPictureInventorySnapshot(ctx context.Context, inventory pictureInventoryReader) (bool, error) {
+	var cursor, revision string
+	seen := make(map[string]bool)
+	for ctx.Err() == nil {
+		page, err := inventory.ListStore(ctx, storeconfig.SetupPictureStore, cursor, 128)
+		if err != nil {
+			return false, err
+		}
+		if page.Outcome != content.InventoryOutcomePage {
+			return false, errPictureStoreInventory
+		}
+		if cursor == "" {
+			revision = page.Cursor
+			if len(page.Stores) != 1 || page.Stores[0].Name != storeconfig.SetupPictureStore || !page.Stores[0].Present || len(page.Stores[0].Errors) != 0 {
+				return false, errPictureStoreInventory
+			}
+		} else if page.Cursor != revision || len(page.Stores) != 0 {
+			return false, errPictureStoreInventory
+		}
+		if page.Complete {
+			return page.Continuation == "", nil
+		}
+		if page.Continuation == "" || seen[page.Continuation] {
+			return false, errPictureStoreInventory
+		}
+		cursor = page.Continuation
+		seen[cursor] = true
+	}
+	return false, ctx.Err()
+}
+
+// pictureWake holds the machine awake while Setup proves picture model
+// files, naming why; the release ends it. Tests replace it.
+var pictureWake = func(why string) (func(), error) {
+	lease, err := (wake.Holder{}).Hold("OpenAbstractions Setup", why)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		//unchecked: the proof is over; a release that fails leaves the lease to lapse unrenewed
+		lease.Release()
+	}, nil
+}
+
+// errPictureStoreUnread keeps Setup's earlier registration while the
+// storage inventory has not read OA's picture store.
+var errPictureStoreUnread = errors.New("OpenAbstractions' picture model folder has not been read yet; the earlier picture engine registration stays")

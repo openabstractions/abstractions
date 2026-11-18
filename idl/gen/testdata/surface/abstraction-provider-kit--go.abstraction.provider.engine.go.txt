@@ -146,6 +146,7 @@ type EngineManifest struct
   Limits *EngineLimits
   Folders map[string]string
   EngineIDs []string
+  Title string
 func Encode(v *EngineManifest) []byte
 type Refusal struct
   Word string

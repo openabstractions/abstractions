@@ -16,6 +16,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // engineInstallProvider is the declaration name an installed package's
@@ -34,6 +35,17 @@ func engineInstallProvider(name string) string {
 // engineInstallHost is the modelhostd beside this command, which serves
 // every package the engine installer declares.
 var engineInstallHost = func() string { return siblingProgram(modelHostProgram) }
+
+// installableCatalogEntry is catalogEntry without the packages modelhost
+// stages itself from the engine package Setup installs, such as
+// llama.cpp-vulkan: their archives carry no oa-engine.json, so this command
+// neither offers nor installs them.
+func installableCatalogEntry(name, version string) (engineCatalogEntry, bool) {
+	if modelhost.BundledPackage()[name] != nil {
+		return engineCatalogEntry{}, false
+	}
+	return catalogEntry(name, version)
+}
 
 func engineInstall(args []string, output, diagnostics io.Writer) error {
 	const command = "engine install"
@@ -54,7 +66,7 @@ func engineInstall(args []string, output, diagnostics io.Writer) error {
 	if len(positional) != 1 {
 		return flagMistake(diagnostics, command, engineUsage, "name one Catalog package")
 	}
-	entry, ok := catalogEntry(positional[0], *version)
+	entry, ok := installableCatalogEntry(positional[0], *version)
 	if !ok {
 		return flagMistake(diagnostics, command, engineUsage, fmt.Sprintf("the engine Catalog has no package %q %s", positional[0], *version))
 	}

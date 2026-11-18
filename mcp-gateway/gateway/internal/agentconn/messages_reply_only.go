@@ -31,9 +31,9 @@ import (
 // it: the turn signal needs the adapter key, and Codex registers none.
 
 // replyOnlyHostTools are the host adapters' lifecycle tools a reply-only turn
-// keeps beside OA's own (gateway.ReplyOnlyKeeps), with the earlier start
-// names of the connection's catalogue integration.
-var replyOnlyHostTools = map[string]bool{ToolChatStart: true, ToolChatEnd: true, "oa_claude_session_start": true, "oa_claude_session_end": true, modBackgroundWatchTool: true}
+// keeps beside OA's own (gateway.ReplyOnlyKeeps), with the earlier names of
+// the connection's lifecycle tools (formerStartOf).
+var replyOnlyHostTools = map[string]bool{ToolChatStart: true, ToolChatEnd: true}
 
 const replyOnlyEarlierMessage = "This turn can't answer that earlier message. Send a new message to a chat whose message this turn has read, or call oa_messages_request_full_tools to ask the person."
 const replyOnlyAsksRefusal = "This chat can't answer questions after a message from another agent. The question stays open for you."
@@ -462,9 +462,9 @@ func (b *messagesBackend) incomingMessages(messages []wire.Message) []wire.Messa
 	return in
 }
 
-// formerStartOf reports whether name is an earlier start name of the
-// catalogue integration app.
+// formerStartOf reports whether name is an earlier name of a lifecycle tool
+// the connection of app serves.
 func formerStartOf(app, name string) bool {
-	catalogue := integrations.NameOf(app)
-	return catalogue != "" && slices.Contains(gateway.MessagesBoxFormerToolNames(catalogue), name)
+	former, ok := plugFormerName(app)
+	return ok && slices.Contains(gateway.MessagesPlugFormerToolNames(former, ""), name)
 }

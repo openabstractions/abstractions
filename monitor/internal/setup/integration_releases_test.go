@@ -75,7 +75,9 @@ func TestReleaseWrittenIntegrationEntryUpdatesThroughTheCatalogRead(t *testing.T
 	}
 	restoreInstalled, restoreApply := installedIntegration, applyIntegrationUpdate
 	t.Cleanup(func() { installedIntegration, applyIntegrationUpdate = restoreInstalled, restoreApply })
-	installedIntegration = func(string) (string, string, bool, error) { return "0.9.0", "Integration", true, nil }
+	installedIntegration = func(code string) (string, string, bool, error) {
+		return "0.9.0", "Integration", code == "{8E0B8005-0E00-5720-9556-E5B984F15A96}", nil
+	}
 	var applied []DesktopIntegration
 	applyIntegrationUpdate = func(_ context.Context, p DesktopIntegration, _ Transfer) error {
 		applied = append(applied, p)

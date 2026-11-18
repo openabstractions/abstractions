@@ -3,6 +3,7 @@ package product
 import (
 	"encoding/json"
 	cas "github.com/openabstractions/abstraction-cas/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 	"io"
 	"log"
 	"os"
@@ -200,5 +201,5 @@ func (c *listedAppsCache) titles(path string) map[string]string {
 // ListedAppsPath is the list of things to add for a program installed at
 // exe: the catalog folder of the install root, the parent of its folder.
 func ListedAppsPath(exe string) string {
-	return filepath.Join(filepath.Dir(filepath.Dir(exe)), "catalog", "apps.json")
+	return filepath.Join(releases.CatalogFolder(exe), "apps.json")
 }

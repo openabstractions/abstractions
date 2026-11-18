@@ -1252,12 +1252,14 @@ func TestRuntimeInferenceDiagnosticSinkFailureDoesNotDuplicateWork(t *testing.T)
 	if sink.writes.Load() != 1 {
 		t.Fatalf("diagnostic writes = %d, want one", sink.writes.Load())
 	}
-	// No resource service runs here, so the call's keep-awake reports too.
+	// No resource service runs here, so the call's keep-awake reports too. A
+	// Linux session without a message bus reports its credential store.
 	for reported := false; !reported; {
 		select {
 		case reportErr := <-reports:
 			reported = strings.Contains(reportErr.Error(), "diagnostic sink refused")
-			if !reported && !strings.HasPrefix(reportErr.Error(), "inference: wake for ") {
+			if !reported && !strings.HasPrefix(reportErr.Error(), "inference: wake for ") &&
+				!strings.HasPrefix(reportErr.Error(), "credentials: the secret-service store is unavailable at start: ") {
 				t.Fatalf("reported error = %v", reportErr)
 			}
 		case <-ctx.Done():

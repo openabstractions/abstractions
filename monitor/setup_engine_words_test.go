@@ -65,7 +65,7 @@ func engineModelPage(t *testing.T, engine setup.AppID) string {
 	if _, err := j.SavePlan(context.Background(), plan); err != nil {
 		t.Fatal(err)
 	}
-	model, ok := setup.StarterPictureModel(engine)
+	model, ok := setup.StarterPictureModel(setup.Journal{}, engine)
 	if !ok {
 		t.Fatalf("no starter plan for %s", engine)
 	}
@@ -105,11 +105,11 @@ func engineModelPage(t *testing.T, engine setup.AppID) string {
 func engineJournalPages(t *testing.T, engine setup.AppID) string {
 	t.Helper()
 	plans := []setup.ModelPlan{}
-	if model, ok := setup.StarterPictureModel(engine); ok {
+	if model, ok := setup.StarterPictureModel(setup.Journal{}, engine); ok {
 		plans = append(plans, model)
 	}
 	if engine == setup.PyTorch {
-		plans = append(plans, setup.PyTorchFullModelPlan())
+		plans = append(plans, pyTorchTestPlan("flux2-klein-4b"))
 	}
 	var b strings.Builder
 	for _, model := range plans {
@@ -124,7 +124,7 @@ func engineJournalPages(t *testing.T, engine setup.AppID) string {
 			if _, err := j.SavePlan(context.Background(), plan); err != nil {
 				t.Fatal(err)
 			}
-			starter, _ := setup.StarterPictureModel(engine)
+			starter, _ := setup.StarterPictureModel(setup.Journal{}, engine)
 			path := setup.PictureModelJournal(j, model)
 			mark := func() error { return setup.MarkPictureDefaultWritten(context.Background(), j, model) }
 			if model.ID == starter.ID {

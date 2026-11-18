@@ -17,7 +17,7 @@ func TestDarwinOwnedOccurrenceMissingFactsRefused(t *testing.T) {
 	for _, b := range []ownedApplicationBinding{
 		{}, {pid: 1}, {pid: 1, generation: 1, started: time.Now()},
 	} {
-		if s, err := newDarwinOwnedApplicationSession(b, nil, nil, nil, nil); s != nil || err == nil {
+		if s, err := newUnixOwnedApplicationSession(b, nil, nil, nil, nil); s != nil || err == nil {
 			t.Fatal("incomplete occurrence admitted")
 		}
 	}

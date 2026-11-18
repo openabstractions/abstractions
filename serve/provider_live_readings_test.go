@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -151,6 +152,38 @@ func TestRemovedRegistrationForgetsItsReading(t *testing.T) {
 	}
 	if again := (&providerSupervisor{p: restarted, file: file}); !again.wantsFirstReading() {
 		t.Fatal("a registration made again serves the removed one's reading")
+	}
+}
+
+// A request that reads the provider ready during its first reading keeps it
+// running. One that arrives once the reading has ended waits for a new start.
+func TestReadyRequestKeepsTheReadingStart(t *testing.T) {
+	f := providerFile{Declaration: providerDeclaration{Name: "read-image", Endpoint: "read-image", Transport: transportNative,
+		Contracts: []string{inference.ImageContract, modelsContract}, Activation: wire.ActivationOnDemand.String()}}
+	p := &runtimeProviders{report: func(error) {}, supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{})}
+	// The caller goes once its request has to wait for a new start.
+	request := func(s *providerSupervisor) (*providerSupervisor, string) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		return p.awaitProviderActivation(ctx, func() (*providerSupervisor, string) { return s, "" }, nil, cancel)
+	}
+	taken := newFixtureProviderSupervisor(t, p, f)
+	taken.setReadingOnly(true)
+	taken.set(wire.DeclarationReadinessReady, "")
+	if got, why := request(taken); got != taken || why != "" {
+		t.Fatalf("the ready provider did not answer: %v %q", got, why)
+	}
+	if taken.endReadingOnly() || !taken.ready() {
+		t.Fatal("the reading's end stopped a provider a request had taken")
+	}
+	ended := newFixtureProviderSupervisor(t, p, f)
+	ended.setReadingOnly(true)
+	ended.set(wire.DeclarationReadinessReady, "")
+	if !ended.endReadingOnly() || ended.ready() {
+		t.Fatal("a provider no request took kept running after its reading")
+	}
+	if got, why := request(ended); got != nil || why != "caller" || !ended.wantedNow() {
+		t.Fatalf("a request after the reading's end got %v %q, wanted %t", got, why, ended.wantedNow())
 	}
 }
 

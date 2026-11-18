@@ -111,6 +111,7 @@ pub struct EngineManifest
   limits: ::std::option::Option<EngineLimits>
   folders: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
   engine_ids: ::std::vec::Vec<::std::string::String>
+  title: ::std::string::String
 pub fn encode(v: &EngineManifest) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str

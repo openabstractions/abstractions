@@ -66,6 +66,9 @@ func (d *applicationDirectory) receiverAbsence(ctx context.Context, application,
 			latest = &copied
 		}
 	}
+	if len(d.reconnect.candidates[application]) > 0 {
+		return "receiver_lapsed"
+	}
 	if latest == nil {
 		return "receiver_unavailable"
 	}
@@ -95,5 +98,37 @@ func (d *applicationDirectory) messageReceiverLive(ctx context.Context, applicat
 	case applicationPresenceWithdrawn:
 		return false, "receiver_withdrawn"
 	}
+	if len(d.reconnect.candidates[application]) > 0 {
+		return false, "receiver_lapsed"
+	}
 	return false, "receiver_not_connected"
+}
+
+// agentImageFollowing reports whether a message to program waits for its
+// app's enrollment to follow a replaced helper file: the app's mark still
+// enrolls program, and no follow was declined for the file there now, key.
+// A file placed by a package update fails the image check until the
+// enrollment follows it; the follow, or its decline, publishes the app's
+// change.
+func (d *applicationDirectory) agentImageFollowing(ctx context.Context, application, program, key string) bool {
+	if d == nil || !d.lockRead(ctx) {
+		return false
+	}
+	defer d.mu.RUnlock()
+	m, ok := d.unconfirmed[application]
+	if !ok || !enrolledMark(m) || !samePrograms(m.Program, program) {
+		return false
+	}
+	declined, ok := d.followDeclined[application]
+	return !ok || key == "" || declined != key
+}
+
+// declineFollowLocked records that name's enrollment does not follow the
+// file with key, and decides its waiting messages again.
+func (d *applicationDirectory) declineFollowLocked(name, key string) {
+	if d.followDeclined == nil {
+		d.followDeclined = map[string]string{}
+	}
+	d.followDeclined[name] = key
+	d.recheckMessageReceiverLocked(name)
 }

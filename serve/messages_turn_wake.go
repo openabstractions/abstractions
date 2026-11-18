@@ -261,7 +261,8 @@ func (r *messagesReceiver) TurnWakeWithBlocked(instance, sourceContext, wake str
 		return result(msg.OutcomeUnavailable)
 	}
 	d.messageWakes.turn(actor.Application, actor.Context, chain, d.now())
-	r.host.declareWokenTurnOwner(wake, wokenTurnOwner{actor: actor, process: process})
+	cursor := r.host.messages.answeredCursor(r.ctx, actor.Account, actor.Program, actor.Context, process)
+	r.host.declareWokenTurnOwner(wake, wokenTurnOwner{actor: actor, process: process, cursor: cursor})
 	if err := r.host.messages.recordChatWakeBlocked(r.ctx, actor.Account, actor.Program, actor.Context, false); err != nil {
 		r.reportMessageError("turn wake blocked clear", err)
 	}
@@ -299,16 +300,24 @@ func (r *messagesReceiver) PersonTurn(instance, sourceContext string) (msg.TurnW
 }
 
 // wokenTurnOwner is the inbox owner that declared TurnWake with a wake key:
-// its inbox and its receiving process. conflict marks a key that two
-// different processes declared; its turn commits no page.
+// its inbox, its receiving process and the cursor of the live page answered
+// to that process when it declared. conflict marks a key that two different
+// processes declared; its turn commits no page.
 type wokenTurnOwner struct {
 	actor    messageActor
 	process  string
+	cursor   string
 	conflict bool
+}
+
+// sameDeclarer reports whether o and other name one inbox and one process.
+func (o wokenTurnOwner) sameDeclarer(other wokenTurnOwner) bool {
+	return o.process == other.process && o.actor.Account == other.actor.Account && o.actor.Program == other.actor.Program && o.actor.Context == other.actor.Context
 }
 
 // declareWokenTurnOwner records owner as the declarer of wake while the
 // start of that wake runs. The first declaration names the owner; a
+// declaration by the same inbox and process replaces the cursor; a
 // declaration by a different process turns the key into a conflict, so the
 // end of the turn commits nothing and the page is offered again.
 func (h *applicationsHost) declareWokenTurnOwner(wake string, owner wokenTurnOwner) {
@@ -322,6 +331,7 @@ func (h *applicationsHost) declareWokenTurnOwner(wake string, owner wokenTurnOwn
 		switch {
 		case current.conflict || current == owner:
 			return
+		case current.process != "" && current.sameDeclarer(owner):
 		case current.process != "":
 			next = wokenTurnOwner{conflict: true}
 			log.Printf("messages: wake %s was declared by two processes; its turn reads no page", wake)
@@ -335,8 +345,9 @@ func (h *applicationsHost) declareWokenTurnOwner(wake string, owner wokenTurnOwn
 // finishWokenTurn waits, through turnEnd, for the end of the turn an
 // integration wake with key wake started, until the runtime stops or the
 // message expires. When the turn ended with success and the inbox owner that
-// declared TurnWake with wake still holds the live page, that page is
-// committed as its owner's next Wait would commit it.
+// declared TurnWake with wake still holds the live page its last
+// declaration covered, that page is committed as its owner's next Wait
+// would commit it. Any other page waits for the next Wait.
 func (h *applicationsHost) finishWokenTurn(turnEnd func(context.Context) bool, wake string, expires int64) {
 	base := h.ctx
 	if base == nil {
@@ -358,11 +369,17 @@ func (h *applicationsHost) finishWokenTurn(turnEnd func(context.Context) bool, w
 		log.Printf("messages: woken turn for %s ended well, and no inbox declared it; its page waits for the next Wait", wake)
 		return
 	}
-	committed, err := h.messages.commitTurnPage(base, owner.actor.Account, owner.actor.Program, owner.actor.Context, owner.process)
+	if owner.cursor == "" {
+		log.Printf("messages: woken turn for %s ended well, and its declaration covered no page; its page waits for the next Wait", wake)
+		return
+	}
+	committed, err := h.messages.commitTurnPage(base, owner.actor.Account, owner.actor.Program, owner.actor.Context, owner.process, owner.cursor)
 	switch {
 	case err != nil:
 		log.Printf("messages: woken turn page for %s not committed: %v", wake, err)
 	case committed:
 		log.Printf("messages: woken turn for %s ended well; its page is read", wake)
+	default:
+		log.Printf("messages: woken turn for %s ended well, and its process holds a page it was not shown; that page waits for the next Wait", wake)
 	}
 }

@@ -151,3 +151,18 @@ func TestAppsPageShowsMoreAppsThanOnePage(t *testing.T) {
 		t.Fatalf("a next cursor of a changed snapshot: cursor %q, %d apps", changed.Cursor, len(changed.Applications))
 	}
 }
+
+// A connection that failed once reads connected after a later check of the
+// app's settings finds them starting its helper.
+func TestAConnectedCheckEndsAnEarlierFailure(t *testing.T) {
+	run := newRemovalRun(t)
+	panel := func() error { return nil }
+	if out := run.register("comfyui", "ComfyUI"); out.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatalf("register: %+v", out)
+	}
+	run.d.connections.update("comfyui", func(r *appConnection) { r.Failure = "Couldn't update OpenAbstractions for ComfyUI." })
+	run.d.connections.update("comfyui", func(r *appConnection) { r.apply(hostFacts{Installed: true, Connected: true}) })
+	if a := run.d.observeConnections(t.Context(), run.panel, "", 0, panel).Applications[0]; a.State != applications.ConnectionStateConnected || a.Reason != "" {
+		t.Fatalf("after a check that reads connected: %+v", a)
+	}
+}

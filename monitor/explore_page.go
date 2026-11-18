@@ -62,7 +62,7 @@ function exploreCount(v){if(v.outcome!=='page'||!v.summary)return null;for(const
 // own ruleSetter (rights_page.go) reads a rule's SetBy/SetAt/Why as, over
 // the lowercase field names Explore's own envelope carries (exploreRuleView,
 // explore_panel.go) rather than Rights' PolicyRule ones.
-function exploreRuleSetter(r){const date=r.setAt?new Date(r.setAt).toLocaleDateString():'';if(r.why==='installation')return 'set at installation';if(exploreSelf&&r.setBy&&r.setBy.program===exploreSelf.program&&r.setBy.account===exploreSelf.account)return 'set by you'+(date?' on '+date:'');return (r.setBy?'set by '+shortName(r.setBy.program):'set by an unknown program')+(date?' on '+date:'')}
+function exploreRuleSetter(r){const date=r.setAt?oaDateText(new Date(r.setAt)):'';if(r.why==='installation')return 'set at installation';if(exploreSelf&&r.setBy&&r.setBy.program===exploreSelf.program&&r.setBy.account===exploreSelf.account)return 'set by you'+(date?' on '+date:'');return (r.setBy?'set by '+shortName(r.setBy.program):'set by an unknown program')+(date?' on '+date:'')}
 // exploreOutcomeSentence used to read "Allowed; the call answered.", the
 // deciding rule's own action, resource, account SID, two full paths, an ISO
 // time and the rules revision left in a raw pre element sibling with no

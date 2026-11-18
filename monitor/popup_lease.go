@@ -57,7 +57,11 @@ func (l *popupLease) run(ctx context.Context, present func(context.Context) pres
 	result := present(context.WithValue(display, popupLeaseKey{}, popupPresentation{l, stop}))
 	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), trayCallBudget)
 	defer cancel()
-	l.operator.PresenterContext(release).Release(l.claim.Token, l.shown.Load() && result.Outcome != presentDeferred)
+	// A question whose window failed is on the Questions page now. It counts as
+	// presented, so the next claim takes another question and the page opens
+	// once for this one.
+	failed := ctx.Err() == nil && result.Err != nil && (result.Outcome == presentUnavailable || result.Outcome == presentFailed)
+	l.operator.PresenterContext(release).Release(l.claim.Token, failed || l.shown.Load() && result.Outcome != presentDeferred)
 	return result
 }
 

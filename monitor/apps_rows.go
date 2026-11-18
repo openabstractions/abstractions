@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -32,39 +34,83 @@ var errAppStatesNotServed = errors.New("the runtime serves no app states")
 // applications operator. A runtime from before ObserveConnections answers
 // unknown_method, and the page then keeps its older rows.
 var appStates = func(ctx context.Context) ([]applications.ApplicationConnection, error) {
+	observe, err := appStatesObserver(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return readAppStatePages(observe)
+}
+
+type observeAppStates = func(cursor string, waitMs int64) (applications.ApplicationConnectionPage, error)
+
+var appStatesObserver = func(ctx context.Context) (observeAppStates, error) {
 	binding, err := panelMachine().ResolveService(ctx, "abstraction.facade/applications@3", facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return nil, err
 	}
-	client := applications.NewApplicationsOperatorClient(panelApplicationsTransport(binding.Transport()).WithContext(ctx))
-	return readAppStatePages(client.ObserveConnections)
+	return applications.NewApplicationsOperatorClient(panelApplicationsTransport(binding.Transport()).WithContext(ctx)).ObserveConnections, nil
+}
+
+// appStatesWaitMs is the longest single wait ObserveConnections takes.
+const appStatesWaitMs = 30000
+
+// appConnectionSettled returns the app states of the first snapshot in which
+// the runtime no longer connects the app named name, or any app when name is
+// empty. A page that is gone ends the wait through ctx.
+func appConnectionSettled(ctx context.Context, name string) ([]applications.ApplicationConnection, error) {
+	observe, err := appStatesObserver(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cursor, waitMs := "", int64(0)
+	for {
+		rows, snapshot, err := readAppStateSnapshot(observe, cursor, waitMs)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(rows, func(r applications.ApplicationConnection) bool {
+			return r.State == applications.ConnectionStateConnecting && (name == "" || r.Application == name)
+		}) {
+			return rows, nil
+		}
+		cursor, waitMs = snapshot, appStatesWaitMs
+	}
 }
 
 // readAppStatePages reads every page of one snapshot: it follows next until
 // it is empty, and starts again from a reply whose cursor names another
 // snapshot, which is that snapshot's first page. Only a whole snapshot is
 // returned.
-func readAppStatePages(observe func(cursor string, waitMs int64) (applications.ApplicationConnectionPage, error)) ([]applications.ApplicationConnection, error) {
+func readAppStatePages(observe observeAppStates) ([]applications.ApplicationConnection, error) {
+	rows, _, err := readAppStateSnapshot(observe, "", 0)
+	return rows, err
+}
+
+// readAppStateSnapshot is readAppStatePages that first waits at most waitMs
+// while the snapshot named cursor is current; it also returns the cursor of
+// the snapshot it read.
+func readAppStateSnapshot(observe observeAppStates, cursor string, waitMs int64) ([]applications.ApplicationConnection, string, error) {
 	var rows []applications.ApplicationConnection
-	snapshot, cursor := "", ""
+	snapshot := ""
 	for {
-		page, err := observe(cursor, 0)
+		page, err := observe(cursor, waitMs)
+		waitMs = 0
 		if err != nil {
 			var service *applications.ServiceError
 			if errors.As(err, &service) && service.Code == applications.ServiceErrorCodeUnknownMethod {
-				return nil, errAppStatesNotServed
+				return nil, "", errAppStatesNotServed
 			}
-			return nil, err
+			return nil, "", err
 		}
 		if page.Outcome != applications.OutcomePage {
-			return nil, fmt.Errorf("the app states answered %v: %s", page.Outcome, page.Reason)
+			return nil, "", fmt.Errorf("the app states answered %v: %s", page.Outcome, page.Reason)
 		}
 		if page.Cursor != snapshot {
 			snapshot, rows = page.Cursor, []applications.ApplicationConnection{}
 		}
 		rows = append(rows, page.Applications...)
 		if page.Next == "" {
-			return rows, nil
+			return rows, snapshot, nil
 		}
 		cursor = page.Next
 	}
@@ -92,6 +138,8 @@ type appsRow struct {
 	// Asking is the sentence the app page shows while an enrollment this
 	// Panel started for the app waits for the person's answer.
 	Asking string `json:"asking,omitempty"`
+	// Running is whether the runtime reads the app's programs as running.
+	Running bool `json:"running,omitempty"`
 }
 
 // appWords is a row's one sentence, its sign and its button for each state
@@ -180,7 +228,7 @@ func appSince(r applications.ApplicationConnection) string {
 func yourAppRow(r applications.ApplicationConnection, appDownload string) appsRow {
 	line, tone, act := appWords(r)
 	row := appsRow{Application: r.Application, Title: r.Title, Line: line, Tone: tone, Page: true, Since: appSince(r),
-		IntegrationVersion: r.IntegrationVersion, Installed: appDay(r.InstalledAt), AppVersion: r.AppVersion}
+		IntegrationVersion: r.IntegrationVersion, Installed: appDay(r.InstalledAt), AppVersion: r.AppVersion, Running: r.Running}
 	if appConnectAsking(r.Application) {
 		row.Asking = appConnectAskingLine
 	}
@@ -232,7 +280,7 @@ var appCatalogPath = func() (string, error) {
 
 // appCatalogFor is the list's path for a Panel program at exe.
 func appCatalogFor(exe string) string {
-	return filepath.Join(filepath.Dir(filepath.Dir(exe)), "catalog", "apps.json")
+	return filepath.Join(releases.CatalogFolder(exe), "apps.json")
 }
 
 // readAppCatalog reads the list and its time. A missing or damaged list is
@@ -392,7 +440,9 @@ func listedApplication(registered string) string {
 
 // appsRows answers the Apps list's rows. With ?answered=<application> the
 // reply waits until the question that application's Turn on put to the person
-// is over.
+// is over. With ?settled=<application> it waits until the runtime no longer
+// connects that application, and with an empty ?settled= any application;
+// the rows are those of that moment, so none of them says Connecting.
 func (p *servicePanel) appsRows(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET required", http.StatusMethodNotAllowed)
@@ -403,6 +453,18 @@ func (p *servicePanel) appsRows(w http.ResponseWriter, r *http.Request) {
 	if name := r.URL.Query().Get("answered"); name != "" {
 		appConnectAnswered(ctx, name)
 	}
+	readStates := appStates
+	if q := r.URL.Query(); q.Has("settled") {
+		settled, err := appConnectionSettled(ctx, q.Get("settled"))
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("apps: waiting for a connection to finish: %v", err)
+			}
+			panelError(w, err)
+			return
+		}
+		readStates = func(context.Context) ([]applications.ApplicationConnection, error) { return settled, nil }
+	}
 	page := appsRowsPage{Yours: []appsRow{}, More: []appsRow{}}
 	list, at, listErr := readAppCatalog()
 	appDownloads := map[string]string{}
@@ -410,7 +472,7 @@ func (p *servicePanel) appsRows(w http.ResponseWriter, r *http.Request) {
 		appDownloads[e.Application] = e.AppDownload
 	}
 	installed := map[string]bool{}
-	states, err := appStates(ctx)
+	states, err := readStates(ctx)
 	switch {
 	case errors.Is(err, errAppStatesNotServed):
 	case err != nil:

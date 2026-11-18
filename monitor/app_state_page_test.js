@@ -13,13 +13,14 @@ function el(id){if(!fields.has(id))fields.set(id,node());return fields.get(id)}
 let state='connected',reply={outcome:'applied'};const posts=[],offs=[],said=[];
 const lines={connected:{line:'Connected · Running in 3 chats'},off:{line:'Turned off',button:'Turn on',act:'turn_on'},
  not_on:{line:'Not turned on yet',button:'Turn on',act:'turn_on'},restart:{line:'Restart Example to finish connecting.',tone:'warn'},
- failed:{line:'Windows blocked it. Allow it in Windows Security.',tone:'bad',button:'Try again',act:'retry'}};
+ failed:{line:'Windows blocked it. Allow it in Windows Security.',tone:'bad',button:'Try again',act:'retry'},
+ connecting:{line:'Connecting'}};let settle1=[];
 const rows=()=>({served:true,yours:[{application:'example',title:'Example',page:true,integration_version:'0.9.1',...lines[state]}],more:[]});
 const context={Promise,
  el,appSubject:{name:'example',title:'Example'},appPath:'/app/example',
  appDone:r=>r&&r.outcome==='applied',appSetOff:m=>offs.push(m),
  // As decodeAppAction: every action is one confirmed request.
- call:async(path,body)=>{if(path==='/apps/rows')return rows();if(!body||body.confirm!==true)throw new Error('one confirmed request is required');
+ call:async(path,body)=>{if(path==='/apps/rows')return rows();if(path==='/apps/rows?settled=example')return new Promise((done,fail)=>settle1.push({done:()=>done(rows()),fail}));if(!body||body.confirm!==true)throw new Error('one confirmed request is required');
   posts.push(path);if(path.endsWith('/remove'))state='off';else if(reply.outcome==='applied')state='connected';return path.endsWith('/remove')?{outcome:'applied'}:reply},
  oaSetStatus(id,tone,text){said.push([tone,text])},oaShowError(id,e){throw e}};
 vm.createContext(context);
@@ -52,11 +53,25 @@ vm.runInContext(fs.readFileSync(__dirname+'/app_page.go','utf8').match(/^async f
  assert.strictEqual(posts.at(-1),'/app/example/connect','Try again connects');assert.strictEqual(sw.checked,true);
  state='off';reply={outcome:'unavailable',message:'Example isn\'t installed.'};await context.appStateRead();sw.checked=true;await sw.onchange();await settle();
  assert.deepStrictEqual(said.at(-1),['error','Example isn\'t installed.'],'a refused On says why');assert.strictEqual(sw.checked,false);
+ // While the runtime connects the app, one request waits for the end, and the
+ // page then shows what came of it without being opened again.
+ state='connecting';await context.appStateRead();await context.appStateRead();
+ assert.strictEqual(el('app-state-line').textContent,'Connecting…');assert.strictEqual(settle1.length,1,'one request waits');
+ state='failed';settle1.shift().done();await settle();
+ assert.strictEqual(el('app-state-line').textContent,'Couldn\'t connect Example');
+ state='connecting';await context.appStateRead();state='connected';settle1.shift().done();await settle();
+ assert.strictEqual(el('app-state').hidden,true,'a connected app shows no box');
+ state='connecting';await context.appStateRead();settle1.shift().fail(Error('the runtime ended'));await settle();
+ assert.strictEqual(settle1.length,0,'a lost request is not sent again by itself');
+ // The request that waited is the last one, whatever its answer says.
+ await context.appStateRead();settle1.shift().done();await settle();
+ assert.strictEqual(settle1.length,0,'no request follows the answer');
+ state='connected';await context.appStateRead();assert.strictEqual(el('app-state').hidden,true);
  // The Apps list's button sends the same confirmed request.
  const part=()=>({dataset:{},classList:{add(){}},setAttribute(){},addEventListener(type,f){(this.listeners=this.listeners||{})[type]=f},append(...c){this.children=(this.children||[]).concat(c)}});
  context.document={createElement:part};context.key='k';context.location={};context.appsReadRows=()=>{};context.oaPlain=line=>({line});
  const list=fs.readFileSync(__dirname+'/service_page.go','utf8'),from=list.indexOf('let appsOpening=');
- vm.runInContext(list.slice(from,list.indexOf('async function appsReadRows()',from)),context);
+ vm.runInContext(list.slice(from,list.indexOf('async function appsReadRows(',from)),context);
  reply={outcome:'applied'};const before=posts.length,row=context.appsRowsRow({application:'example',title:'Example',...lines.off});
  const [,control,status]=row.children;await control.children[0].onclick();
  assert.deepStrictEqual(posts.slice(before),['/app/example/connect']);assert.strictEqual(status.dataset.state,'idle');

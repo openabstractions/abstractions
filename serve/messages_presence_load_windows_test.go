@@ -55,6 +55,21 @@ func presenceLoadHost(t *testing.T, configure ...func(*messagesObserveRun, *appl
 			t.Error(err)
 		}
 	})
+	// Serve takes the directory lock once, to follow message changes, before
+	// it accepts a call. A test that holds that lock while it calls waits
+	// until Serve has passed it.
+	for deadline := testWaitDeadline(t); ; {
+		host.admissionMu.Lock()
+		following := host.stopMessageRecheck != nil
+		host.admissionMu.Unlock()
+		if following {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the served host never followed message changes")
+		}
+		time.Sleep(10 * time.Millisecond) // product wait: Serve's start
+	}
 	return f, host, endpoint
 }
 

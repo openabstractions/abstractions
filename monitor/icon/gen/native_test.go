@@ -127,7 +127,7 @@ func TestAgentReleaseRecipeCarriesTheProgramsVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recipe := nativeDataRecipe("OA_AGENT_RELEASE", t.TempDir(), "", info)
+	recipe := nativeDataRecipe(info)
 	for _, want := range []string{`OA_AGENT_RELEASE RCDATA "agent-release.json"`, `"ProductName",      "OpenAbstractions"`,
 		`"OriginalFilename", "openabstractions-mcp.exe"`} {
 		if !strings.Contains(recipe, want) {

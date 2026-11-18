@@ -597,6 +597,8 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 		if view.outcome == "opened" && lease.agentAdmission == nil {
 			lease.agentAdmission = &admission
 			d.instances[instance] = lease
+			// A chat's helper attached: the app's settings started it.
+			d.connections.attached(l.application, proc.StartTime)
 		}
 		if view.outcome == "opened" {
 			row := d.nativeInboxes.rows[key]
@@ -644,7 +646,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 // ID-O1) sends host launch facts. Their cwd names a folder the runtime opens
 // for its file key and walks for .git records; a box reaches files only
 // through its grants, and the claim is refused (box admission ruling §3
-// condition 3). Cold resume, the facts' one use, starts Claude and Codex.
+// condition 3). An integration's wake reads the facts.
 func boxedChatLaunch(p *identity.Peer, claim *msg.ChatBinding) bool {
 	if claim == nil || claim.Launch == nil {
 		return false
@@ -815,6 +817,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		row.sourceOnly = claim.ChatID == ""
 	}
 	b.rows[key] = row
+	d.reconnectReadmittedLocked(l.application, proc)
 	b.wakeWatchLocked()
 	return nativeInboxView{outcome: "opened", revision: revision, opened: row.opened}, true
 }
@@ -938,6 +941,7 @@ func (d *applicationDirectory) expireNativeInboxesLocked() {
 	now := d.now()
 	for key, row := range b.rows {
 		if !d.nativeInboxLiveLocked(row, now) {
+			d.reconnectLapsedLocked(row)
 			row.pin.Close()
 			delete(b.rows, key)
 			d.recheckMessageReceiverLocked(row.application)
@@ -1275,6 +1279,12 @@ func (b *nativeInboxBook) checkEnrollment(ctx context.Context) bool {
 			return false
 		}
 		if !b.matchesEnrollmentLocked(row, check) {
+			// A check that could not be read, or an admission that changed
+			// while the app stays enrolled, keeps the running process as a
+			// candidate; a refusal ends the chat.
+			if _, exists := b.d.instances[row.instance]; check.err != nil || check.allowed && exists {
+				b.d.reconnectRetiredLocked(row)
+			}
 			b.retireLocked(key, row)
 		}
 		b.d.unlock()

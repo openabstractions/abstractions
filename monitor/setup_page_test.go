@@ -479,7 +479,7 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	if plan.Preparable != embedded.Preparable || plan.Ready || !slices.Equal(plan.Configuration, embedded.Configuration) {
 		t.Fatalf("catalog reported unavailable apps as ready: %+v", plan)
 	}
-	model := setup.PyTorchModelPlan()
+	model := pyTorchTestPlan("flux2-klein-4b-compact")
 	picturePreview := post("/setup/plan", `{"selected":["pytorch"]}`)
 	var pictureReview setupPlanReview
 	if picturePreview.Code != 200 || json.Unmarshal(picturePreview.Body.Bytes(), &pictureReview) != nil || pictureReview.PictureModel == nil || pictureReview.PictureModel.ID != model.ID || pictureReview.PictureModel.DownloadBytes != model.DownloadBytes || pictureReview.PictureModel.PeakBytes != model.PeakBytes || !slices.Equal(pictureReview.PictureModel.Licenses, model.Licenses) {

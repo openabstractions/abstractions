@@ -18,7 +18,8 @@ import (
 // from its removal record as turned_off with its title, revision and no
 // publisher. Its page opens with its name, the switch and the off box, read
 // from the same rows as Apps. A name neither registered nor turned off still
-// reads as no longer registered.
+// reads as no longer registered. A turned-off app whose programs have
+// ended is not said to run.
 func TestAppPageOfATurnedOffAppShowsItAndItsSwitch(t *testing.T) {
 	_, p := appPagePanel(t, false)
 	saved := appStates
@@ -31,10 +32,13 @@ func TestAppPageOfATurnedOffAppShowsItAndItsSwitch(t *testing.T) {
 	}
 	doc := appPageGet(t, p, "/app/oa-opencode-integration?k="+appPageKey).Body.String()
 	for _, want := range []string{`document.title="Apps › OpenCode"`, `<h1 class="oa-pagehead-title">OpenCode</h1>`, `id="app-tile"`, `id="app-switch"`,
-		`OpenCode is turned off here`, `It still runs, without its permissions. Turn it on to give them back.`, `data-name="oa-opencode-integration"`} {
+		`OpenCode is turned off here`, `<span class="oa-row-caption" id="app-state-caption">Turn it on to give it its permissions.</span>`, `data-name="oa-opencode-integration"`} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("the turned-off page lacks %s", want)
 		}
+	}
+	if strings.Contains(doc, `id="app-state-caption">It still runs`) {
+		t.Error("the page of a turned-off app whose programs ended says it still runs")
 	}
 	if strings.Contains(doc, "no longer registered") || strings.Contains(doc, "app-permissions") {
 		t.Error("the turned-off page reads as missing or shows a permissions group it cannot fill")

@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
-	"strings"
 	"testing"
 	"time"
 
@@ -201,7 +199,7 @@ func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
 		result := map[string]string{}
 		for _, tool := range tools {
 			switch tool.Name {
-			case claudeSessionStartTool, claudeSessionEndTool:
+			case ToolChatStart, ToolChatEnd:
 				continue // Owned host lifecycle calls are never model-projected.
 			}
 			body, err := json.Marshal(tool)
@@ -230,31 +228,4 @@ func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestClaudePluginActualHelperToolRosterIsCanonicalAndUnique(t *testing.T) {
-	self, state := filepath.Join(t.TempDir(), "oa-claude-integration.exe"), t.TempDir()
-	files := claudePluginFiles("inert-roster", self, state)
-	var manifest struct {
-		MCP map[string]claudeEntry `json:"mcpServers"`
-	}
-	if err := json.Unmarshal(files["plugin/.claude-plugin/plugin.json"], &manifest); err != nil {
-		t.Fatal(err)
-	}
-	entry := manifest.MCP["OpenAbstractions"]
-	application := strings.TrimSuffix(filepath.Base(entry.Command), ".exe")
-	if len(manifest.MCP) != 1 || entry.Command != self || application != "oa-claude-integration" {
-		t.Fatal("payload does not select the dedicated Claude helper", manifest)
-	}
-	// The global companion reuses the existing MCP owner and declares no
-	// second server. Its actual generated manifest is read independently.
-	global := claudePluginFilesForScope("inert-roster", self, state, "user")
-	var companion struct {
-		MCP map[string]claudeEntry `json:"mcpServers"`
-	}
-	if err := json.Unmarshal(global["plugin/.claude-plugin/plugin.json"], &companion); err != nil || len(companion.MCP) != 0 {
-		t.Fatal("companion duplicates the MCP owner", companion, err)
-	}
-	actual := nativeHostToolRoster(t, application)
-	assertCanonicalToolRoster(t, actual, generatedRosterNames(t, "../../catalogue/messages-tools.json"), generatedRosterNames(t, "../../connector/generated/asks-tools.json"))
 }

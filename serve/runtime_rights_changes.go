@@ -997,7 +997,7 @@ func (c *rightsChanges) requesterWords(ctx context.Context, program string) stri
 }
 
 // changeWords is the service's own wording of a change, completing "Let
-// <requester> ...?": e.g. "give opencode permission to download files".
+// <requester> ...?": e.g. "give an-app permission to download files".
 func changeWords(change rwire.PolicyChange, source func(string) string) string {
 	switch change.Kind {
 	case rwire.ChangeKindSetRule, rwire.ChangeKindRevokeRule:

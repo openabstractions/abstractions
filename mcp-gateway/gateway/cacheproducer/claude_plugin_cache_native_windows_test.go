@@ -15,7 +15,6 @@ import (
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 const claudeNativePhaseTimeout = 45 * time.Second
@@ -48,20 +47,21 @@ func TestClaudePluginCacheNativeManifest(t *testing.T) {
 			t.Fatal("selected Claude validator differs from its admitted SHA256", err)
 		}
 	}
-	id := image.FileID()
-	stored, err := id.Stored()
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", root)
-	cli, err := nativecli.SelectClaudeSavedCLI(ctx, []string{stored.String()}, func(ctx context.Context, path string) ([]byte, error) {
-		return RunClaude(ctx, path, root, []string{"--version"})
-	})
-	if err != nil || cli == nil {
+	// The admitted image stays open for the whole validation; the CLI runs
+	// from the path it was opened at.
+	version, err := RunClaude(ctx, program, root, []string{"--version"})
+	if err != nil {
 		t.Fatal("held CLI unavailable", err)
 	}
-	defer cli.Close()
+	heldCLI := func() error {
+		same, err := fileid.SameFile(image.FileID().Path(), program)
+		if err == nil && !same {
+			err = errors.New("Claude validator changed while held")
+		}
+		return err
+	}
 	if err := privatedir.Ensure(filepath.Join(root, "state")); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestClaudePluginCacheNativeManifest(t *testing.T) {
 	}
 	// Validate the canonical user-scope projection that the setup owner ships.
 	// The native validator enforces module guards beyond the Node test mocks.
-	files["plugin/hooks/register.js"], err = ClaudeBackgroundModule(ctx, filepath.Join(root, "state"), cli.Program(), stateID)
+	files["plugin/hooks/register.js"], err = ClaudeBackgroundModule(ctx, filepath.Join(root, "state"), program, stateID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,24 +98,24 @@ func TestClaudePluginCacheNativeManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := cli.Check(ctx); err != nil {
+	if err := heldCLI(); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := RunClaude(ctx, cli.Program(), root, []string{"plugin", "validate", filepath.Join(root, "state", "claude-plugin-user", "plugin"), "--json"})
+	raw, err := RunClaude(ctx, program, root, []string{"plugin", "validate", filepath.Join(root, "state", "claude-plugin-user", "plugin"), "--json"})
 	if err != nil {
 		t.Fatalf("native generation validation: %v %s", err, raw)
 	}
 	if !claudeNativeManifestHasReceivingHooks(raw) {
 		t.Fatalf("native generation refused: %s", raw)
 	}
-	if err := cli.Check(ctx); err != nil {
+	if err := heldCLI(); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("held Claude Code %s validated canonical rendered module sha256=%s generation=%s with reported hooks; disposable validation only", cli.Version(), PluginHash(files["plugin/hooks/register.js"]), generation)
+	t.Logf("held Claude Code %s validated canonical rendered module sha256=%s generation=%s with reported hooks; disposable validation only", strings.TrimSpace(string(version)), PluginHash(files["plugin/hooks/register.js"]), generation)
 	if os.Getenv("OA_CLAUDE_CACHE_VALIDATE_ONLY") == "1" {
 		return
 	}
-	exerciseClaudePluginNativeCacheUpdate(t, ctx, cli.Program(), root, files, generation)
+	exerciseClaudePluginNativeCacheUpdate(t, ctx, program, root, files, generation)
 }
 
 func claudeNativeManifestHasReceivingHooks(raw []byte) bool {

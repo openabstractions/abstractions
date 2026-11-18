@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -34,16 +33,11 @@ func main() {
 			os.Exit(runInstallerDesktopUpgrade(true, chain))
 		}
 	}
-	readConnection, connectConnection, prepareConnection := product.InstalledAgentConnectionCLI()
-	connection := installedConnection()
-	// The held plugin child has one fixed read-only operation. Keep it outside
-	// the public flag set; it accepts no caller path, identity or runtime tuple.
-	if len(os.Args) == 2 && os.Args[1] == readConnection {
-		if err := runInstalledAgentConnection(true); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
+	// The plugin's read-only child, its connection review and an earlier
+	// installer's preparation are matched by form, outside the public flag set;
+	// they accept no caller path, identity or runtime tuple.
+	if cmd, matched, refused := parseInstalledConnectionCommand(os.Args[1:]); matched {
+		os.Exit(runInstalledConnectionCommand(cmd, refused, os.Stderr))
 	}
 	addr := flag.String("addr", "127.0.0.1:8734", "with -native=false, the loopback address the developer page listens on")
 	open := flag.Bool("open", true, "with -native=false, open the developer page in the default browser")
@@ -80,11 +74,7 @@ func main() {
 	setupTransport := flag.String("setup-transport", "", "bounded loopback qualification transport startup JSON; requires -native=false -open=false -page setup")
 	registerApplication := flag.String("register-application", "", "register the application manifest in this JSON `file` (the Facade's ApplicationDescriptor) without a question; a refused one waits in Apps as Not connected; for an application's installer")
 	removeApplication := flag.String("remove-application", "", "remove the application registered under this `name` when its program is the one its installer put in place; for an application's uninstaller")
-	// The earlier name of -prepare-integration, which installers of 0.9.0
-	// call; it prepares the installed agent connection's integration.
-	prepareIntegration := flag.String(prepareConnection, "", "prepare the installed "+connection.title+" MCP image and write its path to a new private installer receipt; for installers of 0.9.0")
 	prepareNamed := flag.String("prepare-integration", "", "prepare the installed integration whose helper is this `name`, write its path to the new private installer receipt given as the one argument, and register the host it declares")
-	connectIntegration := flag.Bool(connectConnection, false, "open the native "+connection.title+" connection review; grants no answering permission")
 	exampleName := flag.String("review-examples", "", "private panel_review demonstration isolated runtime name")
 	exampleProgram := flag.String("review-example-program", "", "private panel_review example executable")
 	exampleSource := flag.String("review-example-source", "", "private panel_review loopback source")
@@ -154,35 +144,12 @@ func main() {
 		}
 		*page = next
 	}
-	if *connectIntegration {
-		valid := flag.NArg() == 0
+	if *prepareNamed != "" {
+		party, known := integrationPartyOfHelper(*prepareNamed)
+		valid := flag.NArg() == 1
+		receipt := flag.Arg(0)
 		flag.Visit(func(value *flag.Flag) {
-			if value.Name != connectConnection {
-				valid = false
-			}
-		})
-		if !valid {
-			fmt.Fprintln(os.Stderr, "-"+connectConnection+" must be used alone")
-			os.Exit(2)
-		}
-		if err := runInstalledAgentConnection(false); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-	if *prepareIntegration != "" || *prepareNamed != "" {
-		used, receipt := prepareConnection, *prepareIntegration
-		party, known := connection.party, true
-		valid := flag.NArg() == 0
-		if *prepareNamed != "" {
-			used = "prepare-integration"
-			party, known = integrationPartyOfHelper(*prepareNamed)
-			valid = flag.NArg() == 1
-			receipt = flag.Arg(0)
-		}
-		flag.Visit(func(value *flag.Flag) {
-			if value.Name != used {
+			if value.Name != "prepare-integration" {
 				valid = false
 			}
 		})

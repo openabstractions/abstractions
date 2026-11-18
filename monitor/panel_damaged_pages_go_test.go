@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,9 +18,6 @@ func TestEveryPanelPageSurvivesDamagedAnswers(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is unavailable")
 	}
-	panel := &servicePanel{}
-	mux := http.NewServeMux()
-	panel.claudeConnectionRoutes(mux, "fixture")
 	path := writePanelPageManifest(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()

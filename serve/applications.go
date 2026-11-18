@@ -176,6 +176,10 @@ type applicationDirectory struct {
 	// movedHelpers are the kept admissions of processes running an app's
 	// previous image (moved_helper_presence.go), guarded by mu.
 	movedHelpers map[movedHelperProcess]*movedHelper
+	// reconnect holds the processes that may still serve a chat without a
+	// live inbox row; opened is when this directory, the runtime, started.
+	reconnect reconnectBook
+	opened    time.Time
 	// movedPlacements and movedHelperRefusals are the moved helpers' bound
 	// placement times (guarded by mu) and logged refusals.
 	movedPlacements     map[string]time.Time
@@ -283,6 +287,9 @@ type applicationDirectory struct {
 	// kept in self-registered.json beside descriptors.json; selfBase is that
 	// file's last read or written value.
 	unconfirmed map[string]selfMark
+	// followDeclined names, per app, the file key its enrollment did not
+	// follow: Rights did not accept that image as the same app.
+	followDeclined map[string]string
 	selfBase    cas.Value
 	// pins holds each applications@2 entry's continuity owner, its signer or
 	// unsigned image pin, kept in application-pins.json; pinsBase is that
@@ -316,6 +323,9 @@ type applicationDirectory struct {
 	// installed integration image to and returns the former holder's
 	// program, or "" when nothing moved. Nil moves nothing.
 	takeOverName func(ctx context.Context, name string, to rights.Subject) (string, error)
+	// grantUnheldName writes name's receive permit to an admitted account
+	// copy when nobody holds the name, and reports whether it holds it.
+	grantUnheldName func(ctx context.Context, name string, to rights.Subject) (bool, error)
 	// chatCarry gives the retained chats of the program an app's name moved
 	// from to the program it moved to, in one account. The message store
 	// sets it; while it is nil a move of a name waits.
@@ -497,14 +507,14 @@ type applicationDirectory struct {
 	// nativeInboxesEnd ends once the native inboxes close; message waits end
 	// with it.
 	nativeInboxesEnd nativeInboxesEnd
-	// Only trusted runtime composition supplies bounded native profile receiving.
+	// messageStartProfile starts a receiver through its registered recipe.
+	// The runtime composes none: receivers wake through their integration.
 	messageStartProfile func(context.Context, wire.ApplicationDescriptor) (applicationMessageStartRequest, error)
 	// integrationChats asks an agent integration's instance for one page
 	// of its chats.
 	integrationChats func(ctx context.Context, account, desktop, name, cursor string) (*msg.ChatsResult, error)
 	// messageStartForm computes a recipe's start target from the registered
-	// recipe alone, as earlier releases bound start permits to it; nil uses
-	// messageStartProfile.
+	// recipe alone, as earlier releases bound start permits to it.
 	messageStartForm func(context.Context, wire.ApplicationDescriptor) (applicationMessageStartRequest, error)
 	// messageStartChatsOnly limits starts to existing retained chats: a
 	// question never starts a new session, the recipe's own included.
@@ -568,7 +578,7 @@ func openApplications(ctx context.Context, state, owner string, decide func(cont
 	if err != nil {
 		return nil, err
 	}
-	d := &applicationDirectory{dir: filepath.Join(state, "applications"), owner: owner, epoch: epoch,
+	d := &applicationDirectory{dir: filepath.Join(state, "applications"), owner: owner, epoch: epoch, opened: time.Now(),
 		messageLoopCursorKey:    rand.Text(),
 		presenceDeadlineChanged: make(chan struct{}, 1),
 		descriptors:             map[string]wire.ApplicationDescriptor{}, instances: map[string]applicationLease{}, attempts: map[string]*applicationActivationAttempt{}, generations: map[string]uint64{}, changed: make(chan struct{}), gate: watch.NewGate(watch.DefaultWaiters), now: time.Now, decide: decide, launch: launchApplication,
@@ -798,9 +808,11 @@ func (d *applicationDirectory) persistUnconfirmedAtDescriptorLocked(ctx context.
 		return err
 	}
 	d.selfBase = cas.Value{Data: raw}
+	previous := d.unconfirmed
 	d.unconfirmed = next
 	d.agentUpdateRetired = append(d.agentUpdateRetired, retired...)
 	d.movedHelpersFollowMarksLocked(next)
+	d.reconnectsFollowMarksLocked(previous, next)
 	d.writeRegistrationEnrollments(ctx, next)
 	return nil
 }
@@ -2168,10 +2180,6 @@ func (d *applicationDirectory) announceFromCallerCause(ctx context.Context, s ri
 	d.expireNativeInboxesLocked()
 	if p.Instance == "" {
 		d.recordStartLocked(ctx, p.Application, session, id, v)
-		if agentAdmission != nil {
-			// A chat's helper attached: the app's settings start it.
-			d.connections.attached(p.Application, d.now())
-		}
 	}
 	// Native inbox removal above signals the mailbox. A presence heartbeat
 	// alone does not change inbox ownership or a message's admission. A new

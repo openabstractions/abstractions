@@ -165,6 +165,35 @@ type FormerChatStart struct {
 	Answer func(json.RawMessage) json.RawMessage
 }
 
+// HostChatLifecycle is a Host whose program's host pieces call oa_chat_start
+// and oa_chat_end when a chat opens and closes, and refuse a model's call to
+// them. Without it the plug serves neither tool and no adapter key latches.
+type HostChatLifecycle interface{ ChatLifecycle() bool }
+
+// HostResultLimit is a Host whose program limits one tool result.
+// ResultLimit is that limit in tokens, read from the program's own setting
+// with the program's documented default; 0 states no limit. The plug hands
+// a message page larger than the limit out in parts. A Host without it gets
+// whole pages.
+type HostResultLimit interface{ ResultLimit() int }
+
+// HostFormerChatEnd is a Host whose installed host pieces of an earlier
+// release still call oa_chat_end under the name the plug's former-names
+// table gives.
+type HostFormerChatEnd interface {
+	FormerChatEnd() FormerChatEnd
+}
+
+// FormerChatEnd translates an earlier end tool to oa_chat_end.
+type FormerChatEnd struct {
+	// Schema is the earlier input schema.
+	Schema map[string]any
+	// Arguments turns the earlier arguments into oa_chat_end's.
+	Arguments func(json.RawMessage) (json.RawMessage, error)
+	// Answer turns oa_chat_end's answer into the earlier one.
+	Answer func(json.RawMessage) json.RawMessage
+}
+
 // HostQueuedTurns is a Host whose program keeps turns queued for a chat.
 type HostQueuedTurns interface {
 	// RemoveQueuedTurns goes through the turns your program holds queued

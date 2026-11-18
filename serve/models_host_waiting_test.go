@@ -26,7 +26,7 @@ func (r *waitingRegistry) ReplacePinned(context.Context, string, wire.PinnedDecl
 func (r *waitingRegistry) Withdraw(context.Context, string, string) (wire.DeclarationChange, error) {
 	return wire.DeclarationChange{}, nil
 }
-func (r *waitingRegistry) WriteConfigured(context.Context, registration.RegistrationSpec, bool) (wire.DeclarationChange, error) {
+func (r *waitingRegistry) WriteConfigured(context.Context, registration.RegistrationSpec) (wire.DeclarationChange, error) {
 	r.written++
 	return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeApplied, Revision: "after", Reason: approvalPendingReason}, nil
 }
@@ -46,10 +46,10 @@ func TestModelsHostSaysAWaitingChangeWaits(t *testing.T) {
 		}
 	}
 	settings := hostSettings{program: program, endpoint: "modelhost-video", resource: "leases",
-		media: hostMedia{videoModel: "ltx-2.5", videoKind: videoKindSdCpp, videoEngine: engine}}
+		media: hostMedia{videoModel: "ltx-2.5", videoEngine: engine}}
 	registry := &waitingRegistry{}
 	var out bytes.Buffer
-	if err := declareHost(w, registry, wire.DeclarationList{Revision: "before"}, settings, nil, "models host", &out, false, settings.media.describe()); err != nil {
+	if err := declareHost(w, registry, wire.DeclarationList{Revision: "before"}, settings, nil, "models host", &out, false, "serving video "+settings.media.videoModel+" on sdcpp"); err != nil {
 		t.Fatal(err)
 	}
 	said := out.String()

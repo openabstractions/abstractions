@@ -28,20 +28,12 @@ var coreToolPrograms = []string{
 // places in the per-machine tools folder.
 func CoreToolPrograms() []string { return slices.Clone(coreToolPrograms) }
 
-// LinuxInstallRoot is the per-machine installation root on Linux: tools/
-// holds the core programs and integrations/<name>/ each integration.
-const LinuxInstallRoot = "/opt/openabstractions"
-
 // IntegrationsFolder is the per-machine folder that holds each integration's
 // programs in a subfolder named after its helper,
-// <root>\integrations\<helper>: on Windows
-// under the ProgramFiles known folder, "" when it cannot be read; on Linux
-// /opt/openabstractions/integrations; "" on macOS until its developer-machine
-// signal is read.
+// <root>\integrations\<helper>: on Windows under the ProgramFiles known
+// folder, "" when it cannot be read; "" on Linux, where integrations install
+// per user; "" on macOS until its developer-machine signal is read.
 func IntegrationsFolder() string {
-	if runtime.GOOS == "linux" {
-		return LinuxInstallRoot + "/integrations"
-	}
 	if runtime.GOOS != "windows" {
 		return ""
 	}
@@ -49,4 +41,17 @@ func IntegrationsFolder() string {
 		return filepath.Join(dir, "OpenAbstractions", "integrations")
 	}
 	return ""
+}
+
+// UserIntegrationsFolder is the person's own folder of installed
+// integrations, one subfolder per helper: on Windows
+// %LOCALAPPDATA%\Programs\OpenAbstractions\integrations, on Linux
+// $HOME/.local/lib/openabstractions/integrations, "" on macOS and when the
+// folder's base cannot be read.
+func UserIntegrationsFolder() string {
+	root, err := layout.AccountInstallRoot()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, "integrations")
 }

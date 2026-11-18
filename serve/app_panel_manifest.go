@@ -213,6 +213,7 @@ func (d *applicationDirectory) currentPanelAdopterProof(ctx context.Context, nam
 	}
 	proof, err := holdPanelAdopterImages(ctx, before.file)
 	if err != nil {
+		log.Printf("applications: %s's Panel declarations are not proven: %v", name, err)
 		return false
 	}
 	defer proof.Close()

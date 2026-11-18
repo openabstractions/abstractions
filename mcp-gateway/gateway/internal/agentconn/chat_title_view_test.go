@@ -53,3 +53,5 @@ func TestSameChatTitleSignalsOnce(t *testing.T) {
 		t.Fatalf("%d signals for one title", got)
 	}
 }
+
+func (startedChatHost) ChatLifecycle() bool { return true }

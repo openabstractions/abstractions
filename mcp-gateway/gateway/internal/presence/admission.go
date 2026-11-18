@@ -434,6 +434,48 @@ func (a *Admission) Hold(ctx context.Context) bool {
 	}
 }
 
+// RefusalReason is the runtime's reason word for the refusal this admission
+// rests on, or empty.
+func (a *Admission) RefusalReason() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return RefusalReason(a.refused)
+}
+
+// AwaitRetry asks a parked admission's owner to try again now and waits for
+// that attempt's answer, deadline or ctx. It reports whether admission is
+// current.
+func (a *Admission) AwaitRetry(ctx context.Context, deadline time.Time) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	if a.ready && a.withinLocked(time.Now()) {
+		a.mu.Unlock()
+		return true
+	}
+	if !a.nudgeParkedLocked() {
+		a.mu.Unlock()
+		return false
+	}
+	if a.confirmed == nil {
+		a.confirmed = make(chan struct{})
+	}
+	answered := a.confirmed
+	a.mu.Unlock()
+	expired, stop := TimerAt(deadline)
+	defer stop()
+	select {
+	case <-answered:
+	case <-expired:
+	case <-ctx.Done():
+	}
+	return a.Current()
+}
+
 // nudgeParkedLocked asks a parked presence owner to try admission again
 // now. A parked admission rests on a refusal that a later attempt may not
 // repeat, and a caller's request is the event that retries it. The caller

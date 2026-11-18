@@ -168,7 +168,7 @@ func (b *runtimeBorrow) shippedPrograms() ([]string, []string) {
 		if d.remote() || d.host() || s.file.Disabled {
 			continue
 		}
-		engine := d.Name == modelHostName || d.Name == pytorchName || d.Name == "pytorch"
+		engine := d.Name == modelHostName || borrowRuleNames[d.Name]
 		inventory := slices.Contains(d.Contracts, storageInventorySource)
 		if (!engine && !inventory) || !b.providers.shippedProvider(s.file) {
 			continue

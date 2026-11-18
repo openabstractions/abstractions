@@ -18,6 +18,9 @@ import (
 // example/title.
 type metaHost struct{ turnHost }
 
+// ChatLifecycle: the fixture's host calls oa_chat_start as a host piece does.
+func (*metaHost) ChatLifecycle() bool { return true }
+
 func (*metaHost) ChatOf(_ context.Context, meta []byte) (messages.ChatBinding, error) {
 	var m struct {
 		Chat  string `json:"example/chat"`

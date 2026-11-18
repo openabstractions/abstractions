@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -301,5 +303,122 @@ func TestPresenterRefusedStartNeverDisplays(t *testing.T) {
 	})
 	if result.Err != errPromptNotShown || surface.id != "" {
 		t.Fatal(result, surface.id)
+	}
+}
+
+// raiseChangedProgramReview asks the question the runtime asks after an
+// update replaced an unsigned program. Its record carries no text.
+func raiseChangedProgramReview(t *testing.T, book *asks.Book) string {
+	t.Helper()
+	_, content := unsignedReviewFixture(t)
+	record, outcome, err := book.AskApplicationFrom("scope", "openabstractions.exe", "changed-program-1", asks.ProgramReviewKey,
+		content.Slots, listen.Seen{Why: "the person's review of a changed unsigned program image"}, asks.Publisher{})
+	if err != nil || outcome != "pending" || record.Text != "" {
+		t.Fatalf("%q %q %v", outcome, record.Text, err)
+	}
+	return record.ID
+}
+
+// automaticQuestionFacts holds one set of real facts for every kind of question
+// the presenter shows by itself.
+func automaticQuestionFacts(t *testing.T) map[string]map[string]string {
+	t.Helper()
+	_, review := unsignedReviewFixture(t)
+	end, ok := t.Deadline()
+	if !ok {
+		t.Fatal("this test needs a deadline")
+	}
+	program, until := `C:\Tools\reader.exe`, end.UTC().Format(time.RFC3339)
+	code := strings.Repeat("c", 48)
+	return map[string]map[string]string{
+		asks.ProgramReviewKey: review.Slots,
+		asks.FirstUseKey:      {"program": program, "action": "abstraction.model/lookup", "resource": "hf"},
+		asks.SelfRegisteredKey: {"program": program, "title": "Reader", "requests": "Ask you questions",
+			"purposes": "Ask you questions: To check with you"},
+		asks.SelfRegisteredNoRequestsKey: {"program": program, "title": "Reader"},
+		asks.AgentEnrollmentKey:          {"program": program, "title": "Reader"},
+		asks.AgentUpdateKey:              {"members": "Claude integration and OpenCode", "membersmore": "", "memberslast": "", "code": code},
+		asks.SystemSecurityLogKey:        {"code": code, "until": until},
+		asks.ApplicationCommandOnceKey: {"program": program, "operation": "Open ComfyUI", "operationmore": "", "command": "open",
+			"code": code, "until": until},
+		asks.RightsChangeKey: {"requester": "OpenCode", "change": "send tasks to Claude", "program": program,
+			"action": "abstraction.messages/send", "resource": "app:claude", "code": code, "until": until},
+		asks.EngineInstallKey: {"engine": "Coder", "publisher": "Coder Labs", "code": code, "until": until},
+		asks.MessagesFullToolsKey: {"sender": "OpenCode", "senderchat": "Notes", "receiver": "Claude", "receiverchat": "Release",
+			"code": code, "until": until},
+		asks.PairedRunModelsKey: {"machine": "Studio"},
+		asks.PairingKey: {"check": "123456", "peer": strings.Repeat("a", 64), "binding": "Studio",
+			"given": "Chat requests through model server studio.", "givenmore": "",
+			"received": "Chat requests through model server laptop.", "receivedmore": "",
+			"givenreplacement": "", "receivedreplacement": "",
+			"givensource": "studio at localhost:18080", "receivedsource": "laptop at localhost:18081", "code": code, "until": until},
+	}
+}
+
+// Every kind of question the presenter shows by itself reaches its window from
+// the Book, over the runtime's own endpoint.
+func TestEveryAutomaticQuestionShowsInItsWindow(t *testing.T) {
+	facts := automaticQuestionFacts(t)
+	kinds := 0
+	for _, question := range asks.Questions {
+		if !asks.AutomaticNativeQuestion(question.Key) {
+			continue
+		}
+		kinds++
+		t.Run(question.Key, func(t *testing.T) {
+			slots, ok := facts[question.Key]
+			if !ok {
+				t.Fatal("this kind of question has no facts here; add them to automaticQuestionFacts")
+			}
+			book, operator := trayTestBook(t, func(peer *identity.Peer) (string, bool) { return "fixture-desktop", true })
+			raise := func() (asks.Record, string, error) {
+				if question.Key != asks.FirstUseKey {
+					return book.AskApplicationFrom("scope", "openabstractions.exe", "question-1", question.Key, slots, listen.Seen{Why: "test"}, asks.Publisher{})
+				}
+				permission, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: probe.Self().Account,
+					Program: slots["program"], Action: slots["action"], Resource: slots["resource"]})
+				if err != nil {
+					return asks.Record{}, "", err
+				}
+				return book.AskPermissionFrom("scope", "openabstractions.exe", "question-1", permission, listen.Seen{Why: "test"}, asks.Publisher{})
+			}
+			record, outcome, err := raise()
+			if err != nil || outcome != "pending" {
+				t.Fatalf("%q %v", outcome, err)
+			}
+			surface := &leasedFixtureSurface{}
+			presenter := &questionPresenter{session: unlockedSession(), surface: surface, account: probe.Self().Account, operator: func(context.Context) (presenterOperator, error) { return operator, nil }}
+			step := presentLeasedQuestion(t.Context(), presenter)
+			if step.state != leaseShown || step.id != record.ID || step.result.Err != nil || surface.id != record.ID {
+				t.Fatalf("wanted %s in its window, showed %q, state %v, outcome %v, error %v", record.ID, surface.id, step.state, step.result.Outcome, step.result.Err)
+			}
+		})
+	}
+	if kinds == 0 {
+		t.Fatal("no kind of question was tried")
+	}
+}
+
+type failingLeaseSurface struct{ fakeSurface }
+
+func (*failingLeaseSurface) AskLeased(context.Context, bookOccurrence, func() bool, func()) (string, error) {
+	return "", errors.New("the window could not be made")
+}
+
+// A question whose window fails opens the Questions page once and leaves the
+// next question its turn.
+func TestAQuestionWhoseWindowFailsIsClaimedOnce(t *testing.T) {
+	book, operator := trayTestBook(t, func(peer *identity.Peer) (string, bool) { return "fixture-desktop", true })
+	id := raiseChangedProgramReview(t, book)
+	presenter := &questionPresenter{session: unlockedSession(), surface: &failingLeaseSurface{}, operator: func(context.Context) (presenterOperator, error) { return operator, nil }}
+	step := presentLeasedQuestion(t.Context(), presenter)
+	if step.state != leaseShown || step.id != id || !presenterResultReport(step.result).OpenQuestions {
+		t.Fatalf("%+v", step)
+	}
+	if again := presentLeasedQuestion(t.Context(), presenter); again.state != leaseIdle {
+		t.Fatalf("the failed question was claimed again: %+v", again)
+	}
+	if record, found, err := book.ApplicationRecord(id); err != nil || !found || !record.Pending() {
+		t.Fatalf("the question no longer waits for its answer: %v %v", found, err)
 	}
 }

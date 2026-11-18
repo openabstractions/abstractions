@@ -13,34 +13,20 @@ import (
 
 const agentReleaseRC = "LANGUAGE 0, 0\r\nOA_AGENT_RELEASE RCDATA \"agent-release.json\"\r\n"
 
+// nativeDataRecipe is the resource script of the agent release document,
+// agent-release.json in the compile folder, with info's VERSIONINFO appended.
+func nativeDataRecipe(info string) string {
+	return agentReleaseRC + info
+}
+
 // Compile before the existing signing step: .rsrc is part of the signed PE
 // image. Resource loading needs no entry point or helper execution.
 // buildAgentReleaseObject compiles the agent release document, and the
 // program's VERSIONINFO when info is set, into one resource object: the Go
 // linker takes a single .rsrc section per program.
 func buildAgentReleaseObject(payload, output, arch, vcvars, info string) error {
-	return buildNativeDataObject(payload, output, arch, vcvars, "OA_AGENT_RELEASE", "", info)
-}
-
-// nativeDataRecipe is the resource script of a native data object whose
-// document is dir's agent-release.json, with info's VERSIONINFO appended.
-func nativeDataRecipe(resource, dir, panelDir, info string) string {
-	recipe := strings.Replace(agentReleaseRC, "OA_AGENT_RELEASE", resource, 1)
-	if resource == "OA_INSTALLER_GATEWAY_HISTORY" {
-		recipe = fmt.Sprintf("#include \"%s\"\r\nLANGUAGE 0, 0\r\nOA_INSTALLER_GATEWAY_HISTORY RCDATA \"%s\"\r\n", filepath.ToSlash(filepath.Join(panelDir, "panel.rc")), filepath.ToSlash(filepath.Join(dir, "agent-release.json")))
-	}
-	return recipe + info
-}
-
-func buildNativeDataObject(payload, output, arch, vcvars, resource, panelDir, info string) error {
-	if resource != "OA_AGENT_RELEASE" && resource != "OA_INSTALLER_GATEWAY_HISTORY" {
-		return fmt.Errorf("unknown native data resource")
-	}
 	if runtime.GOOS != "windows" {
 		return fmt.Errorf("agent release resource compilation needs Windows SDK tools")
-	}
-	if resource == "OA_INSTALLER_GATEWAY_HISTORY" && !filepath.IsAbs(panelDir) {
-		return fmt.Errorf("installer history requires the existing absolute Panel resource directory")
 	}
 	if !filepath.IsAbs(payload) || !filepath.IsAbs(output) || filepath.Base(output) != "rsrc_windows_"+arch+".syso" || (arch != "amd64" && arch != "arm64") {
 		return fmt.Errorf("agent release requires absolute JSON and fresh rsrc_windows_ARCH.syso paths")
@@ -85,12 +71,7 @@ func buildNativeDataObject(payload, output, arch, vcvars, resource, panelDir, in
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if resource == "OA_INSTALLER_GATEWAY_HISTORY" {
-		if _, err := os.Stat(filepath.Join(panelDir, "panel.rc")); err != nil {
-			return err
-		}
-	}
-	recipe := nativeDataRecipe(resource, dir, panelDir, info)
+	recipe := nativeDataRecipe(info)
 	for name, body := range map[string][]byte{"agent-release.json": body, "agent-release.rc": []byte(recipe)} {
 		if err := os.WriteFile(filepath.Join(dir, name), body, 0600); err != nil {
 			return err
@@ -107,9 +88,6 @@ func buildNativeDataObject(payload, output, arch, vcvars, resource, panelDir, in
 	}
 	cmd := exec.Command("cmd.exe", "/c", path)
 	cmd.Dir = dir
-	if panelDir != "" {
-		cmd.Dir = panelDir
-	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("agent release resource compiler: %w\n%s", err, out)
 	}

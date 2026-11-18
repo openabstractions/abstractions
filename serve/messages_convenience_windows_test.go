@@ -28,7 +28,7 @@ func TestMessagesNativePrepareRetainsApprovedContextAcrossReceiverRestart(t *tes
 	if got := f.run.d.setActivation(f.run.ctx, f.run.f.panel, applications.ActivationConfiguration{Expected: descriptor, Activation: recipe}, nil); got.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(got)
 	}
-	f.run.d.messageStartProfile = messageStartProfileResolver(func(_ context.Context, current wire.ApplicationDescriptor, parsed startprofile.Profile) error {
+	f.run.d.messageStartProfile = recipeStartStandIn(func(_ context.Context, current wire.ApplicationDescriptor, parsed startprofile.Profile) error {
 		if current.Name != "other-agent" || parsed != profile {
 			return errors.New("unapproved fixture profile")
 		}

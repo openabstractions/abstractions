@@ -10,7 +10,7 @@ import (
 
 // startLongWatch starts a long watch and returns its answer channel once
 // its headers session parked.
-func startLongWatch(t *testing.T, ctx context.Context, b *messagesBackend, headers *claudeParkedHeadersFixture) chan gateway.MessagesWatchResult {
+func startLongWatch(t *testing.T, ctx context.Context, b *messagesBackend, headers *parkedHeadersFixture) chan gateway.MessagesWatchResult {
 	t.Helper()
 	result := make(chan gateway.MessagesWatchResult, 1)
 	go func() {
@@ -51,7 +51,7 @@ func awaitUnavailable(t *testing.T, result chan gateway.MessagesWatchResult, wha
 func TestASecondLongWatchEndsTheFirst(t *testing.T) {
 	b, headers, _ := parkedWatchFixture()
 	first := startLongWatch(t, t.Context(), b, headers)
-	again := &claudeParkedHeadersFixture{started: make(chan error, 1), closed: make(chan struct{})}
+	again := &parkedHeadersFixture{started: make(chan error, 1), closed: make(chan struct{})}
 	b.headerSessions = func(_, _ context.Context) (headersSession, error) { return again, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	second := make(chan gateway.MessagesWatchResult, 1)

@@ -477,10 +477,25 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 	return page, handed
 }
 
-// commitTurnPage commits the live page a Wait answered to process, in one
-// edit of the delivery file, with the acknowledge step a Wait of process
-// runs. It reports false when the live page belongs to no Wait of process.
-func (s *messageStore) commitTurnPage(ctx context.Context, account, receiver, contextName, process string) (bool, error) {
+// answeredCursor is the cursor of the live page a Wait answered to process,
+// or empty when the live page belongs to no Wait of process.
+func (s *messageStore) answeredCursor(ctx context.Context, account, receiver, contextName, process string) string {
+	raw, err := cas.ReadLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit)
+	if err != nil || raw == nil {
+		return ""
+	}
+	d, err := readMessageDelivery(raw)
+	if err != nil || len(messageDeliveryRead(d, process)) == 0 {
+		return ""
+	}
+	return d.Cursor
+}
+
+// commitTurnPage commits the live page a Wait answered to process under
+// cursor, in one edit of the delivery file, with the acknowledge step a Wait
+// of process runs. It reports false when the live page belongs to no Wait of
+// process or carries another cursor.
+func (s *messageStore) commitTurnPage(ctx context.Context, account, receiver, contextName, process, cursor string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	committed := false
@@ -491,7 +506,7 @@ func (s *messageStore) commitTurnPage(ctx context.Context, account, receiver, co
 			return raw, err
 		}
 		shown := messageDeliveryRead(d, process)
-		if len(shown) == 0 {
+		if len(shown) == 0 || d.Cursor != cursor {
 			return raw, nil
 		}
 		if err := s.acknowledgeShown(ctx, account, receiver, contextName, &d, d.Cursor, shown); err != nil {

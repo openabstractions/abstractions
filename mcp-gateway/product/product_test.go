@@ -107,12 +107,3 @@ func TestEngineRankListsChatThenPicturesByPreference(t *testing.T) {
 		t.Fatal("unknown providers rank alike")
 	}
 }
-
-func TestInstalledAgentConnectionKeepsVendorProtocolIdentity(t *testing.T) {
-	party := InstalledAgentConnectionParty()
-	read, connect, prepare := InstalledAgentConnectionCLI()
-	if party != "opencode" || AgentConnectionTitle(party) != "OpenCode" ||
-		read != "--read-opencode-connection" || connect != "connect-opencode" || prepare != "prepare-opencode-integration" {
-		t.Fatalf("installed connection protocol changed: party %q, flags %q, %q, %q", party, read, connect, prepare)
-	}
-}

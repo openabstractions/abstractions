@@ -283,7 +283,7 @@ func TestTheNoiseConfirmedRegistrationRefusalCannotClaimIdenticalForeignRow(t *t
 			setupEngineRegistry = func(context.Context) (engineRegistry, error) { return r, nil }
 			theNoiseCLI = func(context.Context, ...string) error { t.Fatal("foreign registration permitted unlock"); return nil }
 			t.Cleanup(func() { setupEngineRegistry, theNoiseCLI = oldRegistry, oldCLI })
-			if err := registerTheNoise(context.Background(), j, state, d); err == nil {
+			if err := registerSetupEngine(context.Background(), j, state, engineUpkeep{engine: TheNoise, title: checkedEngineTitle, next: d}); err == nil {
 				t.Fatal("refused registration accepted")
 			}
 			state, _ = j.Load(context.Background())
@@ -291,7 +291,7 @@ func TestTheNoiseConfirmedRegistrationRefusalCannotClaimIdenticalForeignRow(t *t
 			if intent != lostReply {
 				t.Fatalf("declaration intent after reply: %t lost=%t", intent, lostReply)
 			}
-			err := registerTheNoise(context.Background(), j, state, d)
+			err := registerSetupEngine(context.Background(), j, state, engineUpkeep{engine: TheNoise, title: checkedEngineTitle, next: d})
 			if lostReply {
 				if err != nil {
 					t.Fatalf("exact lost-reply recovery: %v", err)
@@ -451,7 +451,7 @@ func TestSetupWithdrawsDeclarationWhoseProgramIsMissing(t *testing.T) {
 			oldRegistry := setupEngineRegistry
 			setupEngineRegistry = func(context.Context) (engineRegistry, error) { return r, nil }
 			t.Cleanup(func() { setupEngineRegistry = oldRegistry })
-			err := registerTheNoise(context.Background(), j, state, d)
+			err := registerSetupEngine(context.Background(), j, state, engineUpkeep{engine: TheNoise, title: checkedEngineTitle, next: d})
 			if why == "" {
 				if err == nil || len(events) != 0 || r.declares != 0 {
 					t.Fatalf("person-disabled row changed: %v %v %d", err, events, r.declares)
@@ -478,8 +478,8 @@ func TestSetupKeepsProductDeclarationWhoseProgramIsMissing(t *testing.T) {
 	oldRegistry := setupEngineRegistry
 	setupEngineRegistry = func(context.Context) (engineRegistry, error) { return r, nil }
 	t.Cleanup(func() { setupEngineRegistry = oldRegistry })
-	err := registerTheNoise(context.Background(), j, state, d)
-	if err == nil || !strings.Contains(err.Error(), "a different provider declaration owns this name") || len(events) != 0 || r.declares != 0 {
+	err := registerSetupEngine(context.Background(), j, state, engineUpkeep{engine: TheNoise, title: checkedEngineTitle, next: d})
+	if err == nil || !strings.Contains(err.Error(), "a different engine declaration owns this name") || len(events) != 0 || r.declares != 0 {
 		t.Fatalf("product row changed: %v %v %d", err, events, r.declares)
 	}
 }

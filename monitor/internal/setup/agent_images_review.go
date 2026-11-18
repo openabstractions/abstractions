@@ -31,8 +31,8 @@ func HoldAgentImageForReview(ctx context.Context, party AgentParty) (*AgentImage
 }
 
 // HoldCurrentAgentImageForReview is HoldAgentImageForReview for the person's
-// Connect action. A helper whose bytes differ from the installed gateway is
-// replaced by a fresh copy of that gateway when this platform can vouch for
+// Connect action. A helper whose bytes differ from the installed helper is
+// replaced by a fresh copy of that helper when this platform can vouch for
 // the installed copy; the old file is kept beside it under a backup name and
 // is never returned.
 func HoldCurrentAgentImageForReview(ctx context.Context, party AgentParty) (*AgentImage, error) {
@@ -44,7 +44,7 @@ func HoldCurrentAgentImageForReview(ctx context.Context, party AgentParty) (*Age
 	if err != nil {
 		return nil, err
 	}
-	source, err := AgentGatewayProgram(ctx)
+	source, err := agentHelperSource(ctx, party)
 	if err != nil {
 		return nil, errors.Join(err, held.Close())
 	}

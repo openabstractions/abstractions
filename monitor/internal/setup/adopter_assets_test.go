@@ -47,6 +47,17 @@ func TestAdopterAssetsPassiveReleaseDeclaration(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(old.Catalog(), ignored.Catalog()) {
 		t.Fatalf("opaque release claim affected Setup catalog: %v", err)
 	}
+	document["linux_packages"] = []any{map[string]any{"app": "claude", "title": "Claude", "version": "0.9.1",
+		"platform": "linux-x64", "file": "OpenAbstractions-for-Claude-0.9.1-linux-x64.tar.gz",
+		"sha256": strings.Repeat("f", 64), "bytes": 1}}
+	linux, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := base.WithAdopterAssets(linux); err != nil || !reflect.DeepEqual(old.Catalog(), listed.Catalog()) {
+		t.Fatalf("Linux app package rows affected Setup catalog: %v", err)
+	}
+	delete(document, "linux_packages")
 	for _, field := range []string{"unexpected", "Release_Admission"} {
 		t.Run(field, func(t *testing.T) {
 			document[field] = true

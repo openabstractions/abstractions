@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -66,6 +67,8 @@ func MessagesBoxToolNames() []string {
 // app's name.
 type formerToolForm struct {
 	Form string
+	// Generic is the tool the form is an earlier name of.
+	Generic string
 	// Readers are the parts that still answer the form.
 	Readers []string
 	// Senders are the installs whose host pieces call it.
@@ -75,23 +78,50 @@ type formerToolForm struct {
 	Until, Why string
 }
 
+// The parts that read former forms.
+const (
+	formerReaderBoxRelay = "serve's box relay"
+	formerReaderPlug     = "plug"
+)
+
 // formerBoxToolForms are the earlier spellings of box tools. A box relay and
 // a plug still admit them while updates from installs that used them are
-// supported.
+// supported. Each reader admits only the rows that name it.
 var formerBoxToolForms = []formerToolForm{{
 	Form:    "oa_%s_session_start",
-	Readers: []string{"serve's box relay", "plug"},
+	Generic: "oa_chat_start",
+	Readers: []string{formerReaderBoxRelay, formerReaderPlug},
+	Senders: []string{"0.9.0", "0.9.1 preview 4"},
+	Until:   "1.1.0",
+	Why:     "updates from 0.9.0 are supported until then",
+}, {
+	Form:    "oa_%s_session_end",
+	Generic: "oa_chat_end",
+	Readers: []string{formerReaderPlug},
 	Senders: []string{"0.9.0", "0.9.1 preview 4"},
 	Until:   "1.1.0",
 	Why:     "updates from 0.9.0 are supported until then",
 }}
 
-// MessagesBoxFormerToolNames are the earlier box tool names of the app whose
-// name is name.
+// MessagesBoxFormerToolNames are the earlier box tool names a box relay
+// admits for the app whose name is name.
 func MessagesBoxFormerToolNames(name string) []string {
-	names := make([]string, 0, len(formerBoxToolForms))
+	return formerToolNames(name, formerReaderBoxRelay, "")
+}
+
+// MessagesPlugFormerToolNames are the earlier names of generic that a plug
+// serves for the app whose name is name; an empty generic gives every
+// earlier name a plug serves.
+func MessagesPlugFormerToolNames(name, generic string) []string {
+	return formerToolNames(name, formerReaderPlug, generic)
+}
+
+func formerToolNames(name, reader, generic string) []string {
+	var names []string
 	for _, form := range formerBoxToolForms {
-		names = append(names, fmt.Sprintf(form.Form, name))
+		if slices.Contains(form.Readers, reader) && (generic == "" || form.Generic == generic) {
+			names = append(names, fmt.Sprintf(form.Form, name))
+		}
 	}
 	return names
 }
@@ -447,6 +477,7 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 		err = bounded(ctx, func(ctx context.Context) error {
 			var out wire.Page
 			var e error
+			ctx, part := withMessagesPagePart(ctx)
 			if cold == nil {
 				out, e = b.MessagesWait(ctx, in)
 			} else {
@@ -460,6 +491,9 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 				peerFullTools = peer.PeerFullTools(ctx)
 			}
 			r, e = messagePageContent(out, cold != nil, peerFullTools)
+			if e == nil {
+				part.tell(r)
+			}
 			return e
 		})
 		return
@@ -477,6 +511,7 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 		err = bounded(ctx, func(ctx context.Context) error {
 			var out wire.Page
 			var e error
+			ctx, part := withMessagesPagePart(ctx)
 			if cold == nil {
 				out, e = b.MessagesWait(ctx, in)
 			} else {
@@ -490,6 +525,9 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 				peerFullTools = peer.PeerFullTools(ctx)
 			}
 			r, e = messagePageContent(out, cold != nil, peerFullTools)
+			if e == nil {
+				part.tell(r)
+			}
 			if e == nil && asked != in.WaitMs {
 				if text, ok := r.Content[0].(*mcp.TextContent); ok {
 					text.Text = fmt.Sprintf("wait_ms %d is above the %d maximum; waited %d.\n", asked, MessagesWaitMaxMs, MessagesWaitMaxMs) + text.Text
@@ -499,6 +537,52 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 		})
 		return
 	})
+}
+
+// messagesPagePart records that a read handed out the leading part of its
+// page and keeps the rest for the next read.
+type messagesPagePart struct{ more bool }
+
+type messagesPagePartKey struct{}
+
+func withMessagesPagePart(ctx context.Context) (context.Context, *messagesPagePart) {
+	part := new(messagesPagePart)
+	return context.WithValue(ctx, messagesPagePartKey{}, part), part
+}
+
+// messagesPagePartText tells the model that the rest of the page waits.
+const messagesPagePartText = "More messages of this page wait: they did not fit in one result. Call oa_messages_read again to read them.\n"
+
+// tell puts the part's sentence before the result's text.
+func (p *messagesPagePart) tell(r *mcp.CallToolResult) {
+	if p == nil || !p.more || r == nil || len(r.Content) == 0 {
+		return
+	}
+	if text, ok := r.Content[0].(*mcp.TextContent); ok {
+		text.Text = messagesPagePartText + text.Text
+	}
+}
+
+// MarkMessagesPagePart states, inside a read tool's backend call, that the
+// page it returns is the leading part of the runtime's page.
+func MarkMessagesPagePart(ctx context.Context) {
+	if part, ok := ctx.Value(messagesPagePartKey{}).(*messagesPagePart); ok {
+		part.more = true
+	}
+}
+
+// MessagesPageResultBytes is the size in UTF-8 bytes of the tool result a
+// read of page hands to the host, with the part sentence included.
+func MessagesPageResultBytes(page wire.Page) int {
+	r, err := messagePageContent(page, false, nil)
+	if err != nil {
+		return 0
+	}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return 0
+	}
+	return len(raw) + len(messagesPagePartText)
 }
 
 func messagePageContent(page wire.Page, cold bool, peerFullTools *bool) (*mcp.CallToolResult, error) {

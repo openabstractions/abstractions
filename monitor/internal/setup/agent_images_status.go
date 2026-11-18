@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"log"
 	"os"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -31,7 +32,11 @@ func AgentImageCurrency(ctx context.Context, machine *client.Machine, party Agen
 			state = "unknown"
 		}
 	}()
-	source, err := AgentGatewayProgram(ctx)
+	source, err := agentHelperSource(ctx, party)
+	if errors.Is(err, ErrNoInstalledAgentImage) {
+		log.Printf("agent connection: %s keeps its helper until its integration is installed: %v", party, err)
+		return "current"
+	}
 	if err != nil {
 		return "unknown"
 	}
@@ -44,8 +49,8 @@ func AgentImageCurrency(ctx context.Context, machine *client.Machine, party Agen
 }
 
 // EnrolledAgentImageUpdate compares the fixed enrolled integration image with
-// the installed runtime's gateway, as after a runtime upgrade: "update" with
-// the installed gateway's hash, "current", "absent" when no integration image
+// the helper its integration installer placed: "update" with the installed
+// helper's hash, "current" also while no integration is installed, "absent" when no integration image
 // was made, "disconnected" when the helper file stays but its enrollment is
 // not active, or "unknown". It reads both images and changes neither: the person
 // updates the image and answers its Keep question in the Panel.
@@ -61,7 +66,11 @@ func EnrolledAgentImageUpdate(ctx context.Context, machine *client.Machine, part
 		return "unknown", ""
 	}
 	defer old.Close()
-	source, err := AgentGatewayProgram(ctx)
+	source, err := agentHelperSource(ctx, party)
+	if errors.Is(err, ErrNoInstalledAgentImage) {
+		log.Printf("agent connection: %s keeps its helper until its integration is installed: %v", party, err)
+		return "current", ""
+	}
 	if err != nil {
 		return "unknown", ""
 	}

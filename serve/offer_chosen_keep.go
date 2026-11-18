@@ -34,9 +34,11 @@ func compiledArchiveModelPins() map[string]bool {
 			}
 		}
 	}
-	for _, set := range product.CatalogEngineSets(pyTorchPackage) {
-		for _, file := range set.Files {
-			pins[file.Artifact.Digest] = true
+	for id := range product.EngineInstallers() {
+		for _, set := range product.CatalogEngineSets(id) {
+			for _, file := range set.Files {
+				pins[file.Artifact.Digest] = true
+			}
 		}
 	}
 	return pins

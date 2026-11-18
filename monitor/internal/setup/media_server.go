@@ -79,7 +79,7 @@ func (m MediaServer) Setup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bundle := filepath.Join(filepath.Dir(m.ModelHost), "engines", pin.Archive)
+	bundle := modelhost.LocalCopy(filepath.Dir(m.ModelHost), modelhost.OAMediaPackage, pin.Archive)
 	if info, err := os.Stat(bundle); err != nil || !info.Mode().IsRegular() {
 		return ErrMediaBundleMissing
 	}

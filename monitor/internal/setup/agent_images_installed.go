@@ -19,24 +19,39 @@ import (
 // party's helper in the per-machine integrations folder.
 var ErrNoInstalledAgentImage = errors.New("no installed integration helper")
 
-// installedIntegrationsFolder is the per-machine integrations folder; tests
-// replace it.
-var installedIntegrationsFolder = product.IntegrationsFolder
+// installedIntegrationsFolder and installedUserIntegrationsFolder are the
+// per-machine and per-user integrations folders; tests replace them.
+var (
+	installedIntegrationsFolder     = product.IntegrationsFolder
+	installedUserIntegrationsFolder = product.UserIntegrationsFolder
+)
 
 // InstalledAgentImagePath is where party's integration installer places its
-// helper: <root>\integrations\<helper name>\<helper>, the folder the
-// integration's MSI names after its helper.
+// helper: <root>\integrations\<helper name>\<helper>, in the per-machine
+// folder when the helper is there, else in the per-user folder.
 func InstalledAgentImagePath(party AgentParty) (string, bool) {
-	root := installedIntegrationsFolder()
 	base := integrations.HelperOf(string(party))
-	if root == "" || base == "" || invalidAgentImageParty(party) {
+	if base == "" || invalidAgentImageParty(party) {
 		return "", false
 	}
 	file := base
 	if runtime.GOOS == "windows" {
 		file += ".exe"
 	}
-	return filepath.Join(root, base, file), true
+	first := ""
+	for _, root := range []string{installedIntegrationsFolder(), installedUserIntegrationsFolder()} {
+		if root == "" {
+			continue
+		}
+		path := filepath.Join(root, base, file)
+		if _, err := os.Lstat(path); err == nil {
+			return path, true
+		}
+		if first == "" {
+			first = path
+		}
+	}
+	return first, first != ""
 }
 
 // HoldInstalledAgentImage holds party's helper in the integrations folder,

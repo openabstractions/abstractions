@@ -42,6 +42,36 @@ type HostChatRecorder interface {
 	ChatRecord(ctx context.Context, id string) (title, predecessor string, err error)
 }
 
+// HostChatLifecycle is a HostChat whose program's host pieces call
+// oa_chat_start and oa_chat_end when a chat opens and closes, and refuse a
+// model's call to them. Without it neither tool is served and no key
+// latches.
+type HostChatLifecycle interface {
+	ChatLifecycle() bool
+}
+
+// chatLifecycleOf reports whether host's host pieces call the lifecycle
+// tools.
+func chatLifecycleOf(host HostChat) bool {
+	lifecycle, ok := host.(HostChatLifecycle)
+	return ok && lifecycle.ChatLifecycle()
+}
+
+// HostChatResultLimit is a Host whose program limits one tool result to
+// ResultLimit tokens; 0 states no limit.
+type HostChatResultLimit interface {
+	ResultLimit() int
+}
+
+// hostResultLimit is host's limit on one tool result in tokens, or 0.
+func hostResultLimit(host HostChat) int {
+	limit, ok := host.(HostChatResultLimit)
+	if !ok {
+		return 0
+	}
+	return max(0, limit.ResultLimit())
+}
+
 // HostChatToolLimit is a Host that says whether a woken turn limits its
 // program's own tools. A Host without it is taken to limit them.
 type HostChatToolLimit interface {
@@ -84,6 +114,8 @@ const (
 type hostedAgent struct {
 	application string
 	agent       Agent
+	// formerEnd is set when the plug's Host serves an earlier end tool.
+	formerEnd bool
 }
 
 var hosted atomic.Pointer[hostedAgent]
@@ -115,11 +147,8 @@ func ServeHostChatOn(ctx context.Context, host HostChat, application string, mac
 	if err != nil {
 		return err
 	}
-	var chatTools func(context.Context, *mcp.Server, *hostChatBinding) error
-	if agent := agentFor(application); agent != nil {
-		chatTools = agent.ChatTools()
-	}
-	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host, chatTools), personTurn: true, chatTools: chatTools}})
+	_, formerEnd := formerChatEndOf(host)
+	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host), personTurn: true, resultLimit: hostResultLimit(host)}, formerEnd: formerEnd})
 	record := diagnostic.New(ctx, state, recordProgram(program))
 	record.SetParent(ctx)
 	defer record.Close()
@@ -182,16 +211,15 @@ func hostChatStdio(host HostChat, running string) (agentStdioMode, string, []str
 
 // hostChatServe serves a Host-backed connection: each messages call, and
 // oa_chat_start, binds the connection's chat from host's ChatOf; oa_chat_end
-// releases the chat's receiver.
-//
-// chatTools, when set, replaces oa_chat_start and oa_chat_end with the
-// agent's own lifecycle tools over the same chat, and only its start binds
-// the chat.
-func hostChatServe(host HostChat, chatTools func(context.Context, *mcp.Server, *hostChatBinding) error) func(context.Context, *mcp.Server, *messagesBackend, agentServe) error {
+// releases the chat's receiver. oa_chat_start, oa_chat_end and
+// oa_messages_watch stay listed in every session: a host piece that calls
+// through its program's tool list reaches them there.
+func hostChatServe(host HostChat) func(context.Context, *mcp.Server, *messagesBackend, agentServe) error {
 	return func(ctx context.Context, server *mcp.Server, b *messagesBackend, c agentServe) error {
 		lifetime, end := untilTransferred(ctx, agentStdioFrom(ctx))
 		defer end()
-		chat := &hostChatBinding{host: host, b: b, lifetime: lifetime}
+		_, formerEnd := formerChatEndOf(host)
+		chat := &hostChatBinding{host: host, b: b, lifetime: lifetime, lifecycle: chatLifecycleOf(host), formerEnd: formerEnd}
 		hostToolsOpen := false
 		if limits, ok := host.(HostChatToolLimit); ok && !limits.LimitsHostTools() {
 			hostToolsOpen = true
@@ -201,22 +229,26 @@ func hostChatServe(host HostChat, chatTools func(context.Context, *mcp.Server, *
 			hostReservesWakes = true
 		}
 		b.hostToolsOpen.Store(hostToolsOpen)
+		b.waitPointers = &chat.formerForm
 		b.hostReservesWakes.Store(hostReservesWakes)
 		defer chat.release()
+		// The key holder exists before the chat's receiver opens, and the
+		// receiver shares it: a host piece that starts the chat without a
+		// key and presents one later reaches the receiver's checks.
+		b.chatMu.Lock()
+		if b.adapter == nil {
+			b.adapter = new(messagesAdapter)
+		}
+		b.chatMu.Unlock()
 		chat.latchAdapterAtStart()
 		chat.bindAtStart(ctx)
 		b.chatMu.Lock()
 		b.requireChat = true
 		b.chatMu.Unlock()
-		if chatTools != nil {
-			// Only the agent's own start opens receiving. A messages call
-			// before it meets the connection's required chat and opens
-			// nothing.
-			if err := chatTools(ctx, server, chat); err != nil {
-				return err
-			}
-			guardAgentServer(server)
-			return server.Run(ctx, c.transport)
+		if chat.lifecycle {
+			gateway.ListHostTool(server, ToolChatStart, ToolChatEnd, gateway.ToolMessagesWatch)
+		} else {
+			gateway.ListHostTool(server, gateway.ToolMessagesWatch)
 		}
 		addHostChatTools(server, chat)
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -225,6 +257,9 @@ func hostChatServe(host HostChat, chatTools func(context.Context, *mcp.Server, *
 					// The chat receiver's wait and the connection's own
 					// admission wait share one deadline.
 					call, _ = agentAdmissionUntil(call)
+					if b.awaitTurnOn(call) {
+						return hostChatAdmissionAnswer(b), nil
+					}
 					receiver, err := chat.bind(call, callMeta(tool))
 					if err != nil {
 						if receiverErr := (*hostChatReceiverError)(nil); errors.As(err, &receiverErr) {
@@ -241,6 +276,11 @@ func hostChatServe(host HostChat, chatTools func(context.Context, *mcp.Server, *
 						return hostChatUnavailable(detail), nil
 					}
 					if _, ready := b.chatBodyBackend(call); !ready {
+						// The runtime can refuse the chat's inbox and keep the
+						// connection's own: the call answers that refusal.
+						if state, _ := receiver.NativeToolUnavailable(); state == chatpresence.Refused || state == notTurnedOnState {
+							return hostChatAdmissionAnswer(receiver), nil
+						}
 						return hostChatUnavailable("This chat has not connected to OpenAbstractions. Try again shortly. If it still fails, check the agent's connection in the OpenAbstractions Panel."), nil
 					}
 				}
@@ -283,6 +323,15 @@ type hostChatBinding struct {
 	startChat atomic.Pointer[wire.ChatBinding]
 	// opened is set once the chat's inbox has opened.
 	opened atomic.Bool
+	// lifecycle is set when the host's host pieces call the lifecycle
+	// tools; formerEnd when the host serves an earlier end.
+	lifecycle, formerEnd bool
+	// form is the lifecycle form of the holder's last accepted keyed start
+	// or end, formNone before one: formGeneric or formFormer.
+	form atomic.Int32
+	// formerForm is set while form is formFormer and the host serves an
+	// earlier end: the chat's wake pointers take the oa_messages_wait form.
+	formerForm atomic.Bool
 	// refused is the runtime's last confirmed refusal of the chat's inbox.
 	refused *hostChatRefusal
 }
@@ -416,6 +465,7 @@ func (h *hostChatBinding) bindChat(call context.Context, binding wire.ChatBindin
 			receiver.status.setChatTitle(title)
 			receiver.hostToolsOpen.Store(h.b.hostToolsOpen.Load())
 			receiver.hostReservesWakes.Store(h.b.hostReservesWakes.Load())
+			receiver.waitPointers = h.b.waitPointers
 			// The plug wakes an idle chat with the pointer this ledger
 			// reserves. Receiving stays available without it.
 			var state *wakeTicketState
@@ -496,12 +546,42 @@ func hostChatLaunch(ctx context.Context, chat string, launch *wire.ChatLaunch) (
 	return &copy, ""
 }
 
+// Lifecycle forms of hostChatBinding.form.
+const (
+	formNone int32 = iota
+	formGeneric
+	formFormer
+)
+
+// callForm is the lifecycle form of a call.
+func callForm(call context.Context) int32 {
+	if isFormerCall(call) {
+		return formFormer
+	}
+	return formGeneric
+}
+
+// setForm records the chat's lifecycle form.
+func (h *hostChatBinding) setForm(form int32) {
+	h.form.Store(form)
+	h.formerForm.Store(form == formFormer && h.formerEnd)
+}
+
+// otherForm reports whether the chat has a form and call's is another.
+func (h *hostChatBinding) otherForm(call context.Context) bool {
+	form := h.form.Load()
+	return form != formNone && form != callForm(call)
+}
+
 // presentAdapter latches the host piece's first key and reports whether key
 // is the latched one: "accepted" or "refused". A reply-only turn keeps the
 // start tool for the host piece, and its model can call it too. The model's
 // key would let its turn signal end the reply-only turn, so a first key
 // latches only outside one.
 func (h *hostChatBinding) presentAdapter(key string) string {
+	if !h.lifecycle {
+		return "refused"
+	}
 	h.b.chatMu.Lock()
 	adapter := h.b.adapter
 	if adapter == nil && !h.b.replyOnly.Active() {
@@ -668,6 +748,17 @@ func hostChatWakeRunner(ctx context.Context, host HostChat, receiver *messagesBa
 	}
 }
 
+// validChatBindingID reports a chat ID within the native ChatBinding's byte
+// and control bounds, its exact value kept.
+func validChatBindingID(id string) bool {
+	raw, err := json.Marshal(map[string]string{"chat_id": id})
+	if err != nil || id == "" {
+		return false
+	}
+	claim, err := wire.DecodeChatBinding(raw)
+	return err == nil && claim.ChatID == id
+}
+
 // callMeta is a tool call's "_meta" object as JSON, "{}" when it has none.
 func callMeta(request *mcp.CallToolRequest) []byte {
 	if request.Params != nil {
@@ -754,6 +845,11 @@ func addHostChatTools(server *mcp.Server, chat *hostChatBinding) {
 		watch := arguments.HeadersWatch
 		// A headers watch is the host piece's own: the call's adapter_key
 		// proves it, and the watch id is a key of its own.
+		// A keyed start of another form than the chat's latches nothing
+		// while no key is latched.
+		if arguments.AdapterKey != "" && chat.otherForm(call) && !chat.adapter().latched() {
+			return answer("refused", map[string]string{"reason": "adapter_key"}), nil
+		}
 		if watch != nil && (arguments.AdapterKey == "" || !messagesAdapterKeyPattern.MatchString(watch.Watch) || watch.Watch == arguments.AdapterKey) {
 			return answer("invalid", nil), nil
 		}
@@ -798,30 +894,46 @@ func addHostChatTools(server *mcp.Server, chat *hostChatBinding) {
 			// after it sees this field.
 			fields["adapter"] = "accepted"
 		}
+		// Only an accepted keyed start sets the form.
+		if arguments.AdapterKey != "" {
+			chat.setForm(callForm(call))
+		}
 		return answer("observed", fields), nil
 	}
-	server.AddTool(&mcp.Tool{Name: ToolChatStart, Description: "Called by the agent program when a chat opens or is renamed. It connects this chat's mailbox; the title is display data and grants nothing.", InputSchema: start}, startHandler)
+	if chat.lifecycle {
+		server.AddTool(&mcp.Tool{Name: ToolChatStart, Description: "Called by the agent program when a chat opens or is renamed. It connects this chat's mailbox; the title is display data and grants nothing.", InputSchema: start}, startHandler)
+	}
 	addFormerChatStart(server, chat, startHandler)
-	server.AddTool(&mcp.Tool{Name: ToolChatEnd, Description: "Called by the agent program when a chat closes. Messages for the chat then wait or wake it.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"adapter_key": key}, "additionalProperties": false}},
-		func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			var arguments struct {
-				AdapterKey string `json:"adapter_key"`
+	endHandler := func(call context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var arguments struct {
+			AdapterKey string `json:"adapter_key"`
+		}
+		if request.Params != nil && len(request.Params.Arguments) != 0 {
+			decoder := json.NewDecoder(strings.NewReader(string(request.Params.Arguments)))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&arguments) != nil {
+				return answer("invalid", nil), nil
 			}
-			if request.Params != nil && len(request.Params.Arguments) != 0 {
-				decoder := json.NewDecoder(strings.NewReader(string(request.Params.Arguments)))
-				decoder.DisallowUnknownFields()
-				if decoder.Decode(&arguments) != nil {
-					return answer("invalid", nil), nil
-				}
-			}
-			// A chat whose host piece latched a key ends only by that key.
-			if adapter := chat.adapter(); adapter.latched() && !adapter.admits(arguments.AdapterKey, true) {
+		}
+		// A chat whose host piece latched a key ends only by that key, under
+		// either name. With no key latched it ends in its form, or in either
+		// form while it has none.
+		if adapter := chat.adapter(); adapter.latched() {
+			if !adapter.admits(arguments.AdapterKey, true) {
 				log.Printf("agentconn: oa_chat_end refused: the call does not carry the chat's adapter key")
 				return answer("refused", map[string]string{"reason": "adapter_key"}), nil
 			}
-			chat.release()
-			return answer("ended", nil), nil
-		})
+			chat.setForm(callForm(call))
+		} else if chat.otherForm(call) {
+			return answer("refused", map[string]string{"reason": "lifecycle_form"}), nil
+		}
+		chat.release()
+		return answer("ended", nil), nil
+	}
+	if chat.lifecycle {
+		server.AddTool(&mcp.Tool{Name: ToolChatEnd, Description: "Called by the agent program when a chat closes. Messages for the chat then wait or wake it.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"adapter_key": key}, "additionalProperties": false}}, endHandler)
+	}
+	addFormerChatEnd(server, chat, endHandler)
 }
 
 // startChatHeadersWatch starts the headers push an accepted oa_chat_start

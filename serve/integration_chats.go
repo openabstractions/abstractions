@@ -119,23 +119,3 @@ func (d *applicationDirectory) integrationChatSessions(ctx context.Context, targ
 		cursor = page.Cursor
 	}
 }
-
-// launcherMessageStart is the receiver's stored start recipe, whose
-// launcher lists chats for an integration whose instance lists none.
-func (d *applicationDirectory) launcherMessageStart(ctx context.Context, application string) (applicationMessageStartRequest, error) {
-	if d.messageStartProfile == nil {
-		return applicationMessageStartRequest{}, errMessageStartIneligible
-	}
-	base, _, _, err := d.messageStartBase(ctx, application)
-	if err != nil {
-		return applicationMessageStartRequest{}, err
-	}
-	r, err := d.messageStartProfile(ctx, base.Descriptor)
-	if err != nil {
-		return applicationMessageStartRequest{}, err
-	}
-	if r.Session == "" || r.Context == "" || r.ProfileFingerprint == "" || r.Validate == nil {
-		return applicationMessageStartRequest{}, errMessageStartIneligible
-	}
-	return withMessageStartBase(r, base), nil
-}

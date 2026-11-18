@@ -73,11 +73,10 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	}
 	// Owner, 2026-10-31 ("attach to all sessions") and 2026-11-09 (dormant
 	// chats must be reachable): a question wakes the receiver's own existing
-	// chat through its registered recipe. Starts stay limited to retained
+	// chat through its integration's wake. Starts stay limited to retained
 	// chats; a question never starts a new session. Registration and the
 	// standing message permission grant no start: the person's per-direction
 	// start permit, the Agent starts settings and the hourly limit decide.
-	directory.messageStartProfile = messageStartProfileResolver(approveMessageStartProfile)
 	directory.messageStartForm = messageStartRecipeForm(directory.nativeStartSession)
 	directory.messageStartChatsOnly = true
 	if err := policy.configureMessagePermits(directory); err != nil {
@@ -123,6 +122,7 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	directory.receiveAwait = policy.awaitReceiveName
 	directory.receiveGrantAsked = policy.receiveGrantAsked
 	directory.takeOverName = policy.takeOverName
+	directory.grantUnheldName = policy.grantUnheldName
 	policy.startCarries = func(ctx context.Context, name string) ([]rights.RuleCarry, error) {
 		return directory.startCarries(ctx, policy, name)
 	}
@@ -158,7 +158,6 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 		directory.chatKeepNote = listener.messages.noteLauncherKeep
 		listener.messages.registeredBox = directory.registersOwnBox
 		followBoxRemovals(listener.ctx, listener.messages)
-		listener.stopMessageRecheck = listener.followMessageChanges(listener.ctx)
 		composeMessageDiscovery(listener.ctx, directory, listener.messages, func(ctx context.Context, application string) bool {
 			settings, err := listener.readMessageStartSettings(ctx, application)
 			return err == nil && settings.Receiver

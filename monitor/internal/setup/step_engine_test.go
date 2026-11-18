@@ -74,7 +74,7 @@ func TestStepPictureEngineFitsTheComputer(t *testing.T) {
 	if !slices.Equal(NewCatalog().PictureEngines, []AppID{PyTorch, SelectionEngine}) {
 		t.Fatalf("picture engines = %v", NewCatalog().PictureEngines)
 	}
-	if ApprovedBF16Plan().PictureEngine() != SelectionEngine || PyTorchModelPlan().PictureEngine() != PyTorch {
+	if ApprovedBF16Plan().PictureEngine() != SelectionEngine || testOfferPlan("flux2-klein-4b-compact").PictureEngine() != PyTorch {
 		t.Fatal("a reviewed picture plan runs in another engine than Setup's")
 	}
 	if regexp.MustCompile(`(?i)comfy|open[ _-]?code|lemonade`).MatchString(fallbackNoPackage + fallbackNoFeature) {

@@ -11,6 +11,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstraction-provider-kit/go/residency"
 )
 
 // residencyPlanFixture is a tools folder with modelhostd and pytorchd in it,
@@ -23,7 +24,7 @@ type residencyPlanFixture struct {
 
 func newResidencyPlanFixture(t *testing.T) *residencyPlanFixture {
 	f := &residencyPlanFixture{t: t, tools: t.TempDir()}
-	f.host, f.pytorch = f.write(modelHostProgram), f.write(pytorchProgram)
+	f.host, f.pytorch = f.write(modelHostProgram), f.write("pytorchd")
 	return f
 }
 
@@ -132,7 +133,7 @@ func TestModelHostPlanDeclaresResidencyBesideModelhostd(t *testing.T) {
 	}
 	residency := pinned.Declaration
 	want := []string{"serve", "--endpoint", "residency", "--state", filepath.Join(f.tools, "state", "residency"), "--hold", "memory",
-		"--hold", "card:0", "--borrower-program", f.host, "--borrower-program", f.pytorch}
+		"--hold", "card:0", "--borrower-program", f.host}
 	if !samePrograms(residency.Program, residencyd) || residency.Endpoint != residencyEndpoint ||
 		!slices.Equal(residency.Contracts, []string{storageLoan}) || !slices.Equal(residency.Arguments, want) ||
 		!slices.Equal(residency.Resources, []string{"card:0"}) ||
@@ -170,8 +171,8 @@ func TestModelHostPlanDeclaresResidencyBesideModelhostd(t *testing.T) {
 	}
 }
 
-// `models unhost` of the last chat model keeps residency while pytorch stays
-// declared; unhosting the last engine provider withdraws it.
+// `models unhost` of the last chat model keeps residency while another
+// borrower stays declared; unhosting the last one withdraws it.
 func TestModelsUnhostWithdrawsResidencyWithTheLastEngineProvider(t *testing.T) {
 	f := newResidencyPlanFixture(t)
 	f.write(residencyProgram)
@@ -203,5 +204,77 @@ func TestModelsUnhostWithdrawsResidencyWithTheLastEngineProvider(t *testing.T) {
 	steps = f.plan("models unhost", listed("r3", residency, host), nil)
 	if ops := stepOps(steps); !slices.Equal(ops, []string{"withdraw:" + residencyName, "withdraw:" + modelHostName}) {
 		t.Fatalf("unhosting the last engine provider plans %v", ops)
+	}
+}
+
+// Residency lends to the model host and to every registered native provider
+// whose declaration serves content-reader@1 or carries a name the runtime's
+// borrow rule covers; another provider is no borrower, whatever its program.
+func TestResidencyBorrowersFromRegistrations(t *testing.T) {
+	f := newResidencyPlanFixture(t)
+	f.write(residencyProgram)
+	reader, other := f.write("reader"), f.write("other")
+	native := func(name, program string, contracts ...string) wire.Declaration {
+		return wire.Declaration{Name: name, Program: program, Arguments: []string{"serve"}, Endpoint: name, Transport: wire.DeclarationTransportNative,
+			Contracts: contracts, Activation: wire.ActivationOnDemand, Role: wire.DeclarationRoleProvider}
+	}
+	list := listed("r1", native("reader-image", reader, "abstraction.inference/image@1", contentReaderContract),
+		native("other-image", other, "abstraction.inference/image@1"), native(pytorchName, f.pytorch, "abstraction.inference/video@1"))
+	if got, want := residencyBorrowers(list, f.host), []string{f.host, reader, f.pytorch}; !slices.Equal(got, want) {
+		t.Fatalf("borrowers %q, want %q", got, want)
+	}
+	steps := f.plan("models host", list, []hostedModel{{Name: "m", Store: "store", Object: "object"}})
+	pinned, err := wire.DecodePinnedDeclaration([]byte(steps[0].Pinned))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--borrower-program", f.host, "--borrower-program", reader, "--borrower-program", f.pytorch}
+	if args := pinned.Declaration.Arguments; slices.Contains(args, other) || !slices.Equal(args[9:15], want) {
+		t.Fatalf("residency's line %q, want borrowers %q", args, want)
+	}
+	// provider add names a new reader after the last borrower, once.
+	line := pinned.Declaration.Arguments
+	added := withBorrower(line, other)
+	if !slices.Equal(added[9:17], append(want, "--borrower-program", other)) || len(withBorrower(added, other)) != len(added) {
+		t.Fatalf("a new borrower gives %q", added)
+	}
+}
+
+// Residency lends only to engine programs in the tools folder of the model
+// host and residencyd: a shared interpreter there and a reader elsewhere stay
+// out, and residencyd accepts the list. Without a model host the folder is
+// residencyd's.
+func TestResidencyLendsOnlyToInstalledEnginePrograms(t *testing.T) {
+	f := newResidencyPlanFixture(t)
+	lender := f.write(residencyProgram)
+	python, reader := f.write("python"), f.write("reader")
+	outside := filepath.Join(t.TempDir(), filepath.Base(reader))
+	if err := os.WriteFile(outside, []byte("fixture program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	native := func(name, program string, contracts ...string) wire.Declaration {
+		return wire.Declaration{Name: name, Program: program, Arguments: []string{"serve"}, Endpoint: name, Transport: wire.DeclarationTransportNative,
+			Contracts: contracts, Activation: wire.ActivationOnDemand, Role: wire.DeclarationRoleProvider}
+	}
+	list := listed("r1", native(residencyName, lender, storageLoan), native("py-image", python, contentReaderContract),
+		native("outside-image", outside, contentReaderContract), native("reader-image", reader, contentReaderContract))
+	got := residencyBorrowers(list, f.host)
+	if want := []string{f.host, reader}; !slices.Equal(got, want) {
+		t.Fatalf("borrowers %q, want %q", got, want)
+	}
+	if _, err := residency.EngineProviders(got...); err != nil {
+		t.Fatalf("residencyd refuses the borrowers: %v", err)
+	}
+	if got, want := residencyBorrowers(list, ""), []string{reader}; !slices.Equal(got, want) {
+		t.Fatalf("borrowers without a model host %q, want %q", got, want)
+	}
+}
+
+// The dropped-words log line names the flags a model host line loses and
+// none of their values.
+func TestDroppedWordsLogNamesFlagsAlone(t *testing.T) {
+	got := droppedFlagNames([]string{"--torch-python", `C:\Users\someone\py\python.exe`, "--video-kind", "torch", "--torch-python", "x"})
+	if want := []string{"--torch-python", "--video-kind"}; !slices.Equal(got, want) {
+		t.Fatalf("flags %q, want %q", got, want)
 	}
 }

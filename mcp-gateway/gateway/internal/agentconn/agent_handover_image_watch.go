@@ -147,7 +147,7 @@ func watchNativeAgentHandover(ctx context.Context, stdio *agentStdio, program st
 			candidate, candidateErr := agentPublishedImageKey(ctx, program)
 			next := generation{image: candidate, runtime: runtimeGeneration, enrollment: enrollment}
 			if next != attempted && parked {
-				original, originalErr := agentPublishedImageKey(ctx, ownImagePath())
+				original, originalErr := ownImageKey(ctx)
 				if candidateErr == nil && originalErr == nil && candidate != original {
 					err := recoverWithin(ctx, stdio)
 					if !errors.Is(err, handover.ErrPublicationPending) {

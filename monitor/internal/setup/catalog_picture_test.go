@@ -122,12 +122,12 @@ func TestCatalogPictureLeavesAnEngineWithoutAReadinessRecipeAlone(t *testing.T) 
 }
 
 func TestCatalogPictureKeepsPreparationSeparateFromReadiness(t *testing.T) {
-	prepared := ModelStatus{Plan: PyTorchModelPlan(), ProviderConfigured: true, Ready: true}
+	prepared := ModelStatus{Plan: testOfferPlan("flux2-klein-4b-compact"), ProviderConfigured: true, Ready: true}
 	observed := (CatalogPictureObservation{}).ForModel(t.Context(), PyTorch, prepared)
 	if !observed.ProviderConfigured || observed.Ready || observed.ReadinessState != "could_not_check" {
 		t.Fatalf("registration substituted for the current model custody and route: %+v", observed)
 	}
-	interrupted := ModelStatus{Plan: PyTorchModelPlan(), Approved: true, ProviderConfiguring: true}
+	interrupted := ModelStatus{Plan: testOfferPlan("flux2-klein-4b-compact"), Approved: true, ProviderConfiguring: true}
 	starting := CatalogPictureObservation{State: "starting", Reason: "Waiting for the picture model to become ready."}
 	if got := starting.ForModel(t.Context(), PyTorch, interrupted); !got.ProviderConfiguring || got.ReadinessState != "" {
 		t.Fatalf("a starting provider took over the interrupted Configure: %+v", got)
@@ -138,7 +138,7 @@ func TestCatalogPictureKeepsPreparationSeparateFromReadiness(t *testing.T) {
 }
 
 func TestCatalogPictureNormalRouteDecision(t *testing.T) {
-	model := PyTorchModelPlan().Model
+	model := testOfferPlan("flux2-klein-4b-compact").Model
 	host := PictureHost(PyTorch)
 	for _, tt := range []struct {
 		name     string
@@ -148,7 +148,7 @@ func TestCatalogPictureNormalRouteDecision(t *testing.T) {
 	}{
 		{name: "resident", decision: routerwire.Decision{Asked: model, Model: model, Host: host, Verdict: "resident"}, want: true},
 		{name: "would load", decision: routerwire.Decision{Asked: model, Model: model, Host: host, Verdict: "would-load"}, want: true},
-		{name: "sibling alias", decision: routerwire.Decision{Asked: model, Model: PyTorchFullModelPlan().Model, Host: host, Verdict: "would-load"}},
+		{name: "sibling alias", decision: routerwire.Decision{Asked: model, Model: testOfferPlan("flux2-klein-4b").Model, Host: host, Verdict: "would-load"}},
 		{name: "different request", decision: routerwire.Decision{Asked: "other", Model: model, Host: host, Verdict: "resident"}},
 		{name: "different host", decision: routerwire.Decision{Asked: model, Model: model, Host: PictureHost(SelectionEngine), Verdict: "resident"}},
 		{name: "hosted", decision: routerwire.Decision{Asked: model, Model: model, Host: host, Verdict: "hosted"}},
@@ -173,11 +173,11 @@ func TestCatalogPictureNormalRouteDecision(t *testing.T) {
 }
 
 func TestCatalogPictureSelectionRefusesSibling(t *testing.T) {
-	model := PyTorchModelPlan()
+	model := testOfferPlan("flux2-klein-4b-compact")
 	route := catalogPictureRoute{
 		state: State{Plan: Plan{ID: "reviewed"}, ApprovedPlanID: "reviewed"},
 		page: fwire.DeclarationListV2{Declarations: []fwire.DeclarationStateV2{{State: fwire.DeclarationState{
-			Declaration: fwire.Declaration{Name: pyTorchProviderID, Models: []string{"image:" + PyTorchFullModelPlan().Model}},
+			Declaration: fwire.Declaration{Name: pyTorchProviderID, Models: []string{"image:" + testOfferPlan("flux2-klein-4b").Model}},
 		}}}},
 	}
 	if _, err := route.selection(t.Context(), PyTorch, model); err == nil || err.Error() != "The exact picture model is not declared by this engine." {

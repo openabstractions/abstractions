@@ -40,7 +40,7 @@ let logCursor=null,logMemoryCursor=null,logFollowing=false,logLastDate='',logEpo
 // first-time visitor, minor). It now reads oaClockText, the exact function
 // oaLocalTime itself calls (panel_shell.go), with seconds on: several log
 // records land in the same minute, so this row keeps that precision.
-function logTimeParts(t){const d=new Date(t);return{time:oaClockText(d,true),date:d.toLocaleDateString()}}
+function logTimeParts(t){const d=new Date(t);return{time:oaClockText(d,true),date:oaDateText(d)}}
 const logLevelWord={WARN:'warning',ERROR:'error'};
 function logLevelText(r){return r.level>=4?(logLevelWord[r.levelName]||String(r.levelName||'').toLowerCase())+' ':''}
 function logDateHeading(list,t){const parts=logTimeParts(t);if(parts.date!==logLastDate){logLastDate=parts.date;const h=document.createElement('h4');h.textContent=parts.date;list.append(h)}}

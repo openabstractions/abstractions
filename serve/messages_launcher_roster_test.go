@@ -229,9 +229,6 @@ func TestBoxedLauncherRosterSeparatesExactCustody(t *testing.T) {
 		if !known || row.LauncherBox != box || row.Context == name && (row.Title != chat.Title || row.Chat != chat.VendorChat) {
 			t.Fatalf("retained row %+v", row)
 		}
-		if _, err := messageChatSelection(row); box != "" && !errors.Is(err, errMessageStartIneligible) {
-			t.Fatalf("boxed row %s is startable outside its box: %v", row.Context, err)
-		}
 	}
 	if kept, retired, err := s.reconcileLauncherRoster(ctx, account, program, boxB, nil, true); err != nil || kept != 0 || retired != 1 {
 		t.Fatalf("second box retirement: %d kept, %d retired, %v", kept, retired, err)

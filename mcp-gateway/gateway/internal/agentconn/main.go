@@ -8,7 +8,6 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/diagnostic"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 	"io"
-	"log"
 	"os"
 	"os/signal"
 	"time"
@@ -17,7 +16,6 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 func commandFlags(output io.Writer, defaultState string) (*flag.FlagSet, *string, *bool, *bool) {
@@ -29,11 +27,6 @@ func commandFlags(output io.Writer, defaultState string) (*flag.FlagSet, *string
 	flags.Usage = func() {
 		//unchecked: usage text on a help/error path; a failed write to the flag package's own output writer has nothing further to report
 		fmt.Fprintln(output, `usage: openabstractions-mcp [--check] [--state-dir ABSOLUTE_PATH]
-       openabstractions-mcp connect claude --state-dir ABS [--claude ABS_EXE] [--project ABS]
-       openabstractions-mcp disconnect claude --state-dir ABS [--claude ABS_EXE] [--project ABS]
-       openabstractions-mcp connections claude --state-dir ABS
-        openabstractions-mcp plugin claude install|update|remove --project ABS --state-dir ABS --claude ABS_EXE
-       openabstractions-mcp start --profile NAME --context NAME
 
 Local stdio MCP server. It exposes this fixed tool inventory:
   oa_applications_list       read visible application instances and contexts
@@ -92,9 +85,6 @@ the runtime, grant rights or submit work. It exits within a twenty-second budget
 zero requires both reads and confirmed child cleanup. Counts and fixed error
 categories omit application/model names and raw service errors.
 
-connect/disconnect claude use the installed Claude Code CLI for a user-wide
-OpenAbstractions connection. Explicit --project retains project scope. They do not grant OA rights or assert an active
-MCP connection. Use connect claude --help for setup options.
 
 options:`)
 		flags.PrintDefaults()
@@ -108,7 +98,11 @@ func newGatewayServer(backend gateway.Backend, messagesOnly bool, narrow ...bool
 		return nil, err
 	}
 	server.AddReceivingMiddleware(movedImageMiddleware(routeMovedImageCall))
-	for start, end := range agentBindingTools {
+	binding := agentBindingTools
+	if hostedApplication() != "" {
+		binding = hostedBindingTools()
+	}
+	for start, end := range binding {
 		gateway.DirectOnly(server, start, end)
 	}
 	return server, nil
@@ -156,30 +150,6 @@ var gatewayMachine = facade.Discover
 func main() {
 	// A successor after a connector update starts as this process started.
 	startArgs, startEnvironment := append([]string(nil), os.Args[1:]...), os.Environ()
-	if len(os.Args) > 1 && os.Args[1] == "declare-companions" {
-		os.Exit(declareCompanionsCommand(os.Args[2:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "start" {
-		if len(os.Args) == 3 && (os.Args[2] == "--help" || os.Args[2] == "-h") {
-			os.Exit(agentStartCommand(os.Args[2:], os.Stdout, os.Stderr, nil))
-		}
-		os.Exit(ownedReceiverStartCommand(os.Args[1:], os.Stdin, os.Stdout, receiverStartConfirmation))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "watch-permission" {
-		os.Exit(claudeWatchCommand(os.Args[1:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "update" {
-		os.Exit(agentTransitionCommand(os.Args[1:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "plugin" {
-		os.Exit(claudePluginCommand(os.Args[1:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "connections" {
-		os.Exit(claudeConnectionsCommand(os.Args[1:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && (os.Args[1] == "connect" || os.Args[1] == "disconnect") {
-		os.Exit(claudeSetupCommand(os.Args[1:], os.Stdout, os.Stderr))
-	}
 	stateDir, err := layout.GatewayState()
 	if err != nil {
 		//unchecked: last diagnostic before os.Exit; a failed write to stderr has no fallback destination
@@ -189,10 +159,7 @@ func main() {
 	flags, state, check, messagesOnly := commandFlags(os.Stderr, stateDir)
 	replyOnly := messagesReplyOnlyFlag(flags)
 	inboxContext := flags.String("inbox-context", "", "explicit recipe routing context; native inbox admission remains required")
-	claudeResume := flags.String("claude-resume-binding", "", "fixed recorded Claude resume correlation; reply-only startup, grants no authority")
-	claudeResumeCwd := flags.String("claude-resume-cwd-key", "", "recorded native cwd identity for fixed Claude resume correlation")
-	claudeResumeCopy := flags.String("claude-resume-copy", "", "with -claude-resume-binding: OA's session ID of a copy of that conversation, which reads its inbox")
-	if err := flags.Parse(os.Args[1:]); err != nil {
+	if err := flags.Parse(startArguments(os.Args[1:])); err != nil {
 		if err == flag.ErrHelp {
 			return
 		}
@@ -212,19 +179,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "openabstractions-mcp:", err)
 		os.Exit(2)
 	}
-	cold, coldErr := parseClaudeColdBinding(*claudeResume, *claudeResumeCwd, *inboxContext, *replyOnly)
-	if coldErr == nil && *claudeResumeCopy != "" {
-		cold, coldErr = cold.withCopy(*claudeResumeCopy)
-	}
-	if coldErr != nil {
-		fmt.Fprintln(os.Stderr, "openabstractions-mcp:", coldErr)
-		os.Exit(2)
-	}
 	program, programErr := os.Executable()
-	if cold != nil && (programErr != nil || nativecli.AgentApplicationBase(chatHelperBase(program)) != "oa-claude-integration") {
-		fmt.Fprintln(os.Stderr, "openabstractions-mcp: Claude resume requires its native integration")
-		os.Exit(2)
-	}
 	mode := agentStdioOrdinary
 	if *check {
 		os.Exit(connectionCheck(os.Stdout))
@@ -242,9 +197,6 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if cold != nil {
-		ctx = context.WithValue(ctx, claudeColdBindingKey{}, cold)
-	}
 	serve := func(ctx context.Context, backend gateway.Backend) error {
 		server, err := newGatewayServer(backend, *messagesOnly, *replyOnly)
 		if err != nil {
@@ -254,21 +206,14 @@ func main() {
 	}
 	if programErr != nil {
 		err = programErr
-	} else if application := chatHelperBase(program); application != "" {
+	} else if application := dedicatedAgentApplication(program); application != "" {
 		record := diagnostic.New(ctx, *state, recordProgram(program))
 		record.SetParent(ctx)
 		defer record.Close()
 		ctx = diagnostic.With(ctx, record)
 		recovery := startAgentRuntimeChanges(ctx, nil)
 		ctx = endWithAgentHost(ctx, startAgentStdio(ctx, program, startArgs, startEnvironment, backend.ApplicationsEnrollmentRead, mode, recovery))
-		if nativecli.AgentApplicationBase(application) == "oa-claude-integration" && !*messagesOnly && !*replyOnly && claudeCurrentHelper(ctx, program) {
-			ctx = context.WithValue(ctx, claudeBackgroundHelperKey{}, currentProcessAgentStdio())
-		}
-		sourceContext := *inboxContext
-		if cold != nil {
-			sourceContext = ""
-		}
-		contextName, contextErr := agentContext(sourceContext)
+		contextName, contextErr := agentContext(*inboxContext)
 		if contextErr != nil {
 			err = contextErr
 		} else {
@@ -279,21 +224,6 @@ func main() {
 				owned := messages.(*messagesBackend)
 				err = serveAgentConnection(ctx, func(ctx context.Context) {
 					superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, stop func()) error {
-						if ownKindGiven {
-							// The runtime names the chat's app from this
-							// program's own registration; until then the
-							// tools answer that it is connecting.
-							name, err := nativeChatApp(ctx, machine, application, ownManifestName, status.setConnecting)
-							if err != nil {
-								return err
-							}
-							status.setConnecting("")
-							if name != owned.app() {
-								log.Printf("agent chat: its app is %s", name)
-								owned.nameApp(name)
-								hosted.Store(&hostedAgent{application: name, agent: agentsByBase[application]})
-							}
-						}
 						return runNativeAgentPresenceAttempt(ctx, machine, owned.app(), contextName, ready, status, readmit, stop)
 					}, status, time.After, time.Now)
 				}, messages, serve)
@@ -302,11 +232,7 @@ func main() {
 		}
 		diagnostic.Observe(ctx, "connection_end", err)
 	} else {
-		if cold != nil {
-			err = errors.New("Claude resume requires its native integration")
-		} else {
-			err = serve(ctx, backend)
-		}
+		err = serve(ctx, backend)
 	}
 	if err != nil && ctx.Err() == nil {
 		//unchecked: last diagnostic before os.Exit; a failed write to stderr has no fallback destination

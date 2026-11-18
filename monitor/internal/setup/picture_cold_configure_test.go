@@ -38,10 +38,10 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 		intentFault string
 	}{
 		{name: "first Configure"},
-		{name: "saved Configure refresh", saved: true},
+		{name: "saved model the 0.9.0 registration leaves out", saved: true},
 		{name: "interrupted Configure", resuming: true},
 		{name: "first PyTorch declaration", first: true},
-		{name: "Z-Image refresh", saved: true, zImage: true},
+		{name: "saved model the 0.9.0 registration serves", saved: true, zImage: true},
 		{name: "disabled store", blocked: true},
 		{name: "refused source", resuming: true, refused: true},
 		{name: "store still starting", resuming: true, warming: true},
@@ -94,21 +94,21 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 			}
 			hasIntent := scenario.lostReplace || scenario.engineState == "older rewrite" || scenario.engineState == "unreadable intent"
 			if hasIntent || scenario.engineState == "unproven next" {
-				applied, err := expectedPyTorchDeclaration(f.a, []string{kleinFull, kleinCompact})
+				applied, err := pyTorchDeclaration090At(f.a, []string{kleinFull, kleinCompact})
 				if err != nil {
 					t.Fatal(err)
 				}
 				f.registry.declaration = &applied
 				if hasIntent {
-					state.PyTorchReplacement = &pyTorchReplacement{Prior: f.before, Next: applied}
+					state.Replacement = &engineReplacement{Prior: f.before, Next: applied}
 				}
 			}
 			switch scenario.intentFault {
 			case "wrong prior":
-				state.PyTorchReplacement.Prior.Declaration.Name = "different-engine"
-				state.EngineDeclarations[PyTorch] = state.PyTorchReplacement.Prior
+				state.Replacement.Prior.Declaration.Name = "different-engine"
+				state.EngineDeclarations[PyTorch] = state.Replacement.Prior
 			case "wrong next":
-				state.PyTorchReplacement.Next.Declaration.Name = "different-engine"
+				state.Replacement.Next.Declaration.Name = "different-engine"
 			}
 			switch scenario.engineState {
 			case "disabled":
@@ -116,7 +116,7 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 			case "held":
 				f.registry.readiness, f.registry.why = fwire.DeclarationReadinessNotReady, "held"
 			case "changed":
-				changed, err := expectedPyTorchDeclaration(f.a, []string{kleinFull})
+				changed, err := pyTorchDeclaration090At(f.a, []string{kleinFull})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -167,6 +167,10 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 			t.Cleanup(func() { installedPictureStoreProgram, pictureStoreWait = savedResolver, savedWait })
 			setupEngineRegistry = func(context.Context) (engineRegistry, error) { return &registry, nil }
 
+			// A saved model that the recorded 0.9.0 registration serves keeps
+			// it as it is; one it leaves out is not added by a refresh.
+			kept := scenario.saved && scenario.zImage && scenario.engineState == "" && !scenario.lostReplace
+			leftOut := scenario.saved && !scenario.zImage && scenario.engineState == "" && scenario.intentFault == "" && !scenario.lostReplace
 			reads, checks := 0, 0
 			pictureStoreRead = func(ctx context.Context) (bool, error) {
 				if scenario.blocked || scenario.refused || scenario.warming || !refreshed() {
@@ -210,7 +214,7 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 					return
 				}
 				current, err := f.j.Load(ctx)
-				pending := current.PyTorchReplacement
+				pending := current.Replacement
 				if err != nil || pending == nil || !sameEngineDeclaration(pending.Prior, f.before) ||
 					!sameEngineDeclaration(pending.Next, next) {
 					t.Fatalf("replacement sent before saving its exact intent: %+v, %v", pending, err)
@@ -219,16 +223,18 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 			cli := pyTorchCLI
 			pyTorchCLI = func(ctx context.Context, args ...string) error {
 				if len(args) >= 4 && slices.Equal(args[:3], []string{"engine", "check", "--set"}) {
-					assertConfirmed()
+					if !kept {
+						assertConfirmed()
+					}
 					checks++
 					return nil
 				}
 				return cli(ctx, args...)
 			}
 
-			plan := PyTorchFullModelPlan()
+			plan := testOfferPlan("flux2-klein-4b")
 			if scenario.zImage {
-				for _, offer := range PictureModelOffers(PyTorch) {
+				for _, offer := range PictureModelOffers(Journal{}, PyTorch) {
 					if offer.Plan.Model == zImage {
 						plan = offer.Plan
 					}
@@ -237,7 +243,7 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 					t.Fatal("PyTorch Z-Image offer is missing")
 				}
 			}
-			f.installed, f.preferred = []string{kleinCompact, plan.Model}, plan.Model
+			f.installed = []string{kleinCompact, plan.Model}
 			controller, err := DefaultPyTorchChoiceController(f.j, plan)
 			if err != nil {
 				t.Fatal(err)
@@ -271,12 +277,20 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 			if loadErr != nil || final.PictureStore == nil {
 				t.Fatalf("load final Setup journal: %+v, %v", final.PictureStore, loadErr)
 			}
+			if kept || leftOut {
+				if kept != (err == nil && status.Ready) || f.registry.declares != 0 || len(*f.events) != 0 || len(f.installs) != 0 ||
+					!slices.Equal(f.served(), golden090Sets) || !sameEngineDeclaration(final.EngineDeclarations[PyTorch], f.before) {
+					t.Fatalf("the 0.9.0 registration changed: ready %t, %v, declarations %d, events %v, served %v",
+						status.Ready, err, f.registry.declares, *f.events, f.served())
+				}
+				return
+			}
 			if scenario.engineState != "" || scenario.intentFault != "" {
 				if scenario.intentFault != "" {
 					if !errors.Is(err, errForeignDeclaration) {
 						t.Fatalf("Configure did not reject the incomplete replacement intent: %v", err)
 					}
-					if err := reconcilePyTorchRegistration(ctx, f.j, 0); !errors.Is(err, errForeignDeclaration) {
+					if err := reconcilePyTorchRegistration(ctx, f.j, 0, false); !errors.Is(err, errForeignDeclaration) {
 						t.Fatalf("PyTorch reconciliation did not reject the incomplete replacement intent: %v", err)
 					}
 				}
@@ -296,7 +310,7 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 				return
 			}
 			if scenario.blocked || scenario.refused || scenario.warming {
-				served := []string{kleinCompact}
+				served := golden090Sets
 				if scenario.lostReplace {
 					served = []string{kleinFull, kleinCompact}
 				}
@@ -311,20 +325,20 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 				}
 				return
 			}
-			wantReads := 4
+			wantReads, served := 4, pyTorchImageSets()
 			if scenario.lostReplace {
-				wantReads = 3
+				wantReads, served = 3, []string{kleinFull, kleinCompact}
 			}
 			if err != nil || !status.Ready || !status.ProviderConfigured || status.ProviderConfiguring ||
 				!final.PictureStore.Confirmed || !refreshed() || reads < wantReads || checks == 0 ||
-				!slices.Equal(f.served(), []string{plan.Model, kleinCompact}) {
+				!slices.Equal(f.served(), served) {
 				t.Fatalf("Configure did not finish cold inventory recovery: %+v, %d reads, %d checks, %v", status, reads, checks, err)
 			}
 			if (stages == 1) != !scenario.saved || stages > 1 {
 				t.Fatalf("unexpected provider staging calls: %d", stages)
 			}
 			if scenario.lostReplace {
-				if f.registry.declares != 0 || len(*f.events) != 0 || len(f.installs) != 0 || final.PyTorchReplacement != nil ||
+				if f.registry.declares != 0 || len(*f.events) != 0 || len(f.installs) != 0 || final.Replacement != nil ||
 					!sameEngineDeclaration(final.EngineDeclarations[PyTorch], *f.registry.declaration) {
 					t.Fatalf("applied replacement did not settle by observation: %d declarations, %v writes, %v staged sets",
 						f.registry.declares, *f.events, f.installs)

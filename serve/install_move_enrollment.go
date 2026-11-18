@@ -368,7 +368,7 @@ func (d *applicationDirectory) acceptedUpdate(ctx context.Context, name string, 
 		}
 	}
 	d.unlock()
-	if !exists || !old.Source.sameProgram(f.Source) || sameApplicationV3Candidate(old, f) {
+	if !exists || !old.Source.sameProgram(f.Source) || sameApplicationV3Candidate(old, f) || unsignedDocumentsChanged(old, f) {
 		return ""
 	}
 	hash, _, err := d.heldPin(ctx, held)
@@ -435,6 +435,7 @@ func (d *applicationDirectory) followUpdatedApp(ctx context.Context, legacy map[
 		// The file was rewritten in place: its key cannot tell the images
 		// apart, so the mark keeps the old binding and reads answer none.
 		log.Printf("applications: %s was rewritten in place and Rights did not accept it; its enrollment waits for the person", name)
+		d.declineFollowLocked(name, key)
 		return nil, nil
 	}
 	old := mark
@@ -460,6 +461,11 @@ func (d *applicationDirectory) followUpdatedApp(ctx context.Context, legacy map[
 		return nil, fmt.Errorf("applications: %s was updated; its enrollment did not follow: %w", name, err)
 	}
 	log.Printf("applications: %s was updated at %s; its enrollment follows, accepted=%t (AppContinues)", name, after.Program, accepted != "")
+	if accepted == "" {
+		d.declineFollowLocked(name, key)
+	} else {
+		delete(d.followDeclined, name)
+	}
 	d.noteCarriedLocked(name, before, after.Title)
 	return d.hostCarryLocked(name, after.Title, before), nil
 }
@@ -515,6 +521,7 @@ func (d *applicationDirectory) repairMovedEnrollments(ctx context.Context, m ins
 			mark.ProgramKey = image.Key
 			next[name] = mark
 			d.movedPlacementLocked(name, image.Key, d.now())
+			delete(d.followDeclined, name)
 			lines = append(lines, fmt.Sprintf("enrollment %s: OA updated %s; the enrollment follows the new file", name, mark.Program))
 		}
 		if next == nil {

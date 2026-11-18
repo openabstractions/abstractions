@@ -28,6 +28,7 @@ func (h *applicationsHost) followMessageChanges(ctx context.Context) func() {
 		recheck.Request()
 		store.progress.publish(true, false)
 	})
+	h.messageRights.fullTools.onSwept(func() { store.progress.publish(true, false) })
 	// A moved image pin decides every waiting message again with a fresh
 	// reading of its sender. OnChange reports pin saves too, but its report
 	// is bounded in rounds and shared with every edit; PinMoved is called for
@@ -46,6 +47,7 @@ func (h *applicationsHost) followMessageChanges(ctx context.Context) func() {
 		stopTurns = recheckRightsOnChange(h.messageRights, owned.recheckTurns)
 	}
 	return func() {
+		h.messageRights.fullTools.onSwept(nil)
 		stopTurns()
 		removeAdmissions()
 		removePinMoves()

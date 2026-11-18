@@ -131,7 +131,7 @@ func runAgentHelperChaosFixture(dir, schedule string) int {
 	defer lifecycle.Close()
 	ctx := diagnostic.With(context.Background(), lifecycle)
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
-	hosted.Store(&hostedAgent{application: chaosApplication, agent: agentValue{serve: hostChatServe(chaosHost{queue: queue, runtime: runtime}, nil), personTurn: true}})
+	hosted.Store(&hostedAgent{application: chaosApplication, agent: agentValue{serve: hostChatServe(chaosHost{queue: queue, runtime: runtime}), personTurn: true}})
 	faults := strings.FieldsFunc(schedule, func(r rune) bool { return r == ',' })
 	var faultMu sync.Mutex
 	applied := 0

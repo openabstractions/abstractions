@@ -48,25 +48,13 @@ func TestHelpInventoriesToolsAndAuthorityBoundary(t *testing.T) {
 		"--check",
 		"MCP connection separately from OA read availability",
 		"does not activate",
-		"connect claude --state-dir ABS [--claude ABS_EXE] [--project ABS]",
-		"disconnect claude --state-dir ABS [--claude ABS_EXE] [--project ABS]",
-		"start --profile NAME --context NAME",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help missing %q:\n%s", want, help)
 		}
 	}
-}
-
-func TestClaudeSetupHelpIsReadOnly(t *testing.T) {
-	var output bytes.Buffer
-	if exit := claudeSetupCommand([]string{"connect", "claude", "--help"}, &output, &output); exit != 0 {
-		t.Fatal(exit)
-	}
-	for _, want := range []string{"project", "state-dir", "claude", "name"} {
-		if !strings.Contains(output.String(), want) {
-			t.Fatal(output.String())
-		}
+	if strings.Contains(help, "claude") {
+		t.Errorf("help names an app:\n%s", help)
 	}
 }
 

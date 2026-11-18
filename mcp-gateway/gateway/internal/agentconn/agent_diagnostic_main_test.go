@@ -16,45 +16,6 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/diagnostic"
 )
 
-func TestAgentDiagnosticC1DefaultOutputPreservesPanelContract(t *testing.T) {
-	_, _, dir := mainDiagnosticFixture(t)
-	for _, client := range []string{"claude"} {
-		t.Run(client, func(t *testing.T) {
-			emit := func(include bool) []byte {
-				t.Helper()
-				var out, diagnostic bytes.Buffer
-				args := []string{"connections", "claude", "--state-dir", dir}
-				if include {
-					args = append(args, "--helper-lifecycle")
-				}
-				if code := claudeConnectionsCommand(args, &out, &diagnostic); code != 0 {
-					t.Fatal(code, diagnostic.String())
-				}
-				return out.Bytes()
-			}
-			golden, err := os.ReadFile(filepath.Join("testdata", "helper-cause-"+client+"-default.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if raw := emit(false); !bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(golden)) {
-				t.Fatalf("default output changed: %s", raw)
-			}
-			if raw := emit(true); !bytes.Contains(raw, []byte(`"helper_lifecycle":[{`)) {
-				t.Fatalf("requested diagnostic absent: %s", raw)
-			}
-		})
-	}
-	for _, raw := range []string{"[]", `[{"pid":1,"cause":"private injected text"}]`} {
-		if err := os.WriteFile(filepath.Join(dir, diagnostic.Name), []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		if code := claudeConnectionsCommand([]string{"connections", "claude", "--state-dir", dir, "--helper-lifecycle"}, &out, &bytes.Buffer{}); code != 0 || strings.Contains(out.String(), "helper_lifecycle") {
-			t.Fatal(code, out.String())
-		}
-	}
-}
-
 func TestAgentDiagnosticBackendStartupNeverClaimsStdio(t *testing.T) {
 	_, ctx, dir := mainDiagnosticFixture(t)
 	served, presence := 0, 0

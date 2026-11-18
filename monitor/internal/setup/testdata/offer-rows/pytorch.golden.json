@@ -1,0 +1,112 @@
+{
+  "declaration": {
+    "Declaration": {
+      "Name": "pytorch-image",
+      "Program": "PROGRAM",
+      "Arguments": [
+        "serve",
+        "--endpoint",
+        "{endpoint}",
+        "--runtime-program",
+        "RUNTIME",
+        "--root",
+        "ROOT",
+        "--source",
+        "INPUTS/source/infer",
+        "--state",
+        "STATE",
+        "--image-model",
+        "flux2-klein-4b-compact",
+        "--image-model",
+        "z-image-turbo",
+        "--resource",
+        "card:0"
+      ],
+      "Endpoint": "pytorch-image",
+      "Transport": "oa-native@1",
+      "Contracts": [
+        "abstraction.inference/image@1",
+        "abstraction.storage/content-reader@1",
+        "abstraction.storage/content-writer@1"
+      ],
+      "Guarantees": null,
+      "Resources": [
+        "card:0",
+        "profile:image"
+      ],
+      "Activation": "on_demand",
+      "Remote": null,
+      "Models": [
+        "image:flux2-klein-4b-compact",
+        "image:z-image-turbo"
+      ],
+      "Role": "provider",
+      "Host": null
+    },
+    "SupportedExtensions": []
+  },
+  "declaration_written": {
+    "Name": "pytorch-image",
+    "Program": "TOOLS/pytorchd.exe",
+    "Arguments": [
+      "serve",
+      "--endpoint",
+      "{endpoint}"
+    ],
+    "Endpoint": "pytorch-image",
+    "Transport": "oa-native@1",
+    "Contracts": [
+      "abstraction.inference/image@1",
+      "abstraction.storage/content-reader@1",
+      "abstraction.storage/content-writer@1"
+    ],
+    "Guarantees": null,
+    "Resources": [
+      "card:0",
+      "profile:image"
+    ],
+    "Activation": "on_demand",
+    "Remote": null,
+    "Models": [
+      "image:flux2-klein-4b-compact",
+      "image:flux2-klein-4b",
+      "image:z-image-turbo"
+    ],
+    "Role": "provider",
+    "Host": null
+  },
+  "image_sets": [
+    "flux2-klein-4b-compact",
+    "flux2-klein-4b",
+    "z-image-turbo"
+  ],
+  "rows": [
+    {
+      "plan_id": "fb55c30b3a2033b9d15f2c3b892110684189c0381cd33110532dc585736ef707",
+      "model": "flux2-klein-4b-compact",
+      "title": "FLUX.2 Klein 4B compact",
+      "recommended": true,
+      "caption": "Recommended for this computer",
+      "journal": "model-pytorch-compact.json",
+      "download_bytes": 8270932042
+    },
+    {
+      "plan_id": "efce852a5085946e4eb4d4f61e520b81e5dbb3bef8c5d3d042f39bb89e572553",
+      "model": "flux2-klein-4b",
+      "title": "FLUX.2 Klein 4B full precision",
+      "recommended": false,
+      "caption": "Full precision, larger",
+      "journal": "model-pytorch.json",
+      "download_bytes": 16148181284
+    },
+    {
+      "plan_id": "abe1df7d66d0f02cd06db171475efa8a2b2ac5627ae3910b5e350e8da3d049a5",
+      "model": "z-image-turbo",
+      "title": "Z-Image-Turbo",
+      "recommended": false,
+      "caption": "Photorealistic",
+      "journal": "model-pytorch-zimage.json",
+      "download_bytes": 20706035068
+    }
+  ]
+}

@@ -50,8 +50,8 @@ func TestFixedPictureControllersKeepPanelDefaultCacheAndLivePlan(t *testing.T) {
 			t.Fatalf("live engine controller = %T, plan %q, want %q, error %v", got, plan.ID, want.ID, err)
 		}
 	}
-	readLive(setup.PyTorchModelPlan())
-	full := setup.PyTorchFullModelPlan()
+	readLive(pyTorchTestPlan("flux2-klein-4b-compact"))
+	full := pyTorchTestPlan("flux2-klein-4b")
 	preparePictureModel(t, journal, full)
 	readLive(full)
 }
@@ -74,7 +74,7 @@ func TestPreparedEngineDoesNotRequireOrChangeApplicationSelection(t *testing.T) 
 					model = setup.ApprovedBF16Plan()
 				}
 				if engine == setup.PyTorch {
-					model = setup.PyTorchModelPlan()
+					model = pyTorchTestPlan("flux2-klein-4b-compact")
 				}
 				controller := &setupModelControllerFake{status: setup.ModelStatus{Plan: model, Approved: true, Ready: true, ProviderConfigured: true}}
 				panel := &servicePanel{setupJournal: &journal, modelController: controller, engineControllers: map[setup.AppID]setupModelController{engine: controller}}
@@ -121,7 +121,7 @@ func TestReadyStarterModelBecomesThePictureDefaultOnce(t *testing.T) {
 	if _, err = journal.SavePlan(ctx, plan); err != nil {
 		t.Fatal(err)
 	}
-	model := setup.PyTorchModelPlan()
+	model := pyTorchTestPlan("flux2-klein-4b-compact")
 	controller := &readyingController{setupModelControllerFake{status: setup.ModelStatus{Plan: model, Approved: true}, disk: setup.ModelDiskStatus{Enough: true}}}
 	for _, asset := range model.Assets {
 		controller.status.Assets = append(controller.status.Assets, setup.ModelAssetStatus{ID: asset.ID, Phase: setup.Verified})

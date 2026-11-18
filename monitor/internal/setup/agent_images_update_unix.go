@@ -27,7 +27,7 @@ func UpdateEnrolledAgentImageFrom(ctx context.Context, machine *client.Machine, 
 	if err != nil {
 		return nil, false, "", err
 	}
-	source, err := AgentGatewayProgram(ctx)
+	source, err := agentHelperSource(ctx, party)
 	if err != nil {
 		old.Close()
 		return nil, false, "", err

@@ -43,7 +43,7 @@ func TestStepQuestionWordingMatchesFixture(t *testing.T) {
 	for _, image := range []struct {
 		name string
 		plan ModelPlan
-	}{{"bf16", ApprovedBF16Plan()}, {"pytorch", PyTorchModelPlan()}, {"alternative", TheNoiseModelPlan()}} {
+	}{{"bf16", ApprovedBF16Plan()}, {"pytorch", testRecordedPlan("flux2-klein-4b-compact")}, {"alternative", TheNoiseModelPlan()}} {
 		work := &stepPictureWork{plan: image.plan, offer: picture.offer}
 		for _, withPictures := range []bool{false, true} {
 			var p *stepPictureWork

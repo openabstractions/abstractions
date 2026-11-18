@@ -16,20 +16,15 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 	"golang.org/x/sys/windows"
 )
 
 type agentConnectionBatchMember struct {
-	party                setup.AgentParty
-	program              string
-	verify               func(context.Context, string, string) error
-	claudeCompanionDrift func(context.Context, string, string) error
-	repairCurrent        func(context.Context) error
+	party   setup.AgentParty
+	program string
+	verify  func(context.Context, string, string) error
 }
 
 // ownedAgentConnectionUpdates uses the existing configuration owners' positive
@@ -60,83 +55,32 @@ func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, curre
 			failures = append(failures, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("%s connection image unavailable", party.name)))
 			continue
 		}
-		if state != "update" && !(party.party == setup.AgentClaude && state == "current") {
+		if state != "update" {
 			continue
 		}
-		if party.party == setup.AgentOpenCode {
-			image, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party.party)
-			if err != nil {
-				failures = append(failures, err)
-				continue
-			}
-			program, key := image.Program(), image.FileKey()
-			if err := image.Close(); err != nil {
-				failures = append(failures, err)
-				continue
-			}
-			// This update changes only the native-owned image. Its current
-			// enrollment receipt supplies custody; vendor configuration is not read.
-			members = append(members, agentConnectionBatchMember{party: party.party, program: program, verify: func(ctx context.Context, path, fileKey string) error {
-				current, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party.party)
-				if err != nil {
-					return err
-				}
-				defer current.Close()
-				if current.Program() != program || current.FileKey() != key || path != program || fileKey != key {
-					return setup.AgentStop(setup.ErrAgentStopChanged, fmt.Errorf("%s native integration custody changed", party.name))
-				}
-				return current.Check(ctx)
-			}})
-			continue
-		}
-		c := p.claudeConnectionsForPanel()
-		view, err := c.read(ctx)
+		image, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party.party)
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		seen := map[string]bool{}
-		for _, row := range view.Connections {
-			if row.Registration != "saved" || row.ProgramKey == "" || seen[row.ProgramKey] {
-				continue
-			}
-			if state == "current" && !(row.Kind == "user" && row.ModState == "update") {
-				continue
-			}
-			seen[row.ProgramKey] = true
-			selected := row
-			member := agentConnectionBatchMember{party: party.party, program: row.Program, verify: func(ctx context.Context, path, key string) error {
-				current, err := c.read(ctx)
-				if err != nil {
-					return err
-				}
-				for _, r := range current.Connections {
-					if r.Kind == selected.Kind && r.ProjectKey == selected.ProjectKey && r.Name == selected.Name && r.Registration == "saved" && r.Program == path && r.ProgramKey == key && key == selected.ProgramKey {
-						return ctx.Err()
-					}
-				}
-				return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Claude connection changed; preserved"))
-			}}
-			if state == "current" {
-				member.claudeCompanionDrift = func(ctx context.Context, path, key string) error {
-					current, err := c.read(ctx)
-					if err != nil {
-						return err
-					}
-					for _, r := range current.Connections {
-						if r.Kind == "user" && r.ProjectKey == selected.ProjectKey && r.Name == selected.Name && r.Registration == "saved" && r.Program == path && r.ProgramKey == key && key == selected.ProgramKey && r.ModState == "update" {
-							return ctx.Err()
-						}
-					}
-					return errors.New("Claude companion drift is no longer positively bound")
-				}
-				verify, drift := member.verify, member.claudeCompanionDrift
-				member.repairCurrent = func(ctx context.Context) error {
-					return p.repairCurrentClaudeCompanion(ctx, selected.Program, verify, drift)
-				}
-			}
-			members = append(members, member)
+		program, key := image.Program(), image.FileKey()
+		if err := image.Close(); err != nil {
+			failures = append(failures, err)
+			continue
 		}
+		// This update changes only the native-owned image. Its current
+		// enrollment receipt supplies custody; vendor configuration is not read.
+		members = append(members, agentConnectionBatchMember{party: party.party, program: program, verify: func(ctx context.Context, path, fileKey string) error {
+			current, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party.party)
+			if err != nil {
+				return err
+			}
+			defer current.Close()
+			if current.Program() != program || current.FileKey() != key || path != program || fileKey != key {
+				return setup.AgentStop(setup.ErrAgentStopChanged, fmt.Errorf("%s native integration custody changed", party.name))
+			}
+			return current.Check(ctx)
+		}})
 	}
 	return members, errors.Join(failures...)
 }
@@ -258,20 +202,6 @@ func agentPublicationStopKey(stages []*agentConnectionBatchStage, fields map[str
 	return strings.Join(parts, "\x00")
 }
 
-func runAgentConnectionUpdateBatchFor(ctx context.Context, only setup.AgentParty) (agentHelperUpdateResult, error) {
-	return runAgentConnectionUpdateBatchReviewFor(ctx, only, applications.AgentUpdateRequest{})
-}
-
-func runAgentConnectionUpdateBatchReviewFor(ctx context.Context, only setup.AgentParty, request applications.AgentUpdateRequest) (agentHelperUpdateResult, error) {
-	result := agentHelperUpdateResult{Outcome: "current"}
-	err := runAgentConnectionUpdateBatchWithResult(ctx, only, func(value agentHelperUpdateResult) { result = value }, request)
-	if agentManualUpdateFinished(result, err) {
-		//unchecked: a stale record is ignored once its intent is no longer approved and waiting
-		_ = setup.RecordAgentUpdateRetry(nil, "")
-	}
-	return result, err
-}
-
 // agentManualUpdateFinished reports a Panel Update that left nothing pending.
 func agentManualUpdateFinished(result agentHelperUpdateResult, err error) bool {
 	return err == nil && (result.Outcome == "updated" || result.Outcome == "current")
@@ -289,9 +219,7 @@ func runAgentConnectionUpdateBatchWithResult(ctx context.Context, only setup.Age
 	api := applications.NewApplicationsClient(binding.Transport().WithContext(ctx))
 	p := &servicePanel{}
 	defer p.log.close(ctx)
-	ready := func(result applications.AgentUpdateResult) error {
-		return p.readyClaudeConnectionUpdate(ctx, result)
-	}
+	ready := func(applications.AgentUpdateResult) error { return nil }
 	complete := func(result applications.AgentUpdateResult) error { return postAgentConnectionCompletion(ctx, result) }
 	return runAgentConnectionUpdateBatchOwned(ctx, only, report, request, agentConnectionBatchOperations{
 		find: api.FindAgentUpdate, prepare: func(request applications.AgentUpdateRequest) (applications.AgentUpdateResult, error) {
@@ -305,7 +233,7 @@ func runAgentConnectionUpdateBatchWithResult(ctx context.Context, only setup.Age
 			return ownedAgentConnectionUpdates(ctx, p, parties...)
 		},
 		stage: func(ctx context.Context, m agentConnectionBatchMember) (*agentConnectionBatchStage, error) {
-			s, err := setup.StageAgentUpdate(ctx, panelMachine(), m.party, m.program, m.verify, m.claudeCompanionDrift)
+			s, err := setup.StageAgentUpdate(ctx, panelMachine(), m.party, m.program, m.verify)
 			if err != nil {
 				return nil, err
 			}
@@ -552,11 +480,6 @@ func runAgentConnectionUpdateMembers(ctx context.Context, parties []setup.AgentP
 	for _, m := range members {
 		s, err := ops.stage(ctx, m)
 		if err == setup.ErrAgentImageCurrent {
-			if m.repairCurrent != nil {
-				if err := m.repairCurrent(ctx); err != nil {
-					return err
-				}
-			}
 			continue
 		}
 		if err != nil {
@@ -798,83 +721,6 @@ func agentConnectionBatchProjection(result applications.AgentUpdateResult, outco
 	return agentHelperUpdateResult{Outcome: outcome, Intent: result.Intent, Question: result.Question, Reason: result.Reason, RestartRequired: restart}
 }
 
-// The current helper remains in place. Its original native Keep, identical
-// installed source and positive configuration ownership guard every producer
-// write. Producer-owned status proves restoration before one Activity record.
-func (p *servicePanel) repairCurrentClaudeCompanion(ctx context.Context, program string, verify, drift func(context.Context, string, string) error) (err error) {
-	current, err := setup.HoldCurrentPublishedAgentImage(ctx, panelMachine(), setup.AgentClaude, program, verify)
-	if err != nil {
-		return err
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			err = errors.Join(err, current.Close())
-		}
-	}()
-	if drift == nil {
-		return errors.New("companion drift has no positive owner")
-	}
-	if err := drift(ctx, current.Old.Program(), current.Old.FileKey()); err != nil {
-		return err
-	}
-	copies, err := cacheproducer.InstalledCopies(ctx)
-	if err != nil {
-		return err
-	}
-	matched, repaired := false, false
-	for _, copy := range copies {
-		if copy.Owner != cacheproducer.ClaudeProducer {
-			continue
-		}
-		_, marker, err := cacheproducer.ReadClaudeMarker(ctx, copy.Receipt)
-		if err != nil || marker == nil {
-			return setup.AgentStop(setup.ErrAgentStopSave, errors.New("current companion ownership unavailable"))
-		}
-		self, err := fileid.ParseStoredFileID(marker.Self)
-		if err != nil || !identity.SamePathName(self.Path(), current.Old.Program()) {
-			continue
-		}
-		matched = true
-		if err := current.Check(ctx); err != nil {
-			return err
-		}
-		reading, err := copy.Observe(ctx)
-		if err != nil {
-			return err
-		}
-		if reading.State == cacheproducer.CopyCurrent {
-			continue
-		}
-		if reading.State != cacheproducer.CopyStale && reading.State != cacheproducer.CopyAbsent {
-			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("current companion changed; preserved"))
-		}
-		if err := copy.ReconcileAuthorized(ctx, current.Check); err != nil {
-			return err
-		}
-		reading, err = copy.Observe(ctx)
-		if err != nil || reading.State != cacheproducer.CopyCurrent {
-			return errors.New("current companion restoration has no native readback")
-		}
-		repaired = true
-	}
-	if !matched {
-		return errors.New("current companion has no owned producer receipt")
-	}
-	if err := current.Check(ctx); err != nil {
-		return err
-	}
-	err = current.Close()
-	closed = true
-	if err != nil {
-		return err
-	}
-	if repaired {
-		p.logAction(ctx, "connection.companion_repaired", map[string]string{"connection.host": "claude"})
-	}
-	return nil
-}
-
 // A published image can outlive the final Commit reply. Discover the owning
 // intent before enrollment-gated inventory; only Commit can establish updated.
 func resumeAgentConnectionUpdates(find func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error), commit func(string) (applications.AgentUpdateResult, error), ready ...func(applications.AgentUpdateResult) error) error {
@@ -1033,87 +879,6 @@ func finishAgentConnectionReady(intent string, result applications.AgentUpdateRe
 		return ready[1](final)
 	}
 	return nil
-}
-
-func (p *servicePanel) readyClaudeConnectionUpdate(ctx context.Context, result applications.AgentUpdateResult) (err error) {
-	for _, entry := range result.Enrollments {
-		if entry.Application != "oa-claude-integration" {
-			continue
-		}
-		if entry.State != applications.AgentEnrollmentStateEnrolled {
-			return errors.New("Claude native enrollment is not ready")
-		}
-		native, nativeErr := p.agentEnrollmentForPanel(ctx)
-		if nativeErr != nil {
-			return nativeErr
-		}
-		current, currentErr := native.ReadAgentEnrollment(ctx, entry.Application)
-		if currentErr != nil {
-			return currentErr
-		}
-		if current.Outcome != applications.OutcomePage || current.Enrollment == nil || current.Enrollment.Revision != entry.Revision || current.Enrollment.Program != entry.Program || current.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
-			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Claude update enrollment revision changed"))
-		}
-		image, holdErr := setup.HoldEnrolledAgentImageFrom(ctx, panelMachine(), setup.AgentClaude, entry.Program)
-		if holdErr != nil {
-			return holdErr
-		}
-		defer func() { err = errors.Join(err, image.Close()) }()
-		bound := false
-		for _, staged := range result.StagedImages {
-			if staged.Application == entry.Application && staged.FileKey == image.FileKey() {
-				bound = true
-				break
-			}
-		}
-		if !bound {
-			return setup.AgentStop(setup.ErrAgentStopCheck, errors.New("Claude companion image differs from approved update"))
-		}
-		c := p.claudeConnectionsForPanel()
-		view, readErr := c.read(ctx)
-		if readErr != nil {
-			return readErr
-		}
-		return readyClaudeConnectionRows(ctx, c, image, view.Connections)
-	}
-	return nil
-}
-
-func readyClaudeConnectionRows(ctx context.Context, c *claudePanelConnections, image claudePanelImage, rows []claudeSavedConnection) error {
-	matched := false
-	for _, row := range rows {
-		if row.Registration != "saved" || row.Program != image.Program() || row.ProgramKey != image.FileKey() {
-			continue
-		}
-		matched = true
-		if row.Kind == "plugin" {
-			if err := c.updatePlugin(ctx, row, image); err != nil {
-				return err
-			}
-		} else if row.Kind == "user" && c.userMod {
-			switch row.ModState {
-			case "current", "absent":
-				continue
-			case "update":
-				if err := c.updateUserMod(ctx, image); err != nil {
-					return err
-				}
-				state, err := c.state()
-				if err != nil {
-					return err
-				}
-				if c.readUserModState(ctx, image, state, image.Program()) != "current" {
-					return errors.New("Claude loaded companion cache update could not be confirmed")
-				}
-			default:
-				return errors.New("Claude companion ownership or loaded cache is unknown")
-			}
-		}
-	}
-	if !matched {
-		return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("owned Claude connection changed; companion preserved"))
-	}
-	return image.Check(ctx)
 }
 
 func commitPublishedAgentUpdate(ctx context.Context, intent string, commit func(string) (applications.AgentUpdateResult, error)) (applications.AgentUpdateResult, error) {

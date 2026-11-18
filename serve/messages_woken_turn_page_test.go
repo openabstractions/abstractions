@@ -21,6 +21,7 @@ type wokenTurnPage struct {
 	request msg.SendRequest
 	turn    identity.Process
 	keys    []string
+	cursor  string
 }
 
 func newWokenTurnPage(t *testing.T, messages int) *wokenTurnPage {
@@ -50,12 +51,16 @@ func newWokenTurnPageOf(t *testing.T, messages int, kind msg.Kind) *wokenTurnPag
 		t.Fatal(page)
 	}
 	s.markAnswered(ctx, sender.Account, "receiver", request.Context, page.Cursor, owner)
+	p.cursor = page.Cursor
 	return p
 }
 
-// declare is the turn's TurnWake with "w1" while its start runs.
+// declare is the turn's TurnWake with "w1" while its start runs: it
+// records the cursor of the page answered to process at that moment.
 func (p *wokenTurnPage) declare(process identity.Process) {
-	p.h.wokenTurnOwners.Store("w1", wokenTurnOwner{actor: messageActor{Account: p.sender.Account, Program: "receiver", Context: p.request.Context}, process: messageOwnerProcess(process)})
+	owner := messageOwnerProcess(process)
+	cursor := p.s.answeredCursor(context.Background(), p.sender.Account, "receiver", p.request.Context, owner)
+	p.h.wokenTurnOwners.Store("w1", wokenTurnOwner{actor: messageActor{Account: p.sender.Account, Program: "receiver", Context: p.request.Context}, process: owner, cursor: cursor})
 }
 
 // end ends the woken turn as turnEnd reports.
@@ -228,5 +233,61 @@ func TestWakeDeclaredByTwoProcessesReadsNoPage(t *testing.T) {
 	p.end(succeeded)
 	if p.acked() != 0 || !p.offeredAgain() {
 		t.Fatalf("%d acknowledged after two processes declared the wake", p.acked())
+	}
+}
+
+// read is the turn's next Wait after the page under after: it acknowledges
+// that page and answers the turn's process with a page of n new messages.
+func (p *wokenTurnPage) read(after string, n int) {
+	ctx := context.Background()
+	request := p.request
+	for i := range n {
+		request.IdempotencyKey, request.Body = fmt.Sprintf("later-%d-%d", len(p.keys), i), "later"
+		if out := p.s.accept(ctx, p.sender, "receiver", request, false, ""); out.Outcome != msg.OutcomeSent {
+			p.t.Fatal(out)
+		}
+		p.keys = append(p.keys, p.s.key(p.sender, request.IdempotencyKey))
+	}
+	owner := messageDeliveryOwner("s", "i", p.turn)
+	allowed := messagesPermitted(p.t, p.s, p.sender, "receiver", p.request.Context)
+	page, _ := p.s.deliveryPage(ctx, p.sender.Account, "receiver", p.request.Context, owner, after, true, allowed, nil)
+	if page.Outcome != msg.OutcomePage || len(page.Messages) != n {
+		p.t.Fatal(page)
+	}
+	p.s.markAnswered(ctx, p.sender.Account, "receiver", p.request.Context, page.Cursor, owner)
+	p.cursor = page.Cursor
+}
+
+// redeclare is the turn's TurnWake with "w1" after a later hand-out.
+func (p *wokenTurnPage) redeclare() {
+	owner := messageOwnerProcess(p.turn)
+	cursor := p.s.answeredCursor(context.Background(), p.sender.Account, "receiver", p.request.Context, owner)
+	p.h.declareWokenTurnOwner("w1", wokenTurnOwner{actor: messageActor{Account: p.sender.Account, Program: "receiver", Context: p.request.Context}, process: owner, cursor: cursor})
+}
+
+// Two reads, both shown: the second Wait acknowledged the first page, the
+// second declaration moves the cursor, and the second page is read at the
+// turn's good end.
+func TestWokenTurnSecondReadCommitsItsPage(t *testing.T) {
+	p := newWokenTurnPage(t, 2)
+	p.declare(p.turn)
+	p.read(p.cursor, 1)
+	p.redeclare()
+	p.end(succeeded)
+	if p.acked() != 3 || p.offeredAgain() {
+		t.Fatalf("%d of 3 acknowledged after two shown pages", p.acked())
+	}
+}
+
+// A page answered to the turn's process after its last declaration was
+// never handed to the model: the turn's good end leaves it unread, and it is
+// offered again.
+func TestWokenTurnUnshownPageStaysUnread(t *testing.T) {
+	p := newWokenTurnPage(t, 2)
+	p.declare(p.turn)
+	p.read(p.cursor, 1)
+	p.end(succeeded)
+	if p.isAcked(p.keys[2]) || !p.offeredAgain() {
+		t.Fatal("a page the model was never shown was read")
 	}
 }

@@ -49,7 +49,8 @@ const orderShare = 3600
 // runHold is "-hold <work> <helper> <out.json> <orders folder> <receiver>":
 // the helper starts as a host app starts it, over standard input and output,
 // and its chat stays open. Orders are files "<n>.<verb>" in the orders
-// folder, carried out in order: "send" sends one message to the receiver,
+// folder, carried out in order: "send" sends one message to the receiver
+// (to the chat whose context the order file holds, if it holds one),
 // "read" reads the inbox, "call" opens the inbox as one tool call, "list",
 // "wait" and "reply" use those tools, and "end" closes the chat. An optional
 // sixth argument names a JSON file {"chat": {...}, "first": n}: the person
@@ -120,7 +121,12 @@ func runHold(ctx context.Context, args []string) int {
 		case "send":
 			step.Sent = &agentResult{Agent: facts.Slug, Helper: helper, Receiver: receiver}
 			step.Sent.Message = "Install check: kept-open message from " + facts.Slug + " " + newID()[:8]
-			sendBody(ctx, s, step.Sent, step.Sent.Message, false, "hold")
+			meant, err := os.ReadFile(filepath.Join(orders, strconv.Itoa(n)+".send"))
+			if err != nil {
+				step.Error = err.Error()
+				break
+			}
+			sendBody(ctx, s, step.Sent, step.Sent.Message, false, "hold", strings.TrimSpace(string(meant)))
 			step.Text = step.Sent.Text
 		case "read":
 			text, out, err := s.call(ctx, "oa_messages_read", map[string]any{})

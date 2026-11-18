@@ -49,11 +49,22 @@ func (b *messagesBackend) NativeToolUnavailable() (string, string) {
 		b.status.mu.Lock()
 		reason := b.status.refusedReason
 		b.status.mu.Unlock()
-		if reason == appNotTurnedOnReason {
+		if reason == appNotTurnedOnReason || b.status.admission.RefusalReason() == appNotTurnedOnReason {
 			return notTurnedOnState, notTurnedOnDetail(hostedTitle())
 		}
 	}
 	return state, detail
+}
+
+// awaitTurnOn asks the runtime again while the connection is refused because
+// its app is not turned on, and reports whether the app is still not turned
+// on. Any other connection answers false at once.
+func (b *messagesBackend) awaitTurnOn(ctx context.Context) bool {
+	if b.status == nil || b.status.admission.RefusalReason() != appNotTurnedOnReason {
+		return false
+	}
+	ctx, until := agentAdmissionUntil(ctx)
+	return !b.status.admission.AwaitRetry(ctx, until) && b.status.admission.RefusalReason() == appNotTurnedOnReason
 }
 
 // appNotTurnedOnReason is the runtime's reason word for an inbox refused

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -188,6 +189,35 @@ func messages1608Row(t *testing.T, d *applicationDirectory) *nativeInbox {
 		return nil
 	}
 	return d.nativeInboxes.rows["native-agent\x00ctx"]
+}
+
+// The app ran while its settings were written: its row asks for a restart
+// until a helper started after that opens a chat's inbox.
+func TestAChatsNewHelperEndsTheRestartSentence(t *testing.T) {
+	run, _ := messages1608Fixture(t)
+	call, _ := messages1608Call(t)
+	state := func() applications.ConnectionState {
+		records, _ := run.d.connections.read()
+		return connectionRow("native-agent", "Native", "r1", "", records["native-agent"], true, true).State
+	}
+	written := func(at time.Time) {
+		run.d.connections.update("native-agent", func(r *appConnection) {
+			r.Checked, r.Connected, r.RunningAtUpd, r.UpdatedAt = true, true, true, at
+		})
+	}
+	first := messages1608Presence(t, run, call, "", "ctx")
+	if got := run.d.openNativeInbox(run.ctx, call, first, "ctx", "ready"); got.outcome != "opened" {
+		t.Fatal(got)
+	}
+	helperStarted := messages1608Row(t, run.d).process.StartTime
+	written(helperStarted.Add(1))
+	if got := state(); got != applications.ConnectionStateNeedsRestart {
+		t.Fatalf("a helper older than the settings: the row says %s", got)
+	}
+	written(helperStarted.Add(-1))
+	if got := state(); got != applications.ConnectionStateConnected {
+		t.Fatalf("a helper newer than the settings: the row says %s", got)
+	}
 }
 
 func TestMessagesNativeInboxRequestRetirementSiblingAndProcessExit(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -60,7 +61,58 @@ func TestSetupInspectionReadsFixedNativeViews(t *testing.T) {
 		}
 		return result
 	}
-	apps := read(t, "integrations", "", 4)
+	// The Panel runs from an installation whose catalog folder holds the
+	// list an earlier core wrote and no integrations table: its Setup works
+	// from the build's rows.
+	install := filepath.Join(t.TempDir(), "OpenAbstractions")
+	panelExe := filepath.Join(install, "tools", "Abstraction Panel.exe")
+	if err := os.MkdirAll(filepath.Join(install, "catalog"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(install, "catalog", "apps.json"), []byte(`{"serial": 9001, "entries": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(setup.InstalledIntegrationRowsAt(panelExe))
+	releaseRows := func(t *testing.T, result map[string]json.RawMessage) []string {
+		t.Helper()
+		var table struct {
+			Integrations []struct{ App, Version, File string } `json:"integrations"`
+		}
+		if err := json.Unmarshal(result["/setup/integration-releases"], &table); err != nil {
+			t.Fatal(err)
+		}
+		var rows []string
+		for _, row := range table.Integrations {
+			rows = append(rows, row.App+" "+row.Version+" "+row.File)
+		}
+		return rows
+	}
+	// The app packages are Windows packages: elsewhere Setup's table is empty,
+	// also beside a table some installation holds.
+	windowsPackages := runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
+	embedded := releaseRows(t, read(t, "integrations", "", 5))
+	if (len(embedded) != 0) != windowsPackages || slices.Contains(embedded, "claude 9.9.9 OpenAbstractions-for-Claude-9.9.9.msi") {
+		t.Fatalf("rows without an installed table: %v", embedded)
+	}
+	core, err := setup.ReleaseVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := `{"release_tag": "v` + core + `", "integrations": [{"upgrade_code": "{BAAABF68-5FF6-5ED0-8742-7BDF0223D0FB}",
+		"app": "claude", "version": "9.9.9", "min_core": "` + core + `", "title": "Claude", "file": "OpenAbstractions-for-Claude-9.9.9.msi",
+		"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bytes": 1000,
+		"product_code": "{11111111-2222-3333-4444-555555555555}"}]}`
+	if err := os.WriteFile(filepath.Join(install, "catalog", "releases.json"), []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var installedRows []string
+	if windowsPackages {
+		installedRows = []string{"claude 9.9.9 OpenAbstractions-for-Claude-9.9.9.msi"}
+	}
+	if got := releaseRows(t, read(t, "integrations", "", 5)); !slices.Equal(got, installedRows) {
+		t.Fatalf("rows with the installed table: %v", got)
+	}
+	apps := read(t, "integrations", "", 5)
 	var catalog setup.Catalog
 	if err := json.Unmarshal(apps["/setup/catalog"], &catalog); err != nil || len(catalog.Choices) == 0 {
 		t.Fatalf("Catalog: %v, %v", catalog.Choices, err)

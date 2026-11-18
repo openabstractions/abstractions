@@ -75,7 +75,7 @@ func catalogPictureRegistrations(engine AppID, state State, page fwire.Declarati
 	if !ok {
 		return CatalogPictureObservation{}
 	}
-	row, err := pictureRegistryRow(page, PictureHost(engine))
+	row, err := registryRow(page, PictureHost(engine))
 	if err != nil {
 		return catalogPictureUnknown("The picture engine has ambiguous registry rows.")
 	}
@@ -110,7 +110,7 @@ func catalogPictureRegistrations(engine AppID, state State, page fwire.Declarati
 		// journal entry. Configure owns that recovery.
 	}
 	if recipe.pictureStore && state.PictureStore != nil {
-		row, err := pictureRegistryRow(page, pictureStoreProvider)
+		row, err := registryRow(page, pictureStoreProvider)
 		if err != nil {
 			return firstCatalogPictureObservation(observed, catalogPictureUnknown("The picture store has ambiguous registry rows."))
 		}

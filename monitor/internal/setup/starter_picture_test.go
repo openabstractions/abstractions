@@ -30,21 +30,21 @@ func TestPictureEngineOfAndItsStarterModel(t *testing.T) {
 		model    string
 	}{
 		{[]AppID{TheNoise}, TheNoise, false, TheNoiseModelPlan().ID},
-		{[]AppID{PyTorch}, PyTorch, false, PyTorchModelPlan().ID},
-		{[]AppID{TheNoise, PyTorch}, PyTorch, false, PyTorchModelPlan().ID},
+		{[]AppID{PyTorch}, PyTorch, false, testOfferPlan("flux2-klein-4b-compact").ID},
+		{[]AppID{TheNoise, PyTorch}, PyTorch, false, testOfferPlan("flux2-klein-4b-compact").ID},
 		{[]AppID{SelectionEngine}, "", false, ""},
 		{[]AppID{OpenCode}, "", false, ""},
 	} {
 		engine, app := PictureEngineOf(plan(c.selected...))
-		model, _ := StarterPictureModel(engine)
+		model, _ := StarterPictureModel(Journal{}, engine)
 		if engine != c.engine || app != c.app || model.ID != c.model {
 			t.Errorf("%v: engine %q app %v model %q", c.selected, engine, app, model.ID)
 		}
-		if c.model != "" && StarterPictureEngine(c.model) != c.engine {
-			t.Errorf("%v: plan %s maps to %q", c.selected, c.model, StarterPictureEngine(c.model))
+		if c.model != "" && StarterPictureEngine(Journal{}, c.model) != c.engine {
+			t.Errorf("%v: plan %s maps to %q", c.selected, c.model, StarterPictureEngine(Journal{}, c.model))
 		}
 	}
-	if StarterPictureEngine("") != "" || StarterPictureEngine(CodingModelPlan().ID) != "" {
+	if StarterPictureEngine(Journal{}, "") != "" || StarterPictureEngine(Journal{}, CodingModelPlan().ID) != "" {
 		t.Fatal("a plan without a starter picture model names an engine")
 	}
 }
@@ -59,7 +59,7 @@ func TestStarterPictureConfiguredReadsTheEngineModelJournal(t *testing.T) {
 		if got, err := read(); err != nil || got {
 			t.Fatalf("%s without a journal: %v %v", engine, got, err)
 		}
-		plan, _ := StarterPictureModel(engine)
+		plan, _ := StarterPictureModel(Journal{}, engine)
 		for _, configured := range []bool{false, true} {
 			state := ModelState{PlanID: plan.ID, Approved: true, Effects: map[string]ModelEffect{}, ProviderConfigured: configured}
 			for _, a := range plan.Assets {
@@ -76,7 +76,7 @@ func TestStarterPictureConfiguredReadsTheEngineModelJournal(t *testing.T) {
 	}
 	if StarterModelJournal(journal, SelectionEngine) != filepath.Join(filepath.Dir(journal.Path), "model.json") ||
 		StarterModelJournal(journal, PyTorch) != filepath.Join(filepath.Dir(journal.Path), "model-pytorch-compact.json") ||
-		PictureModelJournal(journal, PyTorchFullModelPlan()) != filepath.Join(filepath.Dir(journal.Path), "model-pytorch.json") {
+		PictureModelJournal(journal, testOfferPlan("flux2-klein-4b")) != filepath.Join(filepath.Dir(journal.Path), "model-flux2-klein-4b.json") {
 		t.Fatal("starter model journals moved from the controllers' paths")
 	}
 }
@@ -93,7 +93,7 @@ func TestStarterDefaultPendingUntilMarked(t *testing.T) {
 	if err := MarkStarterDefaultWritten(ctx, journal, PyTorch); err == nil {
 		t.Fatal("marked a starter model with no journal")
 	}
-	plan := PyTorchModelPlan()
+	plan := testOfferPlan("flux2-klein-4b-compact")
 	state := ModelState{PlanID: plan.ID, Approved: true, Effects: map[string]ModelEffect{}, ProviderConfigured: true}
 	for _, a := range plan.Assets {
 		state.Effects[a.ID] = ModelEffect{Phase: Verified}
@@ -150,21 +150,21 @@ func TestInstalledPictureModelUsesEligibleOffersAndRecordedServedModel(t *testin
 		selection := ApprovedBF16Plan()
 		prepare(t, journal, selection)
 		check(t, journal, selection.Model)
-		full := PyTorchFullModelPlan()
+		full := testOfferPlan("flux2-klein-4b")
 		prepare(t, journal, full)
 		check(t, journal, full.Model)
 		if err := os.WriteFile(journal.Path, []byte("invalid served model journal"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		check(t, journal, full.Model)
-		compact := PyTorchModelPlan()
+		compact := testOfferPlan("flux2-klein-4b-compact")
 		prepare(t, journal, compact)
 		check(t, journal, compact.Model)
 	})
 	t.Run("registered set overrides prepared offer", func(t *testing.T) {
 		fixture := newPairFixture(t)
 		check(t, fixture.j, "")
-		prepare(t, fixture.j, PyTorchFullModelPlan())
-		check(t, fixture.j, PyTorchModelPlan().Model)
+		prepare(t, fixture.j, testOfferPlan("flux2-klein-4b"))
+		check(t, fixture.j, testOfferPlan("flux2-klein-4b-compact").Model)
 	})
 }

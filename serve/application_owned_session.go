@@ -200,7 +200,12 @@ func (s *ownedApplicationSession) startedFor(c applicationV3Caller) bool {
 // Binding freezes that returned handle before the application's Core is created.
 // The process is already held by the launch owner. Program spelling alone is
 // insufficient, and a pending channel cannot send application tools/call.
-func (s *ownedApplicationSession) bindAnnouncedInstance(ctx context.Context, peer *identity.Peer, application, instance string, recheck func() error, matchers ...ownedApplicationRequestMatcher) error {
+func (s *ownedApplicationSession) bindAnnouncedInstance(ctx context.Context, peer *identity.Peer, application, instance string, recheck func() error, matchers ...ownedApplicationRequestMatcher) (err error) {
+	defer func() {
+		if err != nil {
+			log.Printf("applications: an announcement of %s did not bind the runtime's started helper pid %d, so its channel closes: %v", application, s.bindingValue().pid, err)
+		}
+	}()
 	if peer == nil || recheck == nil || instance == "" || len(instance) > 128 || !utf8.ValidString(instance) {
 		return errors.New("application host: unbound announcement")
 	}
@@ -211,15 +216,17 @@ func (s *ownedApplicationSession) bindAnnouncedInstance(ctx context.Context, pee
 	if len(matchers) > 0 {
 		matcher = matchers[0]
 	}
-	var err error
-	peer, err = s.announcementPeer(ctx, peer, matcher)
+	// The pinned process answers which process announced; the announcing
+	// connection, which the kernel stamped and authenticate matched to that
+	// process, answers its account and place.
+	pinned, err := s.announcementPeer(ctx, peer, matcher)
 	if err != nil {
 		return err
 	}
-	if peer == nil {
+	if pinned == nil {
 		return errors.New("application host: announcement identity unavailable")
 	}
-	process, err := peer.Process.AtLeast(identity.ProofBound)
+	process, err := pinned.Process.AtLeast(identity.ProofBound)
 	if err != nil {
 		return err
 	}

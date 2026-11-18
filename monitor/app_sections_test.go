@@ -85,7 +85,7 @@ func (f *sectionsOperator) ReadPanel(app string) (applications.PanelReading, err
 	if f.unread {
 		return applications.PanelReading{Outcome: applications.OutcomeUnavailable, Application: app}, nil
 	}
-	if app != sectionsApp {
+	if f.manifest == nil || app != f.manifest.Name {
 		return applications.PanelReading{Outcome: applications.OutcomeUnknown, Application: app, Reason: "unknown"}, nil
 	}
 	return applications.PanelReading{Outcome: applications.OutcomePage, Application: app, Manifest: f.manifest, Digest: "sha256:" + strings.Repeat("0", 64), Reason: "page"}, nil

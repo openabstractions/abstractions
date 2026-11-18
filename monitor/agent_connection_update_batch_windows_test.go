@@ -2,12 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -96,130 +92,22 @@ func TestAgentConnectionBatchPublishesOnlyServiceReady(t *testing.T) {
 	}
 }
 
-func TestAgentConnectionCurrentImageInspectsBoundClaudeCompanionDrift(t *testing.T) {
-	for _, cache := range []string{"current", "absent", "unknown", "update"} {
-		t.Run(cache, func(t *testing.T) {
-			root := t.TempDir()
-			row := claudeSavedConnection{Kind: "user", Registration: "saved", Project: root, ProjectKey: "project-key", Name: "openabstractions", Program: filepath.Join(root, "oa-claude-integration.exe"), ProgramKey: "held-key"}
-			page, err := json.Marshal(struct {
-				Outcome     string                  `json:"outcome"`
-				Connections []claudeSavedConnection `json:"connections"`
-			}{"page", []claudeSavedConnection{row}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			state := cache
-			c := &claudePanelConnections{userMod: true, state: func() (string, error) { return root, nil }, image: func(context.Context) (claudePanelImage, error) { return &claudePanelFixtureImage{}, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, helperState: func(context.Context, string, string) agentHelperReading { return agentHelperReading{State: "current"} }, command: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				switch args[0] {
-				case "connections":
-					return page, nil
-				case "plugin":
-					return []byte(`{"outcome":"page","state":"` + state + `"}`), nil
-				case "watch-permission":
-					return []byte(`{"outcome":"page","state":"owned"}`), nil
-				default:
-					t.Fatal(args)
-					return nil, nil
-				}
-			}}
-			members, err := ownedAgentConnectionUpdatesWith(context.Background(), &servicePanel{claudeConnections: c}, func(_ context.Context, party setup.AgentParty) (string, string) {
-				if party == setup.AgentClaude {
-					return "current", ""
-				}
-				return "absent", ""
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cache != "update" {
-				if len(members) != 0 {
-					t.Fatal("unproved companion drift selected", cache)
-				}
-				return
-			}
-			if len(members) != 1 || members[0].claudeCompanionDrift == nil {
-				t.Fatal("current-image skip hid positive loaded-cache drift", members)
-			}
-			if err := members[0].claudeCompanionDrift(context.Background(), row.Program, row.ProgramKey); err != nil {
-				t.Fatal(err)
-			}
-			state = "current"
-			if err := members[0].claudeCompanionDrift(context.Background(), row.Program, row.ProgramKey); err == nil {
-				t.Fatal("cached drift flag bypassed owning status reread")
-			}
-		})
-	}
-}
-
 // A member whose pin was refused reads as not enrolled ("disconnected"). The
 // next batch leaves it out without an error, so the other helpers update.
 func TestAgentConnectionBatchLeavesOutARefusedMember(t *testing.T) {
-	root := t.TempDir()
-	c := &claudePanelConnections{state: func() (string, error) { return root, nil }, image: func(context.Context) (claudePanelImage, error) { return &claudePanelFixtureImage{}, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, helperState: func(context.Context, string, string) agentHelperReading { return agentHelperReading{State: "update"} }}
-	rows := []claudeSavedConnection{{Kind: "user", Registration: "saved", Name: "one", Project: root, ProjectKey: "project-one", Program: filepath.Join(root, "helper-one.exe"), ProgramKey: "key-one"}}
-	c.command = func(context.Context, string, ...string) ([]byte, error) {
-		return json.Marshal(struct {
-			Outcome     string                  `json:"outcome"`
-			Connections []claudeSavedConnection `json:"connections"`
-		}{"page", rows})
-	}
 	asked := map[setup.AgentParty]bool{}
-	members, err := ownedAgentConnectionUpdatesWith(context.Background(), &servicePanel{claudeConnections: c}, func(_ context.Context, party setup.AgentParty) (string, string) {
+	members, err := ownedAgentConnectionUpdatesWith(context.Background(), &servicePanel{}, func(_ context.Context, party setup.AgentParty) (string, string) {
 		asked[party] = true
-		switch party {
-		case setup.AgentClaude:
-			return "update", ""
-		case setup.AgentOpenCode:
-			return "absent", ""
-		}
 		return "disconnected", ""
 	})
 	if err != nil {
 		t.Fatalf("a refused member stopped the batch: %v", err)
 	}
-	if len(members) != 1 || members[0].party != setup.AgentClaude {
+	if len(members) != 0 {
 		t.Fatalf("members %+v", members)
 	}
 	if len(asked) != len(agentHelperParties) {
 		t.Fatalf("parties read %v", asked)
-	}
-}
-
-// The archived Panel command fixture rejected two saved rows as ambiguous.
-// The owning batch inventories all positively owned helpers and deduplicates
-// repeated vendor rows for the same native image instead.
-func TestAgentConnectionBatchInventoriesSavedClaudeRowsByProgramKey(t *testing.T) {
-	for _, sameKey := range []bool{false, true} {
-		t.Run(fmt.Sprint(sameKey), func(t *testing.T) {
-			root := t.TempDir()
-			c := &claudePanelConnections{state: func() (string, error) { return root, nil }, image: func(context.Context) (claudePanelImage, error) { return &claudePanelFixtureImage{}, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, helperState: func(context.Context, string, string) agentHelperReading { return agentHelperReading{State: "update"} }}
-			rows := []claudeSavedConnection{
-				{Kind: "user", Registration: "saved", Name: "one", Project: root, ProjectKey: "project-one", Program: filepath.Join(root, "helper-one.exe"), ProgramKey: "key-one"},
-				{Kind: "plugin", Registration: "saved", Name: "two", Project: root, ProjectKey: "project-two", Program: filepath.Join(root, "helper-two.exe"), ProgramKey: "key-two"},
-			}
-			if sameKey {
-				rows[1].Program, rows[1].ProgramKey = rows[0].Program, rows[0].ProgramKey
-			}
-			c.command = func(context.Context, string, ...string) ([]byte, error) {
-				return json.Marshal(struct {
-					Outcome     string                  `json:"outcome"`
-					Connections []claudeSavedConnection `json:"connections"`
-				}{"page", rows})
-			}
-			members, err := ownedAgentConnectionUpdatesWith(context.Background(), &servicePanel{claudeConnections: c}, func(_ context.Context, party setup.AgentParty) (string, string) {
-				if party == setup.AgentClaude {
-					return "update", ""
-				}
-				return "absent", ""
-			}, setup.AgentClaude)
-			want := 2
-			if sameKey {
-				want = 1
-			}
-			if err != nil || len(members) != want {
-				t.Fatal(len(members), want, err)
-			}
-		})
 	}
 }
 
@@ -602,55 +490,6 @@ func TestAgentConnectionCommonRunnerReconcilesDeclinedReviewWithoutRenewing(t *t
 	}
 }
 
-func TestAgentConnectionWindowsUpdateRouteUsesBatch(t *testing.T) {
-	for _, party := range []setup.AgentParty{setup.AgentClaude} {
-		calls := 0
-		p := &servicePanel{}
-		mux := http.NewServeMux()
-		p.agentHelperUpdateRoutesWithBatch(mux, "fixture", func(_ context.Context, got setup.AgentParty) (agentHelperUpdateResult, error) {
-			calls++
-			if got != party {
-				t.Fatal(got, party)
-			}
-			return agentHelperUpdateResult{Outcome: "permission_pending"}, nil
-		}, nil)
-		r := httptest.NewRequest(http.MethodPost, "/connections/"+string(party)+"/update", strings.NewReader(`{"revision":"saved"}`))
-		r.Header.Set("X-Panel-Key", "fixture")
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		if w.Code != http.StatusOK || calls != 1 || !strings.Contains(w.Body.String(), `"permission_pending"`) {
-			t.Fatal(w.Code, w.Body.String(), calls)
-		}
-		// No controller exists in this fixture: the legacy image swap path would
-		// attempt runtime/vendor discovery rather than reach the injected owner.
-		if p.claudeConnections != nil {
-			t.Fatal("legacy update controller constructed")
-		}
-	}
-}
-
-func TestAgentConnectionWindowsButtonNominatesActualDeclinedIntent(t *testing.T) {
-	p := &servicePanel{}
-	mux := http.NewServeMux()
-	reviews := 0
-	p.agentHelperUpdateRoutesWithBatch(mux, "fixture", func(context.Context, setup.AgentParty) (agentHelperUpdateResult, error) {
-		return agentHelperUpdateResult{Outcome: "not_now", Intent: "retained-suppression"}, nil
-	}, func(_ context.Context, party setup.AgentParty, request applications.AgentUpdateRequest) (agentHelperUpdateResult, error) {
-		reviews++
-		if party != setup.AgentClaude || request.ReviewOf != "retained-suppression" || request.UndoOf != "" || len(request.Members) != 0 || request.SourceProgram != "" {
-			t.Fatal(party, request)
-		}
-		return agentHelperUpdateResult{Outcome: "permission_pending", Intent: "new-native-intent", Question: "new-native-question"}, nil
-	})
-	r := httptest.NewRequest(http.MethodPost, "/connections/claude/update", strings.NewReader(`{"revision":"saved"}`))
-	r.Header.Set("X-Panel-Key", "fixture")
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, r)
-	if w.Code != http.StatusOK || reviews != 1 || !strings.Contains(w.Body.String(), `"new-native-question"`) {
-		t.Fatal(w.Code, w.Body.String(), reviews)
-	}
-}
-
 func TestAgentConnectionBatchWaitsForCompanionReadyAndNativeReadback(t *testing.T) {
 	var order []string
 	commits := 0
@@ -704,34 +543,6 @@ func TestAgentConnectionRetainedApprovalRepairsFailedCompanionWithoutPublish(t *
 	}, commit, ready)
 	if err != nil || readyCalls != 2 {
 		t.Fatal("retained approval did not resume exact companion owner", readyCalls, err)
-	}
-}
-
-func TestClaudeConnectionReadyRequiresActualLoadedCache(t *testing.T) {
-	for _, cache := range []string{"current", "update"} {
-		t.Run(cache, func(t *testing.T) {
-			image := &claudePanelFixtureImage{}
-			installs := 0
-			c := &claudePanelConnections{userMod: true, state: func() (string, error) { return t.TempDir(), nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, command: func(_ context.Context, _ string, args ...string) ([]byte, error) {
-				if args[0] == "watch-permission" {
-					return []byte(`{"outcome":"page","state":"owned"}`), nil
-				}
-				if args[0] == "plugin" && args[2] == "install" {
-					installs++
-					return []byte(`{"outcome":"saved"}`), nil
-				}
-				if args[0] == "plugin" && args[2] == "status" {
-					return []byte(`{"outcome":"page","state":"` + cache + `"}`), nil
-				}
-				t.Fatal(args)
-				return nil, nil
-			}}
-			throughGateway(t, c)
-			err := readyClaudeConnectionRows(context.Background(), c, image, []claudeSavedConnection{{Kind: "user", Registration: "saved", Program: image.Program(), ProgramKey: image.FileKey(), ModState: "update"}})
-			if (err == nil) != (cache == "current") || installs != 1 {
-				t.Fatal("CLI exit zero substituted for loaded cache proof", cache, installs, err)
-			}
-		})
 	}
 }
 

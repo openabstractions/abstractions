@@ -46,6 +46,7 @@ dataclass EngineManifest
   limits: EngineLimits | None
   folders: dict[str, str]
   engine_ids: list[str]
+  title: str
 dataclass EngineResources
   device: Processor | None
   base: int | None

@@ -25,6 +25,10 @@ const appsRegistrationsInspection = "/apps/registrations?source=applications&wai
 // from the installed list of things to add.
 const appsRowsInspection = "/apps/rows"
 
+// integrationReleasesInspection is the integrations table the Panel's Setup
+// works from: the rows Setup installed for this release, else the build's.
+const integrationReleasesInspection = "/setup/integration-releases"
+
 func validSetupInspectionFlags(view string, engine bool, flags []string) bool {
 	switch view {
 	case "component":
@@ -56,7 +60,8 @@ func inspectInstalledSetup(ctx context.Context, out io.Writer, p *servicePanel, 
 		// Apps lists the integration rows and then the registered apps; an
 		// app an earlier release registered shows through the second read
 		// (ruling 2026-11-28 adopters-declared-only 1.6).
-		routes = []string{"/setup/catalog", "/setup/integrations", appsRegistrationsInspection, appsRowsInspection}
+		routes = []string{"/setup/catalog", "/setup/integrations", appsRegistrationsInspection, appsRowsInspection, integrationReleasesInspection}
+		mux.HandleFunc(integrationReleasesInspection, guard(key, p.setupIntegrationReleases))
 		mux.HandleFunc("/setup/catalog", guard(key, p.setupCatalog))
 		mux.HandleFunc("/setup/integrations", guard(key, p.setupIntegrationsView))
 		mux.HandleFunc("/apps/registrations", guard(key, p.appsRegistrations))
@@ -88,6 +93,30 @@ func inspectInstalledSetup(ctx context.Context, out io.Writer, p *servicePanel, 
 		return err
 	}
 	return json.NewEncoder(out).Encode(replies)
+}
+
+// setupIntegrationReleases answers the integrations table of the Panel's
+// Setup catalog, one row per release with its package pin.
+func (p *servicePanel) setupIntegrationReleases(w http.ResponseWriter, r *http.Request) {
+	journal, err := p.setupJournalForPanel()
+	if err != nil {
+		panelError(w, err)
+		return
+	}
+	type row struct {
+		UpgradeCode string `json:"upgrade_code"`
+		App         string `json:"app"`
+		Version     string `json:"version"`
+		File        string `json:"file"`
+		SHA256      string `json:"sha256"`
+	}
+	rows := []row{}
+	for _, release := range journal.Catalog().IntegrationReleases {
+		rows = append(rows, row{release.UpgradeCode, string(release.App), release.Version, release.File, release.SHA256})
+	}
+	panelJSON(w, struct {
+		Integrations []row `json:"integrations"`
+	}{rows})
 }
 
 // Component qualification reads the same Engines rows as Overview, without

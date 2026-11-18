@@ -13,7 +13,7 @@ const context={Map,Promise,String,encodeURIComponent,console,Date:FixtureDate,el
  document:{hidden:false,createElement:()=>new Node(),addEventListener:(name,fn)=>listeners[name]=fn},
  window:{addEventListener:(name,fn)=>listeners[name]=fn},
  setTimeout:fn=>{timers.set(++timerID,fn);return timerID},clearTimeout:id=>timers.delete(id),
- oaSetStatus:(id,_state,text)=>el(id).textContent=text,oaShowError:(id,text)=>el(id).textContent=text,
+ oaSetStatus:(id,_state,text)=>el(id).textContent=text,oaDateTimeText:d=>d.toISOString(),oaShowError:(id,text)=>el(id).textContent=text,
  call:async path=>{if(path.startsWith('/activity/messages?'))return{outcome:'page',events:[row,{...row,outcome:'completed',version:2,updatedAt:241000},{...row,outcome:'submitted',version:1,updatedAt:1001}],atEnd:true};reads++;if(held)return held;return{outcome:'page',id:row.id,headline:'<script>peer</script>',body:'exact\né 9007199254740993',expiresAt:row.expiresAt}}
 };
 vm.createContext(context);vm.runInContext(script,context);

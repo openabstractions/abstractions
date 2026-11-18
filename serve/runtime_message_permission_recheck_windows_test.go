@@ -405,6 +405,9 @@ func TestMessagePermissionRecheckReleasesOnlyWithReadableReceipts(t *testing.T) 
 						return
 					}
 					faulted.Store(false)
+					if err := policy.CheckState(context.WithoutCancel(ctx)); err != nil {
+						t.Error("the restored policy is not read", err)
+					}
 				}
 			}
 			t.Cleanup(restoreState)
@@ -467,6 +470,11 @@ func TestMessagePermissionRecheckReleasesOnlyWithReadableReceipts(t *testing.T) 
 				if failure == nil && test.unreadable {
 					faulted.Store(true)
 					failure = os.WriteFile(path, []byte(invalidState), 0o600)
+					// The notice of this change can come later than the
+					// release's read; CheckState reads the file now.
+					if failure == nil && policy.CheckState(ctx) == nil {
+						failure = errors.New("the damaged decision file still reads")
+					}
 				}
 				diagnostic <- failure
 			}

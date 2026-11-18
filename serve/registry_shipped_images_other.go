@@ -15,10 +15,6 @@ func registryHeldImageToolsRelative(context.Context, *heldApplicationManifest) (
 	return "", errApplicationManifestUnsupported
 }
 
-func registryHeldImageSHA256(context.Context, *heldApplicationManifest) (string, error) {
-	return "", errApplicationManifestUnsupported
-}
-
 func matchesEmbeddedShippedImage(context.Context, string, string, func() (string, error), string) bool {
 	return false
 }

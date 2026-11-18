@@ -8,6 +8,10 @@ type ownedApplicationNativeImage struct {
 	sealed *identity.SealedResourceEvidence
 }
 
+// admitNative adds nothing on macOS: the sealed resource's code signature
+// covers the image.
+func (ownedApplicationNativeImage) admitNative(string) error { return nil }
+
 func (h *heldApplicationManifest) ownedImage() ownedApplicationImage {
 	if h == nil {
 		return ownedApplicationImage{}

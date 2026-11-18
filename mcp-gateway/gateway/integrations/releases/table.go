@@ -25,7 +25,22 @@ type tableRow struct {
 	File        string   `json:"file"`
 }
 
-var table = sync.OnceValues(func() (string, []Release) { return parseTable(tableJSON) })
+var embeddedRows = sync.OnceValues(func() (string, []Release) { return parseTable(tableJSON) })
+
+// table is the installed table when Setup wrote one for this release, else
+// the build's own.
+var table = sync.OnceValues(func() (string, []Release) {
+	core, embedded := embeddedRows()
+	rows, ok := InstalledRows()
+	if !ok {
+		return core, embedded
+	}
+	out := make([]Release, len(rows))
+	for i, row := range rows {
+		out[i] = row.Release()
+	}
+	return core, out
+})
 
 // parseTable reads a table document. An unreadable document reads as an
 // empty table: no integration then waits for an update.
@@ -57,5 +72,6 @@ func TitleOf(app string) string {
 	return ""
 }
 
-// Table is this build's core version and its integrations release table.
+// Table is this build's core version and its integrations release table:
+// the rows installed beside the program for this release, else the build's.
 func Table() (core string, releases []Release) { return table() }

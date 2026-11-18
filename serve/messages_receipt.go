@@ -86,7 +86,11 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 			}
 		}
 		if sameApp {
-			canObserve = r.host.messageSameAppInProject(r.ctx, original.Actor, original.Receiver, request.Context)
+			canObserve, err = r.host.messageSameAppInProject(r.ctx, original.Actor, original.Receiver, request.Context)
+			if err != nil {
+				result.ReceiverWatching = false
+				return result
+			}
 		}
 	}
 	// Every known, unretired chat sees the message at its next turn, so

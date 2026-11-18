@@ -114,7 +114,7 @@ func capturePreview2PyTorchRemovalMarker(t *testing.T, dir string, phase Phase, 
 	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	state, allocated, err := j.allocatePyTorchRoot(ctx, state, root)
+	state, allocated, err := j.allocateStagedRoot(ctx, pyTorchComponent, state, root)
 	if err != nil || !allocated {
 		t.Fatalf("allocate the disposable engine root: %t, %v", allocated, err)
 	}

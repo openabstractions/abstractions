@@ -100,51 +100,6 @@ func TestWatchReservationNeedsRegisteredAdapterKey(t *testing.T) {
 	}
 }
 
-// The Mod registers its key on oa_claude_session_start: a plain start
-// advertises the input, the first key registers, a different key is refused.
-func TestClaudeSessionStartRegistersOneAdapterKey(t *testing.T) {
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "opaque-vendor-session")
-	_, diagnosticContext, _ := mainDiagnosticFixture(t)
-	ctx, cancel := context.WithTimeout(diagnosticContext, 5*time.Second)
-	defer cancel()
-	b := &messagesBackend{application: "oa-claude-integration"}
-	st, ct := mcp.NewInMemoryTransports()
-	done := make(chan error, 1)
-	go func() { done <- runClaudeChatServer(ctx, gateway.NewServer(b), b, st) }()
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, ct, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { client.Close(); cancel(); <-done }()
-	start := func(args map[string]any) string {
-		t.Helper()
-		out, err := client.CallTool(ctx, &mcp.CallToolParams{Name: claudeSessionStartTool, Arguments: args})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var result map[string]string
-		if json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &result) != nil {
-			t.Fatal(out)
-		}
-		return result["adapter"]
-	}
-	mod, model := strings.Repeat("12", 16), strings.Repeat("34", 16)
-	for _, step := range []struct {
-		args map[string]any
-		want string
-	}{
-		{map[string]any{}, "supported"},
-		{map[string]any{"adapter_key": mod}, "accepted"},
-		{map[string]any{"adapter_key": model}, "refused"},
-		{map[string]any{"adapter_key": mod}, "accepted"},
-		{map[string]any{}, "supported"},
-	} {
-		if got := start(step.args); got != step.want {
-			t.Fatal(step.args, got, step.want)
-		}
-	}
-}
-
 // AB-1s F5: the wake prompt names an agent only for Setup's connector
 // registration. An app titled "Claude", or a look-alike, reads as no sender.
 func TestWakeSenderNamesAgentsOnlyForSetupConnectors(t *testing.T) {
@@ -187,42 +142,6 @@ func TestWakeSenderNamesAgentsOnlyForSetupConnectors(t *testing.T) {
 	text, err := messagesTicketPointer("7f3a9c21", b.wakeSender(t.Context(), []wire.Header{note}), false)
 	if err != nil || strings.Contains(text, "Claude") {
 		t.Fatal("a registration titled Claude reads as Claude", text, err)
-	}
-}
-
-// Every tool a host lists is one its model can call. No listed input may be
-// described as adapter-only; an adapter's field needs the adapter's key.
-func TestListedToolInputsClaimNoAdapterOnlyField(t *testing.T) {
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "opaque-vendor-session")
-	_, diagnosticContext, _ := mainDiagnosticFixture(t)
-	ctx, cancel := context.WithTimeout(diagnosticContext, 5*time.Second)
-	defer cancel()
-	b := &messagesBackend{application: "oa-claude-integration"}
-	st, ct := mcp.NewInMemoryTransports()
-	done := make(chan error, 1)
-	go func() { done <- runClaudeChatServer(ctx, gateway.NewServer(b), b, st) }()
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, ct, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { client.Close(); cancel(); <-done }()
-	listed, err := client.ListTools(ctx, nil)
-	if err != nil || len(listed.Tools) == 0 {
-		t.Fatal(listed, err)
-	}
-	seen := map[string]bool{}
-	for _, tool := range listed.Tools {
-		seen[tool.Name] = true
-		raw, _ := json.Marshal(tool.InputSchema)
-		if field := adapterOnlyField(raw); field != "" {
-			t.Errorf("%s lists %s as adapter-only; a model can set it", tool.Name, field)
-		}
-	}
-	if !seen["oa_messages_watch"] || !seen[claudeSessionStartTool] {
-		t.Fatal("roster lacks the adapter tools", seen)
-	}
-	if adapterOnlyField([]byte(`{"properties":{"turn":{"description":"Adapter-only: x"}}}`)) != "turn" {
-		t.Fatal("check misses the claim it guards")
 	}
 }
 

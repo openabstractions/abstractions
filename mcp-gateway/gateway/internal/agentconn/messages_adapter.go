@@ -11,7 +11,7 @@ import (
 // watch fields that steer this inbox's wakes and turn chain (turn,
 // reserve_wake, wake_ticket) therefore require a key the host adapter
 // registered for this child before any model turn (AB-1s F2, 2026-11-09).
-// The Mod presents its key on oa_claude_session_start; the OpenCode plugin
+// The Mod presents its key on its chat start; the OpenCode plugin
 // passes it in its child's environment. The first key latches for the child's
 // lifetime, so a later model call cannot replace it.
 

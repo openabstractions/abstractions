@@ -186,9 +186,9 @@ func TestRuntimeFreesAPackedBF16ModelAndKeepsItListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectProviderEngineGuide(host, &registration.ProviderFacet{
-		Recipes: []registration.ModelRecipe{{Model: "fixture-bf16", Engine: pyTorchEngineID, Modalities: []string{router.ProfileImage},
+		Recipes: []registration.ModelRecipe{{Model: "fixture-bf16", Engine: "pytorch", Modalities: []string{router.ProfileImage},
 			Objects: []registration.RecipeObject{{Role: "model", Digest: digest}}}},
-		Engines: []registration.EngineFact{{ID: pyTorchEngineID, Name: "PyTorch"}}}, engineSource(host.BindingID))
+		Engines: []registration.EngineFact{{ID: "pytorch", Name: "PyTorch"}}}, engineSource(host.BindingID))
 	routes := router.New(host)
 	routes.SetHeld(heldObjects(composed))
 	if got := offeredNames(t, routes, router.ProfileImage); len(got) != 0 {

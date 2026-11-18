@@ -131,11 +131,11 @@ func modelHostShippedRoots() []string {
 	return roots
 }
 
-// plannedFromAnotherProgram reports a stored modelhost, pytorch or residency
+// plannedFromAnotherProgram reports a stored modelhost or residency
 // declaration a plan must not carry forward for the Panel to declare as its
 // own (security check of A-SEC6, 2026-11-22): the runtime's Standings give
 // it no product standing (shipped), and it is no declaration this command wrote with the
-// shipped defaults: the sibling modelhostd, pytorchd or residencyd, and every path it
+// shipped defaults: the sibling modelhostd or residencyd, and every path it
 // carries in OpenAbstractions' own folders. A 0.8.0 declaration this
 // command wrote with those defaults stays upgradable.
 func plannedFromAnotherProgram(state wire.DeclarationState, shipped bool) bool {
@@ -143,10 +143,7 @@ func plannedFromAnotherProgram(state wire.DeclarationState, shipped bool) bool {
 		return false
 	}
 	stem := modelHostProgram
-	switch state.Declaration.Name {
-	case pytorchName:
-		stem = pytorchProgram
-	case residencyName:
+	if state.Declaration.Name == residencyName {
 		stem = residencyProgram
 	}
 	sibling := plannedSibling(stem)

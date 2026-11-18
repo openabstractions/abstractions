@@ -37,7 +37,7 @@ func TestTheNoisePanelBindsEveryModelActionToItsReviewedEngineAndPlan(t *testing
 }
 
 func TestPyTorchPanelBindsEveryModelActionToItsReviewedEngineAndPlan(t *testing.T) {
-	testBoundEnginePanel(t, setup.PyTorch, setup.PyTorchModelPlan())
+	testBoundEnginePanel(t, setup.PyTorch, pyTorchTestPlan("flux2-klein-4b-compact"))
 }
 
 func TestPyTorchRemovalAvailableAcrossOwnedInterruptedPhases(t *testing.T) {

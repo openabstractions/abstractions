@@ -17,6 +17,8 @@ Commands:
   list                 permission-filtered registered applications and current instances
   activate <name>      request one separately authorized bounded activation
   remove <name>        delete one registered application and its live instances
+  install <folder>     place an app's OpenAbstractions package in your own folder
+  uninstall <helper>   remove an installed app package; its permissions stay
   commands <name>      the commands a live instance serves that its manifest declares
   call <name> <command> [<json>]
                        call one command of a live instance with your own rights
@@ -111,6 +113,8 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 	command := "applications " + args[0]
 	switch args[0] {
 	case "list", "activate", "remove":
+	case "install", "uninstall":
+		return applicationsPackageCommand(args, output, diagnostics)
 	case "commands", "call":
 		return applicationsV3Command(args, output, diagnostics)
 	default:

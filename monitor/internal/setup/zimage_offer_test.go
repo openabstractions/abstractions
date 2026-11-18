@@ -31,7 +31,7 @@ func TestPyTorchOffersTheZImageItsProviderDeclares(t *testing.T) {
 		t.Fatal("the PyTorch provider declares no Z-Image-Turbo")
 	}
 	var plan *ModelPlan
-	for _, o := range PictureModelOffers(PyTorch) {
+	for _, o := range PictureModelOffers(Journal{}, PyTorch) {
 		if o.Plan.Model == offer.Model {
 			p := o.Plan
 			plan = &p
@@ -57,7 +57,7 @@ func TestPyTorchOffersTheZImageItsProviderDeclares(t *testing.T) {
 			t.Fatalf("declared file %s (%s) differs from the offered plan", file.Role, file.Name)
 		}
 	}
-	if got, engine, ok := FindPictureChoice(plan.ID); !ok || engine != PyTorch || got.ID != plan.ID {
+	if got, engine, ok := FindPictureChoice(Journal{}, plan.ID); !ok || engine != PyTorch || got.ID != plan.ID {
 		t.Fatalf("the Z-Image plan does not resolve to PyTorch: %v %q", ok, engine)
 	}
 }

@@ -60,7 +60,7 @@ func runTests(m *testing.M) int {
 	// this computer's free space.
 	setupInstallDisk = func() (string, uint64, error) { return "C:", 400 << 30, nil }
 	// No agent connection is enrolled until a test says so.
-	integrationEnrolledImage = func(context.Context, setup.AgentParty) (claudePanelImage, bool) { return nil, false }
+	integrationEnrolledImage = func(context.Context, setup.AgentParty) (agentImage, bool) { return nil, false }
 	// No app declares its official program until a test says so.
 	setupDeclaredHosts = func(context.Context, setup.Catalog) map[setup.AppID]setup.OfficialProgram { return nil }
 	// No registered app declares a model need until a test says so.

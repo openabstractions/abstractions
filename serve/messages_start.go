@@ -24,7 +24,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/remote"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 type messageStartAttempt struct {
@@ -200,12 +199,10 @@ func (h *applicationsHost) settleMessageStart(ctx context.Context, key string, r
 	return h.flushMessageStartAudit(ctx, key, current)
 }
 
-// The launcher's delivery words on the owned-start channel (mcp-gateway
-// agentDelivery*). A desktop_queue turn runs in the person's Codex app, not
-// in OA's process, so OA cannot stop it; a read_only turn is a headless Codex
-// resume while the app was closed.
+// The delivery words stored records may carry from earlier releases. A
+// desktop_queue turn runs in the person's Codex app, where OA cannot stop it;
+// a read_only turn was a headless Codex resume while the app was closed.
 const (
-	messageStartDeliveryKey   = "oa_receiver_delivery"
 	messageStartDesktopQueue  = "desktop_queue"
 	messageStartReadOnly      = "read_only"
 	messageStartDeliveredCopy = "copy"
@@ -622,6 +619,15 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	if running, err := reached(); err == nil && running {
 		return skip("the chat is open")
 	}
+	if canonical {
+		reconnecting, err := h.directory.chatReconnecting(ctx, application, attach)
+		if err != nil {
+			return err
+		}
+		if reconnecting {
+			return skip("the chat's helper is reconnecting")
+		}
+	}
 	if err := h.messageStartEligible(ctx, key, r); err != nil {
 		if errors.Is(err, errMessageStartIneligible) {
 			return skip("the message is not eligible")
@@ -659,35 +665,24 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		// integration's published host version; outside tested, or with
 		// wake off, the question waits for the chat and nobody is asked.
 		on, err := h.decideIntegrationWake(ctx, r, application, target.Session, target)
-		if err != nil && h.report != nil {
-			h.report(fmt.Errorf("messages: wake decision for %s: %w", application, err))
+		if err != nil {
+			// A wake decision that could not be read is no decision: the
+			// message is decided again when its app changes or the read
+			// succeeds.
+			return fmt.Errorf("messages: wake decision for %s: %w", application, err)
 		}
-		if err != nil || !on {
+		if !on {
 			return skip("wake is off for this sender")
 		}
 		session, known = applicationAttachSession{Context: attach}, true
-	} else if canonical {
-		if target.Descriptor.Activation == nil {
-			return nil
+		// Activity names the chat's folder by its last element, read from
+		// the chat binding this runtime keeps; an unreadable binding leaves
+		// it unnamed.
+		if chat, err := h.messages.wakeChat(ctx, h.directory.owner, r.Receiver, attach); err != nil {
+			log.Printf("messages: no folder for %s chat %s in Activity: %v", application, attach, err)
+		} else if chat.Launch != nil && chat.Launch.Cwd != "" {
+			session.Folder = filepath.Base(chat.Launch.Cwd)
 		}
-		profile, err := startprofile.Parse(target.Descriptor.Activation.Arguments)
-		if err != nil {
-			return nil
-		}
-		target.Cold, err = h.messages.coldResumeForChat(ctx, h.directory.owner, r.Receiver, attach)
-		if err != nil {
-			if errors.Is(err, errMessageStartIneligible) {
-				return nil
-			}
-			return err
-		}
-		folder, startable := messageChatStart(profile.Name, target.Cold)
-		if !startable {
-			// A chat without the facts its recipe needs: the question waits
-			// for the person.
-			return nil
-		}
-		session, known = applicationAttachSession{Context: attach, Folder: folder}, true
 	}
 	targetCounts := false
 	if known {
@@ -700,11 +695,6 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	}
 	if err := target.Validate(ctx); err != nil {
 		return retryMessageStart(err)
-	}
-	if target.Cold != nil {
-		if err := h.messages.checkColdResume(ctx, h.directory.owner, r.Receiver, target.Cold); err != nil {
-			return retryMessageStart(err)
-		}
 	}
 	consent, err := h.captureMessageStartConsent(ctx, r, target)
 	if err != nil {
@@ -809,6 +799,30 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}
 		}()
 	}
+	// An integration's helper takes one wake at a time. A message for
+	// another chat of a helper whose wake is running waits as its record and
+	// is handed back to the progress loop when that wake has its answer.
+	helperWake := ""
+	var helperToken *byte
+	if canonical && target.Integration != nil {
+		receiving := messageStateReceiver(r, request)
+		helperWake = "helper\x00" + receiving.Account + "\x00" + target.Session + "\x00" + application
+		token := new(byte)
+		if _, taken := h.messageChatWakes.LoadOrStore(helperWake, token); taken {
+			log.Printf("messages: %s has a wake running; message %s waits for it", application, key)
+			h.addChatWaiter(helperWake, messageExpiryIdentity{key, r.Token})
+			if _, still := h.messageChatWakes.Load(helperWake); !still {
+				h.releaseChatWaiters(helperWake)
+			}
+			return errMessageChatHeld
+		}
+		helperToken = token
+		defer func() {
+			if !handedOff {
+				h.endChatWake(helperWake, token)
+			}
+		}()
+	}
 	attempt := &messageStartAttempt{Resource: resource, Attempt: messageStartAttemptID(key, r.Token), At: h.messages.now().UnixMilli(), Folder: session.Folder}
 	if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
 		if current.Start == nil {
@@ -875,6 +889,7 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}
 		}()
 		defer settled()
+		defer h.endChatWake(helperWake, helperToken)
 		if err := func(ctx context.Context) error {
 			current := current
 			var err error
@@ -899,14 +914,6 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 				}
 				wokenWake = target.Wake
 				h.wokenTurnOwners.Store(wokenWake, wokenTurnOwner{})
-			} else if target.Cold != nil {
-				if _, err := startprofile.Thread(target.Cold); err == nil {
-					// A Codex chat's pointer carries a ticket reserved under
-					// this message's wake key (architect ruling 1, 2026-11-22).
-					if target.Wake, err = h.messageWakeKey(ctx, key, current, request); err != nil {
-						return err
-					}
-				}
 			}
 			target.Origin = messageWakeChain(current)
 			target.Validate = func(checkCtx context.Context) error {
@@ -919,11 +926,6 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 				}
 				if err := profileCheck(checkCtx); err != nil {
 					return err
-				}
-				if target.Cold != nil {
-					if err := h.messages.checkColdResume(checkCtx, h.directory.owner, r.Receiver, target.Cold); err != nil {
-						return err
-					}
 				}
 				if err := h.messageStartEligible(checkCtx, key, current); err != nil {
 					return err
@@ -954,28 +956,9 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 				}
 				return nil
 			}
-			// The launcher reports delivery when the turn ends, after this progress
-			// pass may have returned; the record write needs no caller deadline.
+			// The outcome records need no caller deadline: they may land
+			// after this progress pass has returned.
 			delivered := context.WithoutCancel(ctx)
-			target.Delivered = func(mode string) {
-				if !validMessageStartDelivery(mode) {
-					return
-				}
-				recorded := false
-				if err := h.messages.updateMessageNotice(delivered, key, r.Token, func(record *messageRecord) {
-					if record.Start != nil && record.Start.Attempt == target.Attempt && record.Start.Delivery == "" {
-						record.Start.Delivery, record.Start.AuditDone = mode, false
-						recorded = true
-					}
-				}); err != nil || !recorded {
-					return
-				}
-				if fresh, err := h.messages.readRecord(delivered, key); err == nil && fresh != nil {
-					if err := h.flushMessageStartAudit(delivered, key, fresh); err != nil && h.report != nil {
-						h.report(err)
-					}
-				}
-			}
 			target.Launched = func(pid int, started time.Time) {
 				if err := h.messages.updateMessageNotice(delivered, key, r.Token, func(record *messageRecord) {
 					if record.Start != nil && record.Start.Attempt == target.Attempt && record.Start.State == "unknown" && record.Start.HostPID == 0 {
@@ -992,6 +975,8 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			if target.Integration != nil {
 				result = h.wakeMessageReceiver(ctx, target)
 				turnEnd = result.TurnEnd
+				// The helper has answered: its next wake may run.
+				h.endChatWake(helperWake, helperToken)
 			} else {
 				result = h.directory.startMessageReceiver(ctx, target)
 			}
@@ -1273,7 +1258,7 @@ func (h *applicationsHost) waitChatTurn(chat string, id messageExpiryIdentity, p
 	turn.watching = true
 	h.chatWaitersMu.Unlock()
 	if !watching {
-		ended, err := awaitProcessEnd(h.ctx, pid, started)
+		ended, err := identity.WatchProcessInstanceEnd(h.ctx, identity.Process{PID: pid, StartTime: started})
 		if err != nil {
 			h.chatWaitersMu.Lock()
 			turn.watching = false

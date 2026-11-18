@@ -381,6 +381,11 @@ func (h *applicationsHost) runMessageChanges() {
 					delay, dueKnown = leaseDelay, true
 				}
 			}
+			if at := h.directory.nextReconnectBound(h.ctx); !at.IsZero() {
+				if boundDelay := at.Sub(h.directory.now()); !dueKnown || boundDelay < delay {
+					delay, dueKnown = boundDelay, true
+				}
+			}
 		}
 		if more {
 			delay, dueKnown = 0, true
@@ -428,6 +433,7 @@ func (h *applicationsHost) runMessageChanges() {
 		}
 		if h.directory != nil {
 			h.directory.lapseMessagePresence(h.ctx)
+			h.directory.settleReconnectAtBound(h.ctx)
 		}
 		records, receivers, uncertain, all, loops := s.progress.take()
 		for id := range uncertain {
@@ -630,13 +636,17 @@ func (h *applicationsHost) reconcileMessageChanges(ctx context.Context, refs []m
 			if ctx.Err() == nil && (attempt <= messageProgressRecoveryAttempts || messageProgressDeliverable(ref, row, now)) {
 				due.retry[id] = messageProgressRetry{at: messageProgressRetryAt(now, attempt), attempt: attempt}
 			}
-			if attempt == 1 {
+			// A receiver whose enrollment follows its replaced file waits;
+			// that is no failure.
+			if attempt == 1 && !errors.Is(err, errMessageReceiverFollowing) {
 				log.Printf("messages: progress of message %s failed; trying again until it succeeds or expires: %v", id.key, messageProgressCause(err, row.auditPending))
 			}
 		} else if attempt > 1 {
 			log.Printf("messages: progress of message %s recovered after %d attempts", id.key, attempt)
 		}
-		result = errors.Join(result, err)
+		if !errors.Is(err, errMessageReceiverFollowing) {
+			result = errors.Join(result, err)
+		}
 	}
 	return result
 }

@@ -62,8 +62,6 @@ func main() {
 	agentJSON := flag.String("agent-release-json", "", "compile the producer's private agent release document into a named neutral RCDATA resource")
 	agentObject := flag.String("agent-release-object", "", "absolute fresh rsrc_windows_ARCH.syso output for the agent release resource")
 	agentArch := flag.String("agent-release-arch", "", "agent release object architecture: amd64 or arm64")
-	historyJSON := flag.String("installer-history-json", "", "compile verified prior installer gateway pins into this Panel's own resource")
-	historyPanel := flag.String("installer-history-panel-dir", "", "existing Panel resource directory; compose icon, manifest, version and predecessor data into one object")
 	integrationDir := flag.String("integration-manifests", "", "compile an integration command folder's application-manifest.json and panel-manifest.json into its rsrc_windows_ARCH.syso")
 	integrationArch := flag.String("integration-arch", "amd64", "integration object architecture: amd64 or arm64")
 	versionObject := flag.String("version-object", "", "compile one program's VERSIONINFO into this absolute *_windows_ARCH.syso (with -version, -version-product, -version-file, -integration-arch)")
@@ -71,7 +69,7 @@ func main() {
 	versionFile := flag.String("version-file", "", "the program's file name, its OriginalFilename")
 	flag.Parse()
 	if *versionObject != "" {
-		if *historyJSON != "" || *agentJSON != "" || *integrationDir != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
+		if *agentJSON != "" || *integrationDir != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
 			fail(fmt.Errorf("version object compilation is a separate operation"))
 		}
 		if err := buildVersionObject(*versionObject, *integrationArch, *version, *versionProduct, *versionFile, *vcvars); err != nil {
@@ -80,7 +78,7 @@ func main() {
 		return
 	}
 	if *integrationDir != "" {
-		if *historyJSON != "" || *agentJSON != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
+		if *agentJSON != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
 			fail(fmt.Errorf("integration manifest compilation is a separate operation"))
 		}
 		integrationVersion := *version
@@ -92,18 +90,6 @@ func main() {
 			fail(err)
 		}
 		return
-	}
-	if *historyJSON != "" {
-		if *agentJSON != "" || *version != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
-			fail(fmt.Errorf("installer history compilation is a separate operation"))
-		}
-		if err := buildNativeDataObject(*historyJSON, *agentObject, *agentArch, *vcvars, "OA_INSTALLER_GATEWAY_HISTORY", *historyPanel, ""); err != nil {
-			fail(err)
-		}
-		return
-	}
-	if *historyPanel != "" {
-		fail(fmt.Errorf("installer history Panel directory requires history data"))
 	}
 	if *agentJSON != "" || *agentObject != "" || *agentArch != "" {
 		if *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {

@@ -55,12 +55,12 @@ func stagedPictureModel(ctx context.Context, model string) (bool, error) {
 // OpenPictureChoiceController binds the resolved offer to its existing
 // controller. Only the shared engine needs the Setup plan journal.
 func OpenPictureChoiceController(ctx context.Context, engine AppID, plan ModelPlan, journal func() (Journal, error)) (ModelController, error) {
-	if engine == PyTorch {
+	if _, staged := stagedEngineRuntime(engine); staged && SeparatePictureOffers(engine) {
 		j, err := journal()
 		if err != nil {
 			return ModelController{}, err
 		}
-		return DefaultPyTorchChoiceController(j, plan)
+		return StagedPictureController(j, engine, plan)
 	}
 	return DefaultChoiceController(ctx, plan)
 }

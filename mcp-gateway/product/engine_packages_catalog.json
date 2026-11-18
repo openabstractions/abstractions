@@ -109,7 +109,19 @@
         ]
       }
     ],
+    "arguments": [
+      {
+        "words": [
+          "serve",
+          "--endpoint",
+          "{endpoint}"
+        ]
+      }
+    ],
     "parts": [],
+    "engine_ids": [
+      "pytorch"
+    ],
     "folders": {
       "site-packages": "engine/venv/Lib/site-packages",
       "sandbox-manifest": "sandbox.json"

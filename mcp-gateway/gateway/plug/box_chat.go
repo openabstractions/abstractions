@@ -70,6 +70,21 @@ func (h boxChatHost) FormerChatStart() FormerChatStart {
 	return start
 }
 
+// ChatLifecycle is host's answer.
+func (h boxChatHost) ChatLifecycle() bool {
+	lifecycle, ok := h.Host.(HostChatLifecycle)
+	return ok && lifecycle.ChatLifecycle()
+}
+
+// ResultLimit is host's answer.
+func (h boxChatHost) ResultLimit() int {
+	limit, ok := h.Host.(HostResultLimit)
+	if !ok {
+		return 0
+	}
+	return limit.ResultLimit()
+}
+
 func (h boxChatHost) StartsOpenTurns() bool {
 	open, ok := h.Host.(HostStartsOpenTurns)
 	return ok && open.StartsOpenTurns()

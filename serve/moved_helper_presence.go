@@ -124,11 +124,21 @@ func (d *applicationDirectory) movedHelperSubjectLock(ctx context.Context, peer 
 		kept, keptFound = *h, true
 	}
 	d.unlock()
-	if err != nil || !found || samePrograms(registered, subject.Program) {
+	if err != nil {
+		return refuse("the app's enrollment was not read", "error", err)
+	}
+	if !found || samePrograms(registered, subject.Program) {
+		// Another program, or the app's own registered program: no moved
+		// helper of a known app.
 		return subject, false, nil
 	}
-	if !enrolledMark(mark) || mark.Agent.MovedKey == "" || mark.Agent.Account != subject.Account {
-		return subject, false, nil
+	switch {
+	case !enrolledMark(mark):
+		return refuse("the app is not enrolled")
+	case mark.Agent.MovedKey == "":
+		return refuse("the app names no previous image")
+	case mark.Agent.Account != subject.Account:
+		return refuse("the app is enrolled for another account")
 	}
 	imageKey, ok := peer.ImageFileKey()
 	if !ok {

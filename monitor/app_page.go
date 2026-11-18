@@ -869,6 +869,7 @@ function appAbout(r){const parts=[r.integration_version?'Version '+r.integration
 // none below.
 function appStateWords(r){const t=appSubject.title,box=el('app-state'),listed=!(box&&box.dataset&&box.dataset.permissions==='none');
  if(r.act==='turn_on'&&/^Not turned on/.test(r.line))return {mode:'not_on',line:t+' is not turned on yet',caption:listed?'Turn it on to give it the permissions below.':'Turn it on to give it its permissions.'};
+ if(r.act==='turn_on'&&!r.running)return {mode:'off',line:t+' is turned off here',caption:listed?'Turn it on to give it the permissions below.':'Turn it on to give it its permissions.'};
  if(r.act==='turn_on')return {mode:'off',line:t+' is turned off here',caption:listed?'It still runs, without the permissions below. Turn it on to give them back.':'It still runs, without its permissions. Turn it on to give them back.'};
  if(r.act==='retry'&&r.tone==='bad')return {mode:'on',line:"Couldn't connect "+t,caption:r.line,button:'Try again'};
  if(r.act==='retry')return {mode:'on',line:r.line,button:r.button||'Try again'};
@@ -879,6 +880,8 @@ function appStateWords(r){const t=appSubject.title,box=el('app-state'),listed=!(
 // OpenAbstractions to answer: the page shows its sentence and asks for the
 // rows once more, which the Panel answers when the question is over.
 let appStateBusy=false,appStateAsked=false;
+// While the row says Connecting, one request waits for its end in the same way.
+let appStateConnecting=false;
 // appTurnOn connects the app and says why when it did not. An app that
 // comes back at its next start has no row until then; its message stays. The
 // page's Connect button carries the registration the page showed.
@@ -888,10 +891,12 @@ function appStateSwitch(on,act){const s=el('app-switch'),w=el('app-switch-wrap')
  s.onchange=async()=>{const turnOn=!!s.checked;appStateBusy=true;s.disabled=true;oaSetStatus('app-state-status','loading',turnOn?'Turning on '+appSubject.title+'…':'Turning off '+appSubject.title+'…');
   try{if(turnOn)await appTurnOn();else{const x=await appAction('remove');if(!appDone(x)){appStateBusy=false;s.checked=true;s.disabled=false;oaSetStatus('app-state-status','error',x.message);return}if(!appStateAsked)oaSetStatus('app-state-status','idle','')}}
   catch(e){oaShowError('app-state-status',e)}appStateBusy=false;appStateRead()}}
-async function appStateRead(answered){let v;try{v=await call('/apps/rows'+(answered?'?answered='+encodeURIComponent(appSubject.name):''))}catch(e){if(answered){appStateAsked=false;oaSetStatus('app-state-status','idle','')}return}
+async function appStateRead(after){const answered=after==='answered',settled=after==='settled';let v;try{v=await call('/apps/rows'+(after?'?'+after+'='+encodeURIComponent(appSubject.name):''))}catch(e){if(settled)appStateConnecting=false;if(answered){appStateAsked=false;oaSetStatus('app-state-status','idle','')}return}
+ if(settled)appStateConnecting=false;
  const r=v.served&&(v.yours||[]).find(x=>x.application===appSubject.name);if(!r)return;
- if(r.asking){oaSetStatus('app-state-status','idle',r.asking);if(answered||!appStateAsked){appStateAsked=true;appStateRead(true)}}
+ if(r.asking){oaSetStatus('app-state-status','idle',r.asking);if(answered||!appStateAsked){appStateAsked=true;appStateRead('answered')}}
  else if(appStateAsked){appStateAsked=false;oaSetStatus('app-state-status','idle','')}
+ if(/^Connecting/.test(r.line)&&!settled&&!appStateConnecting){appStateConnecting=true;appStateRead('settled')}
  appAbout(r);for(const id of ['app-remove-section','app-connect-section']){const g=el(id);if(g)g.hidden=true}
  const w=appStateWords(r),notice=el('app-state').dataset&&el('app-state').dataset.notice;
  if(typeof appStateReload==='function'&&w.mode==='on'&&!r.asking){appStateReload();return}

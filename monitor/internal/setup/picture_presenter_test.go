@@ -74,7 +74,7 @@ func TestPresenterPictureStoreRefreshAndReadbackNeverEditRegistry(t *testing.T) 
 			declarer := filepath.Join(filepath.Dir(program), "Abstraction Panel.exe")
 			wanted := pictureStoreDeclaration(program, pictureStoreConfig(home))
 			old := pictureStoreDeclaration(program, filepath.Join(home.Config, "legacy", "inventoryd.json"))
-			torch, err := expectedPyTorchDeclaration(a, []string{kleinCompact})
+			torch, err := pyTorchDeclaration090At(a, []string{kleinCompact})
 			if err != nil {
 				t.Fatal(err)
 			}

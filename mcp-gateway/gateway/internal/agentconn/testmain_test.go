@@ -1,7 +1,6 @@
 package agentconn
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"testing"
@@ -19,9 +18,6 @@ func TestMain(m *testing.M) {
 	// a test observes the unavailable answer; a test that needs the product's
 	// own wait sets zero.
 	agentToolAdmissionWait = testAdmissionWait
-	// No fixture reads the person's own Claude processes; a fixture that
-	// needs a running Claude sets OA_CLAUDE_RUNNING_FIXTURE.
-	claudeRunning = func(context.Context) (bool, error) { return os.Getenv("OA_CLAUDE_RUNNING_FIXTURE") == "1", nil }
 	if agentHelperChaosFixtureMain() {
 		return
 	}
@@ -37,20 +33,6 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if handoverFixtureMain() {
-		return
-	}
-	if os.Getenv("OA_RECEIVER_START_DIRECT_FIXTURE") == "1" {
-		receiverStartConfirmation = nil // inert refusal; never discover the installed runtime
-		main()
-		return
-	}
-	if agentStartOwnedFixtureMain() {
-		return
-	}
-	if agentStartFixtureMain() {
-		return
-	}
-	if coldClaudeFixtureMain() {
 		return
 	}
 	// Fixtures pin folders and programs by stored file ID; the temporary

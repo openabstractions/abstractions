@@ -14,7 +14,7 @@ el('app-state').dataset.permissions='none';
 el('app-page').dataset.name='example';el('app-page').dataset.title='Example';
 const answer='Answer the question OpenAbstractions shows to finish connecting.';
 let state='off',asking=false,status='',held=[],reloads=0;const posts=[];
-const lines={off:{line:'Turned off · Unknown publisher',button:'Turn on',act:'turn_on'},connected:{line:'Connected · Not running'}};
+const lines={off:{line:'Turned off · Unknown publisher',button:'Turn on',act:'turn_on',running:true},connected:{line:'Connected · Not running'}};
 const rows=()=>({served:true,yours:[{application:'example',title:'Example',page:true,...lines[state],...(asking?{asking:answer}:{})}],more:[]});
 const context={Promise,el,location:{reload(){reloads++}},
  call:async(path,body)=>{if(path==='/apps/rows')return rows();

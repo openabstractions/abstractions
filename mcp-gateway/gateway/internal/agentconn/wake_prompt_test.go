@@ -192,7 +192,7 @@ func TestWakeTicketsSurviveRestartAndStoreNoText(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, err := open().Pointer(ctx, ticket, "Codex")
-	if err != nil || text != codexQueuedWakePrompt(ticket) {
+	if err != nil || text != openTurnWakePrompt(ticket) {
 		t.Fatal("persisted text reached the pointer, or the Codex prompt omitted its wake ticket instruction", text, err)
 	}
 	// A restarted helper still knows the ticket it handed to the host.

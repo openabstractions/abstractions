@@ -137,3 +137,5 @@ func TestFormerChatStartFromPreview4Plugin(t *testing.T) {
 		t.Fatalf("a rename with a watch: %v", out)
 	}
 }
+
+func (openCode090Host) ChatLifecycle() bool { return true }

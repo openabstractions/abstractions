@@ -23,7 +23,7 @@ func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compact, full := setup.PyTorchModelPlan(), setup.PyTorchFullModelPlan()
+	compact, full := pyTorchTestPlan("flux2-klein-4b-compact"), pyTorchTestPlan("flux2-klein-4b")
 	selected := func(offers []setupPictureOffer) []string {
 		var ids []string
 		for _, o := range offers {
@@ -96,19 +96,19 @@ func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 // The model endpoints drive each PyTorch toggle by its plan ID: the status
 // lists the other toggles as the engine's choices.
 func TestPyTorchToggleChoicesAreTheEngineChoices(t *testing.T) {
-	choices := engineChoices(setup.PyTorch, setup.PyTorchModelPlan().ID)
-	if len(choices) != 2 || choices[0].ID != setup.PyTorchFullModelPlan().ID || choices[1].ID != setup.PyTorchZImageModelPlan().ID {
+	choices := testPanelChoices().engineChoices(setup.PyTorch, pyTorchTestPlan("flux2-klein-4b-compact").ID)
+	if len(choices) != 2 || choices[0].ID != pyTorchTestPlan("flux2-klein-4b").ID || choices[1].ID != pyTorchTestPlan("z-image-turbo").ID {
 		t.Fatalf("PyTorch choices %v", choices)
 	}
 	// With the full-precision Klein served, the compact one is a choice.
-	served := engineChoices(setup.PyTorch, setup.PyTorchFullModelPlan().ID)
-	if len(served) != 2 || served[0].ID != setup.PyTorchModelPlan().ID || served[1].ID != setup.PyTorchZImageModelPlan().ID {
+	served := testPanelChoices().engineChoices(setup.PyTorch, pyTorchTestPlan("flux2-klein-4b").ID)
+	if len(served) != 2 || served[0].ID != pyTorchTestPlan("flux2-klein-4b-compact").ID || served[1].ID != pyTorchTestPlan("z-image-turbo").ID {
 		t.Fatalf("choices beside the full Klein %v", served)
 	}
-	if !isEngineChoice(setup.PyTorch, choices[0].ID) || !isEngineChoice(setup.PyTorch, setup.PyTorchModelPlan().ID) || isEngineChoice(setup.PyTorch, "x") || isEngineChoice(setup.SelectionEngine, choices[0].ID) {
+	if !testPanelChoices().isEngineChoice(setup.PyTorch, choices[0].ID) || !testPanelChoices().isEngineChoice(setup.PyTorch, pyTorchTestPlan("flux2-klein-4b-compact").ID) || testPanelChoices().isEngineChoice(setup.PyTorch, "x") || testPanelChoices().isEngineChoice(setup.SelectionEngine, choices[0].ID) {
 		t.Fatal("choice membership")
 	}
-	if len(engineChoices(setup.SelectionEngine, "")) != len(setup.PictureModelChoices()) || engineChoices(setup.TheNoise, "") != nil {
+	if len(testPanelChoices().engineChoices(setup.SelectionEngine, "")) != len(setup.PictureModelChoices()) || testPanelChoices().engineChoices(setup.TheNoise, "") != nil {
 		t.Fatal("other engines' choices changed")
 	}
 }
@@ -134,10 +134,10 @@ func TestStepPicturesCountAPreparedFullKleinAsConfigured(t *testing.T) {
 		}
 		return got, model.ReviewedPlan().ID
 	}
-	if got, plan := offer(); got.Configured || plan != setup.PyTorchModelPlan().ID {
+	if got, plan := offer(); got.Configured || plan != pyTorchTestPlan("flux2-klein-4b-compact").ID {
 		t.Fatalf("an engine without a model: configured %v plan %s", got.Configured, plan)
 	}
-	full := setup.PyTorchFullModelPlan()
+	full := pyTorchTestPlan("flux2-klein-4b")
 	state := setup.ModelState{PlanID: full.ID, Approved: true, ProviderConfigured: true, Effects: map[string]setup.ModelEffect{}}
 	for _, a := range full.Assets {
 		state.Effects[a.ID] = setup.ModelEffect{Phase: setup.Verified}
@@ -174,7 +174,7 @@ func TestDefaultPictureSelectionSkipsAModelThatDoesNotFit(t *testing.T) {
 			t.Fatalf("selected without room: %+v", offer)
 		}
 	}
-	compact := setup.PyTorchModelPlan()
+	compact := pyTorchTestPlan("flux2-klein-4b-compact")
 	if starter, _, _, err := setupPictureSelection(context.Background(), journal, plan, []string{compact.ID}); err != nil || starter == nil || starter.ID != compact.ID {
 		t.Fatalf("a person's tick: %v %v", starter, err)
 	}

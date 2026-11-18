@@ -461,7 +461,11 @@ func (r Runner) Retry(ctx context.Context, componentID string) (Status, error) {
 		if err != nil {
 			return r.status(ctx, state), err
 		}
-		state, err = r.installPyTorchComponent(ctx, state, a, inputs, true)
+		rt, ok := stagedRuntimeOf(componentID)
+		if !ok {
+			return r.status(ctx, state), fmt.Errorf("setup: %s names no engine package that installs its own runtime", componentID)
+		}
+		state, err = r.installStagedRuntime(ctx, rt, state, a, inputs, true)
 		return r.status(ctx, state), err
 	}
 	if err := r.requireEngineFeature(a); err != nil {

@@ -31,6 +31,9 @@ type selfRegisteredRun struct {
 	// connect, in the runtime's start order (enableApplicationV3, then
 	// keepSelfRegisteredWithProgramReview).
 	native bool
+	// decode is the applications@3 decoder native attaches with; nil is
+	// registration1459Decoder.
+	decode applicationV3ManifestDecoder
 }
 
 func pendingProgramRegistration(t *testing.T, run *selfRegisteredRun, name string, source registration.Source) registration.Registration {
@@ -364,7 +367,11 @@ func (run *selfRegisteredRun) start(t *testing.T) {
 		d.programKeepImage = registry3SyntheticKeepImage
 	}
 	if run.native {
-		if err := d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
+		decode := run.decode
+		if decode == nil {
+			decode = registration1459Decoder
+		}
+		if err := d.attachApplicationV3(run.ctx, decode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -375,6 +382,8 @@ func (run *selfRegisteredRun) start(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 		k.work.Wait()
+		// A program review attached to these questions writes there too.
+		k.programReview.stop()
 	})
 }
 

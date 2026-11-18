@@ -12,9 +12,10 @@ import (
 // integrations\oa-claude-integration\oa-claude-integration.exe.
 func TestInstalledAgentImagePathIsTheMSIFolder(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "integrations")
-	previous := installedIntegrationsFolder
+	previous, previousUser := installedIntegrationsFolder, installedUserIntegrationsFolder
 	installedIntegrationsFolder = func() string { return root }
-	t.Cleanup(func() { installedIntegrationsFolder = previous })
+	installedUserIntegrationsFolder = func() string { return "" }
+	t.Cleanup(func() { installedIntegrationsFolder, installedUserIntegrationsFolder = previous, previousUser })
 	path, ok := InstalledAgentImagePath(AgentClaude)
 	want := filepath.Join(root, "oa-claude-integration", "oa-claude-integration")
 	if runtime.GOOS == "windows" {
@@ -28,8 +29,9 @@ func TestInstalledAgentImagePathIsTheMSIFolder(t *testing.T) {
 // Without an installed helper, the error says where it looked, or that this
 // system has no per-machine integrations folder.
 func TestHoldInstalledAgentImageNamesWhatIsMissing(t *testing.T) {
-	previous := installedIntegrationsFolder
-	t.Cleanup(func() { installedIntegrationsFolder = previous })
+	previous, previousUser := installedIntegrationsFolder, installedUserIntegrationsFolder
+	installedUserIntegrationsFolder = func() string { return "" }
+	t.Cleanup(func() { installedIntegrationsFolder, installedUserIntegrationsFolder = previous, previousUser })
 	root := filepath.Join(t.TempDir(), "integrations")
 	for _, tc := range []struct{ root, want string }{
 		{"", "no per-machine integrations folder"},

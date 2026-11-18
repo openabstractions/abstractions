@@ -10,6 +10,8 @@ import (
 	"log"
 	"time"
 
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/readmit"
+
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -161,7 +163,7 @@ func agentPresenceAttemptWithTicks(ctx context.Context, directory agentPresenceD
 	return maintainAgentPresenceWithPolicy(ctx, directory, open, application, contextName, ready, ticks, policy, beforeWithdraw...)
 }
 
-var agentReadmitMaxDelay = 30 * time.Second
+var agentReadmitMaxDelay = readmit.MaxDelay
 
 // agentRuntimeAbsentMaxDelay is the longest retry while a helper with a
 // runtime readiness source waits for the runtime. The readiness source wakes
@@ -297,7 +299,7 @@ func waitAgentRuntimeParked(ctx context.Context, recovery agentRuntimeRecovery, 
 // previous, the retry timer fires, nudge fires, or ctx ends. A nil nudge
 // never fires. The generation only wakes the retry; the retry runs the full
 // native admission.
-func waitAgentRuntimeOrRetry(ctx context.Context, recovery agentRuntimeRecovery, previous uint64, retry <-chan time.Time, nudge <-chan struct{}) {
+func waitAgentRuntimeOrRetry(ctx context.Context, recovery agentRuntimeRecovery, previous uint64, retry <-chan time.Time, nudge <-chan struct{}) (nudged bool) {
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
 	replaced, done := make(chan struct{}), make(chan struct{})
@@ -315,9 +317,11 @@ func waitAgentRuntimeOrRetry(ctx context.Context, recovery agentRuntimeRecovery,
 		log.Printf("agent presence: admitting again after the runtime became ready")
 	case <-nudge:
 		log.Printf("agent presence: admitting again for a waiting request")
+		nudged = true
 	}
 	cancel()
 	<-done
+	return nudged
 }
 
 func agentRuntimeEOF(err error) bool {
@@ -363,6 +367,10 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 	replacing, parkRetry := false, false
 	// lossTold is set once this outage's lost admission is in the log.
 	lossTold := false
+	// lossNudged is set once a waiting request has woken this outage's
+	// retry; later retries follow the doubling backoff, which also serves
+	// the requests that wait.
+	lossNudged := false
 	// parkDelay spaces the retries that requests make while parked.
 	parkDelay, parkNotBefore := agentReadmitFirstDelay, time.Time{}
 	// turnOnDelay spaces the retries of a chat parked because its app is
@@ -400,7 +408,7 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				if admitted {
 					diagnostic.Readmitted(ctx)
 				}
-				admitted, lossTold = true, false
+				admitted, lossTold, lossNudged = true, false, false
 				log.Printf("agent presence: admitted instance=%s", instance)
 			}, true, nil)
 		})
@@ -485,7 +493,17 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				// A runtime that restarts in place keeps its generation
 				// source quiet. The ordinary backoff retries the full native
 				// admission; a verified generation still wakes it at once.
-				waitAgentRuntimeOrRetry(ctx, recovery, generation, after(admission.RetryDelay(delay)), admission.Wanted())
+				// The first waiting request retries at once and shortens the
+				// wait; after that the retries double as when no request
+				// waits.
+				var nudge <-chan struct{}
+				retryIn := delay
+				if !lossNudged {
+					nudge, retryIn = admission.Wanted(), admission.RetryDelay(delay)
+				}
+				if waitAgentRuntimeOrRetry(ctx, recovery, generation, after(retryIn), nudge) {
+					lossNudged = true
+				}
 				delay = nextReadmitDelay(delay, true)
 				continue
 			}
@@ -551,7 +569,7 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				return
 			}
 			log.Printf("agent presence: admitting again after the runtime became ready")
-			replacing, suspect, lossTold = true, false, false
+			replacing, suspect, lossTold, lossNudged = true, false, false, false
 			continue
 		case final && ambiguous && !suspect:
 			// Confirm with one fresh resolve, Announce and InboxOpen one

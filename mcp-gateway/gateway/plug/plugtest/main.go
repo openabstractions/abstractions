@@ -16,6 +16,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/agentconn"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/internal/plugruntime"
 )
@@ -54,7 +55,7 @@ func keepStartedOutput() {
 		destination := *original
 		*original = write
 		go func() {
-			_, _ = io.Copy(io.MultiWriter(destination, file), read)
+			_, _ = io.Copy(keptOutput{file: file, original: destination}, read)
 			_ = file.Close()
 		}()
 	}
@@ -62,6 +63,16 @@ func keepStartedOutput() {
 	tee(&os.Stdout, "stdout")
 	// The standard logger kept the earlier standard error.
 	log.SetOutput(os.Stderr)
+}
+
+// keptOutput writes to the test's file first. The original output of a
+// process the runtime started can refuse a write; the copy goes on.
+type keptOutput struct{ file, original io.Writer }
+
+func (o keptOutput) Write(p []byte) (int, error) {
+	n, err := o.file.Write(p)
+	_, _ = o.original.Write(p)
+	return n, err
 }
 
 // Main is a plug test binary's entry. The author's TestMain calls it first:
@@ -120,6 +131,14 @@ func Main(host plug.Host, application, panel []byte) (code int, ok bool) {
 	plugruntime.Machine = func() *facade.Machine { return facade.NewVerified(endpoint, expected) }
 	plugruntime.Selection = func(context.Context) (bootstrap.Selection, error) {
 		return bootstrap.Selection{Endpoint: endpoint, Server: expected, EndpointFromEnvironment: true}, nil
+	}
+	// A plug whose agent has its own start tools keeps them under the
+	// contract's name.
+	var named struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(application, &named) == nil && named.Name != "" {
+		agentconn.ServeAgentAs(ContractName, named.Name)
 	}
 	application, panel, err = ContractDocuments(application, panel)
 	if err != nil {

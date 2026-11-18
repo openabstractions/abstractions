@@ -14,7 +14,6 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 const applicationMessageStartsFile = "message-start-reservations.json"
@@ -59,7 +58,6 @@ type applicationMessageStartRequest struct {
 	// Target is the queued question's attach context, empty for the recipe's
 	// own Context. It routes the start; consent and reservation ignore it.
 	Target string
-	Cold   *startprofile.Resume
 	// Wake is the message's wake key in a retained Codex chat's inbox. The
 	// launcher reserves the chat's pointer under it in the wake ledger.
 	Wake string
@@ -73,9 +71,6 @@ type applicationMessageStartRequest struct {
 	// person stopped the turn or withdrew the start permit; an answered
 	// question does not end a turn that is finishing its reply.
 	Continue func(context.Context) error
-	// Delivered receives how an addressed session received the turn, as
-	// the launcher reports it on the private owned-start channel.
-	Delivered func(string)
 	// Launched receives the app process the start launched, as soon as the
 	// launcher has it, so a runtime that restarts before the outcome sees it.
 	Launched func(pid int, started time.Time)
@@ -337,7 +332,7 @@ func (d *applicationDirectory) startMessageReceiver(ctx context.Context, r appli
 		d.expireLocked()
 		d.expireAttemptsLocked()
 	}
-	if r.Target != "" && (!validMessageStartSelectedTarget(r) || d.messageContextOpenLocked(r.Application, r.Target)) {
+	if r.Target != "" && (!messageCanonicalChatContext(r.Target) || d.messageContextOpenLocked(r.Application, r.Target)) {
 		d.unlock()
 		return refuse("running")
 	}

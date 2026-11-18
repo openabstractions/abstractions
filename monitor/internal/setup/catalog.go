@@ -4,7 +4,6 @@
 package setup
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -104,12 +103,6 @@ func StagedComponent(id string) bool {
 func SeparatePictureOffers(engine AppID) bool {
 	in, ok := product.SetupFeatureInstall(string(engine), "")
 	return ok && in.PictureOffers == "separate-toggles"
-}
-
-// ServedPictureSet is the picture set the registration of the engine with
-// separate picture offers serves, or "" without a recorded registration.
-func ServedPictureSet(ctx context.Context, journal Journal) (string, error) {
-	return PyTorchServedModel(ctx, journal)
 }
 
 // Artifact is a release-owned pin. A web request may select an AppID, never
@@ -313,7 +306,7 @@ func ApplicationName(id AppID) string {
 var (
 	firstPortableEngine = product.SetupEngine(selectionProviderID)
 	legacyCPUEngine     = product.SetupEngine(theNoiseProviderID)
-	optimizedEngine     = product.SetupEngine(pyTorchProviderID)
+	optimizedEngine     = product.SetupEngine(product.Diffusers)
 )
 
 func setupEngineChoice(app AppID, provider, graphics string) Choice {
@@ -343,7 +336,7 @@ func compiledCatalog() Catalog {
 			setupEngineChoice(SelectionEngine, selectionProviderID, ""),
 			setupEngineChoice(TheNoise, theNoiseProviderID, ""),
 			// The PyTorch package's declared target family.
-			setupEngineChoice(PyTorch, pyTorchProviderID, catalogTarget(pyTorchPackage)),
+			setupEngineChoice(PyTorch, product.Diffusers, catalogTarget(pyTorchPackage)),
 		},
 		Components: []Component{
 			// The OA build earlier releases installed: no release pins it,
@@ -373,6 +366,11 @@ func catalogForTarget(goos, goarch string) Catalog {
 	}
 	if err := projectAdopterAssets(&c, goos, goarch, adopterAssetsJSON); err != nil {
 		panic("invalid embedded adopter asset pins: " + err.Error())
+	}
+	if goos == "windows" && goarch == "amd64" {
+		if rows, ok := installedIntegrationRows(); ok {
+			c.IntegrationReleases = rows
+		}
 	}
 	// A preview build's linked pin document decides which packages install.
 	// A refused document keeps the embedded pins for display, and Validate

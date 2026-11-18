@@ -114,7 +114,7 @@ func TestAllowlistEditKeepsTheHostArgumentsOrder(t *testing.T) {
 	base := hostSettings{program: "modelhostd.exe", endpoint: "modelhost", engine: "llama-server.exe", idle: "30m0s",
 		extra: []string{"--ctx-size", "8192"}, configs: []string{`C:\setup\inventoryd.json`}}
 	video := base
-	video.media = hostMedia{videoModel: "wan", videoKind: videoKindSdCpp, videoEngine: "sd-server.exe", engineArgs: []string{"--vae-tiling"}}
+	video.media = hostMedia{videoModel: "wan", videoEngine: "sd-server.exe", engineArgs: []string{"--vae-tiling"}}
 	for name, settings := range map[string]hostSettings{"sd-server video": video, "no video": base} {
 		t.Run(name, func(t *testing.T) {
 			kept := registration.ProviderFacet{Name: modelHostName, Arguments: hostArguments(settings, []hostedModel{first}, programs),

@@ -32,3 +32,18 @@ func TestStepContextLeavesTimeForLaterSteps(t *testing.T) {
 		t.Fatal("a caller without a deadline gave the step one")
 	}
 }
+
+// TestChosenContext: the chat the sender means comes before the latest chat
+// of the receiver's program, and that one before any other.
+func TestChosenContext(t *testing.T) {
+	choice := func(program, context string) any { return map[string]any{"Program": program, "Context": context} }
+	out := map[string]any{"choices": []any{choice("app:other", "other"), choice("app:receiver", "latest"), choice("app:receiver", "open")}}
+	for meant, want := range map[string]string{"": "latest", "open": "open", "gone": "latest"} {
+		if got := chosenContext(out, "receiver", meant); got != want {
+			t.Fatalf("meant %q: chose %q, want %q", meant, got, want)
+		}
+	}
+	if got := chosenContext(out, "unknown", ""); got != "other" {
+		t.Fatalf("no choice of the receiver: chose %q", got)
+	}
+}

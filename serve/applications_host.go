@@ -199,6 +199,19 @@ func (h *applicationsHost) reserveWorkers(n int) bool {
 }
 
 func (h *applicationsHost) Serve(ctx context.Context) error {
+	if h.messages != nil && h.messageRights != nil {
+		// Rights and directory changes, a receiver's presence change among
+		// them, reach the waiting messages of every served host. Close reads
+		// the stop after it closed ingress under the same lock.
+		h.admissionMu.Lock()
+		if !h.ingressClosed && h.stopMessageRecheck == nil {
+			h.stopMessageRecheck = h.followMessageChanges(h.ctx)
+			// One pass decides what changed between the host's composition
+			// and this follow.
+			h.messages.progress.publish(true, false)
+		}
+		h.admissionMu.Unlock()
+	}
 	if h.messages != nil && h.reserveWorkers(2) {
 		go func() {
 			defer h.workers.Done()

@@ -89,13 +89,13 @@ type State struct {
 	// PictureStore is Setup's registration of OA's picture store
 	// (picture_store.go).
 	PictureStore *pictureStoreRecord `json:"picture_store,omitempty"`
-	// PyTorchProved names, per PyTorch set, the engine package (its
-	// SHA-256) the provider last proved the set's files for, so the proof
-	// runs once per engine package (pyTorchProveSets).
-	PyTorchProved map[string]string `json:"pytorch_proved,omitempty"`
-	// PyTorchReplacement binds a possible Registry write to its exact
+	// SetsProved names, per model set, the engine package (its SHA-256)
+	// the provider last proved the set's files for, so the proof runs once
+	// per engine package.
+	SetsProved map[string]string `json:"pytorch_proved,omitempty"`
+	// Replacement binds a possible Registry write to its exact
 	// prior and next declarations until Setup reads its outcome.
-	PyTorchReplacement *pyTorchReplacement `json:"pytorch_replacement,omitempty"`
+	Replacement *engineReplacement `json:"pytorch_replacement,omitempty"`
 	// RetainedArchive is an earlier release's record of an app's OA build
 	// a later plan dropped. Setup no longer acts on it; the app's own
 	// installer removes the build (Journal.Load logs it once).
@@ -231,10 +231,10 @@ func (j Journal) savePlan(ctx context.Context, plan Plan, carriedChecked *State)
 			}
 		}
 		saved = State{Plan: plan, ApprovedPlanID: plan.ID, Effects: make(map[string]Effect, len(plan.Components)), Configuration: make(map[string]bool)}
-		// OA's picture store registration and the PyTorch proofs outlive a
+		// OA's picture store registration and the set proofs outlive a
 		// plan: a store the person removed stays removed, and a proof is
 		// keyed by its engine package.
-		saved.PictureStore, saved.PyTorchProved = previous.PictureStore, previous.PyTorchProved
+		saved.PictureStore, saved.SetsProved = previous.PictureStore, previous.SetsProved
 		saved.RetainedArchive = previous.RetainedArchive
 		for _, recipe := range starterPictureRecipes {
 			engine := recipe.engine
@@ -251,9 +251,12 @@ func (j Journal) savePlan(ctx context.Context, plan Plan, carriedChecked *State)
 				}
 			}
 		}
-		if pending := previous.PyTorchReplacement; pending != nil &&
-			reflect.DeepEqual(saved.EngineDeclarations[PyTorch], pending.Prior) {
-			saved.PyTorchReplacement = pending
+		if pending := previous.Replacement; pending != nil {
+			for _, declaration := range saved.EngineDeclarations {
+				if reflect.DeepEqual(declaration, pending.Prior) {
+					saved.Replacement = pending
+				}
+			}
 		}
 		for _, requirement := range plan.Configuration {
 			saved.Configuration[requirement.ID] = previous.Plan.ID == plan.ID && previous.Configuration[requirement.ID]

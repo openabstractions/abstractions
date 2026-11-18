@@ -54,14 +54,9 @@ Commands:
                        as a model of its own, loaded once, under a lease
   models host --engine PATH
                        declare the hosted models again with that engine
-  models host --video-model SET (--video-engine PATH | --get [--credential NAME] |
-              --video-kind torch --torch-python PATH --torch-source DIR)
-              [--image-model SET]
-  models host --image-model SET --torch-python PATH
-                       set the video and image engine: an sd-server video on
-                       the model host, the Diffusers sets on the Diffusers
-                       provider (pytorchd); with an object, both in one
-                       command
+  models host --video-model SET (--video-engine PATH | --get [--credential NAME])
+                       set the model host's sd-server video; with an object,
+                       both in one command
   models unhost <store>/<id>
                        stop hosting it; the last one withdraws the model host
                        and stops its engine
@@ -95,17 +90,11 @@ models host:
                        refuses any other option by name before declaring
   --state DIR          the model host's state folder, where engine install
                        recorded the engine; passed to engine check and to the
-                       declared provider. The provider's default otherwise.
-                       The Diffusers provider keeps its own in DIR\pytorch
+                       declared provider. The provider's default otherwise
   --program PATH       the model host provider; beside this command by default
-  --pytorch-program PATH
-                       the Diffusers provider, pytorchd; beside this command by
-                       default
   --video-model SET    a video model set the provider serves for profile video
-                       (fastwan2.2-ti2v-5b, hummingbird-xt-i2v, ltx-2.5)
-  --video-kind KIND    sdcpp (the default) or torch, the engine the video
-                       runs on; a change of kind drops what only the other
-                       kind reads
+                       (fastwan2.2-ti2v-5b, ltx-2.5)
+  --video-kind sdcpp   the engine the video runs on, sd-server
   --video-engine PATH  sdcpp: the sd-server that "modelhostd engine install
                        --kind sdcpp" staged
   --get                sdcpp: get the pinned sd-server and every file of the
@@ -114,24 +103,11 @@ models host:
                        --video-engine
   --credential NAME    with --get: a registered Hugging Face credential for
                        a gated publisher's files
-  --torch-python PATH, --torch-source DIR
-                       torch: the reviewed venv's python and AMD's
-                       Hummingbird-XT infer folder; an image set alone needs
-                       the python only. A torch video and an image set are
-                       the Diffusers provider's own declaration, pytorch
-  --video-model-option NAME=VALUE
-                       torch: one model set option, such as decode-dtype=bf16
-  --image-model SET    an image model set the Diffusers provider serves for
-                       profile image (flux2-klein-4b), alone or beside a
-                       --video-kind torch video; never beside sd-server
   --card N             the card the engines load into; 0 by default
-                       Each engine is proven before declaring, with
-                       "modelhostd engine check" or "pytorchd engine check".
-                       Every setting is kept in one declaration per
-                       provider, replaced in place; a run that would change
-                       nothing writes nothing. A model host declaration that
-                       still carries the Diffusers options moves them to the
-                       Diffusers provider's on the next run
+                       Each engine is proven with "modelhostd engine check"
+                       before declaring. Every setting is kept in one
+                       declaration, replaced in place; a run that would
+                       change nothing writes nothing
   --provider-endpoint NAME, --resource-endpoint PATH
                        the provider's own OA endpoint, and where
                        abstraction.resource/leases@1 answers when it is not

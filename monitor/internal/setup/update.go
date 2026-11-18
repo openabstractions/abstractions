@@ -68,8 +68,11 @@ func firstInstallChecked(componentID string) bool {
 	if testPackageKinds[componentID] != nil || packageLifecycleFor(componentID).health != nil {
 		return true
 	}
+	if stagedInstall(componentID) {
+		return true
+	}
 	switch packageUpdateProvider[componentID] {
-	case theNoiseProviderID, pyTorchProviderID:
+	case theNoiseProviderID:
 		return true
 	default:
 		return false
@@ -145,9 +148,8 @@ func (r Runner) checkHealth(ctx context.Context, state State, componentID string
 		return r.status(ctx, state), err
 	}
 	check := r.healthCheck
-	provider := packageUpdateProvider[componentID]
-	if check == nil && provider == pyTorchProviderID {
-		state, err = r.preparePyTorchComponent(ctx, state, a, root)
+	if rt, staged := stagedRuntimeOf(componentID); check == nil && staged {
+		state, err = r.installStagedRuntime(ctx, rt, state, a, root, false)
 		if err != nil {
 			return r.status(ctx, state), err
 		}
@@ -218,14 +220,14 @@ func (r Runner) activate(ctx context.Context, state State, componentID string, a
 		}
 		return r.status(ctx, state), &UnhealthyError{Reason: reason}
 	}
-	if packageUpdateProvider[componentID] == pyTorchProviderID {
-		_, component, _, _, err := pyTorchFolders(a)
+	if rt, staged := stagedRuntimeOf(componentID); staged {
+		_, component, _, err := rt.folders(a)
 		if err != nil {
 			return r.status(ctx, state), err
 		}
-		ready, err := pyTorchComponentReady(effect, component)
+		ready, err := rt.componentReady(effect, component)
 		if err != nil || !ready {
-			return r.status(ctx, state), errors.New("the original PyTorch component changed before activation; preserve it for inspection")
+			return r.status(ctx, state), errors.New("the original component changed before activation; preserve it for inspection")
 		}
 	}
 	// The provider's binding moves before Setup commits Installed. A first

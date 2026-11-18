@@ -429,7 +429,6 @@ func (s *messagesInboxStatus) acceptLegacyReplacement(old string, opened wire.Ch
 }
 
 type messagesBackend struct {
-	claudeTitleRefresh time.Duration
 	gateway.Backend
 	// Agents names the agent apps the messages tools offer as receivers.
 	integrations.Names
@@ -440,6 +439,10 @@ type messagesBackend struct {
 	// hostReservesWakes is set when the host starts the chat's woken turns
 	// and reserves their wakes itself: a model's watch reserves none.
 	hostReservesWakes atomic.Bool
+	// waitPointers, when set and true, gives this chat's wake pointers the
+	// oa_messages_wait form, which host pieces of an earlier release
+	// accept. A plug sets it while its chat runs under an earlier start.
+	waitPointers *atomic.Bool
 	// named is the chat's app once the runtime names it; until then the
 	// chat routes under application.
 	named           atomic.Pointer[string]
@@ -1051,12 +1054,20 @@ func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesW
 	if held {
 		b.unansweredPages().hold(b.contextName, out)
 	}
+	// A page larger than the host's result limit is handed out in parts:
+	// the leading messages that fit, at least one, under the previous
+	// cursor, with the rest kept for the next read. Only the last part is
+	// a hand-out of the page.
+	part := false
+	if !held {
+		out, part = b.pagePart(ctx, out, in.After)
+	}
 	// A successor that takes this connection acknowledges the page the
 	// host was shown with its first read, as this process's next read would.
 	// A page the host never saw is offered again.
 	if out.Outcome == wire.OutcomePage || out.Outcome == wire.OutcomeGap {
 		shown := ""
-		if !held && len(out.Messages) > 0 {
+		if !held && !part && len(out.Messages) > 0 {
 			shown = out.Cursor
 		}
 		currentProcessAgentStdio().notePage(b.contextName, shown)
@@ -1070,14 +1081,25 @@ func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesW
 		b.chatMu.Unlock()
 		incoming := b.incomingMessages(out.Messages)
 		woken := false
+		book := b.unansweredPages()
 		if confirm != nil {
 			if wake, confirmed, err := confirm(ctx, in.WakeTicket); err == nil && confirmed && wake != "" {
 				// The turn this read belongs to was woken by that key; every
-				// message it sends carries the key's chain (AB-1s ruling
-				// 2026-11-09). A refusal still returns the page.
-				b.turnWake(c, wake)
+				// message it sends carries the key's chain. The key stays
+				// with the inbox until the turn's end signal.
+				book.beginTurn(b.contextName, wake)
+				if !held && !part {
+					b.turnWake(c, wake)
+				}
 				woken = true
 			}
+		}
+		// Each later page with messages this turn hands out, a replayed
+		// kept page included, is declared, so the runtime commits at the
+		// turn's end the page the model was shown last. A kept page is no
+		// hand-out.
+		if wake := book.turnKey(b.contextName); !woken && wake != "" && !held && !part && len(out.Messages) > 0 {
+			b.turnWake(c, wake)
 		}
 		// S5 ruling 2026-11-22: a read that a wake started marks the turn
 		// reply-only; a read inside a marked turn adds what it read. A Codex
@@ -1111,6 +1133,37 @@ func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesW
 	return out, nil
 }
 
+// pagePart splits page when its result is larger than the host's limit.
+// It returns the leading part and true, keeping the rest in the kept-page
+// book, or page and false when it fits or the host states no limit. A token
+// covers at least one byte, so the limit in tokens bounds the result in
+// bytes.
+func (b *messagesBackend) pagePart(ctx context.Context, page wire.Page, previous string) (wire.Page, bool) {
+	agent := agentFor(b.app())
+	if agent == nil || agent.ResultLimit() <= 0 || len(page.Messages) < 2 || page.Outcome != wire.OutcomePage && page.Outcome != wire.OutcomeGap {
+		return page, false
+	}
+	limit := agent.ResultLimit()
+	if gateway.MessagesPageResultBytes(page) <= limit {
+		return page, false
+	}
+	leading := func(n int) wire.Page {
+		part := page
+		part.Messages = page.Messages[:n:n]
+		part.Cursor = previous
+		return part
+	}
+	n := 1
+	for n+1 < len(page.Messages) && gateway.MessagesPageResultBytes(leading(n+1)) <= limit {
+		n++
+	}
+	rest := page
+	rest.Messages = append([]wire.Message(nil), page.Messages[n:]...)
+	b.unansweredPages().hold(b.contextName, rest)
+	gateway.MarkMessagesPagePart(ctx)
+	return leading(n), true
+}
+
 // messagesUnansweredPages holds, per inbox context, the page a cancelled
 // Wait left. The runtime binds read state to the process and the context, so
 // a held page belongs to whichever receiver of this process waits next on
@@ -1118,6 +1171,33 @@ func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesW
 type messagesUnansweredPages struct {
 	mu    sync.Mutex
 	pages map[string]wire.Page
+	// turns holds, per inbox context, the wake key a ticketed read
+	// confirmed for the running turn.
+	turns map[string]string
+}
+
+// beginTurn keeps wake as the key of contextName's running turn.
+func (u *messagesUnansweredPages) beginTurn(contextName, wake string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.turns == nil {
+		u.turns = map[string]string{}
+	}
+	u.turns[contextName] = wake
+}
+
+// turnKey is the wake key of contextName's running turn, or empty.
+func (u *messagesUnansweredPages) turnKey(contextName string) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.turns[contextName]
+}
+
+// endTurn forgets contextName's running turn at its end signal.
+func (u *messagesUnansweredPages) endTurn(contextName string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.turns, contextName)
 }
 
 // unansweredPages is the book this backend and its chat receivers share.

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"sync/atomic"
 	"testing"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -22,14 +21,6 @@ func retainedChatOf(t *testing.T, session string) *msg.ChatBinding {
 	t.Helper()
 	launch := &msg.ChatLaunch{Session: session, Cwd: t.TempDir(), Origin: msg.ChatOriginDesktop, Mode: msg.ChatModePlan}
 	return &msg.ChatBinding{ChatID: launch.Session, Launch: launch}
-}
-
-// chatStartFixture is a question to a retained chat whose recipe can start
-// it. It replaces the retired attach-* fixture for the start properties
-// every conversation shares.
-func chatStartFixture(t *testing.T) (*applicationsHost, string, *messageRecord, *atomic.Int32, *bool) {
-	t.Helper()
-	return messagesStartProgressFixtureWith(t, "", "claude-v1", retainedChat(t))
 }
 
 // chatFixtureContext is the chat-* context the fixture's question addresses.

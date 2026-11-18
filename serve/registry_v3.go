@@ -123,7 +123,7 @@ func (r *runtimeRegistry) registerProgram(ctx context.Context, caller inference.
 			return registration.Change{Outcome: registration.OutcomeInvalid, Reason: reason}
 		}
 	}
-	if image != nil && (managedPyTorchRecipes(candidate.Spec) || runtime.GOOS == "windows" && held.Proof == identity.ProofUnsigned) {
+	if image != nil && (takesOfferPin(ctx, candidate.Spec, held.Proof == identity.ProofUnsigned) || runtime.GOOS == "windows" && held.Proof == identity.ProofUnsigned) {
 		pin, err := registryHeldImageSHA256(ctx, held)
 		if err != nil {
 			return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "identity:image"}

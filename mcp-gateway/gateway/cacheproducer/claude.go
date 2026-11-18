@@ -12,7 +12,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/claude-plugin/hooks"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/hostprogram"
 	public "github.com/openabstractions/abstractions/mcp-gateway/gateway/setupio"
 	"os"
 	"os/exec"
@@ -169,7 +169,7 @@ func ClaudeBackgroundModule(ctx context.Context, state, cli, stateID string) ([]
 			return nil, err
 		}
 		if base != nil {
-			if !nativecli.SameClaudeCLIInstall(receipt.CLI, cli) || receipt.State != stateID || receipt.Status == "pending" || receipt.Status == "undo-pending" {
+			if !sameCLIInstall(receipt.CLI, cli) || receipt.State != stateID || receipt.Status == "pending" || receipt.Status == "undo-pending" {
 				return nil, errors.New("background preference unavailable; preserved")
 			}
 			disabled[scope] = receipt.Status == "disabled"
@@ -396,7 +396,7 @@ func applyClaude(ctx context.Context, o ClaudeOptions, self string, run claudeSe
 		selected, err := fileid.ParseStoredFileID(marker.CLI)
 		// Claude Code updates move its CLI to a new version folder of the
 		// same installation; the selected CLI is held and checked below.
-		if err != nil || !nativecli.SameClaudeCLIInstall(selected.Path(), o.CLI) {
+		if err != nil || !sameCLIInstall(selected.Path(), o.CLI) {
 			return errors.New("selected plugin CLI changed; preserved")
 		}
 	}
@@ -844,4 +844,50 @@ func ClaudeInvocationDiagnostic(err error) error {
 		return &ClaudeInvocationError{invocation.Operation(), invocation.Reason(), invocation.Mutating(), err}
 	}
 	return err
+}
+
+// The vendor CLI keeps each version in its package data folder as
+// <data>\<family>\<cli>\<version>\<build>\<program>.exe on Windows, and as
+// <data>/<cli>/versions/<version> on macOS and Linux. It updates itself and
+// removes earlier versions, so a saved CLI path names an installation, not one
+// file.
+var (
+	cliVendor, cliProgram, cliDataLayout = "claude", regexp.MustCompile(`(?i)^claude\.exe$`), regexp.MustCompile(`(?i)^Claude-Data[/\\]Claude_pzs8sxrjxfjjc[/\\]claude-code$`)
+	cliVersionDir                        = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$`)
+	cliBuildDir                          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
+
+// cliInstallRoot returns the folder that holds every version of a CLI path in
+// the vendor's own install layout. Any other path has no install root.
+func cliInstallRoot(program string) (string, bool) {
+	if !filepath.IsAbs(program) {
+		return "", false
+	}
+	if filepath.Separator == '/' && cliVersionDir.MatchString(filepath.Base(program)) {
+		versions := filepath.Dir(program)
+		if filepath.Base(versions) == "versions" && filepath.Base(filepath.Dir(versions)) == cliVendor {
+			return versions, true
+		}
+		return "", false
+	}
+	if !cliProgram.MatchString(filepath.Base(program)) {
+		return "", false
+	}
+	build := filepath.Dir(program)
+	version := filepath.Dir(build)
+	root := filepath.Dir(version)
+	family := filepath.Dir(root)
+	data := filepath.Dir(family)
+	if !cliBuildDir.MatchString(filepath.Base(build)) || !cliVersionDir.MatchString(filepath.Base(version)) ||
+		!cliDataLayout.MatchString(filepath.Join(filepath.Base(data), filepath.Base(family), filepath.Base(root))) {
+		return "", false
+	}
+	return root, true
+}
+
+// sameCLIInstall reports whether two saved CLI locators name the same
+// installation: the same path, or two versions in one install folder. It
+// compares locations and grants no execution authority.
+func sameCLIInstall(a, b string) bool {
+	return hostprogram.SameInstall(cliInstallRoot, a, b, hostprogram.SameRoot)
 }

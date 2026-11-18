@@ -426,6 +426,9 @@ func (b *boxChatsBroker) retain(ctx context.Context, entry *boxChatsBox, chats [
 			}
 		}
 	}
+	if err == nil {
+		b.directory.launcherRosterLocked(entry.caller.app.helper, entry.caller.proc, complete)
+	}
 	b.directory.unlock()
 	if err != nil {
 		return 0, 0, err

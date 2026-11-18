@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/diagnostic"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,7 +36,6 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		Server                                listen.ServerExpectation
 		MessagesOnly                          bool
 		ManualPresenceRenewal                 bool
-		ColdBinding, ColdCwdKey, ColdContext  string
 		// ChatServer serves through the dedicated chat server main uses
 		// (runNativeMCPServerTransport): the host binds the chat with its
 		// chat start or a call's thread, and the chat's receiving inbox
@@ -50,17 +51,6 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	cold, err := parseClaudeColdBinding(cfg.ColdBinding, cfg.ColdCwdKey, cfg.ColdContext, cfg.ColdBinding != "")
-	if err != nil {
-		fixtureFatal(t, err)
-	}
-	if cold != nil {
-		ctx = context.WithValue(ctx, claudeColdBindingKey{}, cold)
-		cfg.Context, err = agentContext("")
-		if err != nil {
-			fixtureFatal(t, err)
-		}
-	}
 	if cfg.ChatServer {
 		// The chat receiver keeps its wake ledger in the helper's lifecycle
 		// record, as main installs it.
@@ -88,13 +78,16 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 	// A plug's chats are its calls' threads. The plug is hosted before its
 	// presence starts, as ServeHostChatOn does: the presence reads the
 	// hosted agent when it opens the context.
-	plug := cfg.ChatServer && cold == nil && agentFor(cfg.Application) == nil
+	plug := cfg.ChatServer && agentFor(cfg.Application) == nil
 	var plugHost HostChat = fixtureHost{}
 	if cfg.PlugWithoutOpenTurns {
 		plugHost = fixtureIdleHost{}
 	}
+	if cfg.Application == "oa-claude-integration" {
+		plugHost = fixtureClaudeHost{}
+	}
 	if plug {
-		hosted.Store(&hostedAgent{application: cfg.Application, agent: agentValue{serve: hostChatServe(plugHost, nil), personTurn: true}})
+		hosted.Store(&hostedAgent{application: cfg.Application, agent: agentValue{serve: hostChatServe(plugHost), personTurn: true}})
 	}
 	var ticks chan time.Time
 	if cfg.ManualPresenceRenewal {
@@ -105,7 +98,7 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 			return runNativeAgentPresenceAttemptWithTicks(ctx, machine, cfg.Application, cfg.Context, ready, status, readmit, ticks, stop)
 		}, status, time.After, time.Now)
 	}, messages, func(ctx context.Context, b gateway.Backend) error {
-		server, err := newGatewayServer(b, cfg.MessagesOnly, cold != nil)
+		server, err := newGatewayServer(b, cfg.MessagesOnly, false)
 		if err != nil {
 			return err
 		}
@@ -159,9 +152,6 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 			}
 			cs.Close()
 			ss.Close()
-		}
-		if cold != nil {
-			return runNativeMCPServerTransport(ctx, server, b, cfg.State, &mcp.StdioTransport{MaxLineLength: 1 << 20})
 		}
 		if plug {
 			// Each turn the plug starts is one line on stderr, so a journey
@@ -231,3 +221,35 @@ type fixtureIdleHost struct{}
 func (fixtureIdleHost) ChatOf(ctx context.Context, meta []byte) (wire.ChatBinding, error) {
 	return fixtureHost{}.ChatOf(ctx, meta)
 }
+
+func (fixtureHost) ChatLifecycle() bool { return true }
+
+func (fixtureIdleHost) ChatLifecycle() bool { return true }
+
+// fixtureClaudeHost is the stand-in of the Claude plug's Host: its chat is
+// the one CLAUDE_CODE_SESSION_ID names, launched in the working folder, as
+// the Claude Host's ChatOf reads it, and it runs no turns for open chats.
+// Claude's Mod calls oa_chat_start without metadata.
+type fixtureClaudeHost struct{}
+
+func (fixtureClaudeHost) ChatOf(_ context.Context, meta []byte) (wire.ChatBinding, error) {
+	session := os.Getenv("CLAUDE_CODE_SESSION_ID")
+	if session == "" {
+		return wire.ChatBinding{}, errors.New("Claude Code named no session")
+	}
+	var m map[string]any
+	//unchecked: a call without metadata has no title
+	_ = json.Unmarshal(meta, &m)
+	title, _ := m["openabstractions/chat_title"].(string)
+	chat := wire.ChatBinding{ChatID: session, ChatTitle: title}
+	if cwd, err := os.Getwd(); err == nil && filepath.IsAbs(cwd) {
+		origin := wire.ChatOriginCli
+		if strings.Contains(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "desktop") {
+			origin = wire.ChatOriginDesktop
+		}
+		chat.Launch = &wire.ChatLaunch{Session: session, Origin: origin, Cwd: cwd, Mode: wire.ChatModeDefault}
+	}
+	return chat, nil
+}
+
+func (fixtureClaudeHost) ChatLifecycle() bool { return true }

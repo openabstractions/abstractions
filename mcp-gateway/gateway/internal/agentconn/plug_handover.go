@@ -9,7 +9,6 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
 
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // plugStart is how this process started: its program path, arguments and
@@ -43,17 +42,35 @@ func hostedApplication() string {
 
 // plugBindingTools are the calls that bind a plug's chat, each with the
 // call that ends it: oa_chat_start, and every former name the plug serves
-// for it.
-func plugBindingTools(application string) map[string]string {
+// for it. A former start pairs with the former end when formerEnd reports
+// that the Host serves one, and with oa_chat_end otherwise.
+func plugBindingTools(application string, formerEnd bool) map[string]string {
 	tools := map[string]string{ToolChatStart: ToolChatEnd}
-	if name := integrations.NameOf(application); name != "" {
-		for _, former := range gateway.MessagesBoxFormerToolNames(name) {
-			if _, taken := tools[former]; !taken && former != ToolChatEnd {
-				tools[former] = ToolChatEnd
-			}
+	name, ok := plugFormerName(application)
+	if !ok {
+		return tools
+	}
+	ends := gateway.MessagesPlugFormerToolNames(name, ToolChatEnd)
+	for i, former := range gateway.MessagesPlugFormerToolNames(name, ToolChatStart) {
+		end := ToolChatEnd
+		if formerEnd && i < len(ends) {
+			end = ends[i]
+		}
+		if _, taken := tools[former]; !taken && former != ToolChatEnd {
+			tools[former] = end
 		}
 	}
 	return tools
+}
+
+// hostedBindingTools are plugBindingTools of the application this process
+// serves as a plug.
+func hostedBindingTools() map[string]string {
+	h := hosted.Load()
+	if h == nil {
+		return plugBindingTools("", false)
+	}
+	return plugBindingTools(h.application, h.formerEnd)
 }
 
 // plugPrivateStart reports a plug's chat start carrying a headers watch:

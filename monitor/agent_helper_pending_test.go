@@ -1,14 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 )
@@ -39,40 +33,6 @@ func TestAgentHelperPendingSharesSetupApproval(t *testing.T) {
 		got := agentHelperPending(c.currency, c.retained, c.stopped)
 		if got.State != c.state || strings.Join(got.Restart, ",") != strings.Join(c.restart, ",") || got.Failure != c.failure {
 			t.Errorf("%s: %+v", c.name, got)
-		}
-	}
-}
-
-func TestConnectionViewsCarryRestartHosts(t *testing.T) {
-	restart := agentHelperReading{State: "restart", Restart: []string{"Codex", "Claude"}}
-	root := t.TempDir()
-	rows := []claudeSavedConnection{{Project: root, ProjectKey: "project", Program: filepath.Join(root, "helper.exe"), ProgramKey: "image", Name: "OpenAbstractions", Kind: "user", Registration: "saved"}}
-	claude := &claudePanelConnections{state: func() (string, error) { return root, nil }, image: func(context.Context) (claudePanelImage, error) { return &claudePanelFixtureImage{}, nil }}
-	claude.helperState = func(context.Context, string, string) agentHelperReading { return restart }
-	claude.command = func(context.Context, string, ...string) ([]byte, error) {
-		return json.Marshal(map[string]any{"outcome": "page", "connections": rows})
-	}
-	page, err := claude.read(context.Background())
-	if err != nil || page.Connections[0].HelperState != "restart" || strings.Join(page.Connections[0].RestartHosts, ",") != "Codex,Claude" {
-		t.Fatal(page, err)
-	}
-}
-
-func TestAgentConnectionPageShowsUpdateOnlyWhenPending(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is required for the Panel receiver")
-	}
-	for host, page := range map[string]string{"claude": claudeConnectionsPage, "opencode": installedConnection().page()} {
-		name := map[string]string{"claude": "Claude", "codex": "Codex", "opencode": "OpenCode"}[host]
-		input, _ := json.Marshal(map[string]string{"script": agentConnectionScriptForTest(t, page, name), "markup": strings.Split(page, "<script>")[0], "host": host})
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		command := exec.CommandContext(ctx, node, "-e", agentPendingFixture)
-		command.Stdin = bytes.NewReader(input)
-		output, err := command.CombinedOutput()
-		cancel()
-		if err != nil {
-			t.Fatalf("%s pending states: %v %s", host, err, output)
 		}
 	}
 }

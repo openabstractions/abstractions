@@ -4,6 +4,15 @@
   "apps": [],
   "integrations": [
     {
+      "upgrade_code": "{746FC953-DDD3-5F2A-983D-DCC39A4A4CF2}",
+      "app": "codex",
+      "version": "0.9.0",
+      "min_core": "0.9.0",
+      "core_below": "0.9.1",
+      "title": "Codex",
+      "earlier_copy": true
+    },
+    {
       "upgrade_code": "{8E0B8005-0E00-5720-9556-E5B984F15A96}",
       "app": "opencode",
       "version": "0.9.0",
@@ -21,6 +30,15 @@
       "product_code": "{11111111-2222-3333-4444-555555555555}",
       "app": "opencode",
       "title": "OpenCode"
+    },
+    {
+      "upgrade_code": "{BAAABF68-5FF6-5ED0-8742-7BDF0223D0FB}",
+      "app": "claude",
+      "version": "0.9.0",
+      "min_core": "0.9.0",
+      "core_below": "0.9.1",
+      "title": "Claude",
+      "earlier_copy": true
     },
     {
       "upgrade_code": "{E850FD30-7D24-59C1-8625-AD2F515808B9}",

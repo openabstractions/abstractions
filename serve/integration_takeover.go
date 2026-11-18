@@ -18,6 +18,10 @@ import (
 // integration took over or was given by its administrator-only folder.
 const installedByAdministratorWhy = "Installed by the administrator"
 
+// installedInAccountWhy records the name permit discovery writes to an
+// admitted account copy whose app nobody held.
+const installedInAccountWhy = "Installed in this account"
+
 // integrationMachineCheck refuses an image in the machine integrations root
 // unless an administrator owns it and every folder above it, no other
 // principal can change, add to or rename them, and none is a reparse point.
@@ -83,6 +87,29 @@ func (r *runtimeRights) takeOverName(ctx context.Context, name string, to rwire.
 		"app": name, "from": holder.Program, "program": to.Program,
 	})
 	return holder.Program, nil
+}
+
+// grantUnheldName writes name's application.receive permit to to when
+// nobody holds the name, and reports whether to holds it afterwards. A
+// holder that cannot be read writes nothing and answers its error.
+func (r *runtimeRights) grantUnheldName(ctx context.Context, name string, to rwire.Subject) (bool, error) {
+	if r == nil || r.policy == nil {
+		return false, errors.New("rights are not running")
+	}
+	holder, held, err := r.policy.ExclusiveHolder(ctx, to.Account, grants.ApplicationReceiveAction, "app:"+name)
+	if err != nil {
+		return false, err
+	}
+	if held {
+		return holder.Account == to.Account && identity.SameSubjectProgram(holder.Program, to.Program), nil
+	}
+	if err := r.setRuleOnce(to, installationRule{Action: grants.ApplicationReceiveAction, Resource: "app:" + name}, installedInAccountWhy); err != nil {
+		return false, err
+	}
+	r.writeActivity("application.integration.installed", name+" was installed in this account", map[string]string{
+		"app": name, "program": to.Program,
+	})
+	return true, nil
 }
 
 // nameHeldBy reports whether exactly to's account and program hold name's
