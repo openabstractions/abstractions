@@ -833,8 +833,10 @@ func TestChaosTransientHeaderObservationRecoversAndConfirmedForbiddenIsFinal(t *
 	if remaining != 0 {
 		t.Fatal("transient observation was not exercised")
 	}
+	// Nothing is delivered before the receiver stopped: a header read that is
+	// already waiting would return it, and its wake is not the receiver's
+	// resumption. The refused reads themselves stop the receiver.
 	runtime.set(func(r *chaosRuntime) { r.headerForbidden = true })
-	runtime.deliver()
 	until := time.Now().Add(5 * time.Second)
 	for {
 		record := h.record()

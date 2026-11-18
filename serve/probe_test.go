@@ -31,7 +31,7 @@ type probeResult = oaprobe.Result
 func runProbeCommand(t *testing.T, args ...string) ([]probeResult, error) {
 	t.Helper()
 	var out, diagnostics bytes.Buffer
-	err := probeCommand(append(args, "--json"), &out, &diagnostics)
+	err := probeCommand(withRuntimeProgram(t, append(args, "--json")), &out, &diagnostics)
 	var results []probeResult
 	decoder := json.NewDecoder(&out)
 	for decoder.More() {
@@ -47,7 +47,7 @@ func runProbeCommand(t *testing.T, args ...string) ([]probeResult, error) {
 func runRightsCommand(t *testing.T, args ...string) (rightsReply, error) {
 	t.Helper()
 	var out, diagnostics bytes.Buffer
-	err := rightsCommand(append(args, "--json"), &out, &diagnostics)
+	err := rightsCommand(withRuntimeProgram(t, append(args, "--json")), &out, &diagnostics)
 	var reply rightsReply
 	if out.Len() > 0 {
 		if decodeErr := json.Unmarshal(out.Bytes(), &reply); decodeErr != nil {

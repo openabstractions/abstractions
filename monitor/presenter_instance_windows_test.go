@@ -71,16 +71,27 @@ func TestQuestionPopupDefersSecondPresenterUntilFirstCloses(t *testing.T) {
 	}
 }
 
+// heldPopupWait ends a wait for a slot that is held throughout: any length
+// gives the same result.
+const heldPopupWait = 150 * time.Millisecond
+
 func TestQuestionPopupCrossProcessCancellationAndRelease(t *testing.T) {
 	const pathEnv = "OA_TEST_QUESTION_POPUP_PATH"
 	if path := os.Getenv(pathEnv); path != "" {
-		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-		defer cancel()
+		busy := os.Getenv(pathEnv+"_BUSY") == "1"
+		ctx := t.Context()
+		if busy {
+			// The parent holds the slot, so this wait always ends by its limit.
+			// A free slot has no limit here: the parent ends a child that hangs.
+			limited, cancel := context.WithTimeout(ctx, heldPopupWait)
+			defer cancel()
+			ctx = limited
+		}
 		release, err := cas.LockContext(ctx, path, false)
 		if release != nil {
 			release()
 		}
-		if os.Getenv(pathEnv+"_BUSY") == "1" {
+		if busy {
 			if err != context.DeadlineExceeded {
 				t.Fatal(err)
 			}
@@ -101,7 +112,7 @@ func TestQuestionPopupCrossProcessCancellationAndRelease(t *testing.T) {
 	}()
 	child := func(busy string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), testWait(t))
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestQuestionPopupCrossProcessCancellationAndRelease$")
 		cmd.Env = append(os.Environ(), pathEnv+"="+path, pathEnv+"_BUSY="+busy)

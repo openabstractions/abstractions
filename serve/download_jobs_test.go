@@ -521,7 +521,7 @@ func TestDownloadAndJobsUsageRefusalsSendNothing(t *testing.T) {
 func TestDownloadAndJobsHelp(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"-h"}} {
 		var out bytes.Buffer
-		if err := downloadCommand(args, &out, io.Discard); err != nil {
+		if err := downloadCommand(withRuntimeProgram(t, args), &out, io.Discard); err != nil {
 			t.Fatalf("download help %v: %v", args, err)
 		}
 		if !strings.Contains(out.String(), "openabstractions download <url>") {
@@ -577,7 +577,7 @@ func TestDownloadEndsFailedOnADigestMismatch(t *testing.T) {
 	args := withRuntimeProgram(t, []string{source, "--endpoint", endpoint, "--out", sink, "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"})
 
 	var out, diagnostics bytes.Buffer
-	exit := assertExit(t, downloadCommand(args, &out, &diagnostics), exitEnded, "download with a wrong digest")
+	exit := assertExit(t, downloadCommand(withRuntimeProgram(t, args), &out, &diagnostics), exitEnded, "download with a wrong digest")
 	if !strings.Contains(exit.Error(), "failed") || !strings.Contains(exit.Error(), "permanent") {
 		t.Fatalf("exit 5 did not name a permanent failure: %v", exit)
 	}

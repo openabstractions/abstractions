@@ -123,7 +123,7 @@ func (g *changeGate) command(t *testing.T, args []string, out, diagnostics *byte
 	for {
 		out.Reset()
 		diagnostics.Reset()
-		err := rightsCommand(args, out, diagnostics)
+		err := rightsCommand(withRuntimeProgram(t, args), out, diagnostics)
 		if err == nil || ctx.Err() != nil || !strings.Contains(err.Error()+out.String()+diagnostics.String(), "service resolution: not_ready:") {
 			return err
 		}
@@ -263,7 +263,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 
 	// questions answer is not an answer path for an unelevated command line.
 	var out, diagnostics bytes.Buffer
-	err = questionsCommand([]string{"answer", pending.Request, "allow", "--endpoint", g.options.endpoint}, &out, &diagnostics)
+	err = questionsCommand(withRuntimeProgram(t, []string{"answer", pending.Request, "allow", "--endpoint", g.options.endpoint}), &out, &diagnostics)
 	if exitCode(err) != exitRefusedCall || !strings.Contains(err.Error(), "forbidden") {
 		t.Fatalf("the command line answered its own request: %v %s%s", err, out.String(), diagnostics.String())
 	}

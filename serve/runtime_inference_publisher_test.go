@@ -235,7 +235,7 @@ func (p *publisherRuntime) expectQuestion(t *testing.T, program string, want ask
 // the case runs wherever Program proof does.
 func TestInferenceFirstUseRecordsTheNativePeersCode(t *testing.T) {
 	p := newPublisherRuntime(t)
-	native := iwire.NewChatClient(listen.FrameClient{Endpoint: p.endpoint}.WithDefaults(35*time.Second, inferenceservice.MaxFrameBytes))
+	native := iwire.NewChatClient(listen.FrameClient{Endpoint: p.endpoint, Server: fixtureServer(p.endpoint)}.WithDefaults(35*time.Second, inferenceservice.MaxFrameBytes))
 	if admission, err := native.Start(publisherRequest()); err != nil || admission.Outcome != iwire.StartOutcomeNotPermitted || admission.Reason != "rights:not_granted" {
 		t.Fatalf("native start: %+v %v", admission, err)
 	}

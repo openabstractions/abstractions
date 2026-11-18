@@ -20,7 +20,7 @@ import (
 // turn uploads only its newest list.
 func TestGoLibraryStoresALongChat(t *testing.T) {
 	content, _, _, ctx := textWriter(t)
-	transport := listen.FrameClient{Endpoint: content.endpoint}
+	transport := listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)}
 	store := inferenceclient.ChatV3Store{Reader: storageclient.NewWithTransport(transport), Writer: storageclient.NewWriterWithTransport(transport)}
 	messages := []wire.ChatMessage{{Role: wire.RoleSystem, Parts: []wire.ChatInputPart{{Kind: wire.PartKindText, Text: "You are a helper."}}}}
 	for i := range 4000 {
@@ -75,7 +75,7 @@ func TestGoLibraryStoresALongChat(t *testing.T) {
 func TestGoLibraryReadsAStoreRefusalAsInline(t *testing.T) {
 	content, _, _, ctx := textWriter(t)
 	content.text.blocked = func(context.Context, inference.Subject) bool { return true }
-	transport := listen.FrameClient{Endpoint: content.endpoint}
+	transport := listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)}
 	store := inferenceclient.ChatV3Store{Reader: storageclient.NewWithTransport(transport), Writer: storageclient.NewWriterWithTransport(transport)}
 	messages := make([]wire.ChatMessage, 0, 1200)
 	for i := range 1200 {

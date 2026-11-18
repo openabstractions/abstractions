@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -87,7 +88,9 @@ func listenActivationChatLeaf(t *testing.T, ctx context.Context, endpoint string
 				if err == nil {
 					err = call.Reply(reply)
 				}
-				if err != nil {
+				// A caller that has what it needs may leave before its
+				// reply; the test judges what the callers received.
+				if err != nil && !errors.Is(err, context.Canceled) {
 					t.Error(err)
 				}
 			}()

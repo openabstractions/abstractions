@@ -195,7 +195,10 @@ func (c *runtimeContent) decideRead(ctx context.Context, subject rwire.Subject, 
 }
 
 type runtimeContent struct {
-	mu                sync.Mutex
+	mu sync.Mutex
+	// wakeLeases is this runtime's own resource service, which keeps the
+	// machine awake while an archive restore copies.
+	wakeLeases        downloadLeases
 	store             *storage.ContentStore
 	rights            *runtimeRights
 	endpoint, records string
@@ -447,7 +450,7 @@ func composeContent(options runtimeFlags, state string, rights *runtimeRights) (
 		return nil, err
 	}
 	return &runtimeContent{store: store, rights: rights, endpoint: endpoint, records: filepath.Join(root, "writer-requests.json"), provenance: filepath.Join(root, "generated-outputs"),
-		inputs: filepath.Join(root, "request-inputs")}, nil
+		inputs: filepath.Join(root, "request-inputs"), wakeLeases: &runtimeLeases{options: options}}, nil
 }
 
 func (c *runtimeContent) configure(o *host.Options) {

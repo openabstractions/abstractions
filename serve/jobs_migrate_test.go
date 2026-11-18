@@ -31,7 +31,7 @@ import (
 func TestJobsMigrateHelpAndMappingDecoder(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"migrate-legacy", "--help"}} {
 		var out bytes.Buffer
-		if err := jobsCommand(args, &out, &bytes.Buffer{}); err != nil {
+		if err := jobsCommand(withRuntimeProgram(t, args), &out, &bytes.Buffer{}); err != nil {
 			t.Fatal(args, err)
 		}
 		if !strings.Contains(out.String(), "migrate-legacy") {
@@ -331,10 +331,11 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	wait, cancelWait := testWaitContext(t, context.Background())
 	defer cancelWait()
 	finalState := map[job.State]string{job.StatePending: "cancelled", job.StateRunning: "complete", job.StateTransferred: "failed", job.StateComplete: "complete", job.StateFailed: "failed", job.StateCancelled: "cancelled"}
-	// Darwin's peer transport cannot satisfy listen.Program. The measured
-	// refusal selects the fail-closed expectation; the migration assertions
-	// after the runtime stops hold on every platform.
-	if statusTransportProvesProgram(t) {
+	// Darwin's AF_UNIX transport cannot satisfy listen.Program, and the
+	// managed runtime refused to start on it. That measured start selects
+	// the fail-closed expectation; the migration assertions after the
+	// runtime stops hold on every platform.
+	if started {
 		observeMigratedJobs(t, wait, o.endpoint, epoch[1], f, bodies, finalState)
 	} else if _, err := fixtureMachine(t, o.endpoint).ResolveJobOperations(wait, client.Requirements{}); err == nil {
 		t.Fatal("unproven transport resolved job operations")
@@ -358,7 +359,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 
 func observeMigratedJobs(t *testing.T, wait context.Context, endpoint, epoch string, f *legacyFixture, bodies map[string][]byte, finalState map[job.State]string) {
 	t.Helper()
-	jobs, err := client.New(endpoint).ResolveJobOperations(wait, client.Requirements{})
+	jobs, err := fixtureMachine(t, endpoint).ResolveJobOperations(wait, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

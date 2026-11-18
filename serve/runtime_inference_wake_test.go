@@ -77,7 +77,7 @@ func TestInferenceWakeTakesTheCallingAppsWakeLease(t *testing.T) {
 		host.Close()
 		<-done
 	}()
-	client := resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	client := resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	var reports []error
 	hold := inferenceWake(client, func(err error) { reports = append(reports, err) })
 	release, err := hold(ctx, app, "model call fixture-model on fixture-host")

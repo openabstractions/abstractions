@@ -592,7 +592,7 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 	}
 	assertCredentialAuditOutcome(t, options.endpoint, "denied")
 	var out, diag bytes.Buffer
-	if err := downloadCommand([]string{origin.URL + "/legacy-blocked.bin", "--credential", "use-alpha", "--endpoint", options.endpoint, "--out", t.TempDir(), "--timeout", "30s"}, &out, &diag); err == nil {
+	if err := downloadCommand(withRuntimeProgram(t, []string{origin.URL + "/legacy-blocked.bin", "--credential", "use-alpha", "--endpoint", options.endpoint, "--out", t.TempDir(), "--timeout", "30s"}), &out, &diag); err == nil {
 		t.Fatal("version switch bypassed explicit block")
 	}
 	if len(origin.authorizations()) != 2 {

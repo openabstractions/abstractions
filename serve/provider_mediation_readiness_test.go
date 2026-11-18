@@ -232,7 +232,7 @@ func (l mediationReadinessLog) AdmitAttributed(record logstore.Record, _ logstor
 func TestMediationReadinessRetriesUntilTheRealRouteDescribes(t *testing.T) {
 	for _, kind := range []string{"on-demand", "attached", "paired"} {
 		t.Run(kind, func(t *testing.T) {
-			ctx, cancel := runtimeTestContext(t, t.Context())
+			ctx, cancel := testWaitContext(t, t.Context())
 			defer cancel()
 			const name = "mediation-readiness"
 			file := readinessTestProvider(t, name)
@@ -353,7 +353,7 @@ func readinessFixtureGuaranteeFor(machine string) string {
 func TestMediationReadinessRetriesEveryProofReadAgainstCurrentRoutes(t *testing.T) {
 	for _, part := range []mediationProofPart{mediationProofAccount, mediationProofProcess, mediationProofProgram} {
 		t.Run(string(part), func(t *testing.T) {
-			ctx, cancel := runtimeTestContext(t, t.Context())
+			ctx, cancel := testWaitContext(t, t.Context())
 			defer cancel()
 			first := readinessTestProvider(t, "mediation-proof")
 			f := newMediationReadinessFixture(t, []providerFile{first}, nil, false, nil)
@@ -441,7 +441,7 @@ func TestMediationReadinessCloseJoinsACountedWorkerForBothCallers(t *testing.T) 
 func TestMediationReadinessCloseJoinsTheInitialProofForBothCallers(t *testing.T) {
 	for _, part := range []mediationProofPart{mediationProofAccount, mediationProofProcess, mediationProofProgram} {
 		t.Run(string(part), func(t *testing.T) {
-			ctx, cancel := runtimeTestContext(t, t.Context())
+			ctx, cancel := testWaitContext(t, t.Context())
 			defer cancel()
 			file := readinessTestProvider(t, "mediation-proof-close")
 			f := newMediationReadinessFixture(t, []providerFile{file}, nil, false, nil)
@@ -476,7 +476,7 @@ func TestMediationReadinessCloseJoinsTheInitialProofForBothCallers(t *testing.T)
 func TestMediationReadinessDiscardsLateRealDescribe(t *testing.T) {
 	for _, change := range []string{"withdrawn", "replaced", "stopped and reopened", "closed"} {
 		t.Run(change, func(t *testing.T) {
-			ctx, cancel := runtimeTestContext(t, t.Context())
+			ctx, cancel := testWaitContext(t, t.Context())
 			defer cancel()
 			file := readinessTestProvider(t, "mediation-late-describe")
 			f := newMediationReadinessFixture(t, []providerFile{file}, nil, false, nil)
@@ -544,8 +544,64 @@ func TestMediationReadinessDiscardsLateRealDescribe(t *testing.T) {
 	}
 }
 
+// A stopped route keeps its endpoint name until its calls drain. A reconcile
+// in that window keeps the route unready, and the drained Serve reopens it.
+func TestMediationStoppedRouteReopensAfterItsCallsDrain(t *testing.T) {
+	ctx, cancel := testWaitContext(t, t.Context())
+	defer cancel()
+	file := readinessTestProvider(t, "mediation-reopen-after-drain")
+	f := newMediationReadinessFixture(t, []providerFile{file}, nil, false, nil)
+	served, drain := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(drain) }) }
+	defer release()
+	var calls atomic.Int32
+	f.mediation.readiness.afterServe = func(string) {
+		if calls.Add(1) == 1 {
+			close(served)
+			<-drain
+		}
+	}
+	if err := f.mediation.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := mediatedProviderEndpoint(f.mediation.base, file.bindingID())
+	f.awaitResolution(t, ctx, readinessFixtureGuarantee, "", endpoint)
+	f.mediation.mu.Lock()
+	old := f.mediation.routes[file.bindingID()]
+	f.mediation.mu.Unlock()
+	if err := old.host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitPublicationTest(t, ctx, served, "old route's Serve returning")
+	// The held listener stands for the old host's undrained pipe instance.
+	// The name is free once the clients of the old host have hung up.
+	var held listen.Listener
+	eventuallyInTest(t, "the old route's name getting free", func() bool {
+		listener, err := listen.ListenFramed(endpoint, listen.Program)
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		held = listener
+		return true
+	})
+	f.providers.notify("test event provider_mediation_readiness_test reopen")
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	f.awaitResolution(t, ctx, readinessFixtureGuarantee, "", endpoint)
+	f.mediation.mu.Lock()
+	route := f.mediation.routes[file.bindingID()]
+	f.mediation.mu.Unlock()
+	if route == old {
+		t.Fatal("the stopped route was offered again")
+	}
+}
+
 func TestMediationReadinessCannotOfferAWithdrawalBeforeMediationSync(t *testing.T) {
-	ctx, cancel := runtimeTestContext(t, t.Context())
+	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
 	file := readinessTestProvider(t, "mediation-withdrawal")
 	f := newMediationReadinessFixture(t, []providerFile{file}, nil, false, nil)
@@ -608,7 +664,7 @@ func TestMediationReadinessCannotOfferAWithdrawalBeforeMediationSync(t *testing.
 func TestMediationReadinessCancellationStopsBothRetryWaits(t *testing.T) {
 	for _, proof := range []bool{false, true} {
 		t.Run(fmt.Sprintf("proof=%t", proof), func(t *testing.T) {
-			ctx, cancel := runtimeTestContext(t, t.Context())
+			ctx, cancel := testWaitContext(t, t.Context())
 			defer cancel()
 			file := readinessTestProvider(t, "mediation-wait-cancel")
 			f := newMediationReadinessFixture(t, []providerFile{file}, nil, false, nil)
@@ -645,7 +701,7 @@ func TestMediationReadinessCancellationStopsBothRetryWaits(t *testing.T) {
 }
 
 func TestMediationReadinessCloseJoinsCandidateNotification(t *testing.T) {
-	ctx, cancel := runtimeTestContext(t, t.Context())
+	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
 	file := readinessTestProvider(t, "mediation-close-notification")
 	f := newMediationReadinessFixture(t, []providerFile{file}, nil, false, nil)
@@ -679,7 +735,7 @@ func TestMediationReadinessCloseJoinsReconciliationReadAndReport(t *testing.T) {
 	}
 	for _, stage := range []string{"paired read", "watcher report"} {
 		t.Run(stage, func(t *testing.T) {
-			ctx, cancel := runtimeTestContext(t, t.Context())
+			ctx, cancel := testWaitContext(t, t.Context())
 			defer cancel()
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -749,7 +805,7 @@ func TestMediationReadinessCloseJoinsReconciliationReadAndReport(t *testing.T) {
 }
 
 func TestMediationReadinessUsesTheRouteContext(t *testing.T) {
-	ctx, cancel := runtimeTestContext(t, t.Context())
+	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
 
 	for _, tc := range []struct {
@@ -807,7 +863,7 @@ func TestMediationReadinessRequiresTheServingProcessAndReadyInference(t *testing
 	if !statusTransportProvesProgram(t) || runtime.GOOS == "darwin" {
 		t.Skip("mediated Program proof unavailable")
 	}
-	ctx, cancel := runtimeTestContext(t, t.Context())
+	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
 	server, err := mediationServerExpectation()
 	if err != nil {

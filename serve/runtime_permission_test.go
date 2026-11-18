@@ -358,7 +358,7 @@ func TestRuntimeApplicationPermissionNativeConsentLifecycle(t *testing.T) {
 			})
 			called := make(chan error, 1)
 			go func() {
-				_, err := askclient.NewResponderWithTransport(listen.FrameClient{Endpoint: endpoint}).RequestAnsweringContext(t.Context())
+				_, err := askclient.NewResponderWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).RequestAnsweringContext(t.Context())
 				called <- err
 			}()
 			var pending asks.Record
@@ -582,7 +582,7 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	app, operator := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
+	app, operator := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	selection := typedTestSelection(true)
 	intent := askswire.PermissionIntent{RequestKey: "typed-all", Selection: &selection, Purpose: "Read saved values"}
 	observation, err := app.RequestContext(ctx, intent)
@@ -622,7 +622,7 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	policyClient := rightsclient.NewSelectorOperatorWithTransport(listen.FrameClient{Endpoint: endpoint + "-rights"})
+	policyClient := rightsclient.NewSelectorOperatorWithTransport(listen.FrameClient{Endpoint: endpoint + "-rights", Server: fixtureServer(endpoint + "-rights")})
 	result, err := grants.RetryPermissionEffect(ctx, operator, policyClient, subject.Account, id)
 	if err != nil || result.Edit == nil || result.Edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatalf("effect %+v %v", result, err)

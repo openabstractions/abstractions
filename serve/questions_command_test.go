@@ -137,7 +137,7 @@ func TestQuestionsAnswerPreservesDecisionAndUncertainReply(t *testing.T) {
 func TestQuestionsRejectsMalformedAnswerBeforeResolution(t *testing.T) {
 	for _, args := range [][]string{{"answer"}, {"answer", "id", "once", "extra"}, {"answer", "id\n", "once"}, {"pending", "extra"}} {
 		var output, diagnostics bytes.Buffer
-		err := questionsCommand(args, &output, &diagnostics)
+		err := questionsCommand(withRuntimeProgram(t, args), &output, &diagnostics)
 		var exit *exitError
 		if !errors.As(err, &exit) || exit.code != exitUsage {
 			t.Fatalf("%v: got %v", args, err)
@@ -194,12 +194,12 @@ func TestQuestionsCommandAnswersThroughRuntimeOperator(t *testing.T) {
 		t.Fatalf("admission %+v %v", admitted, err)
 	}
 	var output, diagnostics bytes.Buffer
-	if err := questionsCommand([]string{"pending", "--endpoint", options.endpoint}, &output, &diagnostics); err != nil ||
+	if err := questionsCommand(withRuntimeProgram(t, []string{"pending", "--endpoint", options.endpoint}), &output, &diagnostics); err != nil ||
 		!strings.Contains(output.String(), admitted.Answer.ID) {
 		t.Fatalf("pending %q, %v; diagnostics %q", output.String(), err, diagnostics.String())
 	}
 	output.Reset()
-	if err := questionsCommand([]string{"answer", admitted.Answer.ID, "once", "--endpoint", options.endpoint}, &output, &diagnostics); err != nil ||
+	if err := questionsCommand(withRuntimeProgram(t, []string{"answer", admitted.Answer.ID, "once", "--endpoint", options.endpoint}), &output, &diagnostics); err != nil ||
 		!strings.Contains(output.String(), "once") {
 		t.Fatalf("answer %q, %v; diagnostics %q", output.String(), err, diagnostics.String())
 	}

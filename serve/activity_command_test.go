@@ -99,7 +99,7 @@ func TestActivityRequiresProofForNamedEndpoint(t *testing.T) {
 	for _, testFlags := range [][]string{nil, {"--endpoint", endpoint}} {
 		var out, diagnostics bytes.Buffer
 		args := append([]string{"--app", program, "--json"}, testFlags...)
-		err := activityCommand(args, &out, &diagnostics)
+		err := activityCommand(withRuntimeProgram(t, args), &out, &diagnostics)
 		var usage *exitError
 		if !errors.As(err, &usage) || usage.code != exitUsage || out.Len() != 0 ||
 			!bytes.Contains(diagnostics.Bytes(), []byte("requires --runtime-program")) {

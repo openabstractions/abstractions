@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
@@ -16,6 +17,11 @@ func TestInstallationPassRegistersAfterHostAdoption(t *testing.T) {
 	_, directory, program, dir := newStandingInstallation(t)
 	providers := directory.hostBindingOwner.Load()
 	bindings := providers.hostBindings
+	// The startup adoption owns the binding state's lock while it holds the
+	// writers, and no refresh publishes a view meanwhile.
+	bindings.mu.Lock()
+	unlock := sync.OnceFunc(bindings.mu.Unlock)
+	t.Cleanup(unlock)
 	published := bindings.current.Load()
 	held := &hostBindingPublication{adopting: true, pending: published.pending, write: published.write}
 	if !bindings.swapCurrent(published, held) {
@@ -37,6 +43,7 @@ func TestInstallationPassRegistersAfterHostAdoption(t *testing.T) {
 	select {
 	case err := <-done:
 		bindings.swapCurrent(held, published)
+		unlock()
 		t.Fatalf("the requested pass returned while the host adoption held the registry: %v; saved: %v", err, standingRegistered(t, directory))
 	case <-waiting:
 	case <-t.Context().Done():
@@ -45,6 +52,7 @@ func TestInstallationPassRegistersAfterHostAdoption(t *testing.T) {
 	if !bindings.swapCurrent(held, published) {
 		t.Fatal("the host state changed under the test")
 	}
+	unlock()
 	select {
 	case err := <-done:
 		if err != nil {

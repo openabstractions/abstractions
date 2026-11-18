@@ -98,6 +98,7 @@ func TestPanelRegistrationHeldForNameIsListedToThePanelAfterAllow(t *testing.T) 
 			d.pendingLife = ctx
 			d.heldPanelRegistered = r.heldPanelRegistered(func(err error) { t.Error(err) })
 			endpoint := fullEndpoint(t, "panel-held-"+d.epoch[:12])
+			skipWithoutProgramProof(t, endpoint)
 			h, err := listenApplications(endpoint, d, r.owner, func(err error) { t.Error(err) })
 			if err != nil {
 				t.Fatal(err)

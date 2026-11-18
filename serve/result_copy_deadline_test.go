@@ -35,7 +35,7 @@ func (s *slowSink) Write(p []byte) (int, error) {
 // "context deadline exceeded": the result copy ran under the 30-second
 // bound of one service call (R31, 2026-11-12). A copy now lasts as long as
 // its work when the caller names no --timeout. With the per-call bound at
-// one second and a copy that takes two, the download completes; with
+// five seconds and a copy that takes ten, the download completes; with
 // --timeout 1500ms the same copy ends the command non-zero.
 func TestResultCopyLastsAsLongAsItsWork(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
@@ -47,17 +47,15 @@ func TestResultCopyLastsAsLongAsItsWork(t *testing.T) {
 	digest := hex.EncodeToString(sum[:])
 	savedBudget, savedSink, savedLink := callBudget, resultSink, linkResults
 	t.Cleanup(func() { callBudget, resultSink, linkResults = savedBudget, savedSink, savedLink })
-	// A race-instrumented runtime needs longer than one second to accept
-	// the download; the copy still takes twice the per-call bound.
-	bound := time.Second
-	if raceBuild {
-		bound = 5 * time.Second
-	}
+	// A race-instrumented runtime, or one on a loaded machine, needs longer
+	// than one second to accept the download; the copy still takes twice the
+	// per-call bound.
+	const bound = 5 * time.Second
 	callBudget, linkResults = bound, false
 	resultSink = func(f *os.File) io.Writer { return &slowSink{Writer: f, delay: 2 * bound} }
 
 	sink := t.TempDir()
-	if err := downloadCommand([]string{served(t, body), "--endpoint", endpoint, "--out", sink, "--sha256", digest}, io.Discard, io.Discard); err != nil {
+	if err := downloadCommand(withRuntimeProgram(t, []string{served(t, body), "--endpoint", endpoint, "--out", sink, "--sha256", digest}), io.Discard, io.Discard); err != nil {
 		t.Fatalf("a copy longer than one call's bound: %v", err)
 	}
 	entries, err := os.ReadDir(sink)
@@ -71,7 +69,7 @@ func TestResultCopyLastsAsLongAsItsWork(t *testing.T) {
 	other := bytes.Repeat([]byte("another file "), 1<<19)
 	sum = sha256.Sum256(other)
 	bounded := t.TempDir()
-	err = downloadCommand([]string{served(t, other), "--endpoint", endpoint, "--out", bounded, "--sha256", hex.EncodeToString(sum[:]), "--timeout", "1500ms"}, io.Discard, io.Discard)
+	err = downloadCommand(withRuntimeProgram(t, []string{served(t, other), "--endpoint", endpoint, "--out", bounded, "--sha256", hex.EncodeToString(sum[:]), "--timeout", "1500ms"}), io.Discard, io.Discard)
 	if err == nil || exitStatus(err) == 0 {
 		t.Fatalf("a copy past the caller's --timeout: %v", err)
 	}

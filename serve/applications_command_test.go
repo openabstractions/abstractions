@@ -150,7 +150,7 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 
 func TestApplicationsCommandUsageAndAbsentRuntime(t *testing.T) {
 	for _, args := range [][]string{{"unknown"}, {"list", "extra"}, {"activate"}, {"activate", "editor", "extra"}, {"remove"}, {"remove", "editor", "extra"}, {"list", "--timeout", "-1s"}} {
-		err := applicationsCommand(args, io.Discard, io.Discard)
+		err := applicationsCommand(withRuntimeProgram(t, args), io.Discard, io.Discard)
 		assertExit(t, err, exitUsage, strings.Join(args, " "))
 	}
 	var help bytes.Buffer

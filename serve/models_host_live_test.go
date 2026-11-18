@@ -429,6 +429,6 @@ func replyText(reply inferenceclient.Reply) string {
 func runResourcesAsk(t *testing.T, args []string, endpoint []string) (string, error) {
 	t.Helper()
 	var out, diagnostics strings.Builder
-	err := resourcesAskCommand(append(args, endpoint...), &out, &diagnostics)
+	err := resourcesAskCommand(withRuntimeProgram(t, append(args, endpoint...)), &out, &diagnostics)
 	return out.String() + diagnostics.String(), err
 }

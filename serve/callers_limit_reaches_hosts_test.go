@@ -42,7 +42,7 @@ func (p *limitProbe) carried() []int64 {
 }
 
 func probeOf(ctx context.Context, endpoint string) *limitProbe {
-	return &limitProbe{client: listen.FrameClient{Endpoint: endpoint, Sessions: true, MaxFrame: listen.DefaultMaxFrame}, ctx: ctx}
+	return &limitProbe{client: listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Sessions: true, MaxFrame: listen.DefaultMaxFrame}, ctx: ctx}
 }
 
 // The credentials and rights hosts of a real start receive a caller's 20 s

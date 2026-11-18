@@ -759,8 +759,13 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		}
 	}()
 	var wakeClient *resclient.Client
-	if leaseEndpoint, leaseErr := resourceTableEndpoint(options); leaseErr == nil {
-		wakeClient = resclient.NewWithTransport(listen.FrameClient{Endpoint: leaseEndpoint})
+	leaseEndpoint, leaseErr := resourceTableEndpoint(options)
+	var leaseTransport listen.FrameClient
+	if leaseErr == nil {
+		leaseTransport, leaseErr = runtimeSelfTransport(leaseEndpoint)
+	}
+	if leaseErr == nil {
+		wakeClient = resclient.NewWithTransport(leaseTransport)
 	} else {
 		report(leaseErr)
 	}

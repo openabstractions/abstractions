@@ -184,7 +184,7 @@ func Established(ctx context.Context) {
 	if d == nil || !d.establishing.CompareAndSwap(false, true) {
 		return
 	}
-	go d.establish()
+	d.writes.Go(d.establish)
 }
 
 // Every generated Messages outcome names an inbox cause, including held.
@@ -454,6 +454,8 @@ type Diagnostic struct {
 	// parked marks a final verdict recorded while the process serves on.
 	parked       bool
 	establishing atomic.Bool
+	// writes are the marks still being written, which Close waits for.
+	writes sync.WaitGroup
 	// deadline is the deadline of the caller that created this record, or
 	// zero. A write may use what remains of it; see budget.
 	deadline time.Time
@@ -545,6 +547,7 @@ func openCause(caller context.Context, err error) string {
 
 func (d *Diagnostic) close() {
 	if d != nil {
+		d.writes.Wait()
 		d.root.Close()
 	}
 }

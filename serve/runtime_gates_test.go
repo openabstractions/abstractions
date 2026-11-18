@@ -115,6 +115,7 @@ func gatedRuntimeIn(t *testing.T, state string, adjust func(*runtimeFlags)) runt
 	if err != nil {
 		t.Fatal(err)
 	}
+	showRuntimeRecordsOnFailure(t, &options)
 	_, _, namespace, err := credentialsEndpoints(options)
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +359,7 @@ func TestProbeCancelsTheCommandLinesJobOnlyUnderTheCancelRule(t *testing.T) {
 	defer server.Close()
 	defer close(release)
 	receipt := runJSON(t, "download", func(out, diagnostics io.Writer) error {
-		return downloadCommand([]string{server.URL + "/slow.bin", "--no-wait", "--label", "the command line's download", "--endpoint", options.endpoint, "--json"}, out, diagnostics)
+		return downloadCommand(withRuntimeProgram(t, []string{server.URL + "/slow.bin", "--no-wait", "--label", "the command line's download", "--endpoint", options.endpoint, "--json"}), out, diagnostics)
 	})
 	operation := receipt.Receipt.OperationID
 	if operation == "" {
@@ -386,7 +387,7 @@ func TestProbeCancelsTheCommandLinesJobOnlyUnderTheCancelRule(t *testing.T) {
 		t.Fatalf("cancellation with no rule: exit %d %+v", code, cancel)
 	}
 	shown := runJSON(t, "jobs show", func(out, diagnostics io.Writer) error {
-		return jobsCommand([]string{"show", operation, "--endpoint", options.endpoint, "--json"}, out, diagnostics)
+		return jobsCommand(withRuntimeProgram(t, []string{"show", operation, "--endpoint", options.endpoint, "--json"}), out, diagnostics)
 	})
 	if shown.Snapshot == nil || shown.Snapshot.State == "cancelled" {
 		t.Fatalf("a refused cancellation changed the work %+v", shown.Snapshot)
@@ -396,13 +397,13 @@ func TestProbeCancelsTheCommandLinesJobOnlyUnderTheCancelRule(t *testing.T) {
 		t.Fatalf("cancellation under its rule: exit %d %+v", code, cancel)
 	}
 	var listed bytes.Buffer
-	if err := jobsCommand([]string{"list", "--all", "--endpoint", options.endpoint}, &listed, io.Discard); err != nil || !strings.Contains(listed.String(), operation) {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"list", "--all", "--endpoint", options.endpoint}), &listed, io.Discard); err != nil || !strings.Contains(listed.String(), operation) {
 		t.Fatalf("jobs list --all as the operator: %v %q", err, listed.String())
 	}
 	deadline := time.Now().Add(runtimeWait)
 	for {
 		shown = runJSON(t, "jobs show", func(out, diagnostics io.Writer) error {
-			return jobsCommand([]string{"show", operation, "--endpoint", options.endpoint, "--json"}, out, diagnostics)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", operation, "--endpoint", options.endpoint, "--json"}), out, diagnostics)
 		})
 		if shown.Snapshot != nil && shown.Snapshot.State == "cancelled" {
 			break
@@ -413,7 +414,7 @@ func TestProbeCancelsTheCommandLinesJobOnlyUnderTheCancelRule(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	var again bytes.Buffer
-	err := jobsCommand([]string{"cancel", "--all", operation, "--endpoint", options.endpoint}, &again, io.Discard)
+	err := jobsCommand(withRuntimeProgram(t, []string{"cancel", "--all", operation, "--endpoint", options.endpoint}), &again, io.Discard)
 	if err != nil || !strings.Contains(again.String(), "already_terminal") {
 		t.Fatalf("jobs cancel --all after the end: %v %q", err, again.String())
 	}
@@ -433,7 +434,7 @@ func TestRightsGrantForBundlesWritesEachExactRule(t *testing.T) {
 	bundle := func(want int, args ...string) bundleReply {
 		t.Helper()
 		var out bytes.Buffer
-		err := rightsCommand(append([]string{"grant", "--endpoint", options.endpoint, "--program", bin, "--json"}, args...), &out, io.Discard)
+		err := rightsCommand(withRuntimeProgram(t, append([]string{"grant", "--endpoint", options.endpoint, "--program", bin, "--json"}, args...)), &out, io.Discard)
 		if want == 0 && err != nil {
 			t.Fatalf("grant %v: %v %s", args, err, out.String())
 		}

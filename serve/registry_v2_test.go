@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,10 @@ func (r *registryUnavailableResolver) Resolve(request wire.ResolveRequest) (wire
 func TestProviderRemoteRequiresV2WithoutFallback(t *testing.T) {
 	provesProgram := statusTransportProvesProgram(t)
 	endpoint := listen.Endpoint(fmt.Sprintf("registry-compat-%d-%d", os.Getpid(), endpointSeq.Add(1)))
+	if runtime.GOOS != "windows" {
+		// The temporary folder's name can take a Unix endpoint past sun_path.
+		endpoint = filepath.Join(shortSocketDir(t), "r")
+	}
 	listener, err := listen.Listen(endpoint)
 	if err != nil {
 		t.Fatal(err)
@@ -414,6 +419,7 @@ func TestRegistryV2AndStrictV1ClientsShareEndpoint(t *testing.T) {
 	}
 	r, caller := registryObserverFixture(t)
 	endpoint := listen.Endpoint(fmt.Sprintf("registry-v2-%d-%d", os.Getpid(), endpointSeq.Add(1)))
+	skipWithoutProgramProof(t, endpoint)
 	h, err := listenRegistry(endpoint, r, caller.Account, func(err error) { t.Log(err) })
 	if err != nil {
 		t.Fatal(err)
@@ -427,7 +433,7 @@ func TestRegistryV2AndStrictV1ClientsShareEndpoint(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	transport := (listen.FrameClient{Endpoint: endpoint, Timeout: time.Second, MaxFrame: 1 << 20}).WithContext(ctx)
+	transport := (listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: time.Second, MaxFrame: 1 << 20}).WithContext(ctx)
 	description, err := wire.NewEndpointClient(transport).Describe()
 	if err != nil || description.Outcome != wire.DescriptionOutcomeDescribed || len(description.Services) != 3 ||
 		description.Services[0].Contract != RegistryContract || description.Services[1].Contract != RegistryV2Contract ||

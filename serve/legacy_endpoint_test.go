@@ -20,7 +20,7 @@ func TestRetiredAliasRefusesDescribeAndResolver(t *testing.T) {
 	endpoint := shortMediationEndpoint(t)
 	stop := serveRetiredAliases(context.Background(), []retiredAlias{{endpoint, "framed"}}, func(err error) { t.Error(err) })
 	defer stop()
-	transport := listen.FrameClient{Endpoint: endpoint, Timeout: time.Second, MaxFrame: 1 << 20}
+	transport := listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: time.Second, MaxFrame: 1 << 20}
 	_, err := wire.NewEndpointClient(transport).Describe()
 	var refusal *wire.ServiceError
 	if !errors.As(err, &refusal) || refusal.Code != wire.ServiceErrorCodeUnknownService {

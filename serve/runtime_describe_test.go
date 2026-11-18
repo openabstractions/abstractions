@@ -65,7 +65,7 @@ func TestEveryRuntimeEndpointDescribesTheServicesItHosts(t *testing.T) {
 			t.Fatal(err)
 		}
 		calls, endCalls := testWaitContext(t, ctx)
-		current, err := registration.NewEndpointV2Client((listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}).WithContext(calls)).Describe()
+		current, err := registration.NewEndpointV2Client((listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), MaxFrame: 1 << 20}).WithContext(calls)).Describe()
 		endCalls()
 		if err != nil {
 			t.Fatalf("endpoint@2 %s: %v", endpoint, err)

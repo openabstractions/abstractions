@@ -110,7 +110,7 @@ func TestANativeProviderOnALimitedPlatformIsUnavailableOnceAndRemovable(t *testi
 	// "models unhost" is not refused by the platform: it reaches the
 	// runtime, which withdraws the declaration through remove.
 	var output, diagnostics bytes.Buffer
-	unhost := modelsCommand([]string{"unhost", "store/object", "--endpoint", "modelhost-limit-no-runtime", "--timeout", "1s"}, &output, &diagnostics)
+	unhost := modelsCommand(withRuntimeProgram(t, []string{"unhost", "store/object", "--endpoint", "modelhost-limit-no-runtime", "--timeout", "1s"}), &output, &diagnostics)
 	if unhost == nil || strings.Contains(unhost.Error()+diagnostics.String(), nativeProviderLimit) {
 		t.Fatalf("models unhost on a limited platform: %v %s", unhost, diagnostics.String())
 	}

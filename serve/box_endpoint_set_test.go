@@ -235,7 +235,7 @@ func boxOperatorProbe() int {
 		if !ok {
 			continue
 		}
-		outcome, err := c.call(listen.FrameClient{Endpoint: endpoint, Timeout: 20 * time.Second, MaxFrame: listen.DefaultMaxFrame})
+		outcome, err := c.call(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: 20 * time.Second, MaxFrame: listen.DefaultMaxFrame})
 		if err != nil {
 			outcome = "error: " + err.Error()
 		}

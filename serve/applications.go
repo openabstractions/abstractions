@@ -1174,6 +1174,7 @@ func (d *applicationDirectory) registerWithCreationHeld(ctx context.Context, s r
 			return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
 		}
 		if err := recheck(); err != nil {
+			log.Printf("applications: %s on account refused for %s: the caller's binding no longer holds: %v", action, s.Program, err)
 			return appChange(wire.ApplicationOutcomeForbidden, ""), false
 		}
 		if out := d.authorized(ctx, s, action, "account"); out != wire.ApplicationOutcomeApplied {

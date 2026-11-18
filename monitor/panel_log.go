@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	logging "github.com/openabstractions/abstraction-logging/go"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
@@ -21,10 +23,13 @@ const panelProgram = "OpenAbstractions Panel"
 // panelLog is the Panel's own logging, adopted through NewDefaultHandler over
 // the Panel's Machine. The first record resolves abstraction.logging/sink@1;
 // with no runtime that record fails with the resolution error and goes nowhere
-// else [LOG-S11]. Once bound, records queue in the handler, which retries and
-// rebinds when the service disappears [LOG-S12], and its counts are the sink
-// state the page shows.
+// else [LOG-S11]. A runtime that is still answering when bind stops waiting
+// keeps the handler, whose queue delivers the record once it is bound. Records
+// queue in the handler, which retries and rebinds when the service disappears
+// [LOG-S12], and its counts are the sink state the page shows.
 type panelLog struct {
+	// machine resolves the sink; nil uses panelMachine.
+	machine    resolution.ServiceResolver
 	mu         sync.Mutex
 	handler    *logging.Handler
 	bindError  string
@@ -55,9 +60,13 @@ func (l *panelLog) bind(ctx context.Context) (*logging.Handler, error) {
 	if l.handler != nil {
 		return l.handler, nil
 	}
+	machine := l.machine
+	if machine == nil {
+		machine = panelMachine()
+	}
 	handler := logging.NewDefaultHandler(&logging.Options{
 		Program: panelProgram,
-		Machine: panelMachine(),
+		Machine: machine,
 		OnFailure: func(err error, c logging.AsyncCounts) {
 			l.note(fmt.Sprintf("service unreachable (%v); %d queued, %d dropped", err, c.Queued, c.Dropped))
 		},
@@ -68,7 +77,7 @@ func (l *panelLog) bind(ctx context.Context) (*logging.Handler, error) {
 	})
 	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := handler.Check(bounded); err != nil {
+	if err := handler.Check(bounded); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		l.bindError = err.Error()
 		return nil, err
 	}

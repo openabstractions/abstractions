@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
+	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/testwait"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -25,6 +26,17 @@ func nativeSelfPeer(t *testing.T) (*identity.Peer, func() error) {
 	capture, stopCapture := testwait.Context(t)
 	defer stopCapture()
 	endpoint := shortMediationEndpoint(t)
+	// Inside the macOS XPC job the call arrives over XPC, which proves the
+	// caller's program; a job namespace's runtime name is free while no
+	// runtime of this test runs.
+	if namespace, ok := xpcRuntimeNamespace(); ok {
+		xpcEndpoint, err := bootstrap.IsolatedXPCEndpoint(namespace, "runtime-v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint = xpcEndpoint
+	}
+	skipWithoutProgramProof(t, endpoint)
 	l, err := listen.ListenFramed(endpoint, listen.Program)
 	if err != nil {
 		t.Fatal(err)
@@ -50,13 +62,21 @@ func nativeSelfPeer(t *testing.T) (*identity.Peer, func() error) {
 			call.Close()
 		}
 	}()
-	conn, err := listen.Dial(endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	if err = listen.WriteFrameTo(conn, []byte("{}"), ownedApplicationFrameLimit); err != nil {
-		t.Fatal(err)
+	if server := fixtureServer(endpoint); server != nil {
+		// An XPC request stays active while its caller waits for the reply;
+		// this caller waits until the test ends.
+		go func() {
+			_, _ = (listen.FrameClient{Endpoint: endpoint, Server: server, MaxFrame: ownedApplicationFrameLimit}).ExchangeFrameContext(lifetime, []byte("{}"))
+		}()
+	} else {
+		conn, err := listen.Dial(endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if err = listen.WriteFrameTo(conn, []byte("{}"), ownedApplicationFrameLimit); err != nil {
+			t.Fatal(err)
+		}
 	}
 	select {
 	case err := <-failed:

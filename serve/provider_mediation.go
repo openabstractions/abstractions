@@ -95,6 +95,7 @@ type mediationReadinessHooks struct {
 	afterDescribe   func(context.Context, string)
 	beforeProofRead func(mediationProofPart) error
 	wait            func(context.Context, string, time.Duration) bool
+	afterServe      func(string)
 }
 
 type mediationProofPart string
@@ -114,6 +115,8 @@ type providerMediationRoute struct {
 	checking bool
 	ready    bool
 	stopped  bool
+	drained  bool // Serve returned: every pipe instance of the endpoint is closed
+	deferred bool // a reconcile met the undrained route and waits for its drain
 	retired  bool
 	sweeping bool
 }
@@ -237,6 +240,13 @@ func (m *providerMediation) reconcileContext(ctx context.Context, watcherReport 
 				endpoints[bindingID] = mediatedProvider{Endpoint: route.endpoint, Ready: route.ready && !route.retired}
 				continue
 			}
+			if !route.drained {
+				// The stopped host holds the endpoint name until its calls
+				// drain. Its Serve return runs this reconcile again.
+				route.deferred = true
+				endpoints[bindingID] = mediatedProvider{Endpoint: route.endpoint}
+				continue
+			}
 			delete(m.routes, bindingID)
 		}
 		endpoint := mediatedProviderEndpoint(m.base, bindingID)
@@ -320,6 +330,18 @@ func (m *providerMediation) startLocked(bindingID string, route *providerMediati
 			stopped() // also covers return before entering the accept loop
 			if err != nil && m.ctx.Err() == nil && m.report != nil {
 				m.report(err)
+			}
+			if after := m.readiness.afterServe; after != nil {
+				after(route.endpoint)
+			}
+			m.mu.Lock()
+			route.drained = true
+			reopen := route.deferred && !m.closed && m.routes[bindingID] == route && !route.retired
+			m.mu.Unlock()
+			if reopen {
+				// The endpoint name is free now: open the deferred replacement.
+				//unchecked: reconciliation reports through m.report
+				_ = m.reconcileContext(m.ctx, m.report)
 			}
 		}()
 	}

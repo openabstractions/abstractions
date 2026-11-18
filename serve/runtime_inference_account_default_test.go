@@ -44,7 +44,7 @@ func TestAccountDefaultApplicationHelper(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	o := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint})
+	o := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	name := "oa-chat-default"
 	if r, err := o.Read(ctx, "", name); err != nil || r.Outcome != iwire.SelectionReadOutcomeUnknown || r.Policy != nil {
 		t.Fatalf("raw own read: %+v %v", r, err)
@@ -74,11 +74,11 @@ func TestAccountDefaultApplicationHelper(t *testing.T) {
 	}
 	// Effective lookup requires no selection-management grant. The stored pin
 	// refuses here; a raw unknown policy would instead be selection:unknown.
-	r, err := inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint}).Start(ctx, iwire.RequestV2{Target: iwire.Target{SelectionPolicy: name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}})
+	r, err := inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).Start(ctx, iwire.RequestV2{Target: iwire.Target{SelectionPolicy: name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}})
 	if err != nil || r.Outcome != iwire.StartOutcomeNoHost || r.Reason != "selection:provider_stale" {
 		t.Fatalf("effective default: %+v %v", r, err)
 	}
-	r, err = inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint}).StartWithGuarantees(ctx, iwire.RequestV2{Target: iwire.Target{SelectionPolicy: name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}}, []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly})
+	r, err = inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).StartWithGuarantees(ctx, iwire.RequestV2{Target: iwire.Target{SelectionPolicy: name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}}, []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly})
 	if err != nil || r.Outcome != iwire.StartOutcomeNoHost || r.Reason != "selection:provider_stale" {
 		t.Fatalf("narrowed effective default without management grant: %+v %v", r, err)
 	}
@@ -96,7 +96,7 @@ func TestSelectionAccountDefaultNativePrecedenceCASRestartAndAuthority(t *testin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	o := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint})
+	o := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	policy := iwire.SelectionPolicyV2{Name: "oa-chat-default", Candidates: []iwire.SelectionCandidateV2{{Model: "account-model", Placement: iwire.CandidatePlacementLocal, Provider: "absent-provider"}}}
 	created, err := o.PutAccountDefault(ctx, "", policy)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied || created.Revision == "" {
@@ -164,7 +164,7 @@ func TestSelectionAccountDefaultNativePrecedenceCASRestartAndAuthority(t *testin
 	resolve(other, "account-model")
 	readEffective("program-model", changed.Revision)
 	request := iwire.RequestV2{Target: iwire.Target{SelectionPolicy: policy.Name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}}
-	chat := inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint})
+	chat := inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	if result, err := chat.Start(ctx, request); err != nil || result.Outcome != iwire.StartOutcomeNoHost || result.Reason != "selection:no_eligible_host" {
 		t.Fatalf("unavailable program policy fell through to pinned default: %+v %v", result, err)
 	}

@@ -192,7 +192,7 @@ func freeLoopbackPort(t *testing.T) string {
 func runInference(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out, diagnostics bytes.Buffer
-	err := inferenceCommand(args, &out, &diagnostics)
+	err := inferenceCommand(withRuntimeProgram(t, args), &out, &diagnostics)
 	return out.String() + diagnostics.String(), err
 }
 

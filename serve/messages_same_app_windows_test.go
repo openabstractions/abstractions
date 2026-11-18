@@ -38,7 +38,7 @@ func TestMessagePermissionSameAppGrantPath(t *testing.T) {
 	if err != nil || shared.Outcome == askswire.PermissionOutcomePending || shared.Outcome == askswire.PermissionOutcomePermitted {
 		t.Fatal("a shared caller asked for the same-app direction", shared, err)
 	}
-	out, err := client.RequestContext(ctx, messagePermissionIntent("native-agent", "same-app-access"))
+	out, err := requestPastBudget(t, ctx, client, messagePermissionIntent("native-agent", "same-app-access"))
 	if err != nil || out.Outcome != askswire.PermissionOutcomePending || out.Answer == nil {
 		t.Fatal("the same-app direction raised no question", out, err)
 	}

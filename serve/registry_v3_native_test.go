@@ -36,6 +36,7 @@ func TestRegistryV3NativeResolvedHostedLifecycle(t *testing.T) {
 		return listen.Endpoint(fmt.Sprintf("registry3-native-%d-%d", os.Getpid(), endpointSeq.Add(1)))
 	}
 	registryEndpoint := endpoint()
+	skipWithoutProgramProof(t, registryEndpoint)
 	registry, err := listenRegistry(registryEndpoint, r, caller.Account, func(err error) { t.Log(err) })
 	if err != nil {
 		t.Fatal(err)

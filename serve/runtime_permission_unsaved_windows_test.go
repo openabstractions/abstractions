@@ -193,7 +193,7 @@ func TestSavedMessageAllowStaysWhenALaterSaveFails(t *testing.T) {
 	f, client, operator := messagePermissionFixture(t)
 	ctx := f.run.ctx
 	a := f.run.f.a
-	first, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "saved-then-fails"))
+	first, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "saved-then-fails"))
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -228,7 +228,7 @@ func TestMessageAllowReleaseRechecksOperatorAfterBookWait(t *testing.T) {
 	ctx, cancel := testWaitContext(t, f.run.ctx)
 	defer cancel()
 	a := f.run.f.a
-	first, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "release-operator-check"))
+	first, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "release-operator-check"))
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -327,7 +327,7 @@ func TestMessageAllowReportFailureKeepsTheSavedAnswer(t *testing.T) {
 	f, client, operator := messagePermissionFixture(t)
 	ctx := f.run.ctx
 	a := f.run.f.a
-	first, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "direct-report-fails"))
+	first, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "direct-report-fails"))
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}

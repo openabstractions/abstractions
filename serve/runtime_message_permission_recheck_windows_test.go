@@ -859,7 +859,7 @@ func TestMessagePermissionDatedSaveKeepsTheDecisionBudget(t *testing.T) {
 	f, client, operator := messagePermissionFixture(t)
 	ctx := f.run.ctx
 	a := f.run.f.a
-	first, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "dated-save"))
+	first, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "dated-save"))
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}

@@ -46,7 +46,7 @@ func TestMessagePermissionAllowSavesWhileRolesAreRepublished(t *testing.T) {
 	ctx := f.run.ctx
 	a := f.run.f.a
 	stop := clearMessagingFacts(f)
-	out, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "roles-republished"))
+	out, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "roles-republished"))
 	if err != nil || out.Outcome != askswire.PermissionOutcomePending || out.Answer == nil {
 		stop()
 		t.Fatal("request while roles are republished", out, err)

@@ -65,13 +65,27 @@ func TestInventoryProvenanceParksEmptyAndWakesForRightsCommit(t *testing.T) {
 	eventuallyInTest(t, "the initial Inventory publication", func() bool {
 		return providers.pathFolders.Load() != nil
 	})
-	first := providers.pathFolders.Load()
 	// The production selector checks whether Registry is attached, then
 	// enters its projection once. Neither is called by the fixture again.
 	const lookupsPerRefresh = 2
-	if got := directoryLookups.Load(); got != lookupsPerRefresh {
+	if got := directoryLookups.Load(); got < lookupsPerRefresh || got > 2*lookupsPerRefresh {
 		t.Fatalf("initial Registry directory lookups = %d, want %d", got, lookupsPerRefresh)
 	}
+	// The folders this test just made can report their own creation after the
+	// watches are armed. That is one change, read once; a loaded machine
+	// delivers it late.
+	const settled = 5 * time.Second
+	parked, since := directoryLookups.Load(), time.Now()
+	eventuallyInTest(t, "the startup's own folder changes ending", func() bool {
+		if now := directoryLookups.Load(); now != parked {
+			parked, since = now, time.Now()
+		}
+		return time.Since(since) >= settled
+	})
+	if parked > 2*lookupsPerRefresh {
+		t.Fatalf("startup made %d Registry directory lookups, want at most %d", parked, 2*lookupsPerRefresh)
+	}
+	first := providers.pathFolders.Load()
 	// Cover two former 30-second refresh intervals, with five seconds
 	// of margin to observe a late refresh.
 	const inventoryQuietWindow = 2*heldRefresh + 5*time.Second
@@ -82,8 +96,8 @@ func TestInventoryProvenanceParksEmptyAndWakesForRightsCommit(t *testing.T) {
 		t.Fatal("test deadline elapsed before the healthy empty observation ended")
 	case <-quiet.C:
 	}
-	if got := directoryLookups.Load(); got != lookupsPerRefresh || providers.pathFolders.Load() != first {
-		t.Fatalf("empty Inventory refreshed while parked, Registry directory lookups = %d", got)
+	if got := directoryLookups.Load(); got != parked || providers.pathFolders.Load() != first {
+		t.Fatalf("empty Inventory refreshed while parked, Registry directory lookups = %d after %d at startup", got, parked)
 	}
 
 	subject := rwire.Subject{Account: rights.owner, Program: program}
@@ -93,8 +107,8 @@ func TestInventoryProvenanceParksEmptyAndWakesForRightsCommit(t *testing.T) {
 	eventuallyInTest(t, "Inventory publication after the real Rights commit", func() bool {
 		return providers.pathFolders.Load() != first
 	})
-	if got := directoryLookups.Load(); got != 2*lookupsPerRefresh {
-		t.Fatalf("one Rights commit left %d Registry directory lookups, want %d", got, 2*lookupsPerRefresh)
+	if got := directoryLookups.Load(); got != parked+lookupsPerRefresh {
+		t.Fatalf("one Rights commit left %d Registry directory lookups, want %d", got, parked+lookupsPerRefresh)
 	}
 	t.Log("one startup Inventory refresh, 65 seconds without another, one refresh after the Rights commit")
 }

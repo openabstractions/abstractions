@@ -87,7 +87,7 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 		t.Helper()
 		ended++
 		runJSON(t, "download ends", func(out, diag io.Writer) error {
-			return downloadCommand([]string{served(t, []byte("ending work "+strconv.Itoa(ended))), "--endpoint", endpoint, "--no-wait", "--json"}, out, diag)
+			return downloadCommand(withRuntimeProgram(t, []string{served(t, []byte("ending work "+strconv.Itoa(ended))), "--endpoint", endpoint, "--no-wait", "--json"}), out, diag)
 		})
 	}
 	jobs := modelplace.JobStoreIn(options.stateDir)
@@ -111,7 +111,7 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 	t.Cleanup(slow.Close)
 	t.Cleanup(func() { close(release) })
 	active := runJSON(t, "download running", func(out, diag io.Writer) error {
-		return downloadCommand([]string{slow.URL + "/running.bin", "--endpoint", endpoint, "--no-wait", "--json"}, out, diag)
+		return downloadCommand(withRuntimeProgram(t, []string{slow.URL + "/running.bin", "--endpoint", endpoint, "--no-wait", "--json"}), out, diag)
 	})
 	activeID := active.Receipt.OperationID
 	if activeID == "" {
@@ -134,7 +134,7 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 			t.Fatalf("%s: the running download's partial was removed: %v", when, err)
 		}
 		shown := runJSON(t, "jobs show running", func(out, diag io.Writer) error {
-			return jobsCommand([]string{"show", activeID, "--endpoint", endpoint, "--json"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", activeID, "--endpoint", endpoint, "--json"}), out, diag)
 		})
 		if shown.Snapshot == nil || (shown.Snapshot.State != "running" && shown.Snapshot.State != "pending") {
 			t.Fatalf("%s: the download is no longer running: %+v", when, shown.Snapshot)
@@ -149,7 +149,7 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 	}
 	body := bytes.Repeat([]byte("staged model bytes "), 4096)
 	staged := runJSON(t, "download staged", func(out, diag io.Writer) error {
-		return downloadCommand([]string{served(t, body), "--endpoint", endpoint, "--out", models, "--json", "--timeout", "90s"}, out, diag)
+		return downloadCommand(withRuntimeProgram(t, []string{served(t, body), "--endpoint", endpoint, "--out", models, "--json", "--timeout", "90s"}), out, diag)
 	})
 	stagedID := staged.Receipt.OperationID
 	if stagedID == "" || staged.Snapshot == nil || staged.Snapshot.State != "complete" {
@@ -164,9 +164,9 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 	// partial name holds bytes, as an interrupted transfer leaves them.
 	wanted := sha256.Sum256([]byte("other bytes"))
 	var out, diagnostics bytes.Buffer
-	assertExit(t, downloadCommand([]string{served(t, []byte("held bytes")), "--endpoint", endpoint, "--out", t.TempDir(), "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"}, &out, &diagnostics), exitEnded, "download with a wrong digest")
+	assertExit(t, downloadCommand(withRuntimeProgram(t, []string{served(t, []byte("held bytes")), "--endpoint", endpoint, "--out", t.TempDir(), "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"}), &out, &diagnostics), exitEnded, "download with a wrong digest")
 	listed := runJSON(t, "jobs list", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"list", "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	failedID := ""
 	for _, s := range listed.Snapshots {
@@ -184,13 +184,13 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 
 	// A completed download nothing linked: its result stays at any age.
 	unfetched := runJSON(t, "download unfetched", func(out, diag io.Writer) error {
-		return downloadCommand([]string{served(t, []byte("bytes a caller fetches later")), "--endpoint", endpoint, "--no-wait", "--json"}, out, diag)
+		return downloadCommand(withRuntimeProgram(t, []string{served(t, []byte("bytes a caller fetches later")), "--endpoint", endpoint, "--no-wait", "--json"}), out, diag)
 	})
 	unfetchedID := unfetched.Receipt.OperationID
 	unfetchedResult := filepath.Join(jobs, "results", unfetchedID)
 	for deadline := testWaitDeadline(t); ; time.Sleep(50 * time.Millisecond) {
 		shown := runJSON(t, "jobs show unfetched", func(out, diag io.Writer) error {
-			return jobsCommand([]string{"show", unfetchedID, "--endpoint", endpoint, "--json"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", unfetchedID, "--endpoint", endpoint, "--json"}), out, diag)
 		})
 		if shown.Snapshot != nil && shown.Snapshot.State == "complete" {
 			break
@@ -238,7 +238,7 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 	}
 
 	// The collected result reads as gone.
-	if err := jobsCommand([]string{"result", stagedID, "--out", filepath.Join(t.TempDir(), "again.bin"), "--endpoint", endpoint, "--json"}, io.Discard, io.Discard); err == nil {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"result", stagedID, "--out", filepath.Join(t.TempDir(), "again.bin"), "--endpoint", endpoint, "--json"}), io.Discard, io.Discard); err == nil {
 		t.Fatal("jobs result read a collected result")
 	}
 

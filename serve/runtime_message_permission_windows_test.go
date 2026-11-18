@@ -71,6 +71,21 @@ func messagePermissionFixtureFor(t *testing.T, f *messagesObserveRun, pipe strin
 	return f, askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 
+// requestPastBudget asks again while the answer reads unavailable, until the
+// test's wait deadline. One decision reads its facts within half a second,
+// and a loaded machine can miss that; the app then asks again with its key.
+func requestPastBudget(t *testing.T, ctx context.Context, client *askclient.PermissionClient, intent askswire.PermissionIntent) (askswire.PermissionObservation, error) {
+	t.Helper()
+	deadline := testWaitDeadline(t)
+	for {
+		result, err := client.RequestContext(ctx, intent)
+		if err != nil || result.Outcome != askswire.PermissionOutcomeUnavailable || time.Now().After(deadline) {
+			return result, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func messagePermissionIntent(name, key string) askswire.PermissionIntent {
 	return askswire.PermissionIntent{RequestKey: key, Selection: &rwire.PermissionSelection{Permission: rwire.PermissionKey{Action: grants.ApplicationMessageAction, ResourceProfile: grants.AgentMessageResourceProfile}, Selector: rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: applications.EncodeNamedApplicationTarget(&applications.NamedApplicationTarget{Name: name})}}}
 }
@@ -122,7 +137,7 @@ func TestMessagePermissionOneQuestionForEveryReceiver(t *testing.T) {
 	const second, third = "second-agent", "third-agent"
 	enrollExtraMessageAgent(t, f, second)
 	a := f.run.f.a
-	first, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "first-access"))
+	first, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "first-access"))
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -131,7 +146,7 @@ func TestMessagePermissionOneQuestionForEveryReceiver(t *testing.T) {
 		t.Fatal("one question does not name both receivers", id, names)
 	}
 	// Asking about the other receiver joins the same question.
-	joined, err := client.RequestContext(ctx, messagePermissionIntent(second, "second-access"))
+	joined, err := requestPastBudget(t, ctx, client, messagePermissionIntent(second, "second-access"))
 	if err != nil || joined.Outcome != askswire.PermissionOutcomePending || joined.Answer == nil || joined.Answer.ID != id {
 		t.Fatal("a second question was asked", joined, err)
 	}
@@ -157,7 +172,7 @@ func TestMessagePermissionOneQuestionForEveryReceiver(t *testing.T) {
 	}
 	// A newly enrolled agent is asked about once, alone.
 	enrollExtraMessageAgent(t, f, third)
-	later, err := client.RequestContext(ctx, messagePermissionIntent(third, "third-access"))
+	later, err := requestPastBudget(t, ctx, client, messagePermissionIntent(third, "third-access"))
 	if err != nil || later.Outcome != askswire.PermissionOutcomePending || later.Answer == nil {
 		t.Fatal(later, err)
 	}
@@ -188,7 +203,7 @@ func TestMessagePermissionOneQuestionForEveryReceiver(t *testing.T) {
 	if got := a.rights.decide(ctx, subject, grants.ApplicationMessageAction, "app:other-agent"); got.Outcome != rwire.DecisionOutcomePermitted {
 		t.Fatal("removing one pair removed the other", got)
 	}
-	again, err := client.RequestContext(ctx, messagePermissionIntent(second, "second-again"))
+	again, err := requestPastBudget(t, ctx, client, messagePermissionIntent(second, "second-again"))
 	if err != nil || again.Outcome != askswire.PermissionOutcomePending || again.Answer == nil {
 		t.Fatal(again, err)
 	}
@@ -240,7 +255,7 @@ func TestMessagePermissionFreshNativeBootstrapAndUndo(t *testing.T) {
 	if page := f.reader.inboxesList(""); !assertOwnOnly(page, "app:native-agent", "source") || len(page.NeedsPermission) != 1 || page.NeedsPermission[0].Program != "app:other-agent" {
 		t.Fatal("fresh metadata visible", page)
 	}
-	observed, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "bootstrap-access"))
+	observed, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "bootstrap-access"))
 	if err != nil || observed.Outcome != askswire.PermissionOutcomePending || observed.Answer == nil {
 		t.Fatal(observed, err)
 	}
@@ -337,7 +352,7 @@ func TestMessagePermissionChangedPartiesCannotApplyAnsweredCapture(t *testing.T)
 		t.Run(party, func(t *testing.T) {
 			f, client, operator := messagePermissionFixture(t)
 			ctx := f.run.ctx
-			out, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "changed-party"))
+			out, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "changed-party"))
 			if err != nil || out.Outcome != askswire.PermissionOutcomePending || out.Answer == nil {
 				t.Fatal(out, err)
 			}

@@ -78,12 +78,18 @@ type runtimeLeases struct {
 func (r *runtimeLeases) bound() downloadLeases {
 	r.once.Do(func() {
 		endpoint, err := resourceTableEndpoint(r.options)
+		var transport listen.FrameClient
+		if err == nil {
+			transport, err = runtimeSelfTransport(endpoint)
+		}
 		if err != nil {
-			r.report(err)
+			if r.report != nil {
+				r.report(err)
+			}
 			r.leases = absentLeases{err: err}
 			return
 		}
-		r.leases = resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+		r.leases = resclient.NewWithTransport(transport)
 	})
 	return r.leases
 }

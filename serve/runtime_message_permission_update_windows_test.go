@@ -40,7 +40,7 @@ func TestMessagePermissionUpdatedPartyAsksAfresh(t *testing.T) {
 	if err := f.run.d.refreshMessageParties(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "after-update"))
+	fresh, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "after-update"))
 	if err != nil || fresh.Outcome != askswire.PermissionOutcomePending || fresh.Answer == nil || fresh.Answer.ID == first.Answer.ID {
 		t.Fatal("updated party did not get a fresh question", fresh, err)
 	}
@@ -70,7 +70,7 @@ func TestMessagePermissionRequestRebuildsClearedMessagingFacts(t *testing.T) {
 	}
 	defer func() { a.rights.policy.RefreshMetaHolder = refresh }()
 	// The receiver has never opened an inbox: it is not running.
-	out, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "receiver-closed"))
+	out, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "receiver-closed"))
 	if err != nil || out.Outcome != askswire.PermissionOutcomePending || out.Answer == nil {
 		t.Fatal("request while the receiver is closed", out, err)
 	}
@@ -84,7 +84,7 @@ func TestMessagePermissionSavedRuleSurvivesConnectorUpdate(t *testing.T) {
 	ctx := f.run.ctx
 	a := f.run.f.a
 	self := messages1608Presence(t, f.run, f.reader.call, "", "source")
-	first, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "saved-before-update"))
+	first, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "saved-before-update"))
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}

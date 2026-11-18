@@ -82,7 +82,7 @@ func serveAppKeyConfig(t *testing.T, rights *runtimeRights, d *applicationDirect
 	// Each call ends at the test's wait deadline.
 	calls, endCalls := testWaitContext(t, context.Background())
 	t.Cleanup(endCalls)
-	return listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}.WithContext(calls)
+	return listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), MaxFrame: 1 << 20}.WithContext(calls)
 }
 
 // Ruling 2026-11-27 panel-declarations, ruling 1: the operator reads and

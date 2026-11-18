@@ -4,6 +4,7 @@ package win
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"os"
 	"runtime"
@@ -440,6 +441,28 @@ func (p openPrompt) outcome(t *testing.T) (string, bool) {
 	}
 }
 
+// answered waits for the answer a person's input gives. A loaded machine
+// delivers posted input seconds late, so the wait ends with the test's own
+// deadline and the prompt closes there.
+func (p openPrompt) answered(t *testing.T) (string, bool) {
+	t.Helper()
+	ctx, cancel := t.Context(), func() {}
+	if deadline, ok := t.Deadline(); ok {
+		ctx, cancel = context.WithDeadline(ctx, time.Now().Add(min(time.Until(deadline)*9/10, answerDelivery)))
+	}
+	defer cancel()
+	select {
+	case option := <-p.answer:
+		return option, true
+	case <-ctx.Done():
+		return p.outcome(t)
+	}
+}
+
+// answerDelivery bounds the wait for posted input on a loaded machine, so a
+// prompt that never answers fails its own test and not the whole package.
+const answerDelivery = 2 * time.Minute
+
 func (p openPrompt) button(id int) uintptr {
 	h, _, _ := permissionGetItem.Call(p.hwnd, uintptr(id))
 	return h
@@ -587,7 +610,7 @@ func TestRealInputIgnoresProgrammaticAnswers(t *testing.T) {
 		t.Run(attack.name, func(t *testing.T) {
 			open := openGuarded(t, desktop, guardedFixture(false))
 			<-onPromptDesktop(t, desktop, func() { attack.run(open) })
-			if option, answered := open.outcome(t); !answered || option != attack.answer {
+			if option, answered := open.answered(t); !answered || option != attack.answer {
 				t.Fatalf("without the guard the attack answered %q (answered=%t), want %q: the attack is not live", option, answered, attack.answer)
 			}
 			logged.Reset()
@@ -641,7 +664,7 @@ func TestRealInputAnswersFromThePerson(t *testing.T) {
 		t.Run(person.name, func(t *testing.T) {
 			open := openGuarded(t, desktop, guardedFixture(true))
 			<-onPromptDesktop(t, desktop, func() { person.run(open) })
-			if option, answered := open.outcome(t); !answered || option != person.answer {
+			if option, answered := open.answered(t); !answered || option != person.answer {
 				t.Fatalf("the person's %s answered %q (answered=%t), want %q", person.name, option, answered, person.answer)
 			}
 		})

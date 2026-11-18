@@ -110,7 +110,7 @@ func TestConfigNativeOperatorReadIsIndependentAndRevocationSurvivesRestart(t *te
 	})
 	calls, endCalls := testWaitContext(t, ctx)
 	t.Cleanup(endCalls)
-	transport := listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}.WithContext(calls)
+	transport := listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), MaxFrame: 1 << 20}.WithContext(calls)
 	reader := wire.NewConfigReaderV2Client(transport)
 	first, err := reader.Read([]string{"messages_start_questions"})
 	if err != nil || first.Outcome != wire.ReadOutcomeRead || len(first.Entries) != 1 || !first.Entries[0].Value.Boolean {

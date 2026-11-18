@@ -109,7 +109,7 @@ func TestIsolatedRuntimeConfigDoesNotReadOrWriteRealProfile(t *testing.T) {
 		}
 	}()
 
-	reader := configclient.NewWithTransport(listen.FrameClient{Endpoint: options.configEndpoint})
+	reader := configclient.NewWithTransport(listen.FrameClient{Endpoint: options.configEndpoint, Server: fixtureServer(options.configEndpoint)})
 	snapshot, err := reader.Read(configclient.RunOverrides{})
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestIsolatedRuntimeConfigDoesNotReadOrWriteRealProfile(t *testing.T) {
 		t.Fatalf("isolated runtime's config reader answered with an unexpected setting: %+v", snapshot)
 	}
 
-	editor := configclient.NewEditorWithTransport(listen.FrameClient{Endpoint: options.configEndpoint})
+	editor := configclient.NewEditorWithTransport(listen.FrameClient{Endpoint: options.configEndpoint, Server: fixtureServer(options.configEndpoint)})
 	user, err := editor.ReadUser()
 	if err != nil {
 		t.Fatal(err)

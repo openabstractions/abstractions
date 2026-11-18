@@ -1278,7 +1278,7 @@ func setCompleteRule(t *testing.T, endpoint, program, host string, permit bool) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	operator, err := client.New(endpoint).ResolveRightsOperator(ctx, client.Requirements{})
+	operator, err := fixtureMachine(t, endpoint).ResolveRightsOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

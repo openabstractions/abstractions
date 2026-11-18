@@ -168,7 +168,7 @@ func newObserveFixture(t *testing.T) *observeFixture {
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done; provider.Close(); close(stop); <-followed })
-	return &observeFixture{o: o, op: inferenceclient.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}), rights: r, journal: journal,
+	return &observeFixture{o: o, op: inferenceclient.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), rights: r, journal: journal,
 		caller: rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(filepath.Clean(exe))},
 		admin:  inference.Subject{Account: r.owner, Program: r.operators[1]}}
 }

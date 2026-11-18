@@ -506,6 +506,7 @@ TestAppsPageShowsMoreAppsThanOnePage	14.37	3
 TestAppsPictureSnapshot	0.00	2
 TestArchiveInventoryListsTheStoreAndMarksItOfflineAfterThreeSeconds	3.00	1
 TestArchiveInventoryObjectsAndOverlappingPages	0.01	1
+TestArchiveRestoreAsksTheRuntimesOwnResourceService	1	2
 TestArchiveRestoreWorkerPassesOnWakeAndReportsListErrors	0.01	2
 TestArchiveSettingImportsTheStateFileOnce	0.09	3
 TestArchiveSettingReadFollowsTheCallersDeadline	0.05	2
@@ -1533,6 +1534,7 @@ TestMediationReadinessRequiresTheServingProcessAndReadyInference	0.86	1
 TestMediationReadinessRetriesEveryProofReadAgainstCurrentRoutes	0.09	1
 TestMediationReadinessRetriesUntilTheRealRouteDescribes	0.09	2
 TestMediationReadinessUsesTheRouteContext	0.05	2
+TestMediationStoppedRouteReopensAfterItsCallsDrain	0.30	2
 TestMessagingFactsReadAgainAfterAWriteDuringTheRead	1.00	2
 TestMessageAccessContextFromKey	0.00	2
 TestMessageAccessNoticeBodies	0.00	2
@@ -2599,6 +2601,7 @@ TestPyTorchSetsRequireShippedImageOrExplicitRecipe	0.02	1
 TestCopiedOfferRecipesGainNothingAndAreRechecked	0.02	1
 TestOfferRecipePinHoldsUntilTheRecipeLeaves	0.02	2
 TestReinstalledPackageVouchesAgain	1.01	2
+TestRuntimeMismatchCauseNamesTheTrustChecksCause	1	2
 TestSignedProgramNamingAPackageEngineUpdatesInPlace	0.02	3
 TestQuestionNamesTheServersDeclaringApp	0.02	3
 TestQuestionTextCannotSteerTheTier	0.17	3

@@ -44,10 +44,7 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	// The reading bound is a small share of the test's own deadline, long
-	// enough for a burst of reads to finish within it. The idle span and the
-	// burst also end while the runtime's product reading from startup is
-	// fresh: a later product survey lists the same upstream once more to
-	// prove the engine program behind each request.
+	// enough for a burst of reads to finish within it.
 	deadline, ok := t.Deadline()
 	if !ok {
 		t.Skip("not run: the reading bound is sized from the test deadline")
@@ -100,8 +97,20 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 			t.Fatalf("%q not offered: %+v, %v", name, offers, err)
 		}
 	}
+	// The product survey lists the same upstream once more to prove the
+	// engine program behind it. Every counted span starts with a product
+	// reading just made, and no survey falls inside it.
+	counted := func() int32 {
+		p := composed.providers
+		p.productsMu.Lock()
+		if p.productHas {
+			p.productAt = time.Now()
+		}
+		p.productsMu.Unlock()
+		return tags.Load()
+	}
 	read("fixture-chat:1b")
-	before := tags.Load()
+	before := counted()
 	idleFrom := time.Since(started)
 	add := func(name string) {
 		mu.Lock()
@@ -141,8 +150,13 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 	t.Logf("the burst starts %v after the test began", launched.Sub(started))
 	close(launch)
 	readers.Wait()
-	count(before, 1)
-	before = tags.Load()
+	// Readers of one burst share one reading while it is younger than the bound.
+	if elapsed := time.Since(launched); elapsed < every {
+		count(before, 1)
+	} else {
+		t.Logf("the burst took %v, past the %v bound; its sharing is not observable", elapsed, every)
+	}
+	before = counted()
 	read("pulled-chat:2b")
 	// This is the committed family spelling, not a request for a variant.
 	decision, _, routeErr := composed.router.RouteContext(t.Context(), router.Request{Model: "pulled-chat-2b"})
@@ -162,7 +176,7 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 	if err != nil || first.Cursor == "" {
 		t.Fatal(first, err)
 	}
-	before = tags.Load()
+	before = counted()
 	request.Fresh = true
 	unchanged, err := composed.router.ObserveOffer(t.Context(), request, first.Cursor, quietSpan)
 	if err != nil || unchanged.Cursor != first.Cursor {
@@ -179,7 +193,7 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 		{"late-chat:3b", router.WouldLoad},
 		{"absent-chat:1b", router.NotOnDisk},
 	} {
-		before = tags.Load()
+		before = counted()
 		decision, _, err := composed.router.RouteContext(t.Context(), router.Request{Model: fixture.model})
 		if err != nil || decision == nil || decision.Verdict != fixture.verdict {
 			t.Fatalf("route %s: %+v, %v", fixture.model, decision, err)

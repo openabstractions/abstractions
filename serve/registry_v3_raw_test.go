@@ -59,6 +59,7 @@ func TestRegistryV3NativeRawSpecBoundBeforePublication(t *testing.T) {
 	r.providers.registrationDirectory = func() *applicationDirectory { return d }
 	r.providers.installation = ""
 	endpoint := listen.Endpoint(fmt.Sprintf("registry3-raw-%d-%d", os.Getpid(), endpointSeq.Add(1)))
+	skipWithoutProgramProof(t, endpoint)
 	h, err := listenRegistry(endpoint, r, caller.Account, func(err error) { t.Log(err) })
 	if err != nil {
 		t.Fatal(err)

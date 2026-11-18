@@ -60,11 +60,11 @@ func TestAppCheckPrintsEveryDeclarationDefect(t *testing.T) {
 
 func TestAppCheckUsage(t *testing.T) {
 	for _, args := range [][]string{{"check"}, {"check", "a.json", "b.json"}, {"check", "a.json", "--timeout", "-1s"}, {"check", filepath.Join(t.TempDir(), "absent.json")}} {
-		err := appCommand(args, io.Discard, io.Discard)
+		err := appCommand(withRuntimeProgram(t, args), io.Discard, io.Discard)
 		assertExit(t, err, exitUsage, strings.Join(args, " "))
 	}
 	for _, args := range [][]string{{}, {"preview"}} {
-		err := appCommand(args, io.Discard, io.Discard)
+		err := appCommand(withRuntimeProgram(t, args), io.Discard, io.Discard)
 		assertExit(t, err, exitUsage, strings.Join(args, " "))
 	}
 	var help bytes.Buffer
@@ -85,7 +85,7 @@ func TestApplicationsCommandsAndCallUsage(t *testing.T) {
 		{"call", "fixture", "note.read", "--args-file", filepath.Join(t.TempDir(), "absent.json")},
 		{"commands", "fixture", "--propose"}, {"call", "fixture", "note.read", "--timeout", "-1s"},
 	} {
-		err := applicationsCommand(args, io.Discard, io.Discard)
+		err := applicationsCommand(withRuntimeProgram(t, args), io.Discard, io.Discard)
 		assertExit(t, err, exitUsage, strings.Join(args, " "))
 	}
 	var help bytes.Buffer

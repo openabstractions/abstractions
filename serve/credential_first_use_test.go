@@ -87,7 +87,7 @@ func TestNativeCallerMissingNamedUseAsksThenRetriesOnlyThatCredential(t *testing
 	sink := t.TempDir()
 	download := func(name, locator string) error {
 		var out, diag bytes.Buffer
-		err := downloadCommand([]string{locator, "--credential", name, "--endpoint", options.endpoint, "--out", sink, "--json", "--timeout", "90s"}, &out, &diag)
+		err := downloadCommand(withRuntimeProgram(t, []string{locator, "--credential", name, "--endpoint", options.endpoint, "--out", sink, "--json", "--timeout", "90s"}), &out, &diag)
 		transcript.WriteString(out.String() + diag.String())
 		if err != nil {
 			transcript.WriteString(err.Error())

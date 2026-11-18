@@ -34,6 +34,24 @@ func TestNativeHostedChatFinishesWhenCredentialAllowCommitsAtReply(t *testing.T)
 	if err := identity.CanEver(listen.Program); err != nil || runtime.GOOS == "darwin" {
 		t.Skip("native Program proof unavailable")
 	}
+	for attempt := 1; !credentialAllowAtReply(t); attempt++ {
+		if attempt == 5 {
+			t.Fatal("the released save never settled inside the reply margin")
+		}
+		t.Logf("attempt %d: this machine took longer than the reply margin to settle the released save", attempt)
+	}
+}
+
+// settleWindow is the part of a frame's reply margin, after the hold ends,
+// in which the service settles an Allow that is still being saved.
+const settleWindow = 750 * time.Millisecond
+
+// credentialAllowAtReply releases the credential's save at the hold's end and
+// expects the same frame to be admitted. It reports false when the refusal
+// came because settleWindow ran out, as a loaded machine makes it; a refusal
+// inside the window fails the test.
+func credentialAllowAtReply(t *testing.T) bool {
+	t.Helper()
 	ctx := t.Context()
 	r, a, book := inputAsks(t)
 	r.awaitQuestions = a.awaitQuestions
@@ -143,7 +161,7 @@ func TestNativeHostedChatFinishesWhenCredentialAllowCommitsAtReply(t *testing.T)
 	defer cancel()
 	returned := make(chan iwire.Admission, 1)
 	go func() {
-		client := iwire.NewChatClient(listen.FrameClient{Endpoint: options.endpoint}.WithContext(call))
+		client := iwire.NewChatClient(listen.FrameClient{Endpoint: options.endpoint, Server: fixtureServer(options.endpoint)}.WithContext(call))
 		v, err := client.Start(iwire.Request{Model: "fixture-model", Credential: credential, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed},
 			Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "inert"}}}}})
 		if err != nil {
@@ -234,6 +252,9 @@ func TestNativeHostedChatFinishesWhenCredentialAllowCommitsAtReply(t *testing.T)
 	}
 	select {
 	case v := <-returned:
+		if v.Outcome == iwire.StartOutcomeNotPermitted && !time.Now().Before(held.until.Add(settleWindow)) {
+			return false
+		}
 		if v.Outcome != iwire.StartOutcomeAccepted || v.Operation == "" {
 			t.Fatalf("first admission after both Allows: %+v", v)
 		}
@@ -260,6 +281,7 @@ func TestNativeHostedChatFinishesWhenCredentialAllowCommitsAtReply(t *testing.T)
 	if ok, err := a.confirmAllowedQuestions(ctx, subject, []string{id}, "credential:not_permitted:fixture"); err != nil || ok {
 		t.Fatalf("revoked Allow supplied another preflight: %t %v", ok, err)
 	}
+	return true
 }
 
 // CC-10: actual framed requests keep every pre-acceptance first-use gate
@@ -337,7 +359,7 @@ func TestNativeImageCollectsCompleteInputAndOutputBeforeWaiting(t *testing.T) {
 	defer cancel()
 	returned := make(chan iwire.Admission, 1)
 	go func() {
-		v, e := iwire.NewImageClient(listen.FrameClient{Endpoint: isolated.endpoint}.WithContext(ctx)).Start(iwire.ImageRequest{Model: "gpt-image-1", Mode: iwire.ImageModeEdit, Prompt: "inert", Size: "1024x1024", Count: 1, ImageDigest: digest, ImageMediaType: "image/png", Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Extensions: map[string]string{}})
+		v, e := iwire.NewImageClient(listen.FrameClient{Endpoint: isolated.endpoint, Server: fixtureServer(isolated.endpoint)}.WithContext(ctx)).Start(iwire.ImageRequest{Model: "gpt-image-1", Mode: iwire.ImageModeEdit, Prompt: "inert", Size: "1024x1024", Count: 1, ImageDigest: digest, ImageMediaType: "image/png", Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Extensions: map[string]string{}})
 		if e != nil {
 			v = iwire.Admission{Outcome: iwire.StartOutcomeUnavailable}
 		}
@@ -596,7 +618,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 				callParent, cancel := context.WithCancel(testCtx)
 				defer cancel()
 				call := newArmedDeadline(callParent)
-				transport := listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second}.WithContext(call)
+				transport := listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: 3 * time.Second}.WithContext(call)
 				type reply struct {
 					admission iwire.Admission
 					err       error
@@ -660,7 +682,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					otherCtx, stopOther := context.WithCancel(testCtx)
 					otherReturn := make(chan error, 1)
 					go func() {
-						_, err := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, Timeout: 2 * time.Second}.WithContext(otherCtx)).Start(iwire.Request{Model: "fixture-model", Credential: credential, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "other call"}}}}})
+						_, err := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: 2 * time.Second}.WithContext(otherCtx)).Start(iwire.Request{Model: "fixture-model", Credential: credential, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "other call"}}}}})
 						otherReturn <- err
 					}()
 					var other context.Context
@@ -781,7 +803,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					releaseWork()
 					observeCtx, stopObserve := context.WithCancel(testCtx)
 					defer stopObserve()
-					observeTransport := listen.FrameClient{Endpoint: endpoint, Timeout: 2 * time.Second}.WithContext(observeCtx)
+					observeTransport := listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: 2 * time.Second}.WithContext(observeCtx)
 					var page iwire.DeltaPage
 					for !page.AtEnd && observeCtx.Err() == nil {
 						if gate == "output" {

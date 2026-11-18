@@ -129,7 +129,7 @@ func TestEngineCheckOfAnUnpackedPackageStartsNoRuntime(t *testing.T) {
 		}
 		return err
 	})
-	err = engineCommand([]string{"check", template, "--endpoint", testPipe("oa-engine-check", "nobody")}, &out, &diagnostics)
+	err = engineCommand(withRuntimeProgram(t, []string{"check", template, "--endpoint", testPipe("oa-engine-check", "nobody")}), &out, &diagnostics)
 	if code := exitStatus(err); code != exitUsage {
 		t.Fatalf("--endpoint exits %d, want misuse", code)
 	}

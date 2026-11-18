@@ -28,20 +28,33 @@ func startStopRuntimeAfter(t *testing.T, options runtimeFlags, whileReady func()
 	ready, done := make(chan struct{}), make(chan error, 1)
 	started := time.Now()
 	go func() { done <- runRuntimeReady(ctx, options, func() error { close(ready); return nil }) }()
+	// The runtime stops before this returns, also when whileReady or the
+	// start fails the test: a runtime left running keeps its endpoints.
+	stopped := false
+	defer func() {
+		if stopped {
+			return
+		}
+		cancel()
+		if err := awaitStopped(t, done, "runtime"); err != nil {
+			t.Error(err)
+		}
+	}()
 	select {
 	case <-ready:
 	case err := <-done:
+		stopped = true
 		cancel()
 		t.Fatalf("startup: %v", err)
 	case <-testWait(t):
 		dumpGoroutines()
-		cancel()
 		t.Fatal("runtime not ready by the test's deadline")
 	}
 	took := time.Since(started)
 	if whileReady != nil {
 		whileReady()
 	}
+	stopped = true
 	cancel()
 	if err := awaitStopped(t, done, "runtime"); err != nil {
 		t.Fatal(err)
@@ -57,7 +70,7 @@ func readConfigAsTheRuntime(t *testing.T, options runtimeFlags) {
 	t.Helper()
 	calls, endCalls := testWaitContext(t, context.Background())
 	defer endCalls()
-	transport := listen.FrameClient{Endpoint: options.configEndpoint, MaxFrame: 1 << 20}.WithContext(calls)
+	transport := listen.FrameClient{Endpoint: options.configEndpoint, Server: fixtureServer(options.configEndpoint), MaxFrame: 1 << 20}.WithContext(calls)
 	if result, err := wire.NewConfigReaderV2Client(transport).Read([]string{"messages_start_questions"}); err != nil || result.Outcome != wire.ReadOutcomeRead {
 		t.Fatal("the runtime's own program could not read its configuration", result, err)
 	}

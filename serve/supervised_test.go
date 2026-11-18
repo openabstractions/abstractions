@@ -237,6 +237,7 @@ func isolatedRuntime(t *testing.T, opts ...isolatedRuntimeOptions) (runtimeFlags
 		if options.Gateway {
 			o.gateway, o.gatewayEphemeral = "127.0.0.1:0", true
 		}
+		showRuntimeRecordsOnFailure(t, &o)
 		return o, args
 	}
 	o := runtimeFlags{endpoint: endpoint("r"), logEndpoint: endpoint("l"), configEndpoint: endpoint("c"), out: filepath.Join(state, "records"), jobEndpoint: endpoint("j"), stateDir: state}
@@ -244,6 +245,7 @@ func isolatedRuntime(t *testing.T, opts ...isolatedRuntimeOptions) (runtimeFlags
 	if options.Gateway {
 		o.gateway, o.gatewayEphemeral = "127.0.0.1:0", true
 	}
+	showRuntimeRecordsOnFailure(t, &o)
 	args := []string{"serve", "runtime", "--supervised", "--endpoint", o.endpoint, "--log-endpoint", o.logEndpoint, "--config-endpoint", o.configEndpoint, "--out", o.out, "--jobs-endpoint", o.jobEndpoint, "--state-dir", o.stateDir}
 	args = append(args, "--fixture-provider-anchor", mustProviderEndpoint(t, "provider-v1"))
 	return o, args

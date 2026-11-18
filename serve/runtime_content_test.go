@@ -186,7 +186,7 @@ func TestGeneratedOutputReadProvenanceSurvivesRestartAndRevocation(t *testing.T)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() { _ = server.Serve(ctx) }()
-		reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: restarted.endpoint})
+		reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: restarted.endpoint, Server: fixtureServer(restarted.endpoint)})
 		opened, err := reader.Open(ctx, digest)
 		if err != nil || opened.Outcome != storageclient.OpenOutcomeOpened {
 			t.Fatalf("IPC open=%+v %v", opened, err)

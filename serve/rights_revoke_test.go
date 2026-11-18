@@ -22,7 +22,7 @@ func TestRightsRevokeSaysWhetherARuleMatched(t *testing.T) {
 	text := func(args ...string) string {
 		t.Helper()
 		var out, diagnostics bytes.Buffer
-		if err := rightsCommand(append(args, "--endpoint", options.endpoint), &out, &diagnostics); err != nil {
+		if err := rightsCommand(withRuntimeProgram(t, append(args, "--endpoint", options.endpoint)), &out, &diagnostics); err != nil {
 			t.Fatalf("rights %v: %v\n%s%s", args, err, out.String(), diagnostics.String())
 		}
 		return out.String()

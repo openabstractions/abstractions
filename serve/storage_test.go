@@ -42,7 +42,7 @@ func storageTree(t *testing.T, root string) map[string]string {
 func TestStorageHelpAndArguments(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"check", "--help"}} {
 		var out, diagnostics bytes.Buffer
-		err := storageCommand(args, &out, &diagnostics)
+		err := storageCommand(withRuntimeProgram(t, args), &out, &diagnostics)
 		if err != nil && !errors.Is(err, flag.ErrHelp) {
 			t.Fatal(err)
 		}

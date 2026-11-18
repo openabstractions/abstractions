@@ -34,7 +34,9 @@ func runtimeMismatchCause(detail string) (string, bool) {
 		return "", false
 	}
 	cause := strings.TrimSpace(strings.TrimPrefix(detail[i+len(marker):], ":"))
-	if cause == "" {
+	// A cause that starts with "." is the resolver's next sentence: the
+	// trust check itself named no cause.
+	if cause == "" || strings.HasPrefix(cause, ".") {
 		cause = "the connected server did not match the program, account or process this command expects"
 	}
 	return cause, true

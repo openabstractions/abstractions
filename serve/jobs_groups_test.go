@@ -58,7 +58,7 @@ func groupJobs(t *testing.T, endpoint string) *client.JobsClient {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
 	defer cancel()
-	jobs, err := client.New(endpoint).ResolveJobAcceptance(ctx, client.Requirements{Guarantees: api.AdmissionGuarantees})
+	jobs, err := fixtureMachine(t, endpoint).ResolveJobAcceptance(ctx, client.Requirements{Guarantees: api.AdmissionGuarantees})
 	if err != nil {
 		t.Fatal(err)
 	}

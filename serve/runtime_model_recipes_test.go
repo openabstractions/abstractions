@@ -93,7 +93,7 @@ func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	c := modelclient.NewWithTransport(listen.FrameClient{Endpoint: modelEndpoint})
+	c := modelclient.NewWithTransport(listen.FrameClient{Endpoint: modelEndpoint, Server: fixtureServer(modelEndpoint)})
 	fit := func(frames int64) modelclient.RecipeFitResult {
 		t.Helper()
 		got, err := c.FitRecipesContext(ctx, modelclient.CatalogUseVideo, 1280, 704, frames)

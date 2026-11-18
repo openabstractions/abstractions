@@ -56,7 +56,7 @@ func TestModelsOffersReadsTheVerifiedRouterUnderCurrentRights(t *testing.T) {
 		if expectedProgram != "" {
 			args = append(args, "--runtime-program", expectedProgram)
 		}
-		err := modelsCommand(args, &out, &diagnostics)
+		err := modelsCommand(withRuntimeProgram(t, args), &out, &diagnostics)
 		return out.Bytes(), err
 	}
 	t.Setenv(runtimeEndpointVar, unreachableEndpoint(t))

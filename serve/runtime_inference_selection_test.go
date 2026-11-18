@@ -31,7 +31,7 @@ func TestSelectionOperatorV2UnpinnedCASAndBoundScope(t *testing.T) {
 	}
 	call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	operator := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint})
+	operator := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	policy := iwire.SelectionPolicyV2{Name: "offline", Candidates: []iwire.SelectionCandidateV2{
 		{Model: "cloud-model", Placement: iwire.CandidatePlacementHosted, Credential: "cloudcred"},
 		{Model: "local-model", Placement: iwire.CandidatePlacementLocal}}}
@@ -132,7 +132,7 @@ func TestSelectionOperatorV2PinAndScope(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	v2 := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint})
+	v2 := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	policy := iwire.SelectionPolicyV2{Name: "pinned", Candidates: []iwire.SelectionCandidateV2{{Model: "image-model", Placement: iwire.CandidatePlacementLocal, Provider: "comfyui"}}}
 	created, err := v2.Put(ctx, "", "", policy)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied {
@@ -234,7 +234,7 @@ func TestSelectionOperatorV2OwnReadNeedsNoGrant(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	v2 := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint})
+	v2 := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	own := iwire.SelectionPolicyV2{Name: "oa-chat-default", Candidates: []iwire.SelectionCandidateV2{{Model: "local-model", Placement: iwire.CandidatePlacementLocal}}}
 	created, err := v2.Put(ctx, "", "", own)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied {

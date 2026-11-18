@@ -92,7 +92,7 @@ func TestEnvironmentEndpointYieldsToExplicitEndpoint(t *testing.T) {
 	t.Setenv(runtimeEndpointVar, unreachableEndpoint(t))
 	explicit := unreachableEndpoint(t)
 	var out, diag bytes.Buffer
-	err := jobsCommand([]string{"list", "--endpoint", explicit, "--timeout", "2s"}, &out, &diag)
+	err := jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", explicit, "--timeout", "2s"}), &out, &diag)
 	if err == nil {
 		t.Fatal("jobs list --endpoint: err = nil, want a failure dialing the explicit endpoint")
 	}
@@ -122,17 +122,17 @@ func TestDeadEndpointGetsFriendlyMessage(t *testing.T) {
 	}{
 		{"download", func() (string, error) {
 			var out, diag bytes.Buffer
-			err := downloadCommand([]string{"http://example.invalid/x", "--endpoint", endpoint, "--timeout", "2s"}, &out, &diag)
+			err := downloadCommand(withRuntimeProgram(t, []string{"http://example.invalid/x", "--endpoint", endpoint, "--timeout", "2s"}), &out, &diag)
 			return out.String() + diag.String(), err
 		}},
 		{"jobs list", func() (string, error) {
 			var out, diag bytes.Buffer
-			err := jobsCommand([]string{"list", "--endpoint", endpoint, "--timeout", "2s"}, &out, &diag)
+			err := jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--timeout", "2s"}), &out, &diag)
 			return out.String() + diag.String(), err
 		}},
 		{"rights list", func() (string, error) {
 			var out, diag bytes.Buffer
-			err := rightsCommand([]string{"list", "--endpoint", endpoint, "--timeout", "2s"}, &out, &diag)
+			err := rightsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--timeout", "2s"}), &out, &diag)
 			return out.String() + diag.String(), err
 		}},
 	}
@@ -161,7 +161,7 @@ func TestDeadEndpointGetsFriendlyMessage(t *testing.T) {
 
 	t.Run("probe all", func(t *testing.T) {
 		var out, diag bytes.Buffer
-		err := probeCommand([]string{"all", "--endpoint", endpoint, "--timeout", "2s"}, &out, &diag)
+		err := probeCommand(withRuntimeProgram(t, []string{"all", "--endpoint", endpoint, "--timeout", "2s"}), &out, &diag)
 		// A dead runtime fails the command (backlog O-2) after printing
 		// every result.
 		assertExit(t, err, exitNotResolved, "probe all")

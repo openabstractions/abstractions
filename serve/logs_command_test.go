@@ -230,7 +230,7 @@ func logsConsentCase(t *testing.T, option string, wantReads int) {
 		t.Fatal("the command's own image is not the runtime target")
 	}
 	local := client.Requirements{Scope: client.ScopeLocal}
-	machine := client.New(listen.Endpoint(options.endpoint))
+	machine := fixtureMachine(t, listen.Endpoint(options.endpoint))
 	questions, err := machine.ResolveAsksPermissionOperator(t.Context(), local)
 	if err != nil {
 		t.Fatal(err)

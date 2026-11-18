@@ -127,6 +127,11 @@ jobs:
           python3 tools/nightly_workspace.py --siblings "$siblings" $repos
           go work init
           find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | tr '\n' '\0' | xargs -0 go work use
+      - name: temporary default Keychain (macOS)
+        # Credential tests use the Mac's own file-based Keychain store; the
+        # hosted runner's account has no default Keychain of its own.
+        if: runner.os == 'macOS'
+        run: sh tools/macos_test_keychain.sh create
       - name: build and test
         run: |
           if [ -f "$GITHUB_WORKSPACE/go.work" ]; then export GOWORK="$GITHUB_WORKSPACE/go.work"; fi
@@ -158,6 +163,9 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+      - name: delete the temporary Keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: sh tools/macos_test_keychain.sh delete
   serve-windows:
     # The serve package's tests take longer than one job's hour on Windows;
     # serve/testdata/windows-shards.tsv splits them in three by measured time.
@@ -279,6 +287,11 @@ jobs:
           go work init
           find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | tr '\n' '\0' | xargs -0 go work use
           cat go.work
+      - name: temporary default Keychain (macOS)
+        # Credential tests use the Mac's own file-based Keychain store; the
+        # hosted runner's account has no default Keychain of its own.
+        if: runner.os == 'macOS'
+        run: sh tools/macos_test_keychain.sh create
       - name: build and test
         run: |
           if [ -f "$GITHUB_WORKSPACE/go.work" ]; then export GOWORK="$GITHUB_WORKSPACE/go.work"; fi
@@ -355,3 +368,6 @@ jobs:
           name: go-test-${{ github.job }}-${{ matrix.os }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/go-test-*.log
           if-no-files-found: warn
+      - name: delete the temporary Keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: sh tools/macos_test_keychain.sh delete

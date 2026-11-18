@@ -53,7 +53,7 @@ func buildModelbridged(t *testing.T) string {
 func runModels(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out, diagnostics strings.Builder
-	err := modelsCommand(args, &out, &diagnostics)
+	err := modelsCommand(withRuntimeProgram(t, args), &out, &diagnostics)
 	return out.String() + diagnostics.String(), err
 }
 

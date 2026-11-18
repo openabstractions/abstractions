@@ -140,9 +140,15 @@ func assertPIDRefusal(t *testing.T, err error) {
 
 // withRuntimeProgram names this test program as the runtime after args'
 // --endpoint value when that endpoint is an XPC name, where a command
-// verifies the runtime it reaches. Other args come back unchanged.
+// verifies the runtime it reaches. Other args, and args that already name a
+// runtime program, come back unchanged.
 func withRuntimeProgram(t *testing.T, args []string) []string {
 	t.Helper()
+	for _, arg := range args {
+		if arg == "--runtime-program" || strings.HasPrefix(arg, "--runtime-program=") {
+			return args
+		}
+	}
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == "--endpoint" && strings.HasPrefix(args[i+1], "xpc:") {
 			program, err := os.Executable()
@@ -154,4 +160,14 @@ func withRuntimeProgram(t *testing.T, args []string) []string {
 		}
 	}
 	return args
+}
+
+// skipWithoutProgramProof skips a test whose own listener at endpoint can
+// never prove a caller's program, as macOS AF_UNIX proves it to pid at most.
+// The same services over XPC are covered by the runtime tests.
+func skipWithoutProgramProof(t *testing.T, endpoint string) {
+	t.Helper()
+	if err := listen.CanEver(endpoint, listen.Program); err != nil {
+		t.Skipf("this endpoint cannot carry Program proof: %v", err)
+	}
 }

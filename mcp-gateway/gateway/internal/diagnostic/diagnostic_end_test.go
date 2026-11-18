@@ -114,3 +114,16 @@ func TestAgentDiagnosticProbesDoNotEvictWorkingConnections(t *testing.T) {
 		}
 	}
 }
+
+// A closed record writes nothing afterwards: Close returns once the mark of an
+// established connection is written.
+func TestAgentDiagnosticCloseWaitsForTheEstablishedMark(t *testing.T) {
+	d, ctx, dir := diagnosticFixture(t)
+	d.mu.Lock()
+	Established(ctx)
+	go d.mu.Unlock()
+	d.Close()
+	if rows := Read(ctx, dir); len(rows) != 1 || !rows[0].Established {
+		t.Fatalf("Close returned before the mark was written: %+v", rows)
+	}
+}

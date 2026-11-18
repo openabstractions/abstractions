@@ -261,7 +261,7 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 	// Anonymous, the gated origin refuses and the work fails permanently.
 	sink := t.TempDir()
 	var out, diagnostics bytes.Buffer
-	exit := assertExit(t, downloadCommand([]string{origin.URL + "/anonymous.bin", "--endpoint", endpoint, "--out", sink, "--json", "--timeout", "90s"}, &out, &diagnostics), exitEnded, "anonymous download of a gated source")
+	exit := assertExit(t, downloadCommand(withRuntimeProgram(t, []string{origin.URL + "/anonymous.bin", "--endpoint", endpoint, "--out", sink, "--json", "--timeout", "90s"}), &out, &diagnostics), exitEnded, "anonymous download of a gated source")
 	record(out.String(), diagnostics.String(), exit)
 	if got := origin.authorizations(); len(got) == 0 || got[len(got)-1] != "" {
 		t.Fatalf("anonymous request carried %v", got)
@@ -270,7 +270,7 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 	// Naming the credential, the runtime applies it and the bytes arrive.
 	out.Reset()
 	diagnostics.Reset()
-	err = downloadCommand([]string{origin.URL + "/gated.bin", "--credential", "hf", "--endpoint", endpoint, "--out", sink, "--json", "--timeout", "90s"}, &out, &diagnostics)
+	err = downloadCommand(withRuntimeProgram(t, []string{origin.URL + "/gated.bin", "--credential", "hf", "--endpoint", endpoint, "--out", sink, "--json", "--timeout", "90s"}), &out, &diagnostics)
 	record(out.String(), diagnostics.String(), err)
 	if err != nil {
 		t.Fatalf("download --credential hf: %v\n%s", err, diagnostics.String())
@@ -290,13 +290,13 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 	}
 	before := len(origin.authorizations())
 	var jobs bytes.Buffer
-	if err := jobsCommand([]string{"list", "--endpoint", endpoint, "--json"}, &jobs, &diagnostics); err != nil {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--json"}), &jobs, &diagnostics); err != nil {
 		t.Fatalf("jobs list: %v", err)
 	}
 	jobCount := jobs.Len()
 	out.Reset()
 	diagnostics.Reset()
-	exit = assertExit(t, downloadCommand([]string{origin.URL + "/denied.bin", "--credential", "hf", "--endpoint", endpoint, "--out", sink, "--timeout", "90s"}, &out, &diagnostics), exitRefusedCall, "download with a denied credential")
+	exit = assertExit(t, downloadCommand(withRuntimeProgram(t, []string{origin.URL + "/denied.bin", "--credential", "hf", "--endpoint", endpoint, "--out", sink, "--timeout", "90s"}), &out, &diagnostics), exitRefusedCall, "download with a denied credential")
 	record(out.String(), diagnostics.String(), exit)
 	if exit == nil || !strings.Contains(exit.Error(), "credential:not_permitted:hf") {
 		t.Fatalf("admission refusal lacks its reason: %v", exit)
@@ -305,7 +305,7 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 		t.Fatal("a refused credential still reached the origin")
 	}
 	jobs.Reset()
-	if err := jobsCommand([]string{"list", "--endpoint", endpoint, "--json"}, &jobs, &diagnostics); err != nil || jobs.Len() != jobCount {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--json"}), &jobs, &diagnostics); err != nil || jobs.Len() != jobCount {
 		t.Fatalf("a refused admission left work: %v\n%s", err, jobs.String())
 	}
 	record(jobs.String(), "", nil)

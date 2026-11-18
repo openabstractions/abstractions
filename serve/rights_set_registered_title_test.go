@@ -44,6 +44,6 @@ func TestSetQuestionNamesTheRegisteredApp(t *testing.T) {
 		}
 		g.asPanel(t, pending.Request, "not_now")
 		var follow, diagnostics bytes.Buffer
-		_ = rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics)
+		_ = rightsCommand(withRuntimeProgram(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}), &follow, &diagnostics)
 	}
 }

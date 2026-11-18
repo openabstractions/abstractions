@@ -165,7 +165,7 @@ func leafProviderMain(runtimeProgram string) int {
 func leafDialMain(socket string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client := listen.FrameClient{Endpoint: socket, MaxFrame: 1 << 20,
+	client := listen.FrameClient{Endpoint: socket, Server: fixtureServer(socket), MaxFrame: 1 << 20,
 		Dialer: func(ctx context.Context, path string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		}}

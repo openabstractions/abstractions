@@ -54,7 +54,7 @@ func TestRuntimeContentMissingAnswersUnderReadRights(t *testing.T) {
 	defer cancel()
 	defer server.Close()
 	go func() { _ = server.Serve(ctx) }()
-	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint})
+	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)})
 
 	asked := []string{digestOf(present), digestOf(absent), digestOf(unreadable), digestOf(present)}
 	got, err := reader.Missing(ctx, asked)
@@ -78,7 +78,7 @@ func TestRuntimeContentMissingAnswersUnderReadRights(t *testing.T) {
 	if got, err := reader.Missing(ctx, []string{digestOf(present)}); err != nil || got.Outcome != api.MissingOutcomeForbidden {
 		t.Fatalf("Missing after revocation = %+v %v", got, err)
 	}
-	if got, err := api.NewContentReaderClient(listen.FrameClient{Endpoint: content.endpoint}.WithDefaults(5*time.Second, 1<<20).WithContext(ctx)).Missing([]string{"sha256:ABC"}); err != nil || got.Outcome != api.MissingOutcomeInvalid {
+	if got, err := api.NewContentReaderClient(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)}.WithDefaults(5*time.Second, 1<<20).WithContext(ctx)).Missing([]string{"sha256:ABC"}); err != nil || got.Outcome != api.MissingOutcomeInvalid {
 		t.Fatalf("Missing of a non-canonical digest = %+v %v", got, err)
 	}
 }

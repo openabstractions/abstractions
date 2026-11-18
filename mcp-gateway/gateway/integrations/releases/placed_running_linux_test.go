@@ -3,7 +3,9 @@
 package releases
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,23 +14,55 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// runningCopy runs a copy of sleep from a new folder until the test ends and
-// is its path.
+// runningCopyMarker tells a copy of this test program to run until its
+// standard input ends.
+const runningCopyMarker = "OA_TEST_RUNNING_COPY"
+
+// TestRunningCopy is the program runningCopy starts.
+func TestRunningCopy(t *testing.T) {
+	if os.Getenv(runningCopyMarker) == "" {
+		return
+	}
+	if _, err := os.Stdout.WriteString("running\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runningCopy runs a copy of this test program from a new folder until the
+// test ends and is its path.
 func runningCopy(t *testing.T) string {
 	t.Helper()
-	image, err := os.ReadFile("/bin/sleep")
+	self, err := os.Executable()
 	if err != nil {
-		t.Skip("no /bin/sleep:", err)
+		t.Fatal(err)
+	}
+	image, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "oa-copy")
 	if err := os.WriteFile(path, image, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(path, "100000")
+	cmd := exec.Command(path, "-test.run=^TestRunningCopy$")
+	cmd.Env = append(os.Environ(), runningCopyMarker+"=1")
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	said, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if line, err := bufio.NewReader(said).ReadString('\n'); err != nil || line != "running\n" {
+		t.Fatalf("the copy did not start: %q, %v", line, err)
+	}
 	return path
 }
 
@@ -54,17 +88,9 @@ func TestLinuxCopyExitsWaitEndsWithTheCallerAndNeverGuessesAnEnd(t *testing.T) {
 			t.Cleanup(func() { copyExitsEnded, pollProcesses = nil, saved })
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			var exited <-chan struct{}
-			for exited == nil {
-				var running bool
-				var err error
-				exited, running, err = CopyExits(ctx, path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if running && exited == nil {
-					t.Fatal("the running copy cannot be waited on")
-				}
+			exited, running, err := CopyExits(ctx, path)
+			if err != nil || !running || exited == nil {
+				t.Fatalf("the running copy cannot be waited on: running %v, %v", running, err)
 			}
 			if c.poll == nil {
 				cancel()

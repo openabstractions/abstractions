@@ -226,7 +226,7 @@ func TestModelsPsPrintsTheModelHostsCardAndIdleTime(t *testing.T) {
 
 	var output, diagnostics bytes.Buffer
 	args := []string{"ps", "--fresh", "--endpoint", options.endpoint, "--runtime-program", exe, "--timeout", "30s"}
-	if err := modelsCommand(args, &output, &diagnostics); err != nil {
+	if err := modelsCommand(withRuntimeProgram(t, args), &output, &diagnostics); err != nil {
 		t.Fatalf("models ps: %v\n%s", err, diagnostics.String())
 	}
 	t.Logf("models ps:\n%s", output.String())

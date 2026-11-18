@@ -190,7 +190,7 @@ func TestResourcesEndpointNamesTheServiceItServes(t *testing.T) {
 	})
 
 	var out, diagnostics bytes.Buffer
-	err := resourcesCommand([]string{"--endpoint", pipe, "--timeout", "5s"}, &out, &diagnostics)
+	err := resourcesCommand(withRuntimeProgram(t, []string{"--endpoint", pipe, "--timeout", "5s"}), &out, &diagnostics)
 	exit := assertExit(t, err, exitNotResolved, "resources --endpoint <a service pipe>")
 	if runtime.GOOS == "darwin" {
 		select {

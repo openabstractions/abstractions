@@ -136,6 +136,7 @@ func TestRegistryObserveThroughIPC(t *testing.T) {
 	}
 	r, caller := registryObserverFixture(t)
 	endpoint := listen.Endpoint(fmt.Sprintf("registry-observe-%d", time.Now().UnixNano()))
+	skipWithoutProgramProof(t, endpoint)
 	h, err := listenRegistry(endpoint, r, caller.Account, func(err error) { t.Log(err) })
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +150,7 @@ func TestRegistryObserveThroughIPC(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	c := wire.NewRegistryClient((listen.FrameClient{Endpoint: endpoint, Timeout: time.Second, MaxFrame: 1 << 20}).WithContext(ctx))
+	c := wire.NewRegistryClient((listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: time.Second, MaxFrame: 1 << 20}).WithContext(ctx))
 	first, err := c.Observe("", 0)
 	if err != nil || first.Outcome != wire.DeclarationListOutcomePage || first.Cursor == "" {
 		t.Fatalf("IPC initial: %+v %v", first, err)

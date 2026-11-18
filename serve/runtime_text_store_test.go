@@ -713,7 +713,7 @@ func TestStoredTextReadByTheRelayedModelHost(t *testing.T) {
 		return writerProgram, relayedNow.Load() && named == digest
 	}
 	content.relayed.Store(&relayed)
-	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint})
+	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)})
 
 	if opened, err := reader.Open(ctx, digest); err != nil || opened.Outcome.String() == "opened" {
 		t.Fatalf("no relayed request: %+v %v", opened, err)
@@ -906,7 +906,7 @@ func TestStoredTextKeepsListsUntilTheirRequestStarts(t *testing.T) {
 	// Once its request has read them they are idle and make room; one the
 	// program is told is present by Missing is held again.
 	content.text.hold(subject, sent)()
-	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint})
+	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)})
 	if got, err := reader.Missing(ctx, sent); err != nil || len(got.Missing) != 0 {
 		t.Fatalf("Missing: %+v %v", got, err)
 	}
@@ -970,7 +970,7 @@ func TestStoredTextMissingAnswersOwnText(t *testing.T) {
 	if _, err := storageclient.NewWriter(content.endpoint).Write(ctx, requestID(t), digest, bytes.NewReader(text), int64(len(text))); err != nil {
 		t.Fatal(err)
 	}
-	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint})
+	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)})
 	got, err := reader.Missing(ctx, []string{digest})
 	if err != nil {
 		t.Fatal(err)

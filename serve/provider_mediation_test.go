@@ -281,7 +281,7 @@ func testProviderMediationRetainsOperations(t *testing.T, readinessStage string)
 	}
 	calls, endCalls := testWaitContext(t, t.Context())
 	t.Cleanup(endCalls)
-	client := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}.WithContext(calls))
+	client := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), MaxFrame: 1 << 20}.WithContext(calls))
 	request := iwire.Request{Model: "fixture-chat:1b", Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "retain"}}}}}
 	admission, err := client.Start(request)
 	if err != nil || admission.Outcome != iwire.StartOutcomeAccepted {

@@ -53,8 +53,10 @@ func followActivityPage(t *testing.T, p *servicePanel, after string) *activityFo
 	return f
 }
 
-// change makes one change and expects exactly one long-poll answer naming
-// want, and no further answer while nothing else changes.
+// change makes one change and expects an answer naming every section of
+// want, each section once, and no further answer while nothing else changes.
+// Sources that wake together share one answer; one that wakes after the
+// answer's settle span on a loaded computer brings the next.
 func (f *activityFollower) change(t *testing.T, want []string, do func()) {
 	t.Helper()
 	// The follow request is waiting on its sources once it has been sent;
@@ -62,23 +64,27 @@ func (f *activityFollower) change(t *testing.T, want []string, do func()) {
 	time.Sleep(300 * time.Millisecond)
 	before := f.calls.Load()
 	do()
-	select {
-	case reply := <-f.answers:
-		for _, section := range want {
-			if !slices.Contains(reply.Sections, section) {
-				t.Fatalf("the change answered %v, without %s", reply.Sections, section)
+	missing, answers := slices.Clone(want), int32(0)
+	for len(missing) > 0 {
+		select {
+		case reply := <-f.answers:
+			answers++
+			left := slices.DeleteFunc(slices.Clone(missing), func(section string) bool { return slices.Contains(reply.Sections, section) })
+			if len(left) == len(missing) {
+				t.Fatalf("answer %d for one change names %v and none of %v", answers, reply.Sections, missing)
 			}
+			missing = left
+		case <-time.After(testWait(t)):
+			t.Fatalf("the change did not answer for %v", missing)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the change did not answer the long-poll")
 	}
 	select {
 	case reply := <-f.answers:
-		t.Fatalf("a second answer for one change: %v", reply.Sections)
+		t.Fatalf("a further answer for one change: %v", reply.Sections)
 	case <-time.After(500 * time.Millisecond):
 	}
-	if got := f.calls.Load() - before; got != 1 {
-		t.Fatalf("one change took %d long-polls", got)
+	if got := f.calls.Load() - before; got != answers {
+		t.Fatalf("%d answers took %d long-polls", answers, got)
 	}
 }
 

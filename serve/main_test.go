@@ -53,7 +53,7 @@ func TestMistakeShortWriteRemainsReportable(t *testing.T) {
 func runMain(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	c := exec.Command(os.Args[0], "-test.run=^TestSupervisedProcessHelper$")
-	c.Env = helperEnv("runtime", args)
+	c.Env = helperEnv("runtime", withRuntimeProgram(t, args))
 	var out, errOut strings.Builder
 	c.Stdout, c.Stderr = &out, &errOut
 	err := c.Run()
@@ -211,7 +211,7 @@ func TestInferenceServerAcceptsOldFlags(t *testing.T) {
 		{"host", "add", "x", "--base", "https://x.invalid/v1", "--wire", "openai-compatible", "--profiles", "chat", "--timeout", "-1s"},
 	} {
 		var output, diagnostics bytes.Buffer
-		err := inferenceCommand(args, &output, &diagnostics)
+		err := inferenceCommand(withRuntimeProgram(t, args), &output, &diagnostics)
 		var exit *exitError
 		if !errors.As(err, &exit) || exit.code != exitUsage || !strings.Contains(diagnostics.String(), "must not be negative") {
 			t.Fatalf("%v: %v\n%s", args, err, diagnostics.String())

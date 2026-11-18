@@ -171,6 +171,13 @@ func runtimeConfigTransport(options runtimeFlags) (listen.FrameClient, error) {
 			return listen.FrameClient{}, err
 		}
 	}
+	return runtimeSelfTransport(endpoint)
+}
+
+// runtimeSelfTransport reaches one of this runtime's own services at
+// endpoint, expecting this program under this account as the server. An XPC
+// endpoint answers only a client that names its server.
+func runtimeSelfTransport(endpoint string) (listen.FrameClient, error) {
 	who, _, err := principal()
 	if err != nil {
 		return listen.FrameClient{}, err

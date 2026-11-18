@@ -15,6 +15,7 @@ import (
 	"github.com/openabstractions/abstraction-download/go/archive"
 	identity "github.com/openabstractions/abstraction-identity"
 	job "github.com/openabstractions/abstraction-job/go"
+	resourcewake "github.com/openabstractions/abstraction-resource/go/wake"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -367,7 +368,7 @@ func (c *runtimeContent) runArchiveRestore(ctx context.Context, questions *runti
 	if checkSpace == nil {
 		checkSpace = checkLocalDownloadSpace
 	}
-	file, err := download.RunArchiveRestore(ctx, jobs, id, selected, checkSpace)
+	file, err := download.RunArchiveRestoreWaking(ctx, jobs, id, selected, checkSpace, c.archiveRestoreWake(subject))
 	if err != nil {
 		return err
 	}
@@ -425,4 +426,23 @@ func settleArchiveRestoreFailure(jobs *job.FileStore, id string) {
 	if err != nil {
 		_ = jobs.Release(id, claim.Lease.Epoch)
 	}
+}
+
+// archiveRestoreWake holds the machine awake for the restoring program
+// through this runtime's own resource service; nil leaves the runner's own
+// discovery.
+func (c *runtimeContent) archiveRestoreWake(subject rwire.Subject) job.Holder {
+	if c.wakeLeases == nil {
+		return nil
+	}
+	return archiveRestoreWake{leases: c.wakeLeases, subject: subject}
+}
+
+type archiveRestoreWake struct {
+	leases  downloadLeases
+	subject rwire.Subject
+}
+
+func (w archiveRestoreWake) Hold(who, why string) (job.Held, error) {
+	return (resourcewake.Holder{Client: w.leases, Subject: &w.subject}).Hold(who, why)
 }

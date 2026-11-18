@@ -29,7 +29,7 @@ func turnDefault(t *testing.T, endpoint, name string, on bool) rightsDefaultsRep
 		flag = "--on"
 	}
 	var out bytes.Buffer
-	err := rightsCommand([]string{"defaults", flag, name, "--endpoint", endpoint, "--json"}, &out, io.Discard)
+	err := rightsCommand(withRuntimeProgram(t, []string{"defaults", flag, name, "--endpoint", endpoint, "--json"}), &out, io.Discard)
 	var reply rightsDefaultsReply
 	if decodeErr := json.Unmarshal(out.Bytes(), &reply); err != nil || decodeErr != nil || reply.Outcome != "applied" || reply.Current == nil || reply.Current.On != on {
 		t.Fatalf("rights defaults %s %s: %v %v %s", flag, name, err, decodeErr, out.String())
@@ -50,7 +50,7 @@ func TestShippedRuntimeDownloadDefault(t *testing.T) {
 	defer server.Close()
 	submit := []string{"jobs", "submit", server.URL + "/default.bin"}
 	var out bytes.Buffer
-	if err := rightsCommand([]string{"defaults", "--endpoint", options.endpoint, "--json"}, &out, io.Discard); err != nil {
+	if err := rightsCommand(withRuntimeProgram(t, []string{"defaults", "--endpoint", options.endpoint, "--json"}), &out, io.Discard); err != nil {
 		t.Fatal(err, out.String())
 	}
 	var listed rightsDefaultsReply

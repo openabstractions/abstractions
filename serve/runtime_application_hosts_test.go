@@ -38,6 +38,7 @@ func startNativeKeptLocalHostFixture(t *testing.T, parent context.Context, endpo
 // the test executable when keptProgram is empty.
 func startNativeLocalHostFixture(t *testing.T, parent context.Context, endpoint, keptProgram string) (*applicationDirectory, listen.FrameClient) {
 	t.Helper()
+	skipWithoutProgramProof(t, endpoint)
 	principal, err := identity.Self()
 	if err != nil {
 		t.Fatal(err)

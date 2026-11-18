@@ -19,6 +19,7 @@ TARGETS = (FACADE, FACADE + "/client")
 PURE_OWNERS = {PREFIX + "abstraction-storage/go/digest",
                PREFIX + "abstraction-storage/go/layout",
                PREFIX + "abstraction-asks/go/catalogue",
+               PREFIX + "abstraction-asks/go/internal/questionread",
                PREFIX + "abstraction-asks/go/typedpermission"}
 # Capability modules combine protocol/client packages with concrete providers.
 # Their root and implementation subpackages are provider code. Generated

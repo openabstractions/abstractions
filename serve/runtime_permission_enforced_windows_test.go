@@ -25,7 +25,7 @@ func TestPermissionAllowReportsEnforcedOnceItsRuleLands(t *testing.T) {
 	if err != nil || present.Outcome != askswire.OperatorPageOutcomePage {
 		t.Fatal(present, err)
 	}
-	asked, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "enforced-access"))
+	asked, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "enforced-access"))
 	if err != nil || asked.Outcome != askswire.PermissionOutcomePending || asked.Answer == nil {
 		t.Fatal(asked, err)
 	}

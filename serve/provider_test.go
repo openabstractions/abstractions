@@ -144,7 +144,7 @@ func TestFixtureImageReadinessRetainedProgress(t *testing.T) {
 // The copied application executable calls the public mediated image@1 leaf.
 // Separate copies have distinct kernel-bound program identities.
 func runMediatedImageFixture(endpoint, mode, operation, resultPath string) int {
-	client := iwire.NewImageClient(listen.FrameClient{Endpoint: endpoint, Timeout: fixtureClientTimeout, MaxFrame: 1 << 20})
+	client := iwire.NewImageClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: fixtureClientTimeout, MaxFrame: 1 << 20})
 	result := struct {
 		Start     string `json:"start"`
 		Cancel    string `json:"cancel"`
@@ -236,7 +236,7 @@ func runMediatedImageFixture(endpoint, mode, operation, resultPath string) int {
 }
 
 func runMediatedOperationFixture(endpoint, operation, resultPath string) int {
-	client := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, Timeout: fixtureClientTimeout, MaxFrame: 1 << 20})
+	client := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint), Timeout: fixtureClientTimeout, MaxFrame: 1 << 20})
 	page, observeErr := client.Observe(operation, 0, 256, 65536, 0)
 	cancelled, cancelErr := client.Cancel(operation)
 	result := struct {
@@ -384,8 +384,8 @@ func runProviderFixture(kind, endpoint, dir, brokerProgram string) int {
 func runMediatedAppFixture(oaEndpoint, providerEndpoint, resultPath, claim string) int {
 	req := iwire.Request{Model: "fixture-model", Extensions: map[string]string{inference.ClaimExtension: claim},
 		Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "hello"}}}}}
-	_, directErr := iwire.NewChatClient(listen.FrameClient{Endpoint: providerEndpoint, Timeout: 2 * time.Second, MaxFrame: 1 << 20}).Start(req)
-	client := iwire.NewChatClient(listen.FrameClient{Endpoint: oaEndpoint, Timeout: fixtureClientTimeout, MaxFrame: 1 << 20})
+	_, directErr := iwire.NewChatClient(listen.FrameClient{Endpoint: providerEndpoint, Server: fixtureServer(providerEndpoint), Timeout: 2 * time.Second, MaxFrame: 1 << 20}).Start(req)
+	client := iwire.NewChatClient(listen.FrameClient{Endpoint: oaEndpoint, Server: fixtureServer(oaEndpoint), Timeout: fixtureClientTimeout, MaxFrame: 1 << 20})
 	admission, err := client.Start(req)
 	if err != nil {
 		return fixtureExit(10, "chat Start: %v", err)
@@ -652,7 +652,7 @@ func copyTestBinary(t *testing.T, name string) string {
 func runProvider(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out, diagnostics strings.Builder
-	err := providerCommand(args, &out, &diagnostics)
+	err := providerCommand(withRuntimeProgram(t, args), &out, &diagnostics)
 	return out.String() + diagnostics.String(), err
 }
 
@@ -684,7 +684,7 @@ func awaitProviderState(t *testing.T, endpoint, name, what string, reached func(
 	t.Helper()
 	call, cancel := testWaitContext(t, context.Background())
 	defer cancel()
-	registry, err := client.New(endpoint).ResolveRegistry(call, client.Requirements{})
+	registry, err := fixtureMachine(t, endpoint).ResolveRegistry(call, client.Requirements{})
 	if err != nil {
 		t.Fatalf("%s: registry: %v", what, err)
 	}

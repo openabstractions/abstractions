@@ -136,7 +136,7 @@ func TestAgentMessagesDefaultCoversEveryKeptAgentPair(t *testing.T) {
 	if got := decide(f.otherSubject, second); got != rwire.DecisionOutcomePermitted {
 		t.Fatal("turning the switch off removed a per-pair Allow", got)
 	}
-	again, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "agents-default-off"))
+	again, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "agents-default-off"))
 	if err != nil || again.Outcome != askswire.PermissionOutcomePending || again.Answer == nil {
 		t.Fatal("request_access with the switch off", again, err)
 	}

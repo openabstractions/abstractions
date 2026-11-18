@@ -270,7 +270,7 @@ func checkResourceAdmissionWithHost(t *testing.T, ctx context.Context, r *runtim
 	}
 	hostDone = make(chan error, 1)
 	go func() { hostDone <- host.Serve(t.Context()) }()
-	client := resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	client := resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	// The first call may be decided while its image pin is still written;
 	// the pin's save reports a change of its own, so the test waits for it
 	// before it watches for the edit's report.
@@ -425,7 +425,7 @@ func startResourceRestartHost(t *testing.T, table *resourceservice.Table, book *
 		t.Fatal(err)
 	}
 	run := &resourceRestartHost{
-		host: host, client: resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint}),
+		host: host, client: resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}),
 		stopping: make(chan struct{}), joined: make(chan struct{}),
 	}
 	t.Cleanup(func() {

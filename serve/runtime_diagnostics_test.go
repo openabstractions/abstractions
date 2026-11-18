@@ -56,7 +56,7 @@ func TestRuntimeDiagnosticsAreRecordsOfTheRuntime(t *testing.T) {
 	for deadline := time.Now().Add(30 * time.Second); len(found) < len(want) && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		out.Reset()
 		diagnostics.Reset()
-		if err := logsCommand([]string{"--endpoint", options.endpoint, "--timeout", "30s", "--json", "--source", "oa", "--text", id}, &out, &diagnostics); err != nil {
+		if err := logsCommand(withRuntimeProgram(t, []string{"--endpoint", options.endpoint, "--timeout", "30s", "--json", "--source", "oa", "--text", id}), &out, &diagnostics); err != nil {
 			t.Fatalf("logs: %v\n%s", err, diagnostics.String())
 		}
 		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
