@@ -113,7 +113,7 @@ func engineProgram(engine AppID) string {
 }
 
 // adapterRestoreSentence names the installer that adds an engine's adapter,
-// which is titled "<title> for OpenAbstractions" (installer/engines/engines.tsv).
+// which is titled "OpenAbstractions for <title>" (installer/engines/engines.tsv).
 // An upgrade from a core that carried the adapter removes it, and this
 // sentence offers it as its own install.
 func adapterRestoreSentence(title string) string {

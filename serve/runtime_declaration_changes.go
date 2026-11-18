@@ -184,7 +184,7 @@ func (c *rightsChanges) applyDeclaration(by rwire.Subject, change rwire.PolicyCh
 	if !apply() {
 		return false
 	}
-	c.recordActivity(by, change, undo, route == routeExempt, false)
+	c.recordActivity(by, change, undo, nil, route == routeExempt, false)
 	return true
 }
 

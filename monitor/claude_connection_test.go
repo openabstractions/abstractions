@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
@@ -147,18 +146,16 @@ type claudeEnrollmentFixture struct {
 
 func TestClaudeEnrollmentContinuationCancelsBlockingPoll(t *testing.T) {
 	changingQuestions(t, new(int))
-	outer := context.Background()
+	outer, end := context.WithCancel(t.Context())
 	polled := false
 	client := contextEnrollmentClient{read: func(ctx context.Context, _ string) (applications.AgentEnrollmentResult, error) {
 		polled = true
-		if ctx == outer {
-			t.Fatal("poll retained outer context")
-		}
+		end()
 		<-ctx.Done()
 		return applications.AgentEnrollmentResult{}, ctx.Err()
 	}}
-	err := waitClaudeEnrollment(outer, &claudePanelFixtureImage{}, client, applications.AgentEnrollment{}, 10*time.Millisecond)
-	if !polled || !errors.Is(err, context.DeadlineExceeded) || outer.Err() != nil {
+	err := waitClaudeEnrollment(outer, &claudePanelFixtureImage{}, client, applications.AgentEnrollment{})
+	if !polled || !errors.Is(err, context.Canceled) {
 		t.Fatal(polled, err)
 	}
 }

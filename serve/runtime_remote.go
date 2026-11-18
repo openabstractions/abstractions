@@ -36,6 +36,7 @@ type runtimeRemoteConfig struct {
 	Address           string
 	TLS               *tls.Config
 	ClientRoots       func(context.Context) (*x509.CertPool, error)
+	KeyPinned         bool
 	Admit             func(remote.Peer) error
 	AdmitContext      func(context.Context, remote.Peer) error
 	standingAdmission func(context.Context, remote.Peer) error
@@ -135,7 +136,7 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 	}
 	// Freeze configuration fields; live Admit and Minimum remain owner callbacks.
 	selected := *config
-	server := remote.Server{TLS: selected.TLS, Admit: selected.Admit, AdmitContext: selected.AdmitContext, ClientRoots: selected.ClientRoots,
+	server := remote.Server{TLS: selected.TLS, Admit: selected.Admit, AdmitContext: selected.AdmitContext, ClientRoots: selected.ClientRoots, KeyPinned: selected.KeyPinned,
 		Timeout: 35 * time.Second, HandshakeTimeout: 5 * time.Second,
 		MaxConnections: 64, MaxSourceConnections: 4, MaxPeerCalls: 8,
 		PeerRequestsPerSecond: 32, PeerBurst: 64,

@@ -52,6 +52,8 @@ const ReasoningEffortNone
 const ReasoningEffortLow
 const ReasoningEffortMedium
 const ReasoningEffortHigh
+const ReasoningEffortMax
+const ReasoningEffortOn
 func ReasoningEffortValues() []ReasoningEffort
 type ReasoningSupport wire.ReasoningSupport
 type ResidentModel wire.ResidentModel

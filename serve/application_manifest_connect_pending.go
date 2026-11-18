@@ -193,7 +193,7 @@ func (b *runtimeHostBindings) publishBindings(prior, next *hostBindingPublicatio
 		}
 		break
 	}
-	return b.current.CompareAndSwap(prior, next)
+	return b.swapCurrent(prior, next)
 }
 
 // ready are the pending Connects one of whose hosts is now a local server.

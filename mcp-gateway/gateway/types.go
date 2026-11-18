@@ -118,8 +118,8 @@ type CompleteInput struct {
 	Model            string `json:"model,omitempty" jsonschema:"Model family or alias."`
 	Prompt           string `json:"prompt,omitempty" jsonschema:"At most 65536 bytes."`
 	MaxOutput        int64  `json:"max_output,omitempty" jsonschema:"1 to 4096 tokens."`
-	ReasoningEffort  string `json:"reasoning_effort,omitempty" jsonschema:"Default: the model's."`
-	ReasoningBudget  int64  `json:"reasoning_budget,omitempty" jsonschema:"Thinking token cap."`
+	ReasoningEffort  string `json:"reasoning_effort,omitempty" jsonschema:"Omit: model's own."`
+	ReasoningBudget  int64  `json:"reasoning_budget,omitempty" jsonschema:"Thinking tokens."`
 	Image            string `json:"image,omitempty" jsonschema:"OA image digest."`
 	ImagePath        string `json:"image_path,omitempty" jsonschema:"Image file to show."`
 	Hosting          string `json:"hosting,omitempty" jsonschema:"local or hosted."`

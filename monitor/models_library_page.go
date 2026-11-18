@@ -1,8 +1,8 @@
 package main
 
-// libraryScript draws the Models page's Loaded now, Model files and
-// Engines server rows, and runs the established setup's row (setup_step.go)
-// in Default models. It runs after inferenceScript, whose call, el,
+// libraryScript draws the Models page's Memory, In memory now, On this
+// computer, Can be added and engine rows, and runs the established setup's
+// row (setup_step.go) in Used by default. It runs after inferenceScript, whose call, el,
 // node, serial, bytes, button, confirmed, localStep, local, modelsLive's
 // hooks and oaModelsUseFor (set by selection_page.go) it uses.
 //
@@ -27,7 +27,7 @@ let libraryView=null,libraryDefaults={},librarySeq=0,libraryTimer=null;
 const libraryRows=new Map();
 // The groups of On this computer, in order. Model files is the one group
 // while the router cannot say what runs them.
-const libraryGroupWords=[['chat','Chat'],['image','Pictures'],['video','Video'],['other','Other uses'],['none',''],['files','Model files']];
+const libraryGroupWords=[['chat','Chat and coding'],['image','Pictures'],['video','Video'],['other','Other uses'],['none',''],['files','Model files']];
 const libraryPolicyUses=Object.keys(modelsDefaultPolicies);
 const libraryDefaultCaptions={chat:'Chat model for your apps',image:'Picture model for your apps',video:'Video model for your apps'};
 const libraryUseButtons={chat:'Use for chat',image:'Use for pictures',video:'Use for video'};
@@ -48,7 +48,20 @@ function libraryHosted(m){return(m.objects||[]).find(o=>o.hosted)||null}
 // libraryRunsOn names the engines that run m by upstream name, once each:
 // the engine guide's engines, else the model servers that are known engines.
 function libraryRunsOn(m){const names=[],known=e=>Object.prototype.hasOwnProperty.call(oaEngineTitles,String(e).toLowerCase());for(const e of(m.runs_on||[]).length?m.runs_on:(m.engines||[]).filter(known)){const n=oaEngineName(e);if(!names.includes(n))names.push(n)}return names.length?'Runs on '+names.join(' or '):''}
-function libraryCaption(m){const known=(libraryView||{}).catalog_known,parts=[];if(known&&!m.ready&&!(m.objects||[]).length&&(m.offers||[]).length)return 'Not on this PC';if(m.size)parts.push(oaBytes(m.size));if(known&&m.ready&&libraryRunsOn(m))parts.push(libraryRunsOn(m));const use=libraryDefaultUse(m);if(use)parts.push(libraryDefaultCaptions[use]);else if(known)parts.push(m.running?'Loaded now':m.ready?'Ready':'No engine runs it yet');return parts.join(' · ')}
+// libraryUseWords names what a model is for, as a first-time user reads it.
+const libraryUseWords={chat:'Chat and coding',image:'Pictures',video:'Video',embed:'Search',transcription:'Speech to text',speech:'Speech',live:'Live audio'};
+function libraryUsesText(uses){const words=[];for(const u of uses||[]){const w=libraryUseWords[u];if(w&&!words.includes(w))words.push(w)}return words.join(', ')}
+// libraryAddable is a model OpenAbstractions can download but has no copy of.
+function libraryAddable(m){return !!((libraryView||{}).catalog_known&&!m.ready&&!(m.objects||[]).length&&(m.offers||[]).length)}
+// libraryStoppedEngine is the engine that runs m when every engine that could
+// run it cannot start, so the model's own row says why it does not run.
+function libraryStoppedEngine(m){const natives=typeof libraryEngineNatives==='undefined'?[]:libraryEngineNatives,engines=(m.engines||[]).map(e=>natives.find(n=>n.name===e)).filter(Boolean);if(!engines.length||!engines.every(n=>libraryCannotStart.has(n.readiness)))return null;return {title:oaEngineName(engines[0].name)}}
+function libraryCaption(m){const known=(libraryView||{}).catalog_known,parts=[],uses=libraryUsesText(m.uses);if(libraryAddable(m)){const size=m.size||Math.max(0,...(m.offers||[]).map(o=>Number(o.size||o.Size||0)));return (uses?[uses]:[]).concat(size>0?[oaBytes(size)]:[],['Not on this computer']).join(' · ')}
+ // Under Other uses the heading names no use, so the row says its own.
+ if(uses&&!(m.uses||[]).some(u=>u==='chat'||u==='image'||u==='video'))parts.push(uses);if(m.size)parts.push(oaBytes(m.size));const down=libraryStoppedEngine(m);if(down)parts.push('Can\'t run now: '+down.title+' could not start');else if(known&&m.ready&&libraryRunsOn(m))parts.push(libraryRunsOn(m));const use=libraryDefaultUse(m);if(use)parts.push(libraryDefaultCaptions[use]);else if(known)parts.push(m.running?'In memory':m.ready?'Not in memory':'No engine runs it yet');// A model OpenAbstractions does not hold itself has no Remove here; the
+ // row names who keeps its file.
+ if(known&&!libraryHosted(m)){const i=parts.findIndex(p=>/^Runs on /.test(p));if(i>=0)parts[i]+=', which keeps its file'}
+ return parts.join(' · ')}
 // libraryActions are what the person can do with m, in order.
 function libraryActions(m){const list=[],use=m.ready&&libraryPolicyUses.find(use=>m.uses.includes(use)&&!libraryIsDefault(m,use));if(use)list.push(use);if(libraryHosted(m))list.push('remove');return list}
 function libraryOfferKey(offer){return offer?JSON.stringify([offer.modelHost,offer.model,offer.engine]):''}
@@ -94,7 +107,8 @@ function libraryModelDetails(row,m){
  const offers=libraryAlternateDownloads(m);
  const guide=(m.engine_guide||[]).filter(line=>line&&line!=='Engine association is unknown.');
  const folders=(m.places||[]).filter(place=>place.path).map(place=>'in '+place.path);
- const facts=guide.concat(folders).join('\n');
+ const tokens=(m.speeds||[]).map(l=>l.tokens).filter(Boolean).slice(0,1).map(t=>'Speed in tokens: '+t);
+ const facts=tokens.concat(guide,folders).join('\n');
  if(!row.parts.details){
   if(!facts&&!offers.length)return;
   const details=node('details','oa-error-details'),text=node('pre'),list=node('div','oa-row-control');
@@ -173,16 +187,52 @@ function libraryComponents(row,components){if(!components.length){if(row.parts.c
 // The Use buttons make the model the account default that apps follow.
 async function libraryUse(row,use){const sid=row.parts.status.id,name=row.model.title||oaModelName(row.model.name);if(typeof oaModelsUseFor!=='function'){oaSetStatus(sid,'error','Model choices cannot be saved on this page right now.');return}oaSetStatus(sid,'loading','Saving…');try{const r=await oaModelsUseFor(use,row.model.key);if(r.busy){oaSetStatus(sid,'ok','Another choice is being saved; try again.');return}const outcome=r.change&&r.change.outcome;if(outcome==='applied')oaSetStatus(sid,'ok',name+' is now the '+modelsUseWord(use)+' model for your apps.');else oaSetStatus(sid,'error',libraryChangeText[outcome]||'OpenAbstractions refused this choice.');await libraryRead()}catch(e){if(e&&e.message==='needs-key')oaSetStatus(sid,'error','This model needs a saved key before an app can use it.');else oaShowError(sid,e)}}
 function libraryGroupBox(){const box=node('div'),heading=node('h3'),rows=node('div');box.append(heading,rows);box.parts={heading,rows};return box}
-function libraryRenderModels(){const v=libraryView,box=el('models-local-rows'),models=v.models||[];
- if(!models.length){libraryRows.clear();box.replaceChildren(...(v.files_known&&v.catalog_known?[modelsEmptyNote()]:[]));return}
+function libraryRenderModels(){const v=libraryView,box=el('models-local-rows'),all=v.models||[],models=all.filter(m=>!libraryAddable(m)),offers=all.filter(libraryAddable);
+ el('models-offers-group').hidden=!offers.length;oaKeyedRows(el('models-offers-rows'),offers,m=>m.key,m=>libraryRows.get(m.key)||libraryRow(),libraryUpdate);
+ if(!models.length){for(const k of [...libraryRows.keys()])if(!offers.some(m=>m.key===k))libraryRows.delete(k);box.replaceChildren(...(v.files_known&&v.catalog_known?[modelsEmptyNote()]:[]));return}
  libraryClear(box);
  const groups=libraryGroupWords.map(([id,title])=>({id,title,models:models.filter(m=>libraryGroupOf(m)===id)})).filter(g=>g.models.length);
  oaKeyedRows(box,groups,g=>g.id,libraryGroupBox,(group,g)=>{group.parts.heading.textContent=g.title;group.parts.heading.hidden=!g.title;oaKeyedRows(group.parts.rows,g.models,m=>m.key,m=>libraryRows.get(m.key)||libraryRow(),libraryUpdate)});
- for(const k of [...libraryRows.keys()])if(!models.some(m=>m.key===k))libraryRows.delete(k)}
+ for(const k of [...libraryRows.keys()])if(!all.some(m=>m.key===k))libraryRows.delete(k)}
 function libraryTextRow(){const row=node('div','oa-row'),text=node('div','oa-row-text'),label=node('span','oa-row-label'),caption=node('span','oa-row-caption');text.append(label,caption);row.append(text);row.parts={label,caption};return row}
-// Loaded now: one row per loaded model, its engine and its graphics memory;
-// one row says so when nothing is loaded.
-function libraryRenderRunning(){const v=libraryView,box=el('models-running-rows'),list=v.running||[];if(!v.catalog_known){box.replaceChildren();return}libraryClear(box);oaKeyedRows(box,list.length?list:[{none:true}],r=>r.none?'none':r.key+'\n'+r.engine,libraryTextRow,(row,r)=>{if(r.none){row.parts.label.textContent='No model loaded';row.parts.caption.textContent='Apps load one when they ask.';return}row.parts.label.textContent=r.title||oaModelName(r.name);row.parts.caption.textContent=[oaEngineName(r.engine),r.memory>0?oaBytes(r.memory)+' of graphics memory':'',r.loaded_by==='oa'?'Loaded by OA':r.loaded_by==='engine'?'Loaded by the engine'+(r.load_reason?': '+r.load_reason:''):''].filter(Boolean).join(' · ')})}
+// In memory now: one row per loaded model with what it is for, the memory
+// it holds, its engine and its speed; one row says so when nothing is
+// loaded.
+function libraryRunningModel(r){return (libraryView.models||[]).find(m=>m.key===r.key||(m.names||[]).includes(r.name))||null}
+function libraryRunningRow(){const row=libraryTextRow();row.parts.speed=node('span','oa-row-caption');row.parts.used=node('span','oa-row-caption');row.children[0].append(row.parts.speed,row.parts.used);
+ const control=node('div','oa-row-control'),free=node('button',null,'Free memory'),status=libraryStatusLine();free.type='button';free.hidden=true;free.onclick=e=>{if(e&&e.preventDefault)e.preventDefault();return libraryFree(row)};control.append(free);row.append(control,status);row.parts.free=free;row.parts.status=status;return row}
+// Free memory's answers in one sentence each (residents@1 Unload).
+const libraryFreeSaid={unloaded:c=>Number(c.Freed||0)>0?'Freed '+oaBytes(c.Freed)+'.':'The memory is free.',unloading:()=>'The memory is freed once the answer that is running now ends.',not_loaded:()=>'This model is no longer in memory.',unsupported:()=>'This engine cannot free its memory on request.',unavailable:()=>'The runtime could not obtain an outcome; nothing was changed. Try again.',forbidden:()=>'You hold no rule for this; nothing was changed.'};
+async function libraryFree(row){const r=row.resident;if(!r)return;row.parts.free.disabled=true;try{const c=await call('/models/free',{model:r.resident,['host']:r.engine});row.parts.status.textContent=c.Reason?String(c.Reason):Object.prototype.hasOwnProperty.call(libraryFreeSaid,c.Outcome)?libraryFreeSaid[c.Outcome](c):'The runtime gave an answer this Panel does not know; nothing may have changed.';row.parts.status.hidden=false}catch(e){row.parts.status.textContent=oaPlain(e&&e.message||e).line;row.parts.status.hidden=false}finally{row.parts.free.disabled=false}libraryRead()}
+// Last used: the newest answered request for each model in the request
+// records, read forward from where the last read ended. A record without a
+// model or time is skipped; an unreadable journal leaves the line out.
+const libraryUses=new Map();let libraryUseCursor=0,libraryApps=[];
+async function libraryLastUseRead(){try{libraryApps=typeof oaRegisteredApps==='function'?await oaRegisteredApps():[];for(let i=0;i<256;i++){const p=await call('/inference/requests?cursor='+libraryUseCursor);if(p.Outcome==='gap'){libraryUseCursor=p.Next;continue}if(p.Outcome!=='page')return;for(const r of p.Entries||[]){const e=r&&r.Entry;if(e&&e.Model&&Number(e.UnixMs)>0&&e.Outcome==='completed'){const prior=libraryUses.get(e.Model);if(!prior||prior.at<e.UnixMs)libraryUses.set(e.Model,{at:e.UnixMs,program:e.Program})}}libraryUseCursor=p.Next;if(p.AtEnd||!(p.Entries||[]).length)return}}catch(e){console.warn('Models could not read when each model was last used')}}
+function libraryAgo(ms){const d=Date.now()-ms;if(!(d>=0))return '';if(d<60e3)return 'just now';const m=Math.round(d/60e3);if(m<60)return m===1?'1 minute ago':m+' minutes ago';const h=Math.round(d/3600e3);if(h<24)return h===1?'1 hour ago':h+' hours ago';return oaWhen(new Date(ms).toISOString())}
+function libraryLastUse(keys){let best=null;for(const k of keys){const u=libraryUses.get(k);if(u&&(!best||u.at>best.at))best=u}if(!best)return '';const app=libraryApps.find(a=>a.program===best.program),name=app?(app.title||oaShortName(app.program)):oaShortName(best.program);return name?'Last used by '+name+' '+libraryAgo(best.at):''}
+function libraryRenderRunning(){const v=libraryView,box=el('models-running-rows'),list=v.running||[];if(!v.catalog_known){box.replaceChildren();return}libraryClear(box);oaKeyedRows(box,list.length?list:[{none:true}],r=>r.none?'none':r.key+'\n'+r.engine,libraryRunningRow,(row,r)=>{if(r.none){row.resident=null;row.parts.free.hidden=true;row.parts.label.textContent='No model in memory';row.parts.caption.textContent='A model loads when an app needs it.';row.parts.speed.hidden=true;row.parts.used.hidden=true;return}const m=libraryRunningModel(r),speed=m&&(m.speeds||[])[0];row.resident=r;row.parts.free.hidden=!(r.unloadable&&r.resident);row.parts.label.textContent=r.title||oaModelName(r.name);row.parts.caption.textContent=[libraryUsesText(r.uses),r.memory>0?'Holds '+oaBytes(r.memory):'',].filter(Boolean).join(' · ');libraryRowDetails(row,[speed&&speed.tokens?'Speed in tokens: '+speed.tokens:'','Runs on '+oaEngineName(r.engine)].filter(Boolean).join('\n'));row.parts.speed.textContent=speed?speed.text:'';row.parts.speed.hidden=!speed;const used=libraryLastUse([r.key,r.name].concat(m?m.names||[]:[]));row.parts.used.textContent=used;row.parts.used.hidden=!used})}
+// Memory: the graphics card memory from the resource table, one bar per
+// card with each holder by name and what is free. A loaded model's engine
+// reads as the model it holds. The shell decodes each record and reports a
+// damaged one (oaPanelResponse); a record without a resource is left out.
+let libraryMemory=null;
+function libraryMemoryHolder(h,titles){const parts=String(h.program||'').split(/:(.*)/s),host=parts[0]==='host'&&parts.length>1?parts:null;if(host){const r=((libraryView||{}).running||[]).filter(x=>x.engine===host[1]);if(r.length){const names=r.map(x=>x.title||oaModelName(x.name));return names.length===1?names[0]:names.slice(0,-1).join(', ')+' and '+names[names.length-1]}return oaEngineName(host[1])}return (titles||{})[h.program]||oaNameWords(oaShortName(h.program))||'Other programs'}
+function libraryMemoryRow(){const row=libraryTextRow();row.parts.meter=node('div');row.parts.note=node('span','oa-row-caption');row.children[0].append(row.parts.meter,row.parts.note);return row}
+function libraryMemoryRender(){const box=el('models-memory-rows'),v=libraryMemory;if(!v)return;const cards=(v.resources||[]).filter(r=>r&&/^card:/.test(String(r.resource||''))).map(r=>({card:r})),m=v.memory,rows=cards.slice();
+ if(m&&m.total>0)rows.push({computer:m});
+ if(!rows.length){box.replaceChildren(node('p','oa-empty','This computer reports no memory figures.'));return}
+ libraryClear(box);
+ oaKeyedRows(box,rows,x=>x.card?x.card.resource:'computer',libraryMemoryRow,(row,x)=>{
+  if(x.computer){const used=x.computer.total-x.computer.available;row.parts.label.textContent='Computer memory';row.parts.caption.textContent=oaBytesOf(used,x.computer.total)+' in use';row.parts.meter.replaceChildren(oaMeter([{label:'Apps and Windows',amount:used}],x.computer.total));row.parts.note.hidden=true;return}
+  const r=x.card,holders=(r.holders||[]).filter(h=>Number(h.amount)>0).sort((a,b)=>b.amount-a.amount),total=Number(r.capacity)||0,used=Number(r.held)||holders.reduce((n,h)=>n+Number(h.amount),0);
+  row.parts.label.textContent=cards.length>1?oaResourceLabel(r.resource):'Graphics memory';
+  row.parts.caption.textContent=total?oaBytesOf(used,total)+' in use':oaBytes(used)+' in use';
+  const parts=holders.map(h=>({label:libraryMemoryHolder(h,v.titles),amount:Number(h.amount)})),named=parts.reduce((n,p)=>n+p.amount,0);if(used>named)parts.push({label:'Other programs',amount:used-named});row.parts.meter.replaceChildren(oaMeter(parts,total));
+  const top=holders[0],most=total&&top&&Number(top.amount)>total/2;
+  row.parts.note.textContent=most?((n=>n+(/ and /.test(n)?' take':' takes'))(libraryMemoryHolder(top,v.titles)))+' most of the graphics memory. Other models load once some is free.':'';row.parts.note.hidden=!most});
+}
+var libraryMemoryRead=serial(async()=>{try{libraryMemory=await call('/card/table');oaSetStatus('models-memory-status','idle','');libraryMemoryRender()}catch(e){if(!libraryMemory)el('models-memory-rows').replaceChildren();oaShowError('models-memory-status',e)}});
 function libraryStatus(){const v=libraryView;
  if(v.reading)oaSetStatus('models-local-status','loading','Reading model folders…');
  else if(v.files_refused)libraryProblem('models-local-status','This Panel may not read the model folders.',v.files_error);
@@ -200,7 +250,7 @@ async function libraryDefaultsRead(){const found={};await Promise.all(Object.ent
 // libraryRead reads the model rows; while the first read of the model
 // folders runs it asks again after a few seconds.
 var libraryRead=serial(async()=>{let v;try{v=await call('/inference/library')}catch(e){if(!libraryView){el('models-local-rows').replaceChildren();el('models-running-rows').replaceChildren()}oaShowError('models-local-status',e);oaShowError('models-running-status',e);return}
- await libraryDefaultsRead();await libraryContextRead();await localReady;libraryView=v;libraryRenderModels();libraryRenderRunning();libraryRenderEngines();libraryStatus();
+ await libraryDefaultsRead();await libraryContextRead();await libraryLastUseRead();await localReady;libraryView=v;libraryRenderModels();libraryRenderRunning();libraryRenderEngines();libraryMemoryRender();libraryStatus();
  if(v.reading&&typeof setTimeout==='function'){clearTimeout(libraryTimer);libraryTimer=setTimeout(()=>libraryRead(),3000)}});
 // Engines lists model servers and the packages each native provider declares.
 // The Registry provides readiness and the Router provides package identities.
@@ -216,27 +266,33 @@ function libraryNativeEngines(v){
   return{name,readiness:String(d.Readiness||''),why:String(d.Why||''),packages:Object.prototype.hasOwnProperty.call(packages,name)?packages[name]:[]};
  });
 }
-async function libraryEngines(){const box=el('models-engine-rows');let l;try{[l,libraryEngineNatives]=await Promise.all([call('/inference/hosts'),call('/registry/view').then(v=>{const n=libraryNativeEngines(v);libraryEngineNativeError='';return n}).catch(e=>{libraryEngineNativeError=String(e&&e.message||e);return[]})])}catch(e){box.replaceChildren();oaShowError('models-engine-status',e);return}if(l.Outcome!=='page'){libraryEngineHosts=[];if(!libraryEngineNatives.length&&!libraryEngineNativeError){box.replaceChildren();libraryProblem('models-engine-status',l.Outcome==='forbidden'?'This Panel may not read the model servers.':'The model servers could not be read right now.',l.Outcome);return}}else{libraryEngineHosts=l.Hosts||[];oaSetStatus('models-engine-status','idle','')}libraryRenderEngines()}
+async function libraryEngines(){const box=el('models-engine-rows');let l;try{[l,libraryEngineNatives]=await Promise.all([call('/inference/hosts'),call('/registry/view').then(v=>{const n=libraryNativeEngines(v);libraryEngineNativeError='';return n}).catch(e=>{libraryEngineNativeError=String(e&&e.message||e);return[]})])}catch(e){box.replaceChildren();oaShowError('models-engine-status',e);return}if(l.Outcome!=='page'){libraryEngineHosts=[];if(!libraryEngineNatives.length&&!libraryEngineNativeError){box.replaceChildren();libraryProblem('models-engine-status',l.Outcome==='forbidden'?'This Panel may not read the model servers.':'The model servers could not be read right now.',l.Outcome);return}}else{libraryEngineHosts=l.Hosts||[];oaSetStatus('models-engine-status','idle','')}libraryRenderEngines();if(libraryView)libraryRenderModels()}
 function libraryNativeRows(n){
  const packages=new Map();
  for(const entry of n.packages||[])if(entry.ID&&!packages.has(entry.ID))packages.set(entry.ID,entry);
  const loaded=packages.size<=1&&((libraryView&&libraryView.running)||[]).some(r=>r.engine===n.name);
  const stopped=!loaded&&libraryCannotStart.has(n.readiness);
- const state=loaded?'Loaded now':stopped?'Cannot start':packages.size>1?'':'Starts when an app asks';
- const caption='On this computer'+(state?' · '+state:'');
- const reason=stopped?(n.why||n.readiness):'';
- if(!packages.size)return[{key:'native\n'+n.name,name:n.name,caption,details:reason}];
+ const held=((libraryView&&libraryView.running)||[]).filter(r=>r.engine===n.name).map(r=>r.title||oaModelName(r.name));
+ const state=loaded?'Runs '+(held.length>1?held.slice(0,-1).join(', ')+' and '+held[held.length-1]:held[0]):stopped?'Cannot start':packages.size>1?'':'Starts when an app asks';
+ const plainWhy=n.why&&!/[a-z]:\\|\\\\|\/[\w.-]+\/|\.(exe|dll)\b/i.test(n.why)?n.why:'';
+ const readinessWords={refused:'it was refused',unreachable:'it does not answer',not_ready:'it is not ready yet',disabled:'it is turned off'};
+ const caption=stopped?(/^stopped\b/i.test(plainWhy)?plainWhy:'Stopped: '+(plainWhy||readinessWords[n.readiness]||'it could not start')):'On this computer'+(state?' · '+state:'');
+ const reason=stopped?[n.why,'Readiness: '+n.readiness].filter(Boolean).join('\n'):'';
+ if(!packages.size)return[{key:'native\n'+n.name,name:n.name,caption,details:reason,stopped}];
  return Array.from(packages.values(),pkg=>({
-  key:'package\n'+n.name+'\n'+pkg.ID,name:n.name,label:pkg.Name,caption,
+  key:'package\n'+n.name+'\n'+pkg.ID,name:n.name,label:pkg.Name,caption,stopped,
   details:[pkg.Version?'Version '+pkg.Version:'',pkg.Binding,pkg.BindingReason,reason].filter(Boolean).join('\n')
  }));
 }
 function libraryRowDetails(row,raw){let d=row.parts.details;if(!raw){if(d)d.hidden=true;return}if(!d){d=node('details','oa-error-details');const s=node('summary',null,'Technical details'),pre=node('pre');d.append(s,pre);row.children[0].append(d);row.parts.details=d}d.hidden=false;d.children[1].textContent=raw}
-function libraryRenderEngines(){const box=el('models-engine-rows'),names=libraryEngineNatives.map(n=>n.name),hosts=libraryEngineHosts.filter(h=>!names.includes(h.Entry.Name)),rows=hosts.map(h=>({key:'host\n'+h.Entry.Name,name:h.Entry.Name,caption:(h.Entry.Hosted?'Online service':'On this computer')+' · '+oaHostState(h.Up)})).concat(libraryEngineNatives.flatMap(libraryNativeRows));if(libraryEngineNativeError)rows.push({key:'native-error',label:'Engines cannot be read now.',caption:'',details:libraryEngineNativeError});if(!rows.length){box.replaceChildren(node('p','oa-empty','No engines yet.'));return}libraryClear(box);oaKeyedRows(box,rows,r=>r.key,libraryTextRow,(row,r)=>{row.parts.label.textContent=r.label||oaEngineName(r.name);row.parts.label.title=r.name||'';row.parts.caption.textContent=r.caption;libraryRowDetails(row,r.details)})}
+function libraryRenderEngines(){const box=el('models-engine-rows'),names=libraryEngineNatives.map(n=>n.name),hosts=libraryEngineHosts.filter(h=>!h.Entry.Hosted&&!names.includes(h.Entry.Name)),rows=hosts.map(h=>({key:'host\n'+h.Entry.Name,name:h.Entry.Name,caption:(h.Entry.Hosted?'Online service':'On this computer')+' · '+oaHostState(h.Up)})).concat(libraryEngineNatives.flatMap(libraryNativeRows));if(libraryEngineNativeError)rows.push({key:'native-error',label:'Engines cannot be read now.',caption:'',details:libraryEngineNativeError});if(!rows.length){box.replaceChildren(node('p','oa-empty','No engines yet.'));return}libraryClear(box);oaKeyedRows(box,rows,r=>r.key,libraryTextRow,(row,r)=>{row.parts.label.textContent=r.label||oaEngineName(r.name);row.parts.label.title=r.name||'';row.parts.caption.textContent=r.caption;libraryRowDetails(row,r.details);libraryStoppedLink(row,r.stopped)})}
+// libraryStoppedLink gives a stopped engine's row the one place that starts
+// it again: Services, where its readiness and Turn on are.
+function libraryStoppedLink(row,on){let c=row.parts.go;if(on&&!c){c=node('div','oa-row-control');const a=node('a',null,'Open Services');a.href='/registry?k='+encodeURIComponent(key||'');c.append(a);row.append(c);row.parts.go=c}if(c)c.hidden=!on}
 el('models-providers').href='/registry?k='+encodeURIComponent(key||'');
 // setupStepLoad and setupStepReady are the established setup's row
 // (setupStepScript, in the script before this one).
-oaModelsFirstReads.push(libraryRead(),libraryEngines(),setupStepReady);
+oaModelsFirstReads.push(libraryRead(),libraryMemoryRead(),libraryEngines(),setupStepReady);
 // The live reread (modelsLive) runs these hooks with live set.
-oaModelsHooks.push(live=>{if(live){libraryRead();libraryEngines();setupStepLoad()}});
+oaModelsHooks.push(live=>{if(live){libraryRead();libraryMemoryRead();libraryEngines();setupStepLoad()}});
 </script>`

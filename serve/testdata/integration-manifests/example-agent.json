@@ -1,0 +1,9 @@
+{
+  "version": "applications@3",
+  "name": "example-agent",
+  "requests": [
+    {"action": "abstraction.facade/application.receive", "resource": "app:example-agent", "purpose": "Receive the messages other apps send it."},
+    {"action": "abstraction.resource/hold", "resource": "card:0", "purpose": "Hold the graphics card while its host app loads models."},
+    {"action": "abstraction.resource/hold", "resource": "memory", "purpose": "Hold system memory while its host app loads models."}
+  ]
+}

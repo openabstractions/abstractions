@@ -63,6 +63,7 @@ func attachLibraryLoads(running []libraryRunning, hosts []rclient.HostState) {
 			for _, m := range h.Residents {
 				if m.Model == running[i].alias {
 					running[i].LoadedBy, running[i].LoadReason = m.LoadedBy, m.LoadReason
+					running[i].Resident, running[i].Unloadable = m.Model, m.Unloadable
 				}
 			}
 		}
@@ -161,6 +162,10 @@ type libraryRunning struct {
 	// reports it: oa, or engine with the reason (ruling BB section 5).
 	LoadedBy   string `json:"loaded_by,omitempty"`
 	LoadReason string `json:"load_reason,omitempty"`
+	// Resident is the model's name on its host and Unloadable that the
+	// host can free its memory on request (residents@1).
+	Resident   string `json:"resident,omitempty"`
+	Unloadable bool   `json:"unloadable,omitempty"`
 	// alias is the name the engine has loaded.
 	alias string
 }

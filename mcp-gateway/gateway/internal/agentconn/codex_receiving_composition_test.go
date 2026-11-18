@@ -200,7 +200,7 @@ func runCodexReceivingCompositionFixture(directory string) int {
 		state.changed = make(chan struct{})
 		state.mu.Unlock()
 	})
-	driver := func(call context.Context, program, cwd string, args []string) (codexCLIResult, error) {
+	driver := func(call context.Context, program, cwd string, args []string) (cliResult, error) {
 		if len(args) == 1 && args[0] == "--version" {
 			return runCodexSetupCLI(call, program, cwd, args)
 		}
@@ -213,11 +213,11 @@ func runCodexReceivingCompositionFixture(directory string) int {
 		}
 		state.queueValid = state.queueValid && valid
 		if !valid {
-			return codexCLIResult{}, errors.New("invalid inert queue dispatch")
+			return cliResult{}, errors.New("invalid inert queue dispatch")
 		}
 		state.queueThreads = append(state.queueThreads, args[2])
 		state.queueTimes = append(state.queueTimes, time.Now().UnixMilli())
-		return codexCLIResult{}, nil
+		return cliResult{}, nil
 	}
 	err = runNativeMCPServerWithCodexDriver(ctx, server, backend, directory, driver)
 	admission.Retire()

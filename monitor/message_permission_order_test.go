@@ -18,7 +18,7 @@ func TestMessagePermissionReceiversReadInTitleOrder(t *testing.T) {
 		{Sender: sender, Receiver: applications.CapturedAgentApplication{Name: "oa-claude-integration"}},
 	}
 	name, receivers := messagePermissionTitles(nil, captured)
-	if got := grants.MessagePermissionQuestion(name, receivers); got != "Allow Codex to send tasks to Claude and OpenCode?" {
+	if got := grants.MessagePermissionQuestion(name, receivers); got != "Allow Codex to send tasks to Claude's and OpenCode's chats?" {
 		t.Fatal(got)
 	}
 	if captured[0].Receiver.Name != "oa-claude-integration" {

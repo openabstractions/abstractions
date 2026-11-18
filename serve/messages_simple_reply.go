@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -25,7 +24,7 @@ type messageSimpleReplyIntent struct {
 func messageReplySubject(subject string) string {
 	clean := []rune{}
 	for _, r := range subject {
-		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
+		if hiddenDisplayRune(r) {
 			continue
 		}
 		if len(clean) == 76 {

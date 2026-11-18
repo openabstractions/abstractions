@@ -15,6 +15,7 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 )
 
 // The app page (research/panel-redesign/SPEC.md §4, S2): one registered
@@ -99,19 +100,9 @@ func (p *servicePanel) appPageApplications(ctx context.Context, name string) (ap
 	return directory, entry, readable, nil
 }
 
-// appPageTitle is the name the page shows for an entry: its registered
-// title, else its registered name. A title that is one of the product names
-// (reservedTitle) reads as the program's stem and "(registered app)", so a
-// registered app never reads as OpenAbstractions.
-func appPageTitle(d fwire.ApplicationDescriptor) string {
-	if reservedTitle(d.Title) {
-		return programStem(d.Program) + " (registered app)"
-	}
-	if strings.TrimSpace(d.Title) != "" {
-		return d.Title
-	}
-	return d.Name
-}
+// appPageTitle is the name the page shows for an entry; the applications
+// service owns the rule (appservice.DisplayTitle).
+func appPageTitle(d fwire.ApplicationDescriptor) string { return appservice.DisplayTitle(d) }
 
 // appEntryTitle is the one name of a registered entry wherever a person reads
 // it (Apps, the app page, prompts, card holders, choosers): appPageTitle.

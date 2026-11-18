@@ -323,6 +323,17 @@ pub struct ChangeRequestState
 pub struct ChangeRequestPage
   outcome: PolicyPageOutcome
   requests: ::std::vec::Vec<ChangeRequestState>
+pub struct SetRulesChange
+  expected_revision: ::std::string::String
+  rules: ::std::vec::Vec<PolicyRule>
+  ttl_ms: i64
+  why: ::std::string::String
+pub struct SetRulesRequest
+  state: ChangeRequestState
+  change: ::std::option::Option<SetRulesChange>
+pub struct SetRulesRequestPage
+  outcome: PolicyPageOutcome
+  requests: ::std::vec::Vec<SetRulesRequest>
 pub struct PermissionKey
   action: ::std::string::String
   resource_profile: ::std::string::String
@@ -478,6 +489,8 @@ pub trait AuthorizationOperator
   fn request_change(&self, change: PolicyChange, wait_ms: i64) -> ::std::result::Result<ChangeRequestState, Self::Error>
   fn observe_change_request(&self, id: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ChangeRequestState, Self::Error>
   fn list_change_requests(&self) -> ::std::result::Result<ChangeRequestPage, Self::Error>
+  fn request_set_rules(&self, change: SetRulesChange, wait_ms: i64) -> ::std::result::Result<SetRulesRequest, Self::Error>
+  fn list_set_rules_requests(&self) -> ::std::result::Result<SetRulesRequestPage, Self::Error>
   fn set_default(&self, expected_revision: ::std::string::String, name: ::std::string::String, on: bool) -> ::std::result::Result<DefaultEdit, Self::Error>
 pub struct AuthorizationOperatorClient<T>
   pub fn new(transport: T) -> Self
@@ -567,6 +580,12 @@ pub fn encode_change_request_state_document(v: &ChangeRequestState) -> ::std::re
 pub fn decode_change_request_state_document(data: &[u8]) -> ::std::result::Result<ChangeRequestState, Refusal>
 pub fn encode_change_request_page_document(v: &ChangeRequestPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_change_request_page_document(data: &[u8]) -> ::std::result::Result<ChangeRequestPage, Refusal>
+pub fn encode_set_rules_change_document(v: &SetRulesChange) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_set_rules_change_document(data: &[u8]) -> ::std::result::Result<SetRulesChange, Refusal>
+pub fn encode_set_rules_request_document(v: &SetRulesRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_set_rules_request_document(data: &[u8]) -> ::std::result::Result<SetRulesRequest, Refusal>
+pub fn encode_set_rules_request_page_document(v: &SetRulesRequestPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_set_rules_request_page_document(data: &[u8]) -> ::std::result::Result<SetRulesRequestPage, Refusal>
 pub fn encode_permission_key_document(v: &PermissionKey) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_permission_key_document(data: &[u8]) -> ::std::result::Result<PermissionKey, Refusal>
 pub fn encode_resource_selector_document(v: &ResourceSelector) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -702,6 +721,15 @@ pub mod internal
   pub fn decode_change_request_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChangeRequestPage, usize), super::Refusal>
   pub fn check_change_request_page(v: &super::ChangeRequestPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_change_request_page_at(v: &super::ChangeRequestPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_set_rules_change_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetRulesChange, usize), super::Refusal>
+  pub fn check_set_rules_change(v: &super::SetRulesChange, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_set_rules_change_at(v: &super::SetRulesChange, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_set_rules_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetRulesRequest, usize), super::Refusal>
+  pub fn check_set_rules_request(v: &super::SetRulesRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_set_rules_request_at(v: &super::SetRulesRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_set_rules_request_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetRulesRequestPage, usize), super::Refusal>
+  pub fn check_set_rules_request_page(v: &super::SetRulesRequestPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_set_rules_request_page_at(v: &super::SetRulesRequestPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_permission_key_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PermissionKey, usize), super::Refusal>
   pub fn check_permission_key(v: &super::PermissionKey, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_permission_key_at(v: &super::PermissionKey, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

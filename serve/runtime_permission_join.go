@@ -122,6 +122,16 @@ func (a *runtimeAsks) joinFirstUse(ctx context.Context, subject rwire.Subject, p
 	} else if !a.firstUseJoinable(action, resource) {
 		return refuse(askswire.PermissionOutcomeInvalid)
 	}
+	return a.joinExactFirstUse(ctx, subject, publisher, action, resource)
+}
+
+// joinExactFirstUse raises or joins the first-use question for subject's
+// own permission on action and resource, after its caller checked the
+// resource may be asked about.
+func (a *runtimeAsks) joinExactFirstUse(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string, chat ...asks.ChatDisplay) (asksservice.PreparedPermission, error) {
+	refuse := func(outcome askswire.PermissionOutcome) (asksservice.PreparedPermission, error) {
+		return asksservice.PreparedPermission{Outcome: outcome}, nil
+	}
 	// A boxed caller's question targets every box of its app (ASK-B1); its
 	// decisions stay its own box's, which a box rule overrides (RIGHTS-B1).
 	permission, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: subject.Account, Program: firstUseProgram(subject.Program), Action: action, Resource: resource})
@@ -153,7 +163,7 @@ func (a *runtimeAsks) joinFirstUse(ctx context.Context, subject rwire.Subject, p
 		return asksservice.PreparedPermission{Exact: true, Outcome: askswire.PermissionOutcomePermitted, Revision: revision}, nil
 	}
 	var id string
-	id = a.admitPermissionPrepared(subject, publisher, permission)
+	id = a.admitPermissionWith(context.WithoutCancel(ctx), subject, publisher, permission, nil, nil, chat...)
 	if id == "" {
 		// No question is pending: the person's recent answer stands (ASK-R2's
 		// ten-minute refuse), or none could be admitted.

@@ -25,5 +25,5 @@ func EngineInstallers() map[string]EngineInstaller {
 
 // EngineInstallerSentence is the Catalog's instruction for a missing engine.
 func EngineInstallerSentence(title string) string {
-	return "Install " + title + " for OpenAbstractions from its own installer."
+	return "Install OpenAbstractions for " + title + " from its own installer."
 }

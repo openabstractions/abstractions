@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -96,6 +97,27 @@ type changeRequest struct {
 	apply func(context.Context) (rwire.ChangeRequestOutcome, string)
 	// asked is the question the person answers; nil is rights.change.
 	asked *changeQuestion
+	// set is the set of permits a RequestSetRules request carries; change
+	// then carries the same set under changeKindSet, which never leaves the
+	// runtime. A set request's state reads with change absent.
+	set *rwire.SetRulesChange
+}
+
+// changeKindSet marks a set request's change inside the runtime. The wire
+// enum has no such member, so no RequestChange call can carry it.
+const changeKindSet rwire.ChangeKind = 1<<32 - 1
+
+// setChangeOf is set as the runtime carries it.
+func setChangeOf(set rwire.SetRulesChange) rwire.PolicyChange {
+	return rwire.PolicyChange{Kind: changeKindSet, ExpectedRevision: set.ExpectedRevision, Rules: set.Rules, TTLMs: set.TTLMs, Why: set.Why}
+}
+
+// heldSet is the set a held set change carries; nil for every other change.
+func heldSet(change rwire.PolicyChange) *rwire.SetRulesChange {
+	if change.Kind != changeKindSet {
+		return nil
+	}
+	return &rwire.SetRulesChange{ExpectedRevision: change.ExpectedRevision, Rules: slices.Clone(change.Rules), TTLMs: change.TTLMs, Why: change.Why}
 }
 
 // changeQuestion is a question other than rights.change that a request asks:
@@ -115,9 +137,20 @@ func engineInstallQuestion(entry engineCatalogEntry) *changeQuestion {
 }
 
 func (c *changeRequest) state() rwire.ChangeRequestState {
-	change := c.change
-	return rwire.ChangeRequestState{Outcome: c.outcome, ID: c.id, Revision: c.revision, Change: &change,
+	state := rwire.ChangeRequestState{Outcome: c.outcome, ID: c.id, Revision: c.revision,
 		Expires: c.expires.UTC().Format(time.RFC3339), Exempt: c.exempt}
+	if c.set == nil {
+		change := c.change
+		state.Change = &change
+	}
+	return state
+}
+
+// setState is a set request's state beside its set.
+func (c *changeRequest) setState() rwire.SetRulesRequest {
+	set := *c.set
+	set.Rules = slices.Clone(set.Rules)
+	return rwire.SetRulesRequest{State: c.state(), Change: &set}
 }
 
 // configureChanges composes the change gate into the rights and asks hosts.
@@ -259,31 +292,74 @@ func (c *rightsChanges) Apply(ctx context.Context, peer *identity.Peer, by rwire
 
 // Request is rightsservice.OperatorChanges.Request.
 func (c *rightsChanges) Request(ctx context.Context, peer *identity.Peer, by rwire.Subject, change rwire.PolicyChange, wait time.Duration) rightsservice.ChangeResult {
-	if !validChange(change) {
+	if change.Kind == changeKindSet {
 		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeInvalid}}
+	}
+	result, _ := c.request(ctx, peer, by, change, wait)
+	return result
+}
+
+// RequestSet is rightsservice.OperatorChanges.RequestSet: the set is held as
+// one change and asked as one question.
+func (c *rightsChanges) RequestSet(ctx context.Context, peer *identity.Peer, by rwire.Subject, set rwire.SetRulesChange, wait time.Duration) rwire.SetRulesRequest {
+	result, req := c.request(ctx, peer, by, setChangeOf(set), wait)
+	if req == nil || req.set == nil {
+		state := result.State
+		state.Change = nil
+		if state.ID != "" {
+			// A direct or exempt apply asks nobody: its state names the
+			// set it wrote.
+			return rwire.SetRulesRequest{State: state, Change: heldSet(setChangeOf(set))}
+		}
+		return rwire.SetRulesRequest{State: state}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reply := req.setState()
+	reply.State = result.State
+	reply.State.Change = nil
+	return reply
+}
+
+// request admits change and reports the request it holds, if any.
+func (c *rightsChanges) request(ctx context.Context, peer *identity.Peer, by rwire.Subject, change rwire.PolicyChange, wait time.Duration) (rightsservice.ChangeResult, *changeRequest) {
+	if !validChange(change) {
+		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeInvalid}}, nil
 	}
 	if c.direct(ctx, peer) {
 		// The person's own window: no question, and its own edits write no
 		// Activity line, as its direct edits do not.
-		return c.applyNow(ctx, by, change, routeDirect)
+		return c.applyNow(ctx, by, change, routeDirect), nil
 	}
 	if c.exempt(ctx, peer, by) {
-		return c.applyNow(ctx, by, change, routeExempt)
+		return c.applyNow(ctx, by, change, routeExempt), nil
 	}
 	if c.r.engineCheck {
-		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeForbidden}}
+		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeForbidden}}, nil
 	}
 	if outcome := c.prevalidate(ctx, change); outcome != rwire.ChangeRequestOutcomePending {
-		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: outcome}}
+		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: outcome}}, nil
+	}
+	if change.Kind == changeKindSet {
+		var state rwire.ChangeRequestState
+		if change, state = c.leaveOutPermitted(ctx, change); state.Outcome != rwire.ChangeRequestOutcomePending {
+			if state.Outcome == rwire.ChangeRequestOutcomeApplied {
+				req := &changeRequest{id: newChangeCode(), by: by, change: change, expires: c.now(), outcome: state.Outcome, revision: state.Revision, done: make(chan struct{}), set: heldSet(change)}
+				close(req.done)
+				c.remember(req)
+				return rightsservice.ChangeResult{State: req.state()}, req
+			}
+			return rightsservice.ChangeResult{State: state}, nil
+		}
 	}
 	if c.asks == nil {
-		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeUnavailable}}
+		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeUnavailable}}, nil
 	}
 	req, outcome := c.admitWith(by, change, nil)
 	if req == nil {
-		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: outcome}}
+		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: outcome}}, nil
 	}
-	return rightsservice.ChangeResult{State: c.waitFor(ctx, req, wait)}
+	return rightsservice.ChangeResult{State: c.waitFor(ctx, req, wait)}, req
 }
 
 // Observe is rightsservice.OperatorChanges.Observe.
@@ -311,8 +387,21 @@ func (c *rightsChanges) List(_ context.Context, by rwire.Subject) rwire.ChangeRe
 	defer c.mu.Unlock()
 	page := rwire.ChangeRequestPage{Outcome: rwire.PolicyPageOutcomePage, Requests: []rwire.ChangeRequestState{}}
 	for i := len(c.requests) - 1; i >= 0; i-- {
-		if sameRequester(c.requests[i].by, by) {
+		if c.requests[i].set == nil && sameRequester(c.requests[i].by, by) {
 			page.Requests = append(page.Requests, c.requests[i].state())
+		}
+	}
+	return page
+}
+
+// ListSets is rightsservice.OperatorChanges.ListSets.
+func (c *rightsChanges) ListSets(_ context.Context, by rwire.Subject) rwire.SetRulesRequestPage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	page := rwire.SetRulesRequestPage{Outcome: rwire.PolicyPageOutcomePage, Requests: []rwire.SetRulesRequest{}}
+	for i := len(c.requests) - 1; i >= 0; i-- {
+		if c.requests[i].set != nil && sameRequester(c.requests[i].by, by) {
+			page.Requests = append(page.Requests, c.requests[i].setState())
 		}
 	}
 	return page
@@ -343,6 +432,19 @@ func (c *rightsChanges) waitFor(ctx context.Context, req *changeRequest, wait ti
 // no other.
 func validChange(change rwire.PolicyChange) bool {
 	text := func(value string, max int) bool { return utf8.ValidString(value) && len(value) <= max }
+	if change.Kind == changeKindSet {
+		for _, rule := range change.Rules {
+			// Every member has words and is a permit, whoever asks: the
+			// person never allows, and Activity never names, a set it
+			// cannot read in full.
+			if _, worded := grants.PersonWords(rule.Action, rule.Resource); !worded || !rule.Permit {
+				return false
+			}
+		}
+		return change.Rule == nil && change.Name == "" && !change.On && change.Action == "" && change.Program == "" && change.Address == "" &&
+			len(change.Rules) >= 1 && len(change.Rules) <= rights.MaxPermissionEffect &&
+			text(change.ExpectedRevision, 128) && change.TTLMs >= 0 && change.TTLMs <= rights.MaxRuleTTL.Milliseconds() && text(change.Why, 256)
+	}
 	if change.Program != "" || change.Address != "" || len(change.Rules) > 0 {
 		// A declaration is admitted by the registry or inference service.
 		return false
@@ -379,6 +481,8 @@ func (c *rightsChanges) prevalidate(ctx context.Context, change rwire.PolicyChan
 		default:
 			return rwire.ChangeRequestOutcomeUnavailable
 		}
+	case changeKindSet:
+		return c.prevalidateSet(change)
 	case rwire.ChangeKindSetDefault:
 		_, defaults, err := c.r.policy.DefaultsSnapshot(ctx)
 		if err != nil {
@@ -401,10 +505,18 @@ func (c *rightsChanges) prevalidate(ctx context.Context, change rwire.PolicyChan
 
 // changeKey identifies a requester's exact change.
 func changeKey(by rwire.Subject, change rwire.PolicyChange) string {
-	data, _ := json.Marshal(struct {
+	var held any = change
+	if set := heldSet(change); set != nil {
+		held = set
+	}
+	data, err := json.Marshal(struct {
 		Account, Program string
-		Change           rwire.PolicyChange
-	}{by.Account, identity.NormalizeSubjectProgram(by.Program), change})
+		Change           any
+	}{by.Account, identity.NormalizeSubjectProgram(by.Program), held})
+	if err != nil {
+		// A change with no key joins no other request.
+		return "unjoined:" + newChangeCode()
+	}
 	return string(data)
 }
 
@@ -461,7 +573,7 @@ func (c *rightsChanges) admitAsking(by rwire.Subject, change rwire.PolicyChange,
 		return nil, rwire.ChangeRequestOutcomeUnavailable
 	}
 	req := &changeRequest{id: record.ID, by: by, change: change, question: record.ID, expires: expires, key: key,
-		outcome: rwire.ChangeRequestOutcomePending, done: make(chan struct{}), apply: apply, asked: asked}
+		outcome: rwire.ChangeRequestOutcomePending, done: make(chan struct{}), apply: apply, asked: asked, set: heldSet(change)}
 	c.requests = append(c.requests, req)
 	c.workers.Add(1)
 	go func() {
@@ -584,16 +696,16 @@ func (c *rightsChanges) applyNow(ctx context.Context, by rwire.Subject, change r
 			return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeInvalid}}
 		}
 	}
-	result, undo, hostUndoUnavailable := c.apply(ctx, by, change)
+	result, undo, written, hostUndoUnavailable := c.apply(ctx, by, change)
 	if result.State.Outcome == rwire.ChangeRequestOutcomeApplied && route != routeDirect {
-		c.recordActivity(by, change, undo, route == routeExempt, hostUndoUnavailable)
+		c.recordActivity(by, change, undo, written, route == routeExempt, hostUndoUnavailable)
 	}
 	if route == routeAllowed {
 		return result
 	}
 	if outcome := result.State.Outcome; outcome == rwire.ChangeRequestOutcomeApplied || outcome == rwire.ChangeRequestOutcomeConflict {
 		req := &changeRequest{id: newChangeCode(), by: by, change: change, expires: c.now(), exempt: route == routeExempt,
-			outcome: outcome, revision: result.State.Revision, done: make(chan struct{})}
+			outcome: outcome, revision: result.State.Revision, done: make(chan struct{}), set: heldSet(change)}
 		close(req.done)
 		c.remember(req)
 		result.State = req.state()
@@ -601,18 +713,25 @@ func (c *rightsChanges) applyNow(ctx context.Context, by rwire.Subject, change r
 	return result
 }
 
-// apply makes the change and returns its inverse. An empty expected revision
+// apply makes the change and returns its inverse. A set also returns each
+// member's rule time as its edit wrote it. An empty expected revision
 // applies at the current one, read again after a conflict.
-func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwire.PolicyChange) (rightsservice.ChangeResult, []rwire.PolicyChange, bool) {
+func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwire.PolicyChange) (rightsservice.ChangeResult, []rwire.PolicyChange, []string, bool) {
 	authorize := func() error { return ctx.Err() }
 	var result rightsservice.ChangeResult
 	var undo []rwire.PolicyChange
 	var hostUndoUnavailable bool
+	var written []string
 	for attempt := 0; attempt < changeApplyAttempts; attempt++ {
 		undo, hostUndoUnavailable = nil, false
 		expected := change.ExpectedRevision
 		var err error
 		switch change.Kind {
+		case changeKindSet:
+			var policyEdit rwire.PolicyEdit
+			policyEdit, undo, written, hostUndoUnavailable, err = c.applySet(ctx, by, change, authorize)
+			result.Edit = &policyEdit
+			result.State.Outcome, result.State.Revision = policyOutcome(policyEdit.Outcome), policyEdit.Revision
 		case rwire.ChangeKindSetRule, rwire.ChangeKindRevokeRule:
 			rule := change.Rule
 			before, restorable := c.r.policy.ReadRuleForRestore(ctx, rule.Subject, rule.Action, rule.Resource)
@@ -674,13 +793,16 @@ func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwir
 			actionEdit, err = c.r.policy.EditAction(expected, change.Action, register, by, authorize)
 			result.Action = &actionEdit
 			result.State.Outcome, result.State.Revision = actionOutcome(actionEdit.Outcome), actionEdit.Revision
+			if actionEdit.Outcome == rwire.ActionEditOutcomeExhausted {
+				slog.Warn("rights: the permissions store is full (4 MiB); the action was not registered", "action", change.Action)
+			}
 		}
 		if err != nil {
 			result = rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeUnavailable}}
 			if errors.Is(err, rights.ErrUnresolvedShortName) {
 				result.State.Outcome = rwire.ChangeRequestOutcomeInvalid
 			}
-			return result, nil, false
+			return result, nil, nil, false
 		}
 		if result.State.Outcome != rwire.ChangeRequestOutcomeConflict || change.ExpectedRevision != "" {
 			break
@@ -689,7 +811,7 @@ func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwir
 	if result.State.Outcome != rwire.ChangeRequestOutcomeApplied && result.State.Outcome != rwire.ChangeRequestOutcomeConflict {
 		result.State.Revision = ""
 	}
-	return result, undo, hostUndoUnavailable
+	return result, undo, written, hostUndoUnavailable
 }
 
 func policyOutcome(outcome rwire.PolicyEditOutcome) rwire.ChangeRequestOutcome {
@@ -847,6 +969,9 @@ func changeWords(change rwire.PolicyChange) string {
 		return "remove the permission " + change.Action + " and every rule that names it"
 	case rwire.ChangeKindDeclaration:
 		return declarationWords(change)
+	case changeKindSet:
+		words, _ := setChangeWords(change, "")
+		return words
 	}
 	return "change permissions"
 }
@@ -856,7 +981,7 @@ func changeWords(change rwire.PolicyChange) string {
 // name is.
 func slotWords(value string) string {
 	value = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if hiddenDisplayRune(r) {
 			return ' '
 		}
 		return r
@@ -906,6 +1031,12 @@ func (c *rightsChanges) questionSlots(by rwire.Subject, change rwire.PolicyChang
 		action = change.Name
 	case rwire.ChangeKindRegisterAction, rwire.ChangeKindRetireAction:
 		action = change.Action
+	case changeKindSet:
+		var actions, resources []string
+		for _, rule := range change.Rules {
+			actions, resources = appendNew(actions, rule.Action), appendNew(resources, rule.Resource)
+		}
+		program, action, resource = change.Rules[0].Subject.Program, listSlot("action", actions), listSlot("resource", resources)
 	case rwire.ChangeKindDeclaration:
 		program, action, resource = change.Program, "declare "+change.Name, change.Name
 		if change.Address != "" {
@@ -915,14 +1046,14 @@ func (c *rightsChanges) questionSlots(by rwire.Subject, change rwire.PolicyChang
 			program = "-"
 		}
 	}
-	return map[string]string{"requester": slotWords(c.requesterWords(by.Program)), "change": slotWords(changeWords(change)),
+	return map[string]string{"requester": slotWords(c.requesterWords(by.Program)), "change": slotWords(c.changeText(change)),
 		"program": programSlot(program), "action": slotWords(action), "resource": slotWords(resource),
 		"code": code, "until": expires.UTC().Format(time.RFC3339)}
 }
 
 // recordActivity writes the Activity line of an applied change (monitor
 // activity_rights_changes.go): who asked, what changed and its Undo.
-func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChange, undo []rwire.PolicyChange, exempt, hostUndoUnavailable bool) {
+func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChange, undo []rwire.PolicyChange, written []string, exempt, hostUndoUnavailable bool) {
 	c.r.elevated.mu.Lock()
 	sink := c.r.elevated.logs
 	c.r.elevated.mu.Unlock()
@@ -930,14 +1061,20 @@ func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChan
 		return
 	}
 	attrs := map[string]string{"oa_event": rightsChangeEvent, "program": by.Program, "requester": c.requesterWords(by.Program),
-		"change": changeWords(change), "exempt": "false", "line": newChangeCode()}
+		"change": c.changeText(change), "exempt": "false", "line": newChangeCode()}
 	if exempt {
 		attrs["exempt"] = "true"
 	}
 	if hostUndoUnavailable {
 		attrs["change"] += ". Undo is unavailable for a permission tied to its host."
 	}
-	if len(undo) > 0 {
+	if change.Kind == changeKindSet {
+		if len(undo) > 0 {
+			if data, err := json.Marshal(changeUndo{Members: setUndoMembers(change, undo, written)}); err == nil {
+				attrs["undo"] = string(data)
+			}
+		}
+	} else if len(undo) > 0 {
 		if data, err := json.Marshal(changeUndo{Changes: undo, After: afterState(change)}); err == nil {
 			attrs["undo"] = string(data)
 		}
@@ -956,6 +1093,16 @@ func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChan
 type changeUndo struct {
 	Changes []rwire.PolicyChange `json:"changes"`
 	After   *changeAfter         `json:"after,omitempty"`
+	// Members is a set_rules line's Undo: one entry per member the request
+	// wrote, each undone only while its rule still stands as written.
+	Members []changeUndoMember `json:"members,omitempty"`
+}
+
+// changeUndoMember is the Undo of one member of a set: the change that
+// restores its target and the rule the set left there.
+type changeUndoMember struct {
+	Changes []rwire.PolicyChange `json:"changes"`
+	After   *changeAfter         `json:"after"`
 }
 
 // changeAfter is the exact rule a rule change left: present with permit, or
@@ -966,6 +1113,9 @@ type changeAfter struct {
 	Resource string        `json:"resource"`
 	Present  bool          `json:"present"`
 	Permit   bool          `json:"permit"`
+	// SetAt is when the change wrote the rule; Undo keeps a rule set at
+	// another time.
+	SetAt string `json:"set_at,omitempty"`
 }
 
 func afterState(change rwire.PolicyChange) *changeAfter {

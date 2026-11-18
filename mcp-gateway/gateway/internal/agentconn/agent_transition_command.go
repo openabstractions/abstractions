@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -54,7 +53,7 @@ func agentTransitionCommand(args []string, out, diagnostic io.Writer) int {
 	if f.NArg() != 0 || !helper.valid() || !filepath.IsAbs(o.state) || !filepath.IsAbs(o.cli) || !filepath.IsAbs(o.previous.Program) || o.previous.Application == "" || o.previous.FileKey == "" || o.previous.Revision == "" {
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := starterContext()
 	defer cancel()
 	self, err := helper.resolve(ctx)
 	if err != nil {
@@ -76,7 +75,7 @@ func agentTransitionCommand(args []string, out, diagnostic io.Writer) int {
 	return 0
 }
 
-func applyAgentTransition(ctx context.Context, o agentTransitionOptions, self string, claudeRun claudeSetupRunner, codexRun codexSetupRunner) error {
+func applyAgentTransition(ctx context.Context, o agentTransitionOptions, self string, claudeRun claudeSetupRunner, codexRun setupRunner) error {
 	if o.product != "claude" && o.product != "codex" {
 		return errors.New("unsupported connection product")
 	}

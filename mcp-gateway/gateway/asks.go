@@ -157,8 +157,7 @@ func addAsksTools(s *mcp.Server, b AsksBackend, bounded func(context.Context, fu
 				if projection.Outcome == "forbidden" && answering {
 					notice += " " + AsksForbiddenGuidance
 				}
-				r = messageContent(notice + "\n" + string(raw))
-				r.StructuredContent = json.RawMessage(raw)
+				r, e = othersTextContent(notice, string(raw), raw)
 			}
 			return e
 		})

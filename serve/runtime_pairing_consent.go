@@ -181,31 +181,6 @@ func (s *runtimePairingState) activateConsent(ctx context.Context, expected uint
 
 // No TLS callback can mutate trust configuration. The remaining handshake
 // context bounds the native state lock and read.
-func (s *runtimePairingState) clientRoots(ctx context.Context) (*x509.CertPool, error) {
-	if err := s.mu.lockContext(ctx); err != nil {
-		return nil, fmt.Errorf("pairing client roots lock: %w: %w", errPairingBusy, err)
-	}
-	defer s.mu.Unlock()
-	d, _, err := s.read(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("pairing client roots read: %w", err)
-	}
-	roots := x509.NewCertPool()
-	for _, p := range d.Peers {
-		if p.State != "active" {
-			continue
-		}
-		cert, err := x509.ParseCertificate(p.Certificate)
-		if err != nil {
-			return nil, err
-		}
-		roots.AddCert(cert)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return roots, nil
-}
 func (s *runtimePairingState) outgoingTLS(ctx context.Context, key string) (*tls.Config, string, error) {
 	if err := s.mu.lockContext(ctx); err != nil {
 		return nil, "", fmt.Errorf("pairing outgoing TLS lock: %w: %w", errPairingBusy, err)

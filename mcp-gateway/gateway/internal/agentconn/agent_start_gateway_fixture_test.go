@@ -24,6 +24,9 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 	if raw == "" {
 		return
 	}
+	// The protocol owns standard output: the fixture leaves with its own
+	// exit code before the test framework writes its result there.
+	defer protocolFixtureExit(t)
 	var cfg struct {
 		Endpoint, State, Application, Context string
 		Server                                listen.ServerExpectation
@@ -37,19 +40,19 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		ChatServer bool
 	}
 	if json.Unmarshal([]byte(raw), &cfg) != nil || cfg.Endpoint == "" || cfg.State == "" {
-		t.Fatal("fixture configuration")
+		fixtureFatal(t, "fixture configuration")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cold, err := parseClaudeColdBinding(cfg.ColdBinding, cfg.ColdCwdKey, cfg.ColdContext, cfg.ColdBinding != "")
 	if err != nil {
-		t.Fatal(err)
+		fixtureFatal(t, err)
 	}
 	if cold != nil {
 		ctx = context.WithValue(ctx, claudeColdBindingKey{}, cold)
 		cfg.Context, err = agentContext("")
 		if err != nil {
-			t.Fatal(err)
+			fixtureFatal(t, err)
 		}
 	}
 	if cfg.ChatServer {
@@ -57,11 +60,11 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		// record, as main installs it.
 		program, err := os.Executable()
 		if err != nil {
-			t.Fatal(err)
+			fixtureFatal(t, err)
 		}
 		record := diagnostic.New(ctx, cfg.State, program)
 		if record == nil {
-			t.Fatal("lifecycle record unavailable")
+			fixtureFatal(t, "lifecycle record unavailable")
 		}
 		defer record.Close()
 		ctx = diagnostic.With(ctx, record)
@@ -69,12 +72,12 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 	machine := client.NewVerified(cfg.Endpoint, cfg.Server)
 	base, err := gateway.NewOA(machine, cfg.State)
 	if err != nil {
-		t.Fatal(err)
+		fixtureFatal(t, err)
 	}
 	status := &messagesInboxStatus{admission: newAgentToolAdmission()}
 	messages, err := newMessagesBackendWithStatus(base, machine, cfg.Application, "", cfg.Context, status)
 	if err != nil {
-		t.Fatal(err)
+		fixtureFatal(t, err)
 	}
 	var ticks chan time.Time
 	if cfg.ManualPresenceRenewal {
@@ -119,7 +122,7 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 			}
 			tools, err := cs.ListTools(ctx, nil)
 			if err != nil {
-				t.Fatal(err)
+				fixtureFatal(t, err)
 			}
 			names := []string{}
 			for _, tool := range tools.Tools {
@@ -129,12 +132,12 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 			sort.Strings(names)
 			sort.Strings(want)
 			if !reflect.DeepEqual(names, want) {
-				t.Fatalf("actual owned child catalogue: %v", names)
+				fixtureFatalf(t, "actual owned child catalogue: %v", names)
 			}
 			for _, name := range []string{gateway.ToolComplete, gateway.ToolApplications} {
 				out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
 				if err == nil && !out.IsError {
-					t.Fatalf("unrelated child tool available: %s", name)
+					fixtureFatalf(t, "unrelated child tool available: %s", name)
 				}
 			}
 			cs.Close()
@@ -146,9 +149,9 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		if cfg.ChatServer {
 			// Each queued pointer is one line on stderr, so a journey test
 			// counts the wakes the chat received.
-			queued := func(context.Context, string, string, []string) (codexCLIResult, error) {
+			queued := func(context.Context, string, string, []string) (cliResult, error) {
 				fmt.Fprintln(os.Stderr, "OA_FIXTURE_CODEX_QUEUED")
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			}
 			return runNativeMCPServerTransport(ctx, server, b, cfg.State, queued, func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
 				return chaosCLI{}, func() error { return nil }, nil
@@ -157,6 +160,29 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		return server.Run(ctx, &mcp.StdioTransport{MaxLineLength: 1 << 20})
 	})
 	if err != nil && ctx.Err() == nil {
-		t.Fatal(err)
+		fixtureFatal(t, err)
 	}
+}
+
+// fixtureFatal ends a protocol fixture: its reason goes to standard error,
+// which the parent test keeps, and never to standard output.
+func fixtureFatal(t *testing.T, v ...any) {
+	t.Helper()
+	//unchecked: standard error is the fixture's only report
+	_, _ = fmt.Fprintln(os.Stderr, v...)
+	t.FailNow()
+}
+
+func fixtureFatalf(t *testing.T, format string, v ...any) {
+	t.Helper()
+	fixtureFatal(t, fmt.Sprintf(format, v...))
+}
+
+// protocolFixtureExit leaves the fixture process with its outcome, so the
+// test framework writes no result line onto the protocol's output.
+func protocolFixtureExit(t *testing.T) {
+	if t.Failed() {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }

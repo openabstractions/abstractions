@@ -145,7 +145,7 @@ func (o *inferenceOperator) verifyKey(_ context.Context, subject inference.Subje
 
 // openAIWindowModels lists servable names under INF-W5. A quiet decision
 // honors a live Block on the host. Chat decides use and may ask on first use.
-func (o *inferenceOperator) openAIWindowModels(ctx context.Context, subject inference.Subject) []string {
+func (o *inferenceOperator) openAIWindowModels(ctx context.Context, subject inference.Subject) ([]string, error) {
 	rights := o.credentials.runtimeRights
 	caller := rwire.Subject{Account: subject.Account, Program: subject.Program}
 	return o.windowModelNames(ctx, func(host string) bool {
@@ -156,7 +156,7 @@ func (o *inferenceOperator) openAIWindowModels(ctx context.Context, subject infe
 
 // windowModels keeps the INF-W12 list for the routes that also expose
 // model facts. It lists granted hosts and askable credential-backed hosts.
-func (o *inferenceOperator) windowModels(ctx context.Context, subject inference.Subject) []string {
+func (o *inferenceOperator) windowModels(ctx context.Context, subject inference.Subject) ([]string, error) {
 	rights := o.credentials.runtimeRights
 	caller := rwire.Subject{Account: subject.Account, Program: subject.Program}
 	askable := map[string]bool{}
@@ -174,7 +174,10 @@ func (o *inferenceOperator) windowModels(ctx context.Context, subject inference.
 	})
 }
 
-func (o *inferenceOperator) windowModelNames(ctx context.Context, listHost func(string) bool) []string {
+// windowModelNames lists the servable names of the hosts listHost allows.
+// A list that cannot be read whole by ctx's end is an error, never an
+// empty list.
+func (o *inferenceOperator) windowModelNames(ctx context.Context, listHost func(string) bool) ([]string, error) {
 	// Each host is decided once per call; a host the store read declares is
 	// decided when it first appears.
 	decided := map[string]bool{}
@@ -205,19 +208,19 @@ func (o *inferenceOperator) windowModelNames(ctx context.Context, listHost func(
 			decided[modelHostName] = allowed
 		}
 		if !allowed {
-			return nil
+			return nil, nil
 		}
 	}
-	// A fresh read reads the stores: a model the person put in a store since
-	// the last read is listed, and the runtime's standing model host is
-	// declared for it.
-	families, _, err := o.router.ModelsContext(ctx, true)
+	// The router's list gate waits for running refreshes and edits; the
+	// read joins a running host reading and reads a host again only when its
+	// last reading is older than the router's reading bound.
+	families, _, err := o.router.ModelsContext(ctx, false)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("model list: %w", err)
 	}
 	permitted := permittedHosts()
 	if len(permitted) == 0 {
-		return nil
+		return nil, nil
 	}
 	seen := map[string]bool{}
 	var names []string
@@ -233,7 +236,7 @@ func (o *inferenceOperator) windowModelNames(ctx context.Context, listHost func(
 		}
 	}
 	sort.Strings(names)
-	return names
+	return names, nil
 }
 
 // Files and defaults of the persisted gateway window setting.

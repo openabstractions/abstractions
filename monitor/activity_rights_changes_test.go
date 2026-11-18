@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -78,5 +79,76 @@ func TestRightsChangeActivityLineAndUndo(t *testing.T) {
 	ok2 := standing()
 	if code := post(ok2, string(named)); code != http.StatusOK || len(ok2.applied) != 1 || ok2.applied[0].Kind != rwire.ChangeKindRevokeRule {
 		t.Fatalf("Undo: %d %+v", code, ok2.applied)
+	}
+}
+
+type fakeSetOperator struct {
+	fakeChangeOperator
+	current map[string]*rwire.RuleRecord
+}
+
+func (f *fakeSetOperator) ReadRuleContext(_ context.Context, _ rightsclient.Subject, _, resource string) (rightsclient.RuleRead, error) {
+	if record := f.current[resource]; record != nil {
+		return rightsclient.RuleRead{Outcome: rightsclient.RuleReadOutcomeFound, Revision: "r", Record: record}, nil
+	}
+	return rightsclient.RuleRead{Outcome: rightsclient.RuleReadOutcomeUnknown, Revision: "r"}, nil
+}
+
+// The Undo of a set takes back each member that still stands as the request
+// wrote it and keeps the members the person changed since.
+func TestBundleUndoKeepsLaterEdits(t *testing.T) {
+	subject := rwire.Subject{Account: "a", Program: `C:\apps\chat.exe`}
+	var members []map[string]any
+	for _, resource := range []string{"hf", "ollama"} {
+		rule := rwire.PolicyRule{Subject: subject, Action: "abstraction.model/lookup", Resource: resource}
+		members = append(members, map[string]any{
+			"changes": []rwire.PolicyChange{{Kind: rwire.ChangeKindRevokeRule, Rule: &rule}},
+			"after":   map[string]any{"subject": subject, "action": rule.Action, "resource": resource, "present": true, "permit": true},
+		})
+	}
+	undo, _ := json.Marshal(map[string]any{"changes": []rwire.PolicyChange{}, "members": members})
+	record := logwire.Record{Time: "2026-12-22T10:00:00Z", Attrs: map[string]string{"oa_event": rightsChangeActivityEvent, "line": "set1",
+		"program": `C:\oa\openabstractions.exe`, "exempt": "false", "change": "give chat permission to look up models in the registries “hf” and “ollama”", "undo": string(undo)}}
+	line, ok := rightsChangeActivityLine(record, newProgramTitler(nil))
+	if !ok || line.Undo == nil {
+		t.Fatalf("a set's line has no Undo: %+v", line)
+	}
+	history := &messageHistoryFake{page: logwire.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, AtEnd: true, Records: []logwire.Record{record}}}
+	oldHistory := messageActivityHistory
+	t.Cleanup(func() { messageActivityHistory = oldHistory })
+	messageActivityHistory = func(context.Context) (messageHistoryReader, logwire.ApplicationLogTarget, error) {
+		return history, logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: "native-runtime"}, nil
+	}
+	// The person turned off the ollama row since; hf stands as written.
+	op := &fakeSetOperator{current: map[string]*rwire.RuleRecord{
+		"hf": {Rule: rwire.PolicyRule{Subject: subject, Action: "abstraction.model/lookup", Resource: "hf", Permit: true}},
+	}}
+	saved := rightsChangeUndoOperator
+	rightsChangeUndoOperator = func(context.Context) (rightsChangeOperator, error) { return op, nil }
+	defer func() { rightsChangeUndoOperator = saved }()
+	named, _ := json.Marshal(line.Undo)
+	w := httptest.NewRecorder()
+	(&servicePanel{}).activityRightsChanges(w, httptest.NewRequest(http.MethodPost, "/activity/rights-changes", strings.NewReader(string(named))))
+	if w.Code != http.StatusOK || len(op.applied) != 1 || op.applied[0].Rule.Resource != "hf" || !strings.Contains(w.Body.String(), "1 permission changed since") {
+		t.Fatalf("set Undo: %d %s %+v", w.Code, w.Body.String(), op.applied)
+	}
+}
+
+// A temporary rule a late Undo restores ends when it would have ended; one
+// whose time has run out is removed rather than restored.
+func TestLateUndoRestoresATemporaryRuleUntilItsEnd(t *testing.T) {
+	rule := rwire.PolicyRule{Subject: rwire.Subject{Account: "a", Program: `C:\apps\chat.exe`}, Action: "abstraction.model/lookup", Resource: "hf", Permit: true}
+	restore := rwire.PolicyChange{Kind: rwire.ChangeKindSetRule, Rule: &rule, TTLMs: 60_000}
+	at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	got, keep := restoreUntilItsEnd(restore, true, at.UnixMilli(), at.Add(20*time.Second))
+	if !keep || got.Kind != rwire.ChangeKindSetRule || got.TTLMs != 40_000 {
+		t.Fatalf("restore 20s later: %+v %v", got, keep)
+	}
+	got, keep = restoreUntilItsEnd(restore, true, at.UnixMilli(), at.Add(2*time.Minute))
+	if !keep || got.Kind != rwire.ChangeKindRevokeRule {
+		t.Fatalf("restore after its end: %+v %v", got, keep)
+	}
+	if _, keep = restoreUntilItsEnd(restore, false, at.UnixMilli(), at.Add(2*time.Minute)); keep {
+		t.Fatal("an ended restore without its rule state was applied")
 	}
 }

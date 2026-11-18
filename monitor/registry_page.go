@@ -192,7 +192,7 @@ function registryRender(v){
   {label:'Providers',statusId:'providers-status',failed:!!(v.providers_error||!v.providers||v.providers.Outcome!=='page'),text:v.providers_error||(v.providers&&v.providers.Outcome)||'unavailable',
    render:()=>{show('providers-status',v.providers.Declarations.length?'':'No services yet.');if(v.providers.Declarations.length)el('providers').append(providersTable(v.providers.Declarations,v.providers.Revision,v.titles))}},
   {label:"Other PCs' providers",statusId:'remote-status',failed:!!(v.paired&&v.remote_error),text:v.remote_error,
-   render:()=>{show('remote-status','');for(const h of v.remote)el('remote').append(listRow(h.Host,h.Why||'',[h.Domain,h.Hosted?'hosted: '+h.Wire:'local',list(h.Profiles),oaHostState(h.Up)].filter(Boolean).join(' · ')))}},
+   render:()=>{show('remote-status','');for(const h of v.remote||[])el('remote').append(listRow(h.Host,h.Why||'',[h.Domain,h.Hosted?'hosted: '+h.Wire:'local',list(h.Profiles),oaHostState(h.Up)].filter(Boolean).join(' · ')))}},
  ];
  const failed=sections.filter(s=>s.failed);
  if(!failed.length){show('registry-status','')}
@@ -205,7 +205,7 @@ function registryRender(v){
  for(const s of sections){if(s.failed)show(s.statusId,'');else s.render()}
  // Other PCs' providers shows only with rows, or with a failed read while a
  // paired runtime is declared; without pairing it stays hidden.
- el('remote-section').hidden=!(v.remote.length||(v.paired&&v.remote_error));
+ el('remote-section').hidden=!((v.remote||[]).length||(v.paired&&v.remote_error));
 }
 // The page updates itself while it is visible (Panel rules, 2026-10-07);
 // there is no Refresh button. registryFollow keeps every section current:

@@ -951,10 +951,6 @@ func TestRuntimeHostRightsFailClosedWithoutARegistry(t *testing.T) {
 	}
 }
 
-// The three recovery fixtures finished within 1.58 s each in the focused
-// Windows normal and race runs. Allow 5 s for publication under parallel load.
-const checkedHostPublicationObservationBudget = 5 * time.Second
-
 // A failed Registry read leaves the host binding unproved, and Chat@3 waits
 // for a later checked read. Paired hosts are a separate listing: their
 // outage leaves the local binding published.
@@ -1084,7 +1080,7 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 	if got := start("before-fault"); got.Outcome != iwire.StartOutcomeAccepted {
 		t.Fatalf("healthy fixture Chat@3 admission: %+v", got)
 	}
-	eventually(t, 3*time.Second, "initial Chat@3 dispatch", func() bool { return sends.Load() == 1 })
+	eventuallyInTest(t, "initial Chat@3 dispatch", func() bool { return sends.Load() == 1 })
 	closed.Store(true)
 	if err := composed.operator.refreshHostsContext(ctx, true); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("checked paired read returned %v", err)
@@ -1099,7 +1095,7 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 	if got := start("paired-outage"); got.Outcome != iwire.StartOutcomeAccepted {
 		t.Fatalf("Chat@3 after a paired outage: %+v", got)
 	}
-	eventually(t, 3*time.Second, "Chat@3 dispatch after a paired outage", func() bool { return sends.Load() == 2 })
+	eventuallyInTest(t, "Chat@3 dispatch after a paired outage", func() bool { return sends.Load() == 2 })
 	redial := &inventoryProvenance{providers: p}
 	sources := []storageservice.DesignatedSource{{Program: "fixture-inventory-source"}}
 	// Allow the fixture's recovery worker to publish a checked view to the test.
@@ -1142,7 +1138,7 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 		event.wake()
 		select {
 		case <-published:
-		case <-time.After(checkedHostPublicationObservationBudget):
+		case <-testWait(t):
 			t.Fatalf("%s: no checked publication after recovery event", event.name)
 		}
 		if current, known := p.hostBindings.currentHostBinding("ollama"); !known || current != binding || restoredReads.Load() == reads {
@@ -1151,7 +1147,7 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 		if event.name == "router-survey" {
 			// The callback may wake before the successful refresh's own
 			// survey returns and releases its now-current scope.
-			eventually(t, 3*time.Second, "completed checked refresh releases the old survey scope", func() bool {
+			eventuallyInTest(t, "completed checked refresh releases the old survey scope", func() bool {
 				return p.startupEngineSurvey.Load() == nil
 			})
 		}
@@ -1161,9 +1157,9 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 		if got := start("recovered-" + event.name); got.Outcome != iwire.StartOutcomeAccepted {
 			t.Fatalf("%s: Chat@3 with the verified binding restored: %+v", event.name, got)
 		}
-		eventually(t, 3*time.Second, "recovered Chat@3 dispatch", func() bool { return sends.Load() == priorSends+1 })
+		eventuallyInTest(t, "recovered Chat@3 dispatch", func() bool { return sends.Load() == priorSends+1 })
 		// Scope each failure and recovery to a separate event cohort.
-		eventually(t, 3*time.Second, "host recovery owner exits its attempt", func() bool {
+		eventuallyInTest(t, "host recovery owner exits its attempt", func() bool {
 			p.hostBindings.recoveryMu.Lock()
 			defer p.hostBindings.recoveryMu.Unlock()
 			return !p.hostBindings.healing && !p.hostBindings.healQueued
@@ -1348,7 +1344,7 @@ func TestHostPermissionAdoptionKeepsOneRightsWakeAcrossRegistryWriter(t *testing
 			if err := os.WriteFile(r.path, []byte("{"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), checkedHostPublicationObservationBudget)
+			ctx, cancel := testWaitContext(t, t.Context())
 			defer cancel()
 			if err := p.reconcileHostBindings(ctx, true); err == nil {
 				t.Fatal("the unreadable policy did not fail initial adoption")
@@ -1469,7 +1465,7 @@ func TestHostBindingRecoveryAfterDirectRegistryReadFailure(t *testing.T) {
 	p.hostBindings.requestRecovery()
 	select {
 	case <-published:
-	case <-time.After(checkedHostPublicationObservationBudget):
+	case <-testWait(t):
 		t.Fatal("bound-arrival event did not heal the direct Registry read")
 	}
 	if current, known := p.hostBindings.currentHostBinding(recoveryFixtureHost); !known || current != binding {
@@ -1548,7 +1544,7 @@ func TestHostBindingRecoveryRequiresLiveProofBeforeFirstView(t *testing.T) {
 	p.hostBindings.requestSourceRecovery()
 	select {
 	case <-p.hostBindings.startedView:
-	case <-time.After(checkedHostPublicationObservationBudget):
+	case <-testWait(t):
 		t.Fatal("a later live source event did not qualify the first view")
 	}
 	if binding, known := p.hostBindings.currentHostBinding(recoveryFixtureHost); binding == "" || !known || p.hostBindings.routerFailed.Load() {
@@ -1981,8 +1977,7 @@ func TestHostPermissionAdoptionGuardsRegistryReadRepairs(t *testing.T) {
 
 func TestHostPermissionAdoptionResumesAfterStandaloneRegistryRestore(t *testing.T) {
 	// The bounded fixture covers the durable restore and the deferred policy save.
-	const restoreObservationBudget = 5 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), restoreObservationBudget)
+	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
 	const action = inference.ActionComplete
 	r := testRights(t, t.TempDir())
@@ -2075,8 +2070,7 @@ func TestHostPermissionAdoptionResumesAfterStandaloneRegistryRestore(t *testing.
 }
 
 func TestHostPermissionAdoptionRetriesAnAlreadyDrainedRegistryWrite(t *testing.T) {
-	const registryWriteObservationBudget = 5 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), registryWriteObservationBudget)
+	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
 	const action = inference.ActionComplete
 	r := testRights(t, t.TempDir())
@@ -2136,8 +2130,7 @@ func TestHostPermissionAdoptionRetriesAnAlreadyDrainedRegistryWrite(t *testing.T
 }
 
 func TestHostPermissionAdoptionRetriesTheFirstViableRefresh(t *testing.T) {
-	const firstViableObservationBudget = 5 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), firstViableObservationBudget)
+	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
 	const action = inference.ActionComplete
 	r := testRights(t, t.TempDir())

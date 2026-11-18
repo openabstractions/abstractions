@@ -51,8 +51,8 @@ runtime's own operator programs may list, edit or read them.
 
 grant, revoke, register-action, retire-action and defaults --on/--off are
 requests: the person confirms each in an OpenAbstractions popup. The command
-waits up to --wait (default 60s), then reports pending with the request id;
-a request expires after 10 minutes. Run as administrator, while the
+waits until the person answers, or up to --wait when you name one, then
+reports pending with the request id; a request expires after 10 minutes. Run as administrator, while the
 elevated-callers default is on, the change applies at once and the Panel's
 Activity shows it with Undo.
 
@@ -75,8 +75,8 @@ A rule names a proven program and exactly one action on one resource:
   --deny --why --ttl    grant: a deny rule, the recorded reason and expiry
   --registry --host --credential
                         grant --for: what the bundle covers
-  --wait DURATION       how long a change waits for the person (default
-                        60s); requests --follow waits as long
+  --wait DURATION       how long a change waits for the person (default:
+                        until answered); requests --follow waits as long
   --endpoint --runtime-program --timeout --json
                         every command's own runtime connection and output
 
@@ -118,9 +118,10 @@ transport failure or unavailable), 2 misuse, 3 refused (forbidden).
 		return `Usage: openabstractions rights grant --program PATH --action ACTION --resource RESOURCE [options]
        openabstractions rights grant --for BUNDLE --program PATH [options]
 
-Sets one exact permit rule; --deny sets a deny rule. --for writes each rule
-of a named bundle (downloads, inference) for --program instead, one
-conditional edit at a time; the first rule that does not apply stops it.
+Sets one exact permit rule; --deny sets a deny rule. --for asks once for
+every rule of a named bundle (downloads, inference) for --program instead:
+one question lists what the program may then do, and Allow writes all of
+them or none. Rules the program already holds are left out.
 
   --program PATH        the subject's absolute executable path
   --account ID          the subject's account (default: this account)
@@ -436,13 +437,15 @@ func rightsCommand(args []string, output, diagnostics io.Writer) error {
 	var turnOn, turnOff, follow string
 	flags.StringVar(&turnOn, "on", "", "defaults: turn this default on")
 	flags.StringVar(&turnOff, "off", "", "defaults: turn this default off")
-	wait := defaultChangeWait
-	flags.DurationVar(&wait, "wait", defaultChangeWait, "how long a change waits for the person")
+	wait := untilSettled
+	flags.DurationVar(&wait, "wait", 0, "how long a change waits for the person (default: until the person answers or the request expires)")
 	flags.StringVar(&follow, "follow", "", "requests: wait for this request")
 	if err := flags.Parse(args[1:]); err != nil {
 		return badFlag(flags, diagnostics, command, subUsage, args[1:], err)
 	}
-	if wait < 0 {
+	if !waitGiven(flags) {
+		wait = untilSettled
+	} else if wait < 0 {
 		return flagMistake(diagnostics, command, subUsage, "--wait must not be negative")
 	}
 	if sub == "requests" {

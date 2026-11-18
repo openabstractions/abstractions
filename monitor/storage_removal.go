@@ -68,6 +68,9 @@ func removalRowName(store string, object content.Object) (string, string) {
 	return "Stored file", "file"
 }
 
+// storageRows reads one page of removal rows; tests replace it.
+var storageRows = readStorageRemovalRows
+
 func readStorageRemovalRows(ctx context.Context, cursor string) ([]storageRemovalRow, string) {
 	transport, err := storageRemovalInventoryTransport(ctx)
 	if err != nil {
@@ -131,14 +134,21 @@ func (p *servicePanel) storageCandidates(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := panelCall(r)
 	defer cancel()
-	rows, next := readStorageRemovalRows(ctx, cursor)
+	rows, next := storageRows(ctx, cursor)
 	if rows == nil {
 		rows = []storageRemovalRow{}
 	}
+	// The page lists again once, at recheck_ms: a row still checking then
+	// has its second check, and ready rows keep their pair and ticket fresh.
+	checking := false
+	for _, row := range rows {
+		checking = checking || !row.Ready && !row.NeedsAdministrator
+	}
 	panelJSON(w, struct {
-		Rows []storageRemovalRow `json:"rows"`
-		Next string              `json:"next,omitempty"`
-	}{rows, next})
+		Rows      []storageRemovalRow `json:"rows"`
+		Next      string              `json:"next,omitempty"`
+		RecheckMS int64               `json:"recheck_ms"`
+	}{rows, next, storageservice.PanelRemovalRecheck(checking).Milliseconds()})
 }
 
 type storageAppUsage struct {

@@ -263,7 +263,7 @@ func TestGatewaySettingRetiresWindowAndItsCheckedPasses(t *testing.T) {
 						}
 						return gateway.Grant{}, gateway.KeyVerified
 					},
-					Models: func(req context.Context, _ inference.Subject) []string {
+					Models: func(req context.Context, _ inference.Subject) ([]string, error) {
 						close(entered)
 						<-req.Done()
 						close(canceled)
@@ -271,7 +271,7 @@ func TestGatewaySettingRetiresWindowAndItsCheckedPasses(t *testing.T) {
 						case <-releaseRequest:
 						case <-ctx.Done():
 						}
-						return nil
+						return nil, nil
 					},
 				})
 			}

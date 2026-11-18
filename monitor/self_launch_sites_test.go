@@ -25,7 +25,6 @@ var selfProgramSites = map[string]string{
 	"presenterExecutable":                      "the presenter for launchPresenter and presentThroughPresenter, which pass explicitRuntimeArgs(panelExplicit)",
 	"openAbstractionsCommand":                  "launches openabstractions; modelHostOpenAbstractions appends --endpoint and --runtime-program",
 	"servicePanel.modelHostExecutable":         "locates the installed modelhostd and inventoryd; launches none",
-	"servicePanel.reviewClaudeBackgroundScope": "names this Panel's program in a question; launches none",
 	"exploreSelfProgram":                       "names this Panel's program; launches none",
 	"oaOwnPrograms":                            "titles this Panel and its runtime programs; launches none",
 	"loadPanelNativeModel":                     "loads the app-model library beside the Panel; launches none",

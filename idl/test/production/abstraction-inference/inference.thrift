@@ -355,6 +355,14 @@ enum ChatReasoningEffort {
  3: medium
  4: high
 }(unknown="refuse",reader="act",doc="How much a model reasons before it answers, in OpenAI's reasoning_effort words. none turns thinking off. The words are closed; a model's own finer controls travel as ChatContent extensions.")
+enum ChatReasoningLevel {
+ 1: none
+ 2: low
+ 3: medium
+ 4: high
+ 5: max
+ 6: on
+}(unknown="grant",reader="validate",doc="How much a model reasons before it answers. none turns thinking off, on turns it on at the model's own depth, and low to max are levels. A model lists the words it has in router ReasoningSupport. A word the model lacks is approximated or not sent, as reasoning_applied reports.")
 struct ChatReasoning {
  1: required ChatReasoningEffort effort
  2: optional i64 budget(omit="absent",range="1..1048576")
@@ -367,7 +375,7 @@ struct ChatOptions {
  5: optional ChatToolChoice tool_choice(omit="absent")
  6: optional bool parallel_tools(omit="absent")
  7: optional ChatReasoning reasoning(omit="absent")
-}(unknown_fields="refuse",max_encoded="1048576",doc="chat@3 controls. max_output is the total generated-output token cap, including reasoning where the provider counts it; zero keeps the provider default. reasoning is the caller's reasoning effort and optional reasoning budget; absent keeps the model's catalogue default, which is always bounded on a model served on this machine, and a hosted provider's own default with no parameter sent. stop retains the existing eight-sequence bound. JSON Schema and stop payload ceilings derive from IPC-F1; the whole request must fit one frame. Required tool/schema semantics are checked against router-owned capabilities before upstream bytes. No option promises an answer or increases a declared cost/resource/operation bound.")
+}(unknown_fields="refuse",max_encoded="1048576",doc="chat@3 controls. max_output is the total generated-output token cap, including reasoning where the provider counts it; zero keeps the provider default. reasoning is the caller's reasoning effort and optional reasoning budget; absent sends no reasoning parameter, and the model reasons as it does by itself. stop retains the existing eight-sequence bound. JSON Schema and stop payload ceilings derive from IPC-F1; the whole request must fit one frame. Required tool/schema semantics are checked against router-owned capabilities before upstream bytes. No option promises an answer or increases a declared cost/resource/operation bound.")
 struct ChatPart {
  1: required i64 block(range="0..4294967295")
  2: required ChatPartKind kind
@@ -498,7 +506,8 @@ struct ChatReasoningApplied {
  2: optional i64 budget(omit="absent",range="1..1048576")
  3: required ChatReasoningSupport support
  4: optional ChatReasoningSupport budget_support(omit="absent")
-}(unknown_fields="grant",doc="The reasoning a chat@3 answer ran with. effort and budget are what the model was given, or the model's bounded default when the caller named none; support says what became of the effort, and budget_support of a budget the caller named. A display fact; it grants nothing.")
+ 5: optional ChatReasoningLevel level(omit="absent")
+}(unknown_fields="grant",doc="The reasoning a chat@3 answer ran with. level and budget are what the model was given, or the model's own default when the caller named none; effort repeats level when it is none, low, medium or high, and is absent for max and on. support says what became of the effort, and budget_support of a budget the caller named. A display fact; it grants nothing.")
 struct ChatResult {
  1: required ChatResultOutcome outcome
  2: required string cause(length="0..1048576")

@@ -65,6 +65,14 @@ func (f *fakeDownloads) CancelOperation(_ context.Context, id string) (api.Opera
 	f.called = append(f.called, "cancel "+id)
 	return api.OperatorCancellation{Outcome: f.cancel}, nil
 }
+func (f *fakeDownloads) RestartOperation(_ context.Context, id string) (operators.RestartResult, error) {
+	f.called = append(f.called, "restart "+id)
+	return operators.RestartResult{Outcome: operators.RestartOutcomeRestarted, Operation: "op-9", KeptBytes: 21 << 30}, nil
+}
+func (f *fakeDownloads) DeletePartial(_ context.Context, id string) (operators.DeletePartialResult, error) {
+	f.called = append(f.called, "delete "+id)
+	return operators.DeletePartialResult{Outcome: operators.DeletePartialOutcomeDeleted, Freed: 21 << 30}, nil
+}
 func (f *fakeDownloads) ListAccountUnits(_ context.Context, cursor string) (api.WorkUnitPage, error) {
 	f.called, f.cursors = append(f.called, "units"), append(f.cursors, cursor)
 	return f.units, nil
@@ -123,7 +131,7 @@ func TestDownloadsListsTheOperatorsRows(t *testing.T) {
 	}
 	// The page itself renders at /downloads, in the main navigation.
 	page := downloadsRequest(t, h, "GET", "/downloads?k=test-key", "")
-	if page.Code != 200 || !strings.Contains(page.Body.String(), "Downloads that apps and OpenAbstractions asked for.") || !strings.Contains(page.Body.String(), `class="oa-nav-item active" href="/downloads?k=`) {
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "Files your apps and OpenAbstractions download.") || !strings.Contains(page.Body.String(), `class="oa-nav-item active" href="/downloads?k=`) {
 		t.Fatalf("the page: %d", page.Code)
 	}
 	if item, ok := navItemByID("downloads"); !ok || item.Group != "main" || item.Path != "/downloads" {
@@ -205,7 +213,7 @@ func TestDownloadsRefuseMalformedInput(t *testing.T) {
 		"long cursor":    {"GET", "/downloads/rows?cursor=" + long, ""},
 		"no operation":   {"POST", "/downloads/rows", `{"action":"pause"}`},
 		"long operation": {"POST", "/downloads/rows", `{"operation":"` + long + `","action":"pause"}`},
-		"unknown action": {"POST", "/downloads/rows", `{"operation":"op-1","action":"delete"}`},
+		"unknown action": {"POST", "/downloads/rows", `{"operation":"op-1","action":"erase"}`},
 		"no action":      {"POST", "/downloads/rows", `{"operation":"op-1"}`},
 		"unknown field":  {"POST", "/downloads/rows", `{"operation":"op-1","action":"pause","app":"x"}`},
 		"two actions":    {"POST", "/downloads/rows", `{"operation":"op-1","action":"pause"}{"operation":"op-2","action":"pause"}`},
@@ -294,5 +302,24 @@ func TestDownloadsOnTheRuntimeWithoutTheDownloadOperator(t *testing.T) {
 			t.Fatalf("%s: %d %s", action, r.Code, r.Body.String())
 		}
 		t.Logf("%s answered %s", action, strings.TrimSpace(r.Body.String()))
+	}
+}
+
+// Try again and Delete partial file reach the download operator with the
+// row's head and answer its outcome and figures.
+func TestDownloadsTryAgainAndDeletePartial(t *testing.T) {
+	own(t)
+	fake := &fakeDownloads{page: downloadRows()}
+	h := (&servicePanel{downloads: fake}).handler("test-key")
+	r := downloadsRequest(t, h, "POST", "/downloads/rows", `{"operation":"op-4","action":"restart"}`)
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"Outcome":"restarted"`) || !strings.Contains(r.Body.String(), `"Operation":"op-9"`) {
+		t.Fatalf("restart: %d %s", r.Code, r.Body)
+	}
+	r = downloadsRequest(t, h, "POST", "/downloads/rows", `{"operation":"op-4","action":"delete"}`)
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"Outcome":"deleted"`) {
+		t.Fatalf("delete: %d %s", r.Code, r.Body)
+	}
+	if got := strings.Join(fake.called, ","); got != "restart op-4,delete op-4" {
+		t.Fatalf("calls: %s", got)
 	}
 }

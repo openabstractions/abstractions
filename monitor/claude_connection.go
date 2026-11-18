@@ -108,8 +108,6 @@ type claudePanelConnections struct {
 	enrolled             func(context.Context, string) (bool, error)
 	helperState          func(context.Context, string, string) agentHelperReading
 	userMod              bool
-	backgroundReview     func(context.Context, claudePanelCLI, string) (bool, error)
-	asksBackgroundReview func(context.Context, claudePanelCLI, string) (bool, error)
 	startupRead          func(context.Context) (fwire.ApplicationDescriptor, applications.AgentEnrollmentResult, error)
 	startupSet           func(context.Context, applications.ActivationConfiguration) (fwire.ApplicationChange, error)
 	startupImage         func(context.Context) (claudePanelImage, error)
@@ -195,8 +193,6 @@ func (p *servicePanel) claudeConnectionsForPanel() *claudePanelConnections {
 		control.register = control.saveProject
 		control.projectRequired = false
 		control.userMod = true
-		control.backgroundReview = p.reviewClaudeBackground
-		control.asksBackgroundReview = p.reviewClaudeAsksBackground
 		configureClaudeStartup(control)
 	}
 	return p.claudeConnections

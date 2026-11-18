@@ -1091,6 +1091,26 @@ func (b *messagesBackend) turnWake(c nativeMessages, wake string) bool {
 	return out.Outcome == wire.OutcomePage
 }
 
+// turnWakeBlocked states that this inbox's program could not start a turn,
+// so senders read the chat as not watching until a turn starts. A runtime
+// that reads no such statement leaves it to the log.
+func (b *messagesBackend) turnWakeBlocked(c nativeMessages, reason wire.WakeBlocked) {
+	stater, ok := c.(interface {
+		TurnWakeWithBlocked(instance, sourceContext, wake string, blocked *wire.WakeBlocked) (wire.TurnWakeResult, error)
+	})
+	if !ok {
+		return
+	}
+	out, err := stater.TurnWakeWithBlocked(b.inboxInstance(), b.contextName, "", &reason)
+	if err != nil {
+		messageReplyCause("TurnWake blocked", err)
+		return
+	}
+	if out.Outcome != wire.OutcomePage {
+		fmt.Fprintf(messagesCauseLog, "OA_MESSAGES TurnWake blocked %s %s\n", out.Outcome, out.Reason)
+	}
+}
+
 func (b *messagesBackend) personTurn(c nativeMessages) {
 	out, err := c.PersonTurn(b.inboxInstance(), b.contextName)
 	if err != nil {

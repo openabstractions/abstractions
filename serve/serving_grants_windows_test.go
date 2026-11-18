@@ -443,6 +443,10 @@ func installServingRules(t *testing.T, r *runtimeRights) (held, administration [
 		{credentials.ActionApply, credentials.ResourceFor(paid.Credential)},
 	}
 	for _, rule := range rules {
+		if rule.Action == host.DownloadPartialDeleteAction {
+			// Only the Panel window holds it.
+			continue
+		}
 		if operatorAdministration(rule.Action) {
 			administration = append(administration, rule)
 		} else {
@@ -450,7 +454,7 @@ func installServingRules(t *testing.T, r *runtimeRights) (held, administration [
 		}
 	}
 	for _, want := range []string{host.JobInventoryAction, host.JobSubmitAction, host.JobCancelAction, host.DownloadOperatorReadAction,
-		ActionInventoryRead, contentReadAction, host.ResourceTableReadAction, resourceservice.ActionHold, inference.ActionAuditRead, host.LogHistoryAction} {
+		inventoryReadAction, contentReadAction, host.ResourceTableReadAction, resourceservice.ActionHold, inference.ActionAuditRead, host.LogHistoryAction} {
 		if !slicesContainsAction(held, want) {
 			t.Fatalf("the installed rules name no %s", want)
 		}

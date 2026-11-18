@@ -15,7 +15,7 @@ import (
 func TestMessageDirectionPermissionPrompt(t *testing.T) {
 	program := `C:\apps\claude\oa-claude.exe`
 	for _, c := range []struct{ action, resource, request string }{
-		{grants.ApplicationMessageAction, "app:codex", "send messages to “codex”"},
+		{grants.ApplicationMessageAction, "app:codex", "send tasks to “codex”'s chats"},
 		{grants.ApplicationMessageStartAction, "app:codex/start:" + strings.Repeat("b", 64), "give “codex” tasks in your “codex” chats"},
 	} {
 		record := firstUseFixture("direction", program, c.action, c.resource)

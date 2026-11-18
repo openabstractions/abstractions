@@ -89,6 +89,7 @@ pub mod service_error_code
   pub const ALL: [&str; 12]
 pub const KNOWN_RESOURCES: [&str; 3]
 pub const RESOURCE_ERROR_CODES: [&str; 6]
+pub const YIELD_CAUSES: [&str; 2]
 pub struct Holder
   program: ::std::string::String
   account: ::std::string::String

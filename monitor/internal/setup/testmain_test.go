@@ -46,7 +46,7 @@ func TestMain(m *testing.M) {
 	discoverRuntime = func() *client.Machine { return client.New(unservedRuntimeEndpoint) }
 	// No test reads the model store of a runtime installed on this machine.
 	picturePackaged = func() (map[string]bool, error) { return nil, nil }
-	// Engine package manifests come from their sources in this checkout.
+	// Engine package manifests come from this package's fixtures.
 	enginePackageManifestPath = sourcePackageManifest
 	person, err := personfolders.Enter()
 	if err != nil {

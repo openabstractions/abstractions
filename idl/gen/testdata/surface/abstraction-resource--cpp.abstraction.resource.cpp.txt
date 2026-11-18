@@ -128,6 +128,7 @@ inline constexpr bool operator!=(std::string_view name, EndpointDescriptionOutco
 inline const std::vector<std::string> kEndpointDescriptionOutcomeNames
 inline const std::vector<std::string> kKnownResources
 inline const std::vector<std::string> kResourceErrorCodes
+inline const std::vector<std::string> kYieldCauses
 struct Holder
   std::string program
   std::string account

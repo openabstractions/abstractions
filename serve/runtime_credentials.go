@@ -436,6 +436,7 @@ func composeCredentials(options runtimeFlags, r *runtimeRights, report func(erro
 	if c.holder, err = credentials.Open(config); err != nil {
 		return fail(err)
 	}
+	r.savedKeyNamed = c.holder.LegacyNamedMembership
 	if c.host, err = credservice.Listen(endpoint, c.holder, c.decide, nil); err != nil {
 		return fail(err)
 	}

@@ -28,13 +28,28 @@ const hostBindingMismatchActivityEvent = "host_binding_mismatch"
 // the line, and the exact rule state the change left.
 type rightsChangeUndo struct {
 	Changes []rwire.PolicyChange `json:"changes"`
-	After   *struct {
-		Subject  rwire.Subject `json:"subject"`
-		Action   string        `json:"action"`
-		Resource string        `json:"resource"`
-		Present  bool          `json:"present"`
-		Permit   bool          `json:"permit"`
-	} `json:"after,omitempty"`
+	After   *rightsChangeAfter   `json:"after,omitempty"`
+	// Members is the Undo of a set of permissions one command wrote: each
+	// member is undone while its rule still stands as written.
+	Members []rightsChangeUndoMember `json:"members,omitempty"`
+}
+
+// rightsChangeAfter is the exact rule a change left.
+type rightsChangeAfter struct {
+	Subject  rwire.Subject `json:"subject"`
+	Action   string        `json:"action"`
+	Resource string        `json:"resource"`
+	Present  bool          `json:"present"`
+	Permit   bool          `json:"permit"`
+	// SetAt is when the change wrote the rule; a rule set at another time
+	// is the person's later edit and stays.
+	SetAt string `json:"set_at,omitempty"`
+}
+
+// rightsChangeUndoMember is one member's Undo within a set.
+type rightsChangeUndoMember struct {
+	Changes []rwire.PolicyChange `json:"changes"`
+	After   *rightsChangeAfter   `json:"after"`
 }
 
 // maxRightsChangeUndo bounds a recorded Undo.
@@ -60,7 +75,7 @@ func rightsChangeActivityLine(record logwire.Record, names *programTitler) (acti
 	if change == "" {
 		change = "changed permissions"
 	}
-	event := activityEvent{At: at.UnixMilli(), App: names.name(program), Program: program, What: what, Result: upperFirst(change)}
+	event := activityEvent{At: at.UnixMilli(), App: names.name(program), Program: program, What: what, Result: upperFirst(messageActivityLabel(change))}
 	if _, ok := recordedUndo(record); ok {
 		event.Undo = &activityUndo{At: at.UnixMilli(), Line: record.Attrs["line"]}
 	}
@@ -130,7 +145,8 @@ func recordedUndo(record logwire.Record) (rightsChangeUndo, bool) {
 		return rightsChangeUndo{}, false
 	}
 	var decoded rightsChangeUndo
-	if json.Unmarshal([]byte(undo), &decoded) != nil || len(decoded.Changes) == 0 || len(decoded.Changes) > 32 {
+	if json.Unmarshal([]byte(undo), &decoded) != nil || len(decoded.Members) > 64 || len(decoded.Changes) > 32 ||
+		len(decoded.Changes) == 0 && len(decoded.Members) == 0 {
 		return rightsChangeUndo{}, false
 	}
 	return decoded, true
@@ -223,32 +239,76 @@ func (p *servicePanel) activityRightsChanges(w http.ResponseWriter, r *http.Requ
 		panelError(w, err)
 		return
 	}
-	if after := undo.After; after != nil {
-		read, err := operator.ReadRuleContext(ctx, after.Subject, after.Action, after.Resource)
-		if err != nil {
-			panelError(w, err)
-			return
+	members := undo.Members
+	if len(members) == 0 {
+		members = []rightsChangeUndoMember{{Changes: undo.Changes, After: undo.After}}
+	}
+	undone, kept := 0, 0
+	for _, member := range members {
+		if after := member.After; after != nil {
+			read, err := operator.ReadRuleContext(ctx, after.Subject, after.Action, after.Resource)
+			if err != nil {
+				panelError(w, err)
+				return
+			}
+			present := read.Outcome == rightsclient.RuleReadOutcomeFound && read.Record != nil
+			if present != after.Present || present && (read.Record.Rule.Permit != after.Permit || after.SetAt != "" && read.Record.SetAt != after.SetAt) {
+				kept++
+				continue
+			}
 		}
-		present := read.Outcome == rightsclient.RuleReadOutcomeFound && read.Record != nil
-		if present != after.Present || present && read.Record.Rule.Permit != after.Permit {
-			http.Error(w, "This permission changed since. Nothing was undone.", http.StatusConflict)
-			return
+		for _, change := range member.Changes {
+			change, keep := restoreUntilItsEnd(change, member.After != nil, posted.At, time.Now())
+			if !keep {
+				continue
+			}
+			change.ExpectedRevision = ""
+			state, err := operator.RequestChangeContext(ctx, change, 0)
+			if err != nil {
+				panelError(w, err)
+				return
+			}
+			if state.Outcome != rwire.ChangeRequestOutcomeApplied {
+				panelError(w, errors.New("the rights change could not be undone: "+state.Outcome.String()))
+				return
+			}
+		}
+		undone++
+	}
+	if undone == 0 {
+		http.Error(w, "This permission changed since. Nothing was undone.", http.StatusConflict)
+		return
+	}
+	p.logAction(ctx, "rights.change_undo", map[string]string{"rights.changes": strconv.Itoa(undone), "rights.kept": strconv.Itoa(kept)})
+	message := "Undone."
+	if kept > 0 {
+		message = "Undone. " + strconv.Itoa(kept) + " permissions changed since and stay as they are."
+		if kept == 1 {
+			message = "Undone. 1 permission changed since and stays as it is."
 		}
 	}
-	for _, change := range undo.Changes {
-		change.ExpectedRevision = ""
-		state, err := operator.RequestChangeContext(ctx, change, 0)
-		if err != nil {
-			panelError(w, err)
-			return
-		}
-		if state.Outcome != rwire.ChangeRequestOutcomeApplied {
-			panelError(w, errors.New("the rights change could not be undone: "+state.Outcome.String()))
-			return
-		}
-	}
-	p.logAction(ctx, "rights.change_undo", map[string]string{"rights.changes": strconv.Itoa(len(undo.Changes))})
 	panelJSON(w, struct {
 		Message string `json:"message"`
-	}{"Undone."})
+	}{message})
+}
+
+// restoreUntilItsEnd fits a recorded restore of a temporary rule to the time
+// left of it: its expiry counted from the line's time at, the moment the
+// runtime recorded it. A rule whose time has run out is not restored; for a
+// rule change (ruled) the Undo removes the change's rule in its place.
+func restoreUntilItsEnd(change rwire.PolicyChange, ruled bool, at int64, now time.Time) (rwire.PolicyChange, bool) {
+	if change.Kind != rwire.ChangeKindSetRule || change.TTLMs <= 0 || change.Rule == nil {
+		return change, true
+	}
+	left := change.TTLMs - (now.UnixMilli() - at)
+	if left > 0 {
+		change.TTLMs = left
+		return change, true
+	}
+	if !ruled {
+		return change, false
+	}
+	rule := *change.Rule
+	rule.Permit = false
+	return rwire.PolicyChange{Kind: rwire.ChangeKindRevokeRule, Rule: &rule}, true
 }

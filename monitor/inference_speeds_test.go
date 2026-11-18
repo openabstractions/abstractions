@@ -35,8 +35,9 @@ func TestModelsLibraryShowsSpeedLines(t *testing.T) {
 		found[m.Key] = m.Speeds
 	}
 	chat := found["qwen3"]
-	if len(chat) != 2 || chat[0].Text != "Answers at 72 tokens/s · Reads prompts at 1,900 tokens/s · Last load took 3.2 s" || chat[0].Engine != "llama.cpp-vulkan" ||
-		chat[1].Text != "Answers at 41 tokens/s" {
+	if len(chat) != 2 || chat[0].Text != "Reads about 1,400 words a second, writes about 54 · Last load took 3.2 s" ||
+		chat[0].Tokens != "Reads 1,900 tokens a second · Writes 72 tokens a second" || chat[0].Engine != "llama.cpp-vulkan" ||
+		chat[1].Text != "Writes about 31 words a second" {
 		t.Fatalf("chat lines %+v", chat)
 	}
 	if picture := found["flux2-klein"]; len(picture) != 1 || picture[0].Text != "Makes a 1024×1024 picture in 6.2 s" {

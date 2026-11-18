@@ -51,9 +51,11 @@ jobs:
           if-no-files-found: error
       - name: release candidate workspace
         # The nightly release_candidate may require sibling modules at the next
-        # release version before any tag exists. Its CI builds them from the
-        # sibling repositories' release_candidate heads in a job-time go.work.
-        # Every other branch builds with GOWORK=off from tagged modules.
+        # release version before any tag exists. Its CI builds them in a
+        # job-time go.work from the sibling heads whose trees this nightly
+        # commit names (tools/nightly_workspace.py --siblings); a named tree
+        # that never arrives stops the job. Every other branch builds with
+        # GOWORK=off from tagged modules.
         if: github.ref_name == 'release_candidate'
         shell: bash
         env:
@@ -61,13 +63,9 @@ jobs:
         run: |
           set -eu
           siblings="$RUNNER_TEMP/oa-siblings"
-          mkdir -p "$siblings"
           own="${GITHUB_REPOSITORY#*/}"
-          for repo in $(grep -rhoE --include=go.mod 'github\.com/openabstractions/[A-Za-z0-9._-]+' . | cut -d/ -f3 | sort -u); do
-            [ "$repo" = "$own" ] && continue
-            git clone --quiet --depth 1 --branch release_candidate "https://github.com/openabstractions/$repo.git" "$siblings/$repo" ||
-              echo "$repo has no release_candidate branch; its tagged module is used"
-          done
+          repos=$(grep -rhoE --include=go.mod 'github\.com/openabstractions/[A-Za-z0-9._-]+' . | cut -d/ -f3 | sort -u | { grep -vx "$own" || true; })
+          python3 tools/nightly_workspace.py --siblings "$siblings" $repos
           go work init
           find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | tr '\n' '\0' | xargs -0 go work use
           cat go.work
@@ -153,7 +151,12 @@ jobs:
                 export PYTHON
                 unset IDL_GEN_TESTS_WITHOUT_PYTHON
               fi
-              go build ./... && go test -v -count=1 "-timeout=$timeout" ./...
+              # The hosted Windows runner is elevated; the tests start as a
+              # person's ordinary terminal does, and OA refuses boxes from an
+              # elevated session (tools/unelevated.py).
+              unelevated=
+              if [ "$RUNNER_OS" = Windows ]; then unelevated="python3 $GITHUB_WORKSPACE/tools/unelevated.py --"; fi
+              go build ./... && $unelevated go test -v -count=1 "-timeout=$timeout" ./...
             )
             if [ ! -f "$module/go.mod" ]; then
               echo "::error::$module/go.mod missing"

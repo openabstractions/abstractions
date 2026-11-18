@@ -28,6 +28,8 @@ var downloadsFallbackLogged atomic.Bool
 type downloadWork interface {
 	ListDownloads(ctx context.Context, cursor string, limit int64) (operators.DownloadPage, error)
 	RaiseOperation(ctx context.Context, id string) (api.OperatorIntent, error)
+	RestartOperation(ctx context.Context, id string) (operators.RestartResult, error)
+	DeletePartial(ctx context.Context, id string) (operators.DeletePartialResult, error)
 	PauseOperation(ctx context.Context, id string) (api.OperatorIntent, error)
 	ResumeOperation(ctx context.Context, id string) (api.OperatorIntent, error)
 	CancelOperation(ctx context.Context, id string) (api.OperatorCancellation, error)
@@ -76,6 +78,22 @@ func (machineDownloads) RaiseOperation(ctx context.Context, id string) (api.Oper
 		return api.OperatorIntent{}, err
 	}
 	return operator.RaiseOperation(id)
+}
+
+func (machineDownloads) RestartOperation(ctx context.Context, id string) (operators.RestartResult, error) {
+	operator, err := downloadOperator(ctx)
+	if err != nil {
+		return operators.RestartResult{}, err
+	}
+	return operator.RestartOperation(id)
+}
+
+func (machineDownloads) DeletePartial(ctx context.Context, id string) (operators.DeletePartialResult, error) {
+	operator, err := downloadOperator(ctx)
+	if err != nil {
+		return operators.DeletePartialResult{}, err
+	}
+	return operator.DeletePartial(id)
 }
 
 func (machineDownloads) PauseOperation(ctx context.Context, id string) (api.OperatorIntent, error) {
@@ -161,8 +179,8 @@ func (p *servicePanel) downloadsHandler(w http.ResponseWriter, r *http.Request) 
 	decoder.DisallowUnknownFields()
 	var extra any
 	if err := decoder.Decode(&action); err != nil || decoder.Decode(&extra) != io.EOF || action.Operation == "" || len(action.Operation) > 128 || !utf8.ValidString(action.Operation) ||
-		!slices.Contains([]string{"pause", "resume", "cancel", "raise"}, action.Action) {
-		http.Error(w, "invalid download action: name one operation id and pause, resume, cancel or raise", 400)
+		!slices.Contains([]string{"pause", "resume", "cancel", "raise", "restart", "delete"}, action.Action) {
+		http.Error(w, "invalid download action: name one operation id and pause, resume, cancel, raise, restart or delete", 400)
 		return
 	}
 	ctx, done := panelCall(r)
@@ -189,6 +207,18 @@ func (p *servicePanel) downloadsHandler(w http.ResponseWriter, r *http.Request) 
 		var result api.OperatorIntent
 		result, err = work.RaiseOperation(ctx, action.Operation)
 		outcome = result.Outcome
+	case "restart":
+		var result operators.RestartResult
+		if result, err = work.RestartOperation(ctx, action.Operation); err == nil {
+			panelJSON(w, map[string]any{"Outcome": string(result.Outcome), "Operation": result.Operation, "KeptBytes": result.KeptBytes, "Reason": result.Reason})
+			return
+		}
+	case "delete":
+		var result operators.DeletePartialResult
+		if result, err = work.DeletePartial(ctx, action.Operation); err == nil {
+			panelJSON(w, map[string]any{"Outcome": string(result.Outcome), "Freed": result.Freed, "Reason": result.Reason})
+			return
+		}
 	}
 	if err != nil && olderDownloadRuntime(err) {
 		// A runtime that serves no Pause, Resume or Download now cannot do

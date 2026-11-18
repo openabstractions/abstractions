@@ -34,6 +34,11 @@ const (
 	memoryEventLabel   = "resource.label"
 	memoryEventFreed   = "resource.freed"
 	memoryEventForeign = "resource.foreign"
+	memoryEventUnload  = "resource.unloaded"
+	// A person's Try again and Delete partial file, which the download
+	// operator in the same runtime records.
+	downloadEventRestarted = "download.restarted"
+	downloadEventDeleted   = "download.partial_deleted"
 )
 
 // memoryActivityEvents is the most lines one answer carries, newest kept.
@@ -181,7 +186,7 @@ func (h *memoryHistory) add(record logwire.Record) {
 			h.pruneLabels()
 		}
 		return
-	case memoryEventFreed, memoryEventForeign:
+	case memoryEventFreed, memoryEventForeign, memoryEventUnload, downloadEventRestarted, downloadEventDeleted:
 	default:
 		return
 	}
@@ -241,8 +246,24 @@ func memoryActivityLines(records []memoryRecord, labels map[string]string, names
 				continue
 			}
 			event.Program, event.Also = record.Asker, record.Holder
+		case memoryEventUnload:
+			app, model := splitLeaseLabel(record.Label)
+			if model == "" {
+				model = app
+			}
+			event.What = personActSentence(names, record.Asker, "freed", record.Amount, model)
+			event.Program, event.Also = record.Asker, record.Holder
+		case downloadEventRestarted:
+			event.What = personActSentence(names, record.Asker, "started again", 0, record.Label)
+			event.Program = record.Asker
+		case downloadEventDeleted:
+			event.What = personActSentence(names, record.Asker, "deleted", record.Amount, record.Label)
+			event.Program = record.Asker
 		default:
 			continue
+		}
+		if record.Event == memoryEventUnload || record.Event == downloadEventRestarted || record.Event == downloadEventDeleted {
+			event.App = actorName(names, record.Asker)
 		}
 		events = append(events, event)
 	}
@@ -364,4 +385,51 @@ func logNameFallback(program string) {
 	}
 	namedByFile[program] = true
 	log.Printf("memory: %s has no registered title or file description; named by its file", program)
+}
+
+// personActSentence is one act in the owner's Activity words: who, what,
+// and on which item, as in "<app> freed 22.6 GB: Qwen4 35B Heretic".
+// An unknown amount is left out; an unknown item ends the sentence.
+func personActSentence(names *programTitler, program, verb string, amount int64, item string) string {
+	what := actorName(names, program) + " " + verb
+	if amount > 0 {
+		what += " " + activityBytes(amount)
+	}
+	if item = strings.TrimSpace(item); item != "" {
+		return what + ": " + item
+	}
+	return what + "."
+}
+
+// activityBytes words an amount as the Panel's oaBytes does: 1024-based,
+// three significant figures.
+func activityBytes(n int64) string {
+	units := []string{"bytes", "KB", "MB", "GB", "TB", "PB"}
+	v, unit := float64(n), 0
+	for v >= 999.5 && unit < len(units)-1 {
+		v /= 1024
+		unit++
+	}
+	if unit == 0 {
+		return fmt.Sprintf("%d bytes", n)
+	}
+	text := strconv.FormatFloat(v, 'f', 2, 64)
+	if v >= 99.5 {
+		text = strconv.FormatFloat(v, 'f', 0, 64)
+	} else if v >= 9.995 {
+		text = strconv.FormatFloat(v, 'f', 1, 64)
+	}
+	if strings.Contains(text, ".") {
+		text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
+	}
+	return text + " " + units[unit]
+}
+
+// actorName is who pressed: the program's app name, the Panel when none.
+func actorName(names *programTitler, program string) string {
+	who := memoryProgramName(names, program)
+	if who == "" || who == unknownProgramWords {
+		return "The Panel"
+	}
+	return who
 }

@@ -309,7 +309,8 @@ var (
 // the page's script, so a search for the plain word still finds it. Keys
 // are page id and section id.
 var navSectionKeywords = map[string]string{
-	"inference#selection-section": "router routing fallback default model",
+	"inference#selection-section": "Fallback order router routing default model",
+	"rights#rights-section":       "Saved permissions",
 	"registry#hosts-section":      "budget spend spending cost tokens model server",
 	"work#account-work":           "job jobs download downloads queue",
 	"downloads#downloads":         "download queue pause resume",
@@ -502,7 +503,7 @@ func checkPanelClasses(classes, prefixes []string) error {
 // sets on the root (data-backdrop, data-host), and standard HTML state.
 var panelShellAttributes = []string{
 	"data-platform", "data-skin", "data-shell", "data-id", "data-group", "data-badge", "data-state",
-	"aria-pressed", "data-evidence", "data-ready",
+	"aria-pressed", "data-evidence", "data-ready", "data-part",
 	"data-backdrop", "data-host",
 	"hidden", "open", "disabled", "type", "aria-current", "aria-busy", "href", "tabindex",
 }
@@ -573,6 +574,12 @@ func oaRowNav(label, caption, href string) string {
 // oaExpander holds expert content one level deep, closed on arrival.
 func oaExpander(summary, body string) string {
 	return `<details class="oa-expander"><summary>` + html.EscapeString(summary) + `<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body">` + body + `</div></details>`
+}
+
+// oaExpanderCaption is an expander whose row also says, in one caption,
+// what opens beneath it.
+func oaExpanderCaption(summary, caption, body string) string {
+	return `<details class="oa-expander"><summary><span class="oa-row-text"><span class="oa-row-label">` + html.EscapeString(summary) + `</span><span class="oa-row-caption">` + html.EscapeString(caption) + `</span></span><span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body">` + body + `</div></details>`
 }
 
 // oaTechnicalDetails is the expander that holds raw values a page keeps out
@@ -1120,6 +1127,12 @@ var oaResourceTitles=oaTitles.resources||{};
 function oaResourceLabel(resource){
  var m=/^card:(\d+)$/.exec(resource);
  if(m){var n=Number(m[1]);return 'Graphics card'+(n>0?' '+(n+1):'')}
+ // Every resource ("*") and every model ("model:*") read as what they
+ // cover; one model ("model:<name>") reads as its name.
+ if(resource==='*')return 'Everything';
+ if(resource==='model:*')return 'All AI models';
+ var model=/^model:(.+)$/.exec(resource);
+ if(model)return typeof oaModelName==='function'?oaModelName(model[1]):model[1];
  // A store ("store:<name>") reads as the models of the app that keeps it,
  // and wake ("awake") as what it does (architect ruling 2026-11-09).
  // A bare name ("hf", a model registry) reads as its app's name, else its
@@ -1233,7 +1246,12 @@ function oaShortName(path){var publisher=oaPublisherName(path);if(publisher)retu
 // alias or file name, without its model file type. A name that is only a
 // hash reads "Unnamed model". The raw name never becomes page text; every
 // page that names a model (Models, the app page, Activity) calls this.
+// oaModelTitles maps a model's names to the title its library gives it; a
+// page that read the library fills it, and every name it holds reads as
+// that title.
+var oaModelTitles={};
 function oaModelName(name){
+ if(name!=null&&Object.prototype.hasOwnProperty.call(oaModelTitles,String(name)))return oaModelTitles[String(name)];
  var s=String(name==null?'':name),parts=s.split(/[\\/]/).filter(function(x){return x}),last=parts.length?parts[parts.length-1]:'';
  var plain=last.replace(/\.(gguf|safetensors|bin|onnx|ggml)$/i,'');
  if(!plain||/[0-9a-f]{16,}/i.test(plain)||/^sha256[-:]/i.test(plain))return 'Unnamed model';
@@ -1284,6 +1302,22 @@ function oaByteUnit(value){var n=Math.max(0,Number(value)||0),base=1024,units=['
 function oaByteAmount(n,unit){if(unit.name==='bytes')return String(Math.round(n));var v=n/unit.scale,text=v.toFixed(v>=99.5?0:v>=9.995?1:2);return text.indexOf('.')<0?text:text.replace(/0+$/,'').replace(/\.$/,'')}
 function oaBytes(value){var n=Math.max(0,Number(value)||0),unit=oaByteUnit(n);if(unit.name==='bytes')return Math.round(n)===1?'1 byte':Math.round(n)+' bytes';return oaByteAmount(n,unit)+' '+unit.name}
 function oaBytesOf(done,total){var t=Math.max(0,Number(total)||0),unit=oaByteUnit(t),d=Math.max(0,Math.min(Number(done)||0,t));return oaByteAmount(d,unit)+' of '+oaByteAmount(t,unit)+' '+unit.name}
+// oaMeter is a used-of-total bar with its legend: parts are {label,amount}
+// in bytes, drawn in order, and what is left of total reads as Free. A part
+// with no amount is left out; a missing total draws the parts alone.
+// oaOutcome is an outcome in one plain sentence. An outcome the
+// table does not know, or a missing one, reads as the thing that could
+// not be read and writes a console line.
+function oaOutcome(table,o,what){if(table&&table[o])return table[o];console.warn(what+': unknown answer '+String(o));return what+' could not be read. Nothing is assumed.'}
+function oaMeter(parts,total){
+ var box=document.createElement('div'),bar=document.createElement('div'),legend=document.createElement('div'),t=Math.max(0,Number(total)||0),used=0,list=[];
+ box.className='oa-meter';bar.className='oa-meter-bar';legend.className='oa-meter-legend';
+ (parts||[]).forEach(function(p){var n=Math.max(0,Number(p&&p.amount)||0);if(n>0){used+=n;list.push({label:String(p.label||'Other'),amount:n})}});
+ if(t>used)list.push({label:'Free',amount:t-used,free:true});
+ var whole=Math.max(t,used)||1;
+ list.forEach(function(p,i){var part=document.createElement('span'),key=document.createElement('span');part.className='oa-meter-part';part.dataset.part=p.free?'free':String(i%4);if(part.style)part.style.width=(100*p.amount/whole).toFixed(2)+'%';bar.append(part);key.className='oa-meter-key';key.dataset.part=part.dataset.part;key.textContent=p.label+', '+oaBytes(p.amount);legend.append(key)});
+ if(bar.setAttribute)bar.setAttribute('aria-hidden','true');
+ box.append(bar,legend);return box}
 // oaNameWords reads a bare lowercase name ("local-http", "llama-server") in
 // words with a leading capital ("Local http", "Llama server"), and a
 // CamelCase stem as its words ("WorkloadsSessionHost" reads "Workloads
@@ -1611,6 +1645,26 @@ var panelPageRegistry = map[string]string{
 	"status": servicePage, "work": workPage, "downloads": downloadsPage, "card": cardPage,
 	"rights": rightsPage, "setup": setupPage, "inference": inferencePage, "storage": storagePage,
 	"registry": registryPage, "logs": logsPage, "machines": machinesPage, "credentials-page": credentialsPage,
-	"settings": settingsPage, "explore": explorePage, "claude-connections": claudeConnectionsPage,
-	"codex-connections": codexConnectionsPage,
+	"settings": settingsPage, "explore": explorePage,
+}
+
+var panelPageRegistryMu sync.Mutex
+
+// registerPanelPage records a page script that a route serves, so the
+// damaged-answer test also runs the pages that routes add at start.
+func registerPanelPage(active, fragment string) {
+	panelPageRegistryMu.Lock()
+	defer panelPageRegistryMu.Unlock()
+	panelPageRegistry[active] = fragment
+}
+
+// panelPages returns a copy of every registered page script by name.
+func panelPages() map[string]string {
+	panelPageRegistryMu.Lock()
+	defer panelPageRegistryMu.Unlock()
+	pages := make(map[string]string, len(panelPageRegistry))
+	for id, fragment := range panelPageRegistry {
+		pages[id] = fragment
+	}
+	return pages
 }

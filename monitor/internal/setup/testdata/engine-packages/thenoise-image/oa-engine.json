@@ -1,0 +1,46 @@
+{
+  "name": "thenoise-image",
+  "version": "0.9.1",
+  "publisher": "OpenAbstractions",
+  "serves": [
+    "abstraction.inference/image@1",
+    "abstraction.storage/content-reader@1",
+    "abstraction.storage/content-writer@1"
+  ],
+  "binding": {
+    "kind": "oa-ipc"
+  },
+  "builds": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "cpu",
+      "program": "thenoise-provider.exe",
+      "files": [
+        {
+          "path": "thenoise-provider.exe",
+          "size": 0,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ],
+  "arguments": [
+    {
+      "words": [
+        "-endpoint",
+        "{endpoint}"
+      ]
+    }
+  ],
+  "parts": [],
+  "supported_extensions": [
+    "thenoise/negative-prompt",
+    "thenoise/steps",
+    "thenoise/guidance-scale",
+    "thenoise/seed"
+  ],
+  "limits": {
+    "install_folder_max_utf16": 87
+  }
+}

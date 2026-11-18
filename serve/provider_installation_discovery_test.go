@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
@@ -17,7 +18,7 @@ import (
 // (RULING-2026-12-05-shipped-engine-discovery).
 func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 	p, d, self := registry3LegacyFixture(t)
-	machine := installedPerMachine(t)
+	machine := registrableMachineFolder(t)
 	p.installation = filepath.Join(machine, installationDeclarationsDir)
 	if err := os.Mkdir(p.installation, 0o700); err != nil {
 		t.Fatal(err)
@@ -27,7 +28,11 @@ func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 	if err := p.adoptAtStartup(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	// The wait ends with its own sentence before the test's own deadline.
 	ctx, cancel := context.WithCancel(t.Context())
+	if deadline, ok := t.Deadline(); ok {
+		ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(time.Until(deadline)*19/20))
+	}
 	defer cancel()
 	p.followInstallationDiscovery(ctx)
 	defer func() {
@@ -43,7 +48,7 @@ func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 	}
 	registry3WriteLegacy(t, p.installation, registry3LegacyFile(product.Lemonade, program))
 	facet := registration.FacetReference{Kind: registration.FacetKindProvider, Name: product.Lemonade}
-	for {
+	for pass := 0; ; pass++ {
 		rows, _, _, _, _, err := d.programRegistrations(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -57,7 +62,8 @@ func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 		select {
 		case <-passes:
 		case <-ctx.Done():
-			t.Fatal("the shipped engine never registered")
+			t.Fatalf("the shipped engine never registered: %d discovery passes after its declaration appeared "+
+				"left no %s registration; the lines above say why its image was refused", pass, product.Lemonade)
 		}
 	}
 }

@@ -55,7 +55,7 @@ function credentialExpiryChoice(){if(el('add-expires').value!=='date')return exp
 el('add-expires').onchange=()=>{const custom=el('add-expires').value==='date';el('add-expiry-date').hidden=el('add-expiry-label').hidden=!custom;el('add-expiry-date').required=custom};
 el('add-reveal').onclick=()=>{const input=el('add-secret'),shown=input.type==='password';input.type=shown?'text':'password';el('add-reveal').textContent=shown?'Hide secret':'Show secret';if(el('add-reveal').setAttribute)el('add-reveal').setAttribute('aria-pressed',String(shown))};
 const outcomeText={forbidden:'This panel is not authorized for credentials; nothing changed.',unavailable:'The credentials service could not complete this; list again before another conditional edit.',gap:'The listing changed; start again.',invalid:'The credentials service rejected this as invalid.',no_secure_store:'OpenAbstractions has no configured platform store; nothing was stored.',exhausted:'This account already holds its maximum number of credentials.',unsupported_kind:'OpenAbstractions does not support that kind of credential.',unknown:'No credential has that name.',conflict:'The listed revision is stale; list again before retrying.'};
-function outcomeStatus(o){return outcomeText[o]||'Credentials service outcome: '+o}
+function outcomeStatus(o){return oaOutcome(outcomeText,o,'Saved secrets')}
 // storeLabel names the platform store in words a reader recognizes, for the
 // wire words Limits.SecureStore carries (abstraction-credentials/go/backend.go);
 // an unrecognized future word still shows, unchanged, rather than disappearing.
@@ -292,7 +292,7 @@ async function addThroughPreset(c,secret){oaSetStatus('add-status','loading','Sa
 // and 3).
 let allowRevision='',allowLast='';
 const rightsOutcomeText={forbidden:'This panel is not authorized to administer permissions; nothing was changed.',unavailable:'The rights service could not complete this; list again before another edit.',gap:'The policy changed while listing; start again.',invalid:'The rights service rejected this rule as invalid.',conflict:'The policy changed since it was listed; list again before another edit.'};
-function rightsOutcomeStatus(o){return rightsOutcomeText[o]||'Rights service outcome: '+o}
+function rightsOutcomeStatus(o){return oaOutcome(rightsOutcomeText,o,'Permissions')}
 // accessSentence reads one abstraction.credentials/apply rule as a sentence,
 // the one formatter Save's own confirmation and the granted-rules list
 // below both read through. Save's own confirmation used to name the

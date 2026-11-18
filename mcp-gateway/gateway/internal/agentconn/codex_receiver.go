@@ -3,6 +3,7 @@ package agentconn
 import (
 	"context"
 	"errors"
+	"fmt"
 	messageswire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 	"path/filepath"
@@ -28,14 +29,14 @@ var errCodexReceivingSuspended = errors.New("Codex native receiving suspended wi
 var errCodexObservationForbidden = errors.New("Codex inbox observation forbidden; check enrollment and reconnect")
 
 // This private wrapper marks rejection before the CLI driver was invoked.
-type codexQueueNotStarted struct{ cause error }
+type queueNotStarted struct{ cause error }
 
-func (e *codexQueueNotStarted) Error() string { return e.cause.Error() }
-func (e *codexQueueNotStarted) Unwrap() error { return e.cause }
+func (e *queueNotStarted) Error() string { return e.cause.Error() }
+func (e *queueNotStarted) Unwrap() error { return e.cause }
 
 // codexQueueWarningOnly reports the known resume-daemon warning on a queue
 // that exited 0, which still hands the turn to Codex Desktop.
-func codexQueueWarningOnly(result codexCLIResult) bool {
+func codexQueueWarningOnly(result cliResult) bool {
 	if result.Code != 0 || len(result.Diagnostic) == 0 {
 		return false
 	}
@@ -58,7 +59,7 @@ func (e *codexReceiverQueueError) Unwrap() error { return e.cause }
 // A binding is supplied by the connection owner, never by model tool arguments.
 // Native context and vendor thread are distinct. Hook session_id alone does not
 // prove a thread binding, especially for forks and subagents.
-type codexReceiverBinding struct {
+type receiverBinding struct {
 	context, thread, directory string
 	hostTurn                   bool
 	cli                        codexReceiverCLI
@@ -66,13 +67,13 @@ type codexReceiverBinding struct {
 	observe                    func(string)
 }
 
-func (b codexReceiverBinding) note(event string) {
+func (b receiverBinding) note(event string) {
 	if b.observe != nil {
 		b.observe(event)
 	}
 }
 
-func (b codexReceiverBinding) check(ctx context.Context) error {
+func (b receiverBinding) check(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -89,18 +90,26 @@ func (b codexReceiverBinding) check(ctx context.Context) error {
 
 // Dispatch carries only the OA pointer. Failure has uncertain effect and ends
 // this receiver; no fallback, alternate thread, or automatic retry is admitted.
-func (b codexReceiverBinding) dispatch(ctx context.Context, run codexSetupRunner) error {
+func (b receiverBinding) dispatch(ctx context.Context, run setupRunner) error {
 	if err := b.check(ctx); err != nil {
 		return err
 	}
-	call, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// The wake's ticket is issued when Codex reads the pointer, after the
+	// queue; the queue gets the whole lease, within which no second wake is
+	// issued. A queue that never returns ends there and the receiver restarts.
+	call, cancel := context.WithTimeout(ctx, codexWakeLease)
 	defer cancel()
+	began := time.Now()
 	result, err := run(call, b.cli.Program(), b.directory, codexQueueArguments(b.thread, messagesHookPointer))
-	var notStarted *codexQueueNotStarted
+	var notStarted *queueNotStarted
 	if errors.As(err, &notStarted) {
+		fmt.Fprintf(messagesCauseLog, "OA_CODEX_RECEIVING queue_not_started_cause thread=%s after_ms=%d limit_reached=%t cause=%q\n", b.thread, time.Since(began).Milliseconds(), call.Err() != nil, notStarted.cause.Error())
 		return notStarted.cause
 	}
 	if err != nil || result.Code != 0 || len(result.Diagnostic) != 0 && !codexQueueWarningOnly(result) {
+		if call.Err() != nil && ctx.Err() == nil {
+			fmt.Fprintf(messagesCauseLog, "OA_CODEX_RECEIVING queue_lease_ended thread=%s after_ms=%d\n", b.thread, time.Since(began).Milliseconds())
+		}
 		return &codexReceiverQueueError{cause: errors.Join(call.Err(), err)}
 	}
 	err = b.check(ctx)
@@ -125,17 +134,17 @@ func (e *codexQueuedThenLost) Unwrap() error { return e.cause }
 // The MCP connection owns this synchronous loop and must cancel and join it
 // before withdrawing its inbox or releasing the held CLI. Header revisions are
 // observation tokens; this path never reads bodies or acknowledges a cursor.
-func runCodexInboxReceiver(ctx context.Context, binding codexReceiverBinding, watch gateway.MessagesWatchBackend, run codexSetupRunner, now func() time.Time, pause func(context.Context, time.Duration) error) error {
-	return runCodexInboxReceiverProgress(ctx, binding, watch, run, now, pause, new(codexReceiverProgress))
+func runCodexInboxReceiver(ctx context.Context, binding receiverBinding, watch gateway.MessagesWatchBackend, run setupRunner, now func() time.Time, pause func(context.Context, time.Duration) error) error {
+	return runInboxReceiverProgress(ctx, binding, watch, run, now, pause, new(receiverProgress))
 }
 
-// codexReceiverProgress outlives one receiver run within a connection: a
+// receiverProgress outlives one receiver run within a connection: a
 // restarted run keeps its read position.
-type codexReceiverProgress struct {
+type receiverProgress struct {
 	revision string
 }
 
-func runCodexInboxReceiverProgress(ctx context.Context, binding codexReceiverBinding, watch gateway.MessagesWatchBackend, run codexSetupRunner, now func() time.Time, pause func(context.Context, time.Duration) error, progress *codexReceiverProgress) error {
+func runInboxReceiverProgress(ctx context.Context, binding receiverBinding, watch gateway.MessagesWatchBackend, run setupRunner, now func() time.Time, pause func(context.Context, time.Duration) error, progress *receiverProgress) error {
 	if watch == nil || run == nil || now == nil || pause == nil || progress == nil {
 		return errors.New("Codex receiving dependencies unavailable")
 	}

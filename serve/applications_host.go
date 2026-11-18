@@ -57,11 +57,10 @@ type applicationsHost struct {
 	// Close seals personStops through personStopMu after cancelling ctx.
 	personStopMu sync.Mutex
 	personStops  sync.WaitGroup
-	// messageFullTools keeps the person's S5 promotion answers per thread
-	// (messages_full_tools.go); nil answers unavailable.
-	messageFullTools *messageFullTools
-	messageWatchMu   sync.Mutex
-	messageWatches   map[*nativeMessageWatch]struct{}
+	// fullToolsWaits are the chats waiting on each full-tools question.
+	fullToolsWaits fullToolsWaits
+	messageWatchMu sync.Mutex
+	messageWatches map[*nativeMessageWatch]struct{}
 	// messageWatchEnds keeps when each program/context's last watch ended,
 	// so a waker between two watches still counts as watching.
 	messageWatchEnds map[string]time.Time

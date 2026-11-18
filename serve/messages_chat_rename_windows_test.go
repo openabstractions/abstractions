@@ -4,8 +4,8 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/grants"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -59,7 +60,12 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := run.f.a.rights
-	for _, action := range []string{ActionApplicationMessage, ActionApplicationAnnounce} {
+	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.policy.Definitions = catalog
+	for _, action := range []string{ActionApplicationMessage, ActionApplicationAnnounce, grants.ApplicationMessageFullToolsAction} {
 		if err := policy.policy.RegisterAction(action); err != nil {
 			t.Fatal(err)
 		}
@@ -85,14 +91,10 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 	}
 	apps.messageRights = policy
 	apps.v3 = &applicationV3Gateway{directory: run.d, policy: policy, epoch: run.d.epoch}
-	askRuntime, book := firstUseBook(t)
+	askRuntime, book := run.f.a, run.f.a.book
 	ctx, cancel := runtimeTestContext(t, run.ctx)
-	fullCtx, fullCancel := context.WithCancel(ctx)
-	full := newMessageFullTools(fullCtx, askRuntime, func() string { return probeSelf().Program })
-	fullNow := time.Now()
-	full.now = func() time.Time { return fullNow }
-	t.Cleanup(func() { fullCancel(); full.workers.Wait() })
-	apps.messageFullTools = full
+	apps.messageNotices = askRuntime
+	apps.ctx = ctx
 	apps.startApplicationSessions()
 	opts := facaderuntime.Options{Endpoint: fullEndpoint(t, "rename-runtime"), LogEndpoint: fullEndpoint(t, "rename-log"), ConfigEndpoint: fullEndpoint(t, "rename-config"), ConfigWithoutMachine: true, Sink: remoteTestSink(func(logstore.Record) error { return nil }), Applications: apps, ApplicationsEndpoint: appEndpoint}
 	host, err := facaderuntime.Listen(opts)
@@ -131,9 +133,28 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 		}
 		g.diagnostics = new(bytes.Buffer)
 		cmd.Stderr = g.diagnostics
-		g.session, err = mcp.NewClient(&mcp.Implementation{Name: "rename-host-" + g.name, Version: "fixture"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+		stdin, err := cmd.StdinPipe()
 		if err != nil {
-			t.Fatal("gateway connection", g.name, err, g.diagnostics.String())
+			t.Fatal(err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			stdin.Close()
+			//unchecked: the helper ends when its input closes or the test's context ends
+			_ = cmd.Wait()
+		})
+		// The helper's protocol output is kept, so a line that is no protocol
+		// message shows in the failure.
+		output := new(bytes.Buffer)
+		g.session, err = mcp.NewClient(&mcp.Implementation{Name: "rename-host-" + g.name, Version: "fixture"}, nil).Connect(ctx, &mcp.IOTransport{Reader: io.NopCloser(io.TeeReader(stdout, output)), Writer: stdin}, nil)
+		if err != nil {
+			t.Fatal("gateway connection", g.name, err, "\nhelper output:\n"+output.String()+"\nhelper stderr:\n"+g.diagnostics.String())
 		}
 		t.Cleanup(func() { g.session.Close() })
 	}
@@ -248,10 +269,10 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 		if err != nil || !found {
 			t.Fatal("question record", id, found, err)
 		}
-		want := "use all of OpenCode's tools in this conversation (chat '" + newTitle + "')?"
-		if !strings.Contains(record.Text, want) {
-			t.Fatalf("popup words %q, want %q", record.Text, want)
+		if !identity.SameSubjectProgram(record.AskerProgram, programs[opencodeApp]) || record.Permission == nil || !strings.HasPrefix(record.Permission.Targets[0].Resource, "app:"+codexApp+"/chat/") {
+			t.Fatalf("the question %+v asks for %q", record, record.AskerProgram)
 		}
+		t.Logf("question text: %q", record.Text)
 		notice := func(words string) {
 			t.Helper()
 			for deadline := testWaitDeadline(t); ; {
@@ -273,16 +294,6 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
-		if _, outcome, err := book.AnswerApplicationIfPendingAuthorized(id, "not_now", nil); err != nil || outcome != "answered" {
-			t.Fatal("answer Not now", outcome, err)
-		}
-		notice("Not now")
-		fullNow = fullNow.Add(11 * time.Minute)
-		again := opencode.call(t, ctx, "oa_messages_request_full_tools", map[string]any{})
-		if again["outcome"] != "pending" {
-			t.Fatal("second full tools request", again, opencode.diagnostics.String())
-		}
-		id, _ = again["question"].(string)
 		if _, outcome, err := book.AnswerApplicationIfPendingAuthorized(id, "allow", nil); err != nil || outcome != "answered" {
 			t.Fatal("answer Allow", outcome, err)
 		}

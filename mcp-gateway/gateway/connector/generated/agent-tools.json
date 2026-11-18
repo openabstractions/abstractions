@@ -1226,16 +1226,18 @@
             "type": "string"
           },
           "reasoning_budget": {
-            "description": "Thinking token cap.",
+            "description": "Thinking tokens.",
             "type": "integer"
           },
           "reasoning_effort": {
-            "description": "Default: the model's.",
+            "description": "Omit: model's own.",
             "enum": [
               "none",
               "low",
               "medium",
-              "high"
+              "high",
+              "max",
+              "on"
             ],
             "type": "string"
           },
@@ -2139,6 +2141,9 @@
                 "maxItems": 64,
                 "type": "array"
               },
+              "oa_notice": {
+                "type": "string"
+              },
               "other_chats": {
                 "items": {
                   "additionalProperties": true,
@@ -2380,6 +2385,9 @@
                 "type": "string"
               },
               "next": {
+                "type": "string"
+              },
+              "oa_notice": {
                 "type": "string"
               },
               "outcome": {
@@ -2630,6 +2638,9 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "oa_notice": {
+                "type": "string"
               },
               "outcome": {
                 "type": "string"
@@ -2910,7 +2921,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "When a turn another agent's message started refuses a tool, ask the person to let that agent's messages use all your tools in this conversation. Call again to check the answer.",
+      "description": "When a turn another agent's message started refuses a tool, ask the person to let you use all your tools for tasks from that agent's chat. Call again to check the answer.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -3167,6 +3178,9 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "oa_notice": {
+                "type": "string"
               },
               "outcome": {
                 "type": "string"

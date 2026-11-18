@@ -22,7 +22,7 @@ func TestCodexSetupRegisteredPackageInertInventory(t *testing.T) {
 	options.cli = image.Program()
 	options.action = "connections"
 	calls := 0
-	page, err := applyCodexSetup(ctx, options, self, home, func(ctx context.Context, program, directory string, args []string) (codexCLIResult, error) {
+	page, err := applyCodexSetup(ctx, options, self, home, func(ctx context.Context, program, directory string, args []string) (cliResult, error) {
 		calls++
 		if program != image.Program() {
 			t.Fatal("not shared owner-selected image")

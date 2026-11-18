@@ -1,309 +1,53 @@
 package main
 
 import (
-	"context"
 	"log"
 	"slices"
 	"strings"
 	"sync"
-	"time"
-	"unicode"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
+	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstraction-facade/go/grants"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
-
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
-// S5 promotion (decisions/RULING-2026-11-22-S5-reply-only.md, 0.9.0): an
-// agent whose turn a peer's message started, and so is reply-only, may ask
-// for full use of its tools in that one conversation. The runtime asks the
-// person as itself, in a person-only popup it words from its own catalogue:
-// "Let <sender>'s messages use all of <receiver>'s tools in this
-// conversation?" with "Allow for this conversation" and "Not now". No
-// answerer, responder or agent answers it (asks RuntimeOnlyKey, ASK-O17), and
-// only an operator Allow from the Panel window or its presenter counts. The
-// answer is kept in this runtime's memory per account, receiving program and
-// chat, sender and sender chat: the thread. It ends after 24 hours or when
-// the runtime stops. A new conversation is a new pair of chats, so the answer
-// never reaches another thread. It writes no Rights rule.
+// Full tools is the receiving app's own permission
+// application.message_full_tools on one sender chat,
+// app:<sender>/chat/<sender chat>, or on app:<sender> for every chat of that
+// sender. The receiving program asks for it through the ordinary first-use
+// question, in its own name. The person's Allow is a Rights rule that lasts
+// until the person turns it off or either app is removed.
 
-const (
-	// messageFullToolsLifetime is how long an Allow lasts.
-	messageFullToolsLifetime = 24 * time.Hour
-	// messageFullToolsAskLifetime is how long the question waits for the
-	// person before it is withdrawn.
-	messageFullToolsAskLifetime = 15 * time.Minute
-	// messageFullToolsAgain paces a new question after the person's Not now
-	// or closed popup. An unanswered question starts no pause.
-	messageFullToolsAgain = 10 * time.Minute
-	// messageFullToolsProgramPending bounds the questions open at once for
-	// one receiving program; messageFullToolsAccountPending bounds them for
-	// one account.
-	messageFullToolsProgramPending = 4
-	messageFullToolsAccountPending = 16
-	messageFullToolsPending        = messageFullToolsProgramPending
-	// messageFullToolsHeld bounds the threads the runtime remembers.
-	messageFullToolsHeld = 256
-)
-
-// messageFullToolsThread is one thread as the answer is kept: the receiving
-// account, kept program, application and chat, and the sending agent and its
-// chat.
-type messageFullToolsThread struct {
-	Account, Program, Application, Context, Sender, SenderContext string
+// fullToolsWaits are the chats waiting on each open full-tools question. A
+// chat that asked is told the person's answer, and so goes on with its task.
+type fullToolsWaits struct {
+	mu    sync.Mutex
+	chats map[string][]fullToolsWaiter
 }
 
-type messageFullToolsState struct {
-	until    time.Time // the Allow's end; zero without one
-	question string    // the open question's ID
-	expires  time.Time // when the open question is withdrawn
-	// opened are the two chats' inboxes when the question was asked: the
-	// receiving chat's and, when it was open, the sender chat's. An Allow
-	// ends when either closes (ruling 2026-11-28, 3).
-	opened [2]time.Time
-	// notice tells the asking chat the person's answer; nil in fixtures.
-	notice func(question string, allowed bool)
+type fullToolsWaiter struct {
+	actor  messageActor
+	header msg.Header
 }
 
-// messageFullToolsChat is one receiving chat, the unit of pacing: after Not
-// now (including a closed popup), none of its threads asks again for
-// messageFullToolsAgain, so a peer with many chats cannot keep asking. An
-// unanswered question starts no pause.
-type messageFullToolsChat struct {
-	Account, Program, Application, Context string
-}
-
-func (thread messageFullToolsThread) chat() messageFullToolsChat {
-	return messageFullToolsChat{thread.Account, thread.Program, thread.Application, thread.Context}
-}
-
-// messageFullTools is the runtime's record of the person's answers.
-type messageFullTools struct {
-	ctx  context.Context
-	asks *runtimeAsks
-	// self is the runtime's own program, the asker of the question.
-	self func() string
-	now  func() time.Time
-
-	mu      sync.Mutex
-	threads map[messageFullToolsThread]*messageFullToolsState
-	again   map[messageFullToolsChat]time.Time
-	workers sync.WaitGroup
-}
-
-func newMessageFullTools(ctx context.Context, a *runtimeAsks, self func() string) *messageFullTools {
-	return &messageFullTools{ctx: ctx, asks: a, self: self, now: time.Now, threads: map[messageFullToolsThread]*messageFullToolsState{}, again: map[messageFullToolsChat]time.Time{}}
-}
-
-// messageFullToolsWords are the popup's words: the agents as the person
-// knows them and the two chats' titles.
-type messageFullToolsWords struct {
-	Sender, Receiver, SenderChat, ReceiverChat string
-}
-
-// decide answers one thread: allowed with its end, pending, or not allowed.
-// With ask and no Allow, open question and pacing, it asks the person.
-//
-// opened are the two chats' inboxes now (zero for a closed one). An Allow
-// holds only while the inboxes it was asked under are still the open ones.
-func (f *messageFullTools) decide(thread messageFullToolsThread, ask bool, words messageFullToolsWords, opened [2]time.Time) msg.FullToolsResult {
-	return f.decideWithNotice(thread, ask, words, opened, nil)
-}
-
-func (f *messageFullTools) decideWithNotice(thread messageFullToolsThread, ask bool, words messageFullToolsWords, opened [2]time.Time, notice func(string, bool)) msg.FullToolsResult {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	now := f.now()
-	state := f.threads[thread]
-	allowEnded := ""
-	if state != nil && now.Before(state.until) {
-		if state.opened[0] == opened[0] && (state.opened[1].IsZero() || state.opened[1] == opened[1]) {
-			return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeAllowed, UntilUnixMs: state.until.UnixMilli()}
-		}
-		// A chat's inbox closed since the Allow: it ended.
-		state.until = time.Time{}
-		allowEnded = "Allow ended because opened inbox times changed"
-	} else if state != nil && !state.until.IsZero() {
-		allowEnded = "Allow expired"
-		state.until = time.Time{}
-	}
-	if state != nil && state.question != "" {
-		return msg.FullToolsResult{Outcome: msg.FullToolsOutcomePending, Question: state.question}
-	}
-	if !ask {
-		reason := "ask=false"
-		if allowEnded != "" {
-			reason += "; " + allowEnded
-		}
-		return f.refuse(thread, reason)
-	}
-	if at := f.again[thread.chat()]; now.Before(at) {
-		reason := "pause (again) for " + at.Sub(now).Round(time.Second).String()
-		if allowEnded != "" {
-			reason += "; " + allowEnded
-		}
-		return f.refuse(thread, reason)
-	}
-	if f.asks == nil || f.asks.book == nil {
-		return f.unavailable(thread, "asks Book is unavailable")
-	}
-	if programOpen, accountOpen := f.openQuestionsLocked(thread); programOpen >= messageFullToolsProgramPending || accountOpen >= messageFullToolsAccountPending {
-		// At a program or account limit the call answers pending without a
-		// question id.
-		return msg.FullToolsResult{Outcome: msg.FullToolsOutcomePending}
-	}
-	if !f.roomLocked(thread) {
-		return f.unavailable(thread, "question room limit reached")
-	}
-	code := newChangeCode()
-	expires := now.Add(messageFullToolsAskLifetime)
-	slots := map[string]string{"sender": words.Sender, "receiver": words.Receiver, "senderchat": words.SenderChat, "receiverchat": words.ReceiverChat,
-		"code": code, "until": expires.UTC().Format(time.RFC3339)}
-	record, outcome, err := f.asks.book.AskApplicationAs(f.asks.scope, f.self(), "messages-full-tools:"+code, asks.MessagesFullToolsKey, slots,
-		listen.Seen{Why: "runtime-owned full tool use in one conversation"}, asks.Publisher{})
-	if err != nil || outcome != "pending" {
-		if err != nil && f.asks.report != nil {
-			f.asks.report(err)
-		}
-		reason := "question admission outcome " + outcome
-		if err != nil {
-			reason = "question admission failed"
-		}
-		return f.unavailable(thread, reason)
-	}
-	if state == nil {
-		state = &messageFullToolsState{}
-		f.threads[thread] = state
-	}
-	state.notice = notice
-	state.question, state.expires, state.opened = record.ID, expires, opened
-	f.workers.Add(1)
-	go func() {
-		defer f.workers.Done()
-		f.settle(thread, record.ID, expires)
-	}()
-	return msg.FullToolsResult{Outcome: msg.FullToolsOutcomePending, Question: record.ID}
-}
-
-func (f *messageFullTools) refuse(thread messageFullToolsThread, reason string) msg.FullToolsResult {
-	log.Printf("messages: full tools refused for %s chat %s from %s chat %s: not_allowed: %s",
-		thread.Program, thread.Context, thread.Sender, thread.SenderContext, reason)
-	return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeNotAllowed}
-}
-
-func (f *messageFullTools) unavailable(thread messageFullToolsThread, reason string) msg.FullToolsResult {
-	log.Printf("messages: full tools refused for %s chat %s from %s chat %s: unavailable: %s",
-		thread.Program, thread.Context, thread.Sender, thread.SenderContext, reason)
-	return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeUnavailable}
-}
-
-// openQuestionsLocked counts open questions for thread's receiving program
-// and account. Callers hold f.mu.
-func (f *messageFullTools) openQuestionsLocked(thread messageFullToolsThread) (program, account int) {
-	for key, state := range f.threads {
-		if state.question == "" || key.Account != thread.Account {
-			continue
-		}
-		account++
-		if key.Program == thread.Program {
-			program++
-		}
-	}
-	return program, account
-}
-
-// roomLocked bounds the remembered threads: a thread with no live Allow and
-// no open question leaves first.
-func (f *messageFullTools) roomLocked(thread messageFullToolsThread) bool {
-	if _, held := f.threads[thread]; held || len(f.threads) < messageFullToolsHeld {
-		return true
-	}
-	now := f.now()
-	for key, state := range f.threads {
-		if state.question == "" && !now.Before(state.until) {
-			delete(f.threads, key)
-			return true
-		}
-	}
-	return false
-}
-
-// settle waits for the person's answer or the question's end, then records
-// it: an operator Allow on this exact runtime question, in time, allows the
-// thread for messageFullToolsLifetime from the answer. Only the person's
-// refusal (Not now or a closed popup) paces the next question; expiry,
-// withdrawal, a lost popup or another unanswered end starts no pause.
-func (f *messageFullTools) settle(thread messageFullToolsThread, id string, expires time.Time) {
-	decided, stop := f.asks.book.ObserveQuestionWait(id)
-	defer stop()
-	timer := time.NewTimer(expires.Sub(f.now()))
-	defer timer.Stop()
-	select {
-	case <-f.ctx.Done():
-		// The next start withdraws the question (RuntimeBound); the answer
-		// lived only in this memory.
-		return
-	case <-decided:
-	case <-timer.C:
-		//unchecked: the record is read next, whatever the withdrawal did
-		_, _, _ = f.asks.book.RetirePendingApplicationAuthorized(id, func() error { return nil })
-	}
-	until := time.Time{}
-	refused := false
-	answered, allowed := false, false
-	if record, found, err := f.asks.book.ApplicationRecord(id); err == nil && found && !record.Pending() && !record.Answered.After(expires) &&
-		record.Key == asks.MessagesFullToolsKey && record.AskerProgram == f.self() && record.AnsweredBy == asks.AnsweredByOperator {
-		switch {
-		case record.Option == "allow" && record.Yes:
-			until = record.Answered.Add(messageFullToolsLifetime)
-			answered, allowed = true, true
-		case record.Option == "not_now" && !record.Yes:
-			// The person pressed Not now or closed the popup (closing answers
-			// not_now for this question). Only that refusal starts a pause.
-			refused = true
-			answered = true
-		}
-	}
-	f.mu.Lock()
-	state := f.threads[thread]
-	if state == nil || state.question != id {
-		f.mu.Unlock()
-		return
-	}
-	state.question = ""
-	notice := state.notice
-	if until.IsZero() {
-		if refused {
-			f.again[thread.chat()] = f.now().Add(messageFullToolsAgain)
-			for chat, at := range f.again {
-				if !f.now().Before(at) {
-					delete(f.again, chat)
-				}
-			}
-		}
-	} else {
-		state.until = until
-	}
-	f.mu.Unlock()
-	if notice != nil && answered {
-		notice(id, allowed)
-	}
-}
-
-// RequestFullTools is Messages.RequestFullTools: the actual retained native owner of a
-// chat reads, or with ask requests, the person's answer for one thread whose
-// sender's message reached this chat.
+// RequestFullTools is Messages.RequestFullTools, kept for integrations built
+// before 0.9.1. The actual retained native owner of a chat reads its
+// program's rule for a sender chat whose message reached this chat; with
+// ask it raises or joins the ordinary first-use question for that rule, with
+// the calling program as the requester.
 func (r *messagesReceiver) RequestFullTools(instance, sourceContext string, request msg.FullToolsRequest) (msg.FullToolsResult, error) {
 	refuse := func(out msg.FullToolsOutcome, why string) (msg.FullToolsResult, error) {
 		log.Printf("messages: full tools refused for %s chat %s from %s chat %s: %s: %s",
 			instance, sourceContext, request.Sender, request.SenderContext, out.String(), why)
 		return msg.FullToolsResult{Outcome: out}, nil
 	}
-	if r.remote != nil || r.selectedPeer != "" {
+	if r.remote != nil || r.selectedPeer != "" || r.call == nil {
 		return refuse(msg.FullToolsOutcomeForbidden, "remote caller")
 	}
 	sender, ok := strings.CutPrefix(request.Sender, "app:")
@@ -314,11 +58,22 @@ func (r *messagesReceiver) RequestFullTools(instance, sourceContext string, requ
 	if !ok {
 		return refuse(msg.FullToolsOutcomeForbidden, "caller does not own the receiving chat")
 	}
-	store, grants := r.host.messages, r.host.messageFullTools
-	if store == nil || grants == nil {
-		return refuse(msg.FullToolsOutcomeUnavailable, "messages store or full tools record unavailable")
+	store, questions := r.host.messages, r.host.messageNotices
+	if store == nil || questions == nil || questions.rights == nil {
+		return refuse(msg.FullToolsOutcomeUnavailable, "messages store or questions unavailable")
 	}
-	// The two chats share a thread: a message passed between them.
+	// The requester is the program bound to this call, never a name the
+	// request carries.
+	peer, err := r.call.Peer()
+	if err != nil {
+		return refuse(msg.FullToolsOutcomeForbidden, "caller unbound")
+	}
+	subject, err := enforce.SubjectFromPeer(peer)
+	if err != nil || subject.Account != actor.Account {
+		return refuse(msg.FullToolsOutcomeForbidden, "caller unbound")
+	}
+	// The question is admitted only for a sender chat whose message reached
+	// this chat.
 	peers, err := store.threads(r.ctx, actor.Account, messageChat{Program: "app:" + actor.Application, Context: sourceContext})
 	if err != nil {
 		return refuse(msg.FullToolsOutcomeUnavailable, "chat threads unreadable")
@@ -328,57 +83,92 @@ func (r *messagesReceiver) RequestFullTools(instance, sourceContext string, requ
 	}) {
 		return refuse(msg.FullToolsOutcomeForbidden, "the two chats share no thread")
 	}
-	thread := messageFullToolsThread{Account: actor.Account, Program: actor.Program, Application: actor.Application, Context: sourceContext, Sender: request.Sender, SenderContext: request.SenderContext}
-	words := messageFullToolsWords{Sender: messageAgentTitle(sender), Receiver: messageAgentTitle(actor.Application)}
-	if request.Ask {
-		words.SenderChat = messageFullToolsChatWords(r.messageChatTitle(request.Sender, request.SenderContext))
-		words.ReceiverChat = messageFullToolsChatWords(r.messageChatTitle("app:"+actor.Application, sourceContext))
-	}
-	opened := [2]time.Time{r.host.directory.nativeInboxOpened(actor.Application, sourceContext), r.host.directory.nativeInboxOpened(sender, request.SenderContext)}
-	if opened[0].IsZero() {
-		return refuse(msg.FullToolsOutcomeForbidden, "receiving inbox closed")
-	}
-	notice := func(question string, allowed bool) {
-		prefix := messageFullToolsNotNowNotice
-		if allowed {
-			prefix = messageFullToolsAllowedNotice
-		}
-		h := msg.Header{From: thread.Sender, FromContext: thread.SenderContext, To: "app:" + thread.Application, Context: thread.Context}
-		if err := store.publishPermissionAnswerNotice(grants.ctx, actor, question, "full-tools-answer", "full-tools-notice", prefix, h); err != nil && grants.asks != nil && grants.asks.report != nil {
-			grants.asks.report(err)
+	chatRule := grants.MessageFullToolsChatResource(sender, request.SenderContext)
+	for _, resource := range []string{chatRule, request.Sender} {
+		switch questions.rights.decide(r.ctx, subject, grants.ApplicationMessageFullToolsAction, resource).Outcome {
+		case rwire.DecisionOutcomePermitted:
+			return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeAllowed}, nil
+		case rwire.DecisionOutcomeDenied:
+			return refuse(msg.FullToolsOutcomeNotAllowed, "blocked")
 		}
 	}
-	return grants.decideWithNotice(thread, request.Ask, words, opened, notice), nil
+	if !request.Ask {
+		return refuse(msg.FullToolsOutcomeNotAllowed, "no rule")
+	}
+	// The question names the sender chat by its title, which the sending app
+	// reported: cleaned, and shown only in quotes.
+	chat := asks.ChatDisplay{Sender: messageAgentTitle(sender), Title: asks.CleanChatTitle(strings.Map(func(r rune) rune {
+		if hiddenDisplayRune(r) {
+			return -1
+		}
+		return r
+	}, r.messageChatTitle(request.Sender, request.SenderContext)))}
+	prepared, err := questions.joinExactFirstUse(r.ctx, subject, requesterPublisher(peer), grants.ApplicationMessageFullToolsAction, chatRule, chat)
+	switch {
+	case err != nil:
+		return refuse(msg.FullToolsOutcomeUnavailable, err.Error())
+	case prepared.Outcome == askswire.PermissionOutcomePermitted:
+		return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeAllowed}, nil
+	case prepared.Outcome == askswire.PermissionOutcomePending && prepared.Joined != nil:
+		h := msg.Header{From: request.Sender, FromContext: request.SenderContext, To: "app:" + actor.Application, Context: sourceContext}
+		r.host.awaitFullTools(questions, prepared.Joined.ID, fullToolsWaiter{actor: actor, header: h})
+		return msg.FullToolsResult{Outcome: msg.FullToolsOutcomePending, Question: prepared.Joined.ID}, nil
+	}
+	return refuse(msg.FullToolsOutcomeNotAllowed, "first-use question "+prepared.Outcome.String())
 }
 
-// messageFullToolsChatWords is a chat's title as the popup shows it: one
-// plain line cut at 64 characters, or empty when no name is known. It is the
-// application's text, shown as such (ruling 2026-11-28, 4).
-func messageFullToolsChatWords(title string) string {
-	title = strings.Join(strings.FieldsFunc(title, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) }), " ")
-	if title == "" {
-		return ""
+// awaitFullTools records that waiter's chat waits on question id. The first
+// waiter starts the watch that tells every waiting chat the answer.
+func (h *applicationsHost) awaitFullTools(questions *runtimeAsks, id string, waiter fullToolsWaiter) {
+	w := &h.fullToolsWaits
+	w.mu.Lock()
+	if w.chats == nil {
+		w.chats = map[string][]fullToolsWaiter{}
 	}
-	if runes := []rune(title); len(runes) > 64 {
-		title = string(runes[:63]) + "…"
+	waiting, watched := w.chats[id]
+	if !slices.ContainsFunc(waiting, func(o fullToolsWaiter) bool {
+		return o.actor.Context == waiter.actor.Context && o.actor.Application == waiter.actor.Application
+	}) {
+		w.chats[id] = append(waiting, waiter)
 	}
-	return title
+	w.mu.Unlock()
+	if watched || h.ctx == nil {
+		return
+	}
+	go h.tellFullToolsAnswer(questions, id)
 }
 
-// nativeInboxOpened is when the live inbox of application's chat opened, or
-// zero when none is open. A reopened inbox has a later time.
-func (d *applicationDirectory) nativeInboxOpened(application, contextName string) time.Time {
-	d.mu.Lock()
-	defer d.unlock()
-	b := d.nativeInboxes
-	if b == nil || b.closed {
-		return time.Time{}
+// tellFullToolsAnswer waits for the person's answer to question id and
+// sends it to every chat waiting on it.
+func (h *applicationsHost) tellFullToolsAnswer(questions *runtimeAsks, id string) {
+	decided, stop := questions.book.ObserveQuestionWait(id)
+	defer stop()
+	defer func() {
+		h.fullToolsWaits.mu.Lock()
+		delete(h.fullToolsWaits.chats, id)
+		h.fullToolsWaits.mu.Unlock()
+	}()
+	select {
+	case <-h.ctx.Done():
+		return
+	case <-decided:
 	}
-	row := b.rows[application+"\x00"+contextName]
-	if row == nil || !d.nativeInboxLiveLocked(row, d.now()) {
-		return time.Time{}
+	record, found, err := questions.book.ApplicationRecord(id)
+	if err != nil || !found || record.Pending() {
+		return
 	}
-	return row.opened
+	prefix := messageFullToolsNotNowNotice
+	if record.Yes {
+		prefix = messageFullToolsAllowedNotice
+	}
+	h.fullToolsWaits.mu.Lock()
+	waiting := h.fullToolsWaits.chats[id]
+	h.fullToolsWaits.mu.Unlock()
+	for _, waiter := range waiting {
+		if err := h.messages.publishPermissionAnswerNotice(h.ctx, waiter.actor, id, "full-tools-answer", "full-tools-notice", prefix, waiter.header); err != nil && h.report != nil {
+			h.report(err)
+		}
+	}
 }
 
 // messageAgentTitle names an agent application as the person knows it.

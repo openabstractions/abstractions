@@ -1305,7 +1305,7 @@ func nativeMessageStatus(status string) bool {
 func nativeMessageHeader(value string) string {
 	var out []rune
 	for _, r := range value {
-		if !unicode.IsControl(r) && r != '\u2028' && r != '\u2029' && !(r >= '\u202a' && r <= '\u202e') && !(r >= '\u2066' && r <= '\u2069') {
+		if !hiddenDisplayRune(r) {
 			out = append(out, r)
 		}
 	}

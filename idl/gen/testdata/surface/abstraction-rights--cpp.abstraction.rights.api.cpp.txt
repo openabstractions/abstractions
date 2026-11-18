@@ -359,6 +359,17 @@ struct ChangeRequestState
 struct ChangeRequestPage
   PolicyPageOutcome outcome
   std::vector<ChangeRequestState> requests
+struct SetRulesChange
+  std::string expected_revision
+  std::vector<PolicyRule> rules
+  std::int64_t ttl_ms
+  std::string why
+struct SetRulesRequest
+  ChangeRequestState state
+  std::optional<SetRulesChange> change
+struct SetRulesRequestPage
+  PolicyPageOutcome outcome
+  std::vector<SetRulesRequest> requests
 struct PermissionKey
   std::string action
   std::string resource_profile
@@ -561,6 +572,12 @@ inline std::string to_json(const ChangeRequestState& v)
 inline ChangeRequestState from_json<ChangeRequestState>(std::string_view data)
 inline std::string to_json(const ChangeRequestPage& v)
 inline ChangeRequestPage from_json<ChangeRequestPage>(std::string_view data)
+inline std::string to_json(const SetRulesChange& v)
+inline SetRulesChange from_json<SetRulesChange>(std::string_view data)
+inline std::string to_json(const SetRulesRequest& v)
+inline SetRulesRequest from_json<SetRulesRequest>(std::string_view data)
+inline std::string to_json(const SetRulesRequestPage& v)
+inline SetRulesRequestPage from_json<SetRulesRequestPage>(std::string_view data)
 inline std::string to_json(const PermissionKey& v)
 inline PermissionKey from_json<PermissionKey>(std::string_view data)
 inline std::string to_json(const ResourceSelector& v)
@@ -679,6 +696,8 @@ struct AuthorizationOperator
   virtual ChangeRequestState request_change(const PolicyChange& change, const std::int64_t& wait_ms)
   virtual ChangeRequestState observe_change_request(const std::string& id, const std::int64_t& wait_ms)
   virtual ChangeRequestPage list_change_requests()
+  virtual SetRulesRequest request_set_rules(const SetRulesChange& change, const std::int64_t& wait_ms)
+  virtual SetRulesRequestPage list_set_rules_requests()
   virtual DefaultEdit set_default(const std::string& expected_revision, const std::string& name, const bool& on)
 template<class Transport>struct AuthorizationOperatorClient : AuthorizationOperator
   Transport& transport_
@@ -701,6 +720,8 @@ template<class Transport>struct AuthorizationOperatorClient : AuthorizationOpera
   ChangeRequestState request_change(const PolicyChange& change, const std::int64_t& wait_ms) override
   ChangeRequestState observe_change_request(const std::string& id, const std::int64_t& wait_ms) override
   ChangeRequestPage list_change_requests() override
+  SetRulesRequest request_set_rules(const SetRulesChange& change, const std::int64_t& wait_ms) override
+  SetRulesRequestPage list_set_rules_requests() override
   DefaultEdit set_default(const std::string& expected_revision, const std::string& name, const bool& on) override
   auto observe_policy_pages(const std::string& after, const std::int64_t& wait_ms)
 struct AuthorizationOperatorService
@@ -830,6 +851,12 @@ inline std::string encode_change_request_state(const ChangeRequestState& v)
 inline ChangeRequestState decode_change_request_state(std::string_view in)
 inline std::string encode_change_request_page(const ChangeRequestPage& v)
 inline ChangeRequestPage decode_change_request_page(std::string_view in)
+inline std::string encode_set_rules_change(const SetRulesChange& v)
+inline SetRulesChange decode_set_rules_change(std::string_view in)
+inline std::string encode_set_rules_request(const SetRulesRequest& v)
+inline SetRulesRequest decode_set_rules_request(std::string_view in)
+inline std::string encode_set_rules_request_page(const SetRulesRequestPage& v)
+inline SetRulesRequestPage decode_set_rules_request_page(std::string_view in)
 inline std::string encode_permission_key(const PermissionKey& v)
 inline PermissionKey decode_permission_key(std::string_view in)
 inline std::string encode_resource_selector(const ResourceSelector& v)

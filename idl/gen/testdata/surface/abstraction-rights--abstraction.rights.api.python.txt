@@ -67,6 +67,8 @@ class AuthorizationOperator
   request_change(change: PolicyChange, wait_ms: int) -> ChangeRequestState
   observe_change_request(id: str, wait_ms: int) -> ChangeRequestState
   list_change_requests() -> ChangeRequestPage
+  request_set_rules(change: SetRulesChange, wait_ms: int) -> SetRulesRequest
+  list_set_rules_requests() -> SetRulesRequestPage
   set_default(expected_revision: str, name: str, on: bool) -> DefaultEdit
 class AuthorizationOperatorClient(AuthorizationOperator)
   __init__(transport)
@@ -90,6 +92,8 @@ class AuthorizationOperatorClient(AuthorizationOperator)
   request_change(change: PolicyChange, wait_ms: int) -> ChangeRequestState
   observe_change_request(id: str, wait_ms: int) -> ChangeRequestState
   list_change_requests() -> ChangeRequestPage
+  request_set_rules(change: SetRulesChange, wait_ms: int) -> SetRulesRequest
+  list_set_rules_requests() -> SetRulesRequestPage
   set_default(expected_revision: str, name: str, on: bool) -> DefaultEdit
 class AuthorizationOperatorDispatcher
   __init__(handler)
@@ -508,6 +512,17 @@ enum ServiceErrorCode
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
   INTERNAL = 'internal'
+dataclass SetRulesChange
+  expected_revision: str
+  rules: list[PolicyRule]
+  ttl_ms: int
+  why: str
+dataclass SetRulesRequest
+  state: ChangeRequestState
+  change: SetRulesChange | None
+dataclass SetRulesRequestPage
+  outcome: PolicyPageOutcome | None
+  requests: list[SetRulesRequest]
 dataclass Subject
   account: str
   program: str
@@ -564,6 +579,9 @@ def decode_selector_rule_read(data)
 def decode_selector_rule_record(data)
 def decode_selector_rules_edit(data)
 def decode_selector_rules_result(data)
+def decode_set_rules_change(data)
+def decode_set_rules_request(data)
+def decode_set_rules_request_page(data)
 def decode_subject(data)
 def encode(v)
 def encode_account_default(v)
@@ -617,6 +635,9 @@ def encode_selector_rule_read(v)
 def encode_selector_rule_record(v)
 def encode_selector_rules_edit(v)
 def encode_selector_rules_result(v)
+def encode_set_rules_change(v)
+def encode_set_rules_request(v)
+def encode_set_rules_request_page(v)
 def encode_subject(v)
 def from_json(kind, data)
 def serve_endpoint(frame, program, version, *services, closed)

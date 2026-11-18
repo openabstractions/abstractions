@@ -3,6 +3,7 @@ package agentconn
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func TestReplyOnlyPromotionAllowsOneThreadFor24Hours(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
 	binding := codexReceiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("a", 48)
-	state, err := codexWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread)
+	state, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,7 @@ func TestReplyOnlyPromotionAllowsOneThreadFor24Hours(t *testing.T) {
 		t.Fatal("the woken turn was not reply-only")
 	}
 	// The refused agent asks; OA asks the person for this thread only.
-	if got := ask(); got != "pending" || len(probe.askedFullTools) != 1 || probe.askedFullTools[0] != "app:peer-app peer-chat" {
+	if got := ask(); got != "pending" || !onlyAsked(probe.askedFullTools, "app:peer-app peer-chat") {
 		t.Fatal("the request for full use", got, probe.askedFullTools)
 	}
 	if !refused() {
@@ -141,4 +142,10 @@ func TestReplyOnlyPromotionAllowsOneThreadFor24Hours(t *testing.T) {
 	if got := ask(); got != "not_reply_only" {
 		t.Fatal(got)
 	}
+}
+
+// onlyAsked reports that every full-tools request named want, and at least
+// one did: the refused tool and the agent's own request join one question.
+func onlyAsked(asked []string, want string) bool {
+	return len(asked) > 0 && !slices.ContainsFunc(asked, func(got string) bool { return got != want })
 }

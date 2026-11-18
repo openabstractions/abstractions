@@ -3,14 +3,17 @@ package agentconn
 import (
 	"bytes"
 	"context"
+	"io"
 	"log"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 )
 
@@ -138,6 +141,86 @@ func TestAgentPresenceParkedRequestsBackOffAndReplacementResets(t *testing.T) {
 	logMu.Unlock()
 	if !strings.Contains(text, "parked after a confirmed refusal at announce: announce_forbidden reason=\"rights\"") {
 		t.Fatalf("park line %q", text)
+	}
+}
+
+// One outage logs one line while the helper retries by itself. After a verified
+// runtime replacement a further loss parks until the next one, and that line
+// names what wakes it.
+func TestAgentPresenceLostAdmissionLogsOncePerOutage(t *testing.T) {
+	var logged bytes.Buffer
+	var logMu sync.Mutex
+	log.SetOutput(&syncWriter{w: &logged, mu: &logMu})
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	count := func(text string) int {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return strings.Count(logged.String(), text)
+	}
+	ctx, cancel := context.WithCancel(testCaller(t))
+	defer cancel()
+	f := &upgradePresenceFixture{current: 1, changed: make(chan struct{}), waits: make(chan uint64, 8)}
+	status := &messagesInboxStatus{admission: newAgentToolAdmission(), recovery: f}
+	attempts, retry := make(chan struct{}, 8), make(chan time.Time)
+	var refuse atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		superviseAgentPresence(ctx, func(context.Context, func(string), bool, func()) error {
+			attempts <- struct{}{}
+			if refuse.Load() {
+				return chatpresence.At(chatpresence.StepInboxOpen, &chatpresence.InboxOutcomeError{Outcome: messages.OutcomeForbidden})
+			}
+			return chatpresence.At(chatpresence.StepInboxOpen, io.EOF)
+		}, status, func(time.Duration) <-chan time.Time { return retry }, time.Now)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	next := func(what string) {
+		t.Helper()
+		select {
+		case <-attempts:
+		case <-ctx.Done():
+			t.Fatalf("no attempt %s", what)
+		}
+		select {
+		case <-f.waits:
+		case <-ctx.Done():
+			t.Fatalf("no wait after the attempt %s", what)
+		}
+	}
+	next("at the start")
+	for range 2 {
+		select {
+		case retry <- time.Now():
+		case <-ctx.Done():
+			t.Fatal("the helper does not retry by itself")
+		}
+		next("after a retry")
+	}
+	if got := count("lost its admission at inbox_open: eof"); got != 1 {
+		t.Fatalf("one outage logged %d loss lines", got)
+	}
+	if got := count("parked after a lost admission"); got != 0 {
+		t.Fatalf("a helper that retries said %d times that it is parked", got)
+	}
+	// A refusal confirmed by a second attempt parks; the replaced runtime
+	// admits again, and a loss before that admission parks until the next one.
+	refuse.Store(true)
+	for confirmed := false; !confirmed; {
+		select {
+		case retry <- time.Now():
+		case <-attempts:
+		case <-f.waits:
+			confirmed = count("parked after a confirmed refusal") == 1
+		case <-ctx.Done():
+			t.Fatal("the refusal was not confirmed")
+		}
+	}
+	refuse.Store(false)
+	f.publish(2)
+	next("after the replacement")
+	if got := count("parked after a lost admission at inbox_open: eof; the next start of OpenAbstractions admits again"); got != 1 {
+		t.Fatalf("one park logged %d lines", got)
 	}
 }
 

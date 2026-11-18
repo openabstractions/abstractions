@@ -656,6 +656,9 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			} else {
 				result = h.directory.startMessageReceiver(ctx, target)
 			}
+			if result.State != "ready" {
+				log.Printf("messages: start of %s for message %s ended %s: %s", application, key, result.State, result.Reason)
+			}
 			// A start that may have queued its pointer covers this wake in the
 			// chat's record, so no helper wakes the chat for it again.
 			if target.Wake != "" && result.State != "refused" {

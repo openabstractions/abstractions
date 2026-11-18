@@ -11,7 +11,6 @@ import (
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"io"
-	"log"
 	"maps"
 	"os"
 	"os/user"
@@ -1106,7 +1105,7 @@ func (p *runtimeProviders) damagedDeclaration(evidence *providerReadEvidence, fi
 		p.report(err)
 		return
 	}
-	log.Print(err)
+	runtimeWarning(err.Error())
 }
 
 func (p *runtimeProviders) readDeclarationDirObserved(dir string, digest io.Writer, installed bool, evidence *providerReadEvidence) ([]providerFile, error) {
@@ -1367,6 +1366,9 @@ func (p *runtimeProviders) readProjectedDeclarations(ctx context.Context, produc
 	return files, revision, raw, nil
 }
 
+// hostDeclarationReads counts reads of the declaration folders.
+var hostDeclarationReads atomic.Int64
+
 func (p *runtimeProviders) readInputsWithDisabled(products bool, removals ...registration.RemovalReceipt) ([]providerFile, string, []byte, error) {
 	return p.readInputsWithDisabledObserved(products, nil, removals...)
 }
@@ -1375,6 +1377,7 @@ func (p *runtimeProviders) readInputsWithDisabledObserved(products bool, evidenc
 	if evidence == nil {
 		evidence = &providerReadEvidence{}
 	}
+	hostDeclarationReads.Add(1)
 	digest := sha256.New()
 	operator, err := p.readDeclarationDirObserved(p.dir, digest, false, evidence)
 	if err != nil {

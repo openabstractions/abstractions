@@ -357,7 +357,7 @@ func TestCatalogPictureModelReportsMissingProgramWithoutMutation(t *testing.T) {
 		status: setup.ModelStatus{Plan: setup.ApprovedBF16Plan(), Approved: true, ProviderConfigured: true, Ready: true},
 		disk:   setup.ModelDiskStatus{Enough: true},
 	}
-	missing := "Install Lemonade Image for OpenAbstractions from its own installer."
+	missing := "Install OpenAbstractions for Lemonade Image from its own installer."
 	panel := &servicePanel{
 		setupJournal: &journal, modelController: model,
 		setupFeatureCheck: func() (setup.FeatureStatus, error) { return setup.FeatureStatus{Reason: missing}, nil },

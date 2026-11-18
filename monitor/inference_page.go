@@ -1,48 +1,39 @@
 package main
 
-// inferencePage is the Panel's one Models page (done/P-J1a.md, Models
-// page, 2026-11-01; layout ruling 2026-11-10): "Models on this computer and
-// the apps that use them." Four sections, in the order a person asks about
-// models:
+// inferencePage is the Panel's one Models page: "AI models on this computer
+// and the apps that use them." Its groups, in the order a person asks
+// about models:
 //
-//   - Loaded now: the models an engine has loaded, with the engine and the
-//     graphics memory the resource table (the Device page's source) reports
-//     for it; one row says so when nothing is loaded.
-//   - Default models: the established setup's row and the choice group
-//     (selection_page.go: Use, the default for all apps, per-app choosers,
-//     fallback order).
-//   - Model files: every model file the storage inventory found, by use
-//     (Chat, Pictures, Video and Other uses), with its size, engine
-//     and state, and what the person can do with it (models_library.go,
-//     libraryScript below).
-//   - Engines: the model servers, the model folder and the local engine,
-//     and a link to Providers, which adds servers and issues app keys.
+//   - Memory: each graphics card's memory as a bar, with the models and
+//     programs that hold it and what is free (/card/table).
+//   - In memory now: the models an engine has loaded, what each is for,
+//     the memory it holds, its engine and its speed.
+//   - On this computer: every model file the storage inventory found, by
+//     use, with its size, engine and state, and what the person can do with
+//     it (models_library.go, libraryScript).
+//   - Can be added: models OpenAbstractions can download and has no copy
+//     of; the group is hidden while there are none.
+//   - Runs AI models on this computer: the model servers, the model folder
+//     and the local engine, and a link to Services.
+//   - Used by default: the established setup's row and the choice group
+//     (selection_page.go).
 //
-// It calls /inference/library (the storage inventory joined with the
-// router's families and the resource table's graphics memory), the router's
-// public offers (/inference/models), the inference operator's server list
-// (/inference/hosts), the provider declarations (/registry/view), the local
-// model setup calls (/setup/modelhost/*, setup_modelhost_chat.go), the
-// setup step (/setup/step) and the selection policies (/registry/selection),
-// all with the panel key. A model shows by its friendly name (oaModelName in
-// panel_shell.go): never a file path or a hash. Lists update in place while
-// the page is visible; nothing waits for a Refresh. Its words follow
-// research/vocabulary/DECISION.md: model server (D11), modality as "use"
-// (D82); the JSON fields keep their wire names.
-// The page says itself when its first reads are done (oaReady in its
-// script), which the hidden data-ready-owner marker declares.
-// Loaded now and Model files are read from the runtime: while the
-// runtime-down banner shows they are hidden whole (runtimeGroup), so the page
-// shows no heading over an emptied list (R19b render check, 2026-11-09).
-var inferencePage = `<div data-ready-owner="page" hidden></div>` + oaPageHead("inference", "Models", "Models on this computer and the apps that use them.") +
-	runtimeGroup(oaGroup("models-running", "Loaded now", "", runtimeEcho(oaStatus("models-running-status")), `<div id="models-running-rows"></div>`)) +
-	selectionPolicySection +
-	runtimeGroup(oaGroup("models-local", "Model files", "", libraryReadingStatus("models-local-status", "Reading model folders…"), `<div id="models-local-rows"></div>`)) +
-	runtimeGroup(oaGroup("add-model", "Engines", "", oaStatusLine("models-engine-status", false), `<div id="models-engine-rows"></div>`, oaStatus("add-model-status"), `<div id="add-model-rows"></div>`,
+// A model shows by its friendly name (oaModelName in panel_shell.go), never
+// a file path or a hash. Lists update in place while the page is visible.
+// The page says itself when its first reads are done (oaReady), which the
+// hidden data-ready-owner marker declares. Groups read from the runtime are
+// hidden whole while the runtime-down banner shows (runtimeGroup).
+var inferencePage = `<div data-ready-owner="page" hidden></div>` + oaPageHead("inference", "Models", "AI models on this computer and the apps that use them.") +
+	runtimeGroup(oaGroup("models-memory", "Memory", "", oaStatus("models-memory-status"), `<div id="models-memory-rows"></div>`)) +
+	runtimeGroup(oaGroup("models-running", "In memory now", "", runtimeEcho(oaStatus("models-running-status")), `<div id="models-running-rows"></div>`)) +
+	runtimeGroup(oaGroup("models-local", "On this computer", "", libraryReadingStatus("models-local-status", "Reading model folders…"), `<div id="models-local-rows"></div>`)) +
+	runtimeGroup(`<div id="models-offers-group" hidden>` + oaGroup("models-offers", "Can be added", "", `<div id="models-offers-rows"></div>`) + `</div>`) +
+	runtimeGroup(oaGroup("add-model", "Runs AI models on this computer", "", oaStatusLine("models-engine-status", false), `<div id="models-engine-rows"></div>`, oaStatus("add-model-status"), `<div id="add-model-rows"></div>`,
 		`<div id="add-model-folder" hidden>`+oaRow("Folder", "", `<input id="add-model-path" type="text" data-oa-other aria-label="Folder" autocomplete="off" spellcheck="false"><button id="add-model-check" type="button">Check folder</button>`, "add-model-folder-status")+`</div>`,
 		`<div id="add-model-tech" hidden>`+oaTechnicalDetails(`<pre id="add-model-reason"></pre>`)+`</div>`,
 		`<a class="oa-row oa-row-nav" id="models-providers" href="/registry"><span class="oa-row-text"><span class="oa-row-label">Services</span><span class="oa-row-caption">Add model servers and give apps keys.</span></span><span class="oa-row-chevron" aria-hidden="true"></span></a>`)) +
-	inferenceScript + `<script>` + setupStepScript + `</script>` + libraryScript + selectionPolicyScript + programReviewPanel
+	selectionPolicySection +
+inferenceScript + `<script>` + setupStepScript + `</script>` + libraryScript + selectionPolicyScript + programReviewPanel
 
 // libraryReadingStatus is a status line that says what it waits for while
 // its first read runs.
@@ -138,13 +129,13 @@ function createLocalRow(item){const row=localRow();if(item.key==='unavailable');
  }
  else if(item.key==='folder')row.parts.control.append(button('Choose folder…',()=>chooseFolder(row)));
  return row}
-function updateLocalRow(row,item){const state=local||{},root=state.root;if(item.key==='unavailable')setRowText(row,'Local models',localUnavailable(state));else if(item.key==='feature')setRowText(row,'llama.cpp','Not added yet.');else if(item.key==='engine'){const canPrepare=localCanPrepareEngine(state);row.parts.prepare.hidden=!canPrepare;setRowText(row,'Local engine setup',canPrepare?'Needs setting up before first use.':'')}else if(item.key==='folder'){const models=root&&root.models||[];setRowText(row,'Model folder',!root?'None chosen yet':(folderName(root.path)+' folder · ')+(models.length?models.length+(models.length===1?' model, read in place':' models, read in place'):'No supported models found'));if(root)row.parts.label.title=root.path}}
+function updateLocalRow(row,item){const state=local||{},root=state.root;if(item.key==='unavailable')setRowText(row,'Local models',localUnavailable(state));else if(item.key==='feature')setRowText(row,'llama.cpp','Not added yet.');else if(item.key==='engine'){const canPrepare=localCanPrepareEngine(state);row.parts.prepare.hidden=!canPrepare;setRowText(row,'Local engine setup',canPrepare?'Needs setting up before first use.':'')}else if(item.key==='folder'){const models=root&&root.models||[];setRowText(row,'Model folder',!root?'None chosen yet':models.length?(models.length===1?'1 model':models.length+' models')+' in your "'+folderName(root.path)+'" folder. Apps use '+(models.length===1?'it':'them')+' from there, with no copy.':'No models this computer can run in your "'+folderName(root.path)+'" folder');if(root)row.parts.label.title=root.path}}
 // A computer without local models shows one row saying so, its reason
 // under the group's Technical details.
 // modelsEmptyNote is the Model files group's empty sentence. It names the
 // Model folder row's Choose folder only while Engines shows that row.
 function modelsFolderOffered(){return !!(local&&localItems(local).some(item=>item.key==='folder'))}
-function modelsEmptySentence(){return 'No model files are in the folders OpenAbstractions reads. '+(modelsFolderOffered()?'Choose folder under Engines, or choose Set up under Default models.':'Choose Set up under Default models.')}
+function modelsEmptySentence(){return 'No model files are in the folders OpenAbstractions reads. '+(modelsFolderOffered()?'Choose folder below, or choose Set up under Used by default.':'Choose Set up under Used by default.')}
 function modelsEmptyNote(){const p=node('p','oa-empty',modelsEmptySentence());p.dataset.emptyFiles='1';return p}
 function renderLocal(){const box=el('add-model-rows'),state=local||{},reason=localUnavailable(state)?String(state.reason||''):'';el('add-model-reason').textContent=reason;el('add-model-tech').hidden=!reason;oaKeyedRows(box,localItems(state),item=>item.key,createLocalRow,updateLocalRow);oaSetStatus('add-model-status','idle','');const files=el('models-local-rows');for(const p of Array.from((files&&files.children)||[]))if(p.dataset&&p.dataset.emptyFiles)p.textContent=modelsEmptySentence()}
 // Failed reads clear actionable state until another snapshot is available.

@@ -6,44 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
-
-func TestOpenCodePreparationWatchdogPreservesResultsAndDiagnosesBlockedCall(t *testing.T) {
-	for _, failure := range []error{nil, errors.New("fixture preparation refusal")} {
-		var diagnostics bytes.Buffer
-		err := preparationWatchdog(time.Second, &diagnostics, func(int) { t.Error("completed preparation triggered watchdog") }, func(context.Context) error { return failure })
-		if !errors.Is(err, failure) || diagnostics.Len() != 0 {
-			t.Fatal(err, diagnostics.String())
-		}
-	}
-	var diagnostics bytes.Buffer
-	exited := make(chan int, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		preparationWatchdog(20*time.Millisecond, &diagnostics, func(code int) { exited <- code }, func(context.Context) error {
-			if code := <-exited; code != integrationPreparationDeadlineExceeded {
-				t.Errorf("watchdog exit = %d", code)
-			}
-			return nil
-		})
-	}()
-	select {
-	case <-done:
-	case <-time.After(testWait(t)):
-		t.Fatal("watchdog did not terminate blocked preparation")
-	}
-	if !strings.Contains(diagnostics.String(), "preparation deadline exceeded") || !strings.Contains(diagnostics.String(), "goroutine") || diagnostics.Len() > (1<<20)+256 {
-		t.Fatal("missing or unbounded watchdog stacks", diagnostics.Len())
-	}
-}
 
 func TestOpenCodePreparationDiagnosticRefusalHasPrivateExitStatus(t *testing.T) {
 	receipt := filepath.Join(t.TempDir(), "prepared-integration", "program.txt")

@@ -80,7 +80,7 @@ func EnsureStoreConfigKeys(ctx context.Context, registry StoreRegistry, program,
 				return err
 			}
 			if change.Outcome != registration.OutcomeApplied {
-				return fmt.Errorf("the store provider's configuration keys were not written: %s %s", change.Outcome.String(), change.Reason)
+				return fmt.Errorf("the store provider's settings keys were not written: %s %s", change.Outcome.String(), change.Reason)
 			}
 			return nil
 		}

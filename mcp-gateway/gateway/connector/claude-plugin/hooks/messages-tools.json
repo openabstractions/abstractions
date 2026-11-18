@@ -140,6 +140,9 @@
                 "maxItems": 64,
                 "type": "array"
               },
+              "oa_notice": {
+                "type": "string"
+              },
               "other_chats": {
                 "items": {
                   "additionalProperties": true,
@@ -381,6 +384,9 @@
                 "type": "string"
               },
               "next": {
+                "type": "string"
+              },
+              "oa_notice": {
                 "type": "string"
               },
               "outcome": {
@@ -631,6 +637,9 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "oa_notice": {
+                "type": "string"
               },
               "outcome": {
                 "type": "string"
@@ -1024,6 +1033,9 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "oa_notice": {
+                "type": "string"
               },
               "outcome": {
                 "type": "string"

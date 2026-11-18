@@ -16,6 +16,7 @@ import (
 	"time"
 
 	download "github.com/openabstractions/abstraction-download/go"
+	"github.com/openabstractions/abstraction-download/go/archive"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
@@ -48,6 +49,8 @@ type runtimePacking struct {
 	// for one pass, as links keeps the links.
 	published *folderCache
 	queue     chan download.ProvenDelivery
+	// held asks the model catalogue to read what the store holds again.
+	held atomic.Pointer[func()]
 	// named carries each name LinkResult gave a result to the packer's
 	// goroutine, which records it in the catalogue (INF-MP16, "Names of
 	// one file"); recorded wakes it after each pack result.
@@ -234,6 +237,8 @@ func (o *ownRequests) is(account, program string) bool {
 // readings, lease and policy a test injects (nil reads the machine).
 type packingSetup struct {
 	state string
+	// damage tells each damaged model once; nil tells nothing.
+	damage *modelDamage
 	// jobs is the runtime's job store, whose results are OA's own names of
 	// its downloads; "" is the one under state.
 	jobs       string
@@ -272,6 +277,13 @@ func (p *runtimePacking) serve(ctx context.Context, s packingSetup) (wait func()
 		p.logf("runtime: model packing is off: %v", err)
 	}
 	var waiting []string
+	damagePass := func() {
+		if s.damage != nil && catalogue != nil {
+			s.damage.pass(ctx, catalogue)
+			p.heldChanged()
+		}
+	}
+	damagePass()
 	wg.Go(func() {
 		for {
 			select {
@@ -298,7 +310,7 @@ func (p *runtimePacking) serve(ctx context.Context, s packingSetup) (wait func()
 				waiting = slices.DeleteFunc(waiting, func(name string) bool { return p.recordName(catalogue, name) })
 				p.catalogueChanged()
 			case d := <-p.queue:
-				if packer == nil || !modelFileHeader(d.Path) {
+				if catalogue == nil || !modelFileHeader(d.Path) {
 					continue
 				}
 				if !s.ownDownload(d) {
@@ -307,9 +319,20 @@ func (p *runtimePacking) serve(ctx context.Context, s packingSetup) (wait func()
 					if err := catalogue.RecordPathRead(d.Path, d.Digest, d.Size); err != nil {
 						p.logf("runtime: model packing: %s of another app is not recorded: %v", d.Path, err)
 					}
+					p.heldChanged()
 					continue
 				}
-				packer.Proven(modelpack.IngestFile{Path: d.Path, Digest: d.Digest})
+				// OA's own download is listed and loads from its plain file
+				// from now. A pack would leave the model on disk twice
+				// unless its package replaces the plain file, so it runs
+				// only where the policy replaces plain files.
+				if err := catalogue.RecordPlain(d.Path, d.Digest, d.Size); err != nil {
+					p.logf("runtime: model packing: %s is not recorded: %v", d.Path, err)
+				}
+				p.heldChanged()
+				if packer != nil && s.packPolicy().ReplacePlain {
+					packer.Proven(modelpack.IngestFile{Path: d.Path, Digest: d.Digest})
+				}
 			}
 		}
 	})
@@ -318,7 +341,7 @@ func (p *runtimePacking) serve(ctx context.Context, s packingSetup) (wait func()
 		wg.Go(func() {
 			settleCatalogue(ctx, catalogue, catalogueSettleSources{
 				dirs: p.packageRecordDirs(), wake: p.settleWake, readers: s.readerEvents,
-				retryAfter: s.settleEvery(),
+				retryAfter: s.settleEvery(), afterPass: damagePass,
 			}, p.logf, func() func() {
 				release, _ := p.prepareCatalogueReaders(ctx)
 				return release
@@ -346,16 +369,24 @@ func (p *runtimePacking) recordName(catalogue *modelpack.Catalogue, name string)
 	return len(objects) > 0
 }
 
-// packed is the packer's result hook: the waiting names are tried again.
+// packed is the packer's result hook: the waiting names are tried again
+// and the model catalogue reads the store's packages.
 func (p *runtimePacking) packed() {
+	p.heldChanged()
 	select {
 	case p.recorded <- struct{}{}:
 	default:
 	}
 }
 
-// packagesHeld is each object OA's model store holds as an admitted
-// package a loader fills from now, as the router's held objects: the store
+func (p *runtimePacking) heldChanged() {
+	if f := p.held.Load(); f != nil {
+		(*f)()
+	}
+}
+
+// packagesHeld is each object OA's model store holds for a loader now, as
+// an admitted package or as its plain file, as the router's held objects: the store
 // oa-models with the object's digest, which the admission proved by
 // hashing (INF-MP16, "Listing"). A model whose only copy is a package stays
 // listed. Before the packer opens it holds none.
@@ -367,7 +398,7 @@ func (p *runtimePacking) packagesHeld() []router.HeldObject {
 	if s == nil {
 		return nil
 	}
-	objects, err := s.catalogue.Packaged(s.admissions)
+	objects, err := s.catalogue.Held(s.admissions)
 	if err != nil {
 		p.logf("runtime: model packing: the model store's packages could not be listed: %v", err)
 	}
@@ -380,6 +411,14 @@ func (p *runtimePacking) packagesHeld() []router.HeldObject {
 
 // packageStoreName is the store the router names for OA's model store.
 const packageStoreName = "oa-models"
+
+// packPolicy is the setup's pack policy, the shipped one by default.
+func (s packingSetup) packPolicy() modelpack.PackPolicy {
+	if s.policy != nil {
+		return *s.policy
+	}
+	return modelpack.DefaultPackPolicy()
+}
 
 // settleEvery is the fallback interval when an event cannot cover a
 // pending settlement or an opened record directory.
@@ -452,10 +491,12 @@ func (p *runtimePacking) open(s packingSetup) (*modelpack.Packer, *modelpack.Cat
 	}
 	packer, err := modelpack.NewPacker(modelpack.PackerOptions{Records: records, Admissions: admissions, Catalogue: catalogue, Dir: folders.packages,
 		Lease: lease, Readings: s.readings, Policy: s.policy, Rates: s.rates, CheckSpace: s.checkSpace, Logf: p.logf, OnResult: onResult})
-	if err != nil {
-		return nil, nil, err
-	}
+	// A packer that cannot start leaves the catalogue open: proven
+	// downloads are still recorded and listed as plain files.
 	p.store.Store(&packageStore{catalogue: catalogue, admissions: admissions, folders: folders})
+	if err != nil {
+		return nil, catalogue, err
+	}
 	return packer, catalogue, nil
 }
 
@@ -527,14 +568,16 @@ func packingLog(format string, args ...any) {
 // rights names, the local download floor (DL-R45) for the package folder's
 // volume, and the folders the applications of apps publish as model_folders,
 // read within the current removal pass.
-func runtimePackingSetup(options runtimeFlags, inference *runtimeInference, rights *runtimeRights, apps *applicationV3Gateway) packingSetup {
+func runtimePackingSetup(options runtimeFlags, inference *runtimeInference, rights *runtimeRights, apps *applicationV3Gateway, questions *runtimeAsks) packingSetup {
 	s := packingSetup{checkSpace: checkLocalDownloadSpace, jobs: options.jobRoot}
 	if state, err := credentialsState(options); err == nil {
 		s.state = state
+		s.damage = &modelDamage{told: filepath.Join(modelplace.ModelStoreIn(state), "damage-told"), notify: questions.askNotifier(), logf: packingLog}
 	}
 	// Before the inventory is read, and without one, every plain file
 	// counts as read.
 	s.readers.view = (*runtimeProviders)(nil).pathReaderFolders
+	s.readers.queued = archive.QueuedSources
 	s.readPublished = func(call context.Context) ([]string, error) {
 		return applicationModelFolders(call, apps, packingLog)()
 	}

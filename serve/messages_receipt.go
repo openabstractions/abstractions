@@ -33,7 +33,8 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 	store := r.host.messages
 	original, key, err := store.readByID(r.ctx, result.MessageID)
 	if err != nil || original == nil {
-		result.Outcome = msg.OutcomeUnknown
+		// The message is stored: the answer stays sent with its id, and only
+		// what the read would have added is left out.
 		result.ReceiverWatching = false
 		r.reportMessageError("receipt projection", errors.New("canonical acceptance observation unavailable"))
 		return result
@@ -55,7 +56,6 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 		// while its external eligibility/permission source is unavailable.
 		state, err = store.currentState(r.ctx, key, original)
 		if err != nil {
-			result.Outcome = msg.OutcomeUnknown
 			result.ReceiverWatching = false
 			return result
 		}

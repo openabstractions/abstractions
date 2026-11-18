@@ -118,6 +118,10 @@ type appliedEffects struct {
 	path   string
 	report func(error)
 	mu     sync.Mutex
+	// keepAll never drops an id to make room: a full record refuses the add.
+	keepAll bool
+	// setAsideSeen reports that an unreadable record was set aside.
+	setAsideSeen bool
 }
 
 // maxAppliedEffectsBytes bounds the file: maxAppliedEffects ids of 32 hex
@@ -169,7 +173,7 @@ func (e *appliedEffects) change(edit func([]string) []string) error {
 				return nil, err
 			}
 			f.Applied = edit(f.Applied)
-			if len(f.Applied) > maxAppliedEffects {
+			if len(f.Applied) > maxAppliedEffects && !e.keepAll {
 				f.Applied = f.Applied[len(f.Applied)-maxAppliedEffects:]
 			}
 			raw, err := json.MarshalIndent(f, "", "  ")
@@ -180,7 +184,8 @@ func (e *appliedEffects) change(edit func([]string) []string) error {
 		})
 	}
 	err := write()
-	if errors.Is(err, errCorruptEffects) || errors.Is(err, cas.ErrTooLarge) {
+	if errors.Is(err, errCorruptEffects) || errors.Is(err, cas.ErrTooLarge) && !e.keepAll {
+		e.setAsideSeen = errors.Is(err, errCorruptEffects) || e.setAsideSeen
 		if err = e.setAside(err); err == nil {
 			err = write()
 		}
@@ -245,6 +250,7 @@ func (a *runtimeAsks) withdrawStale() error {
 		a.report(fmt.Errorf("asks: withdrew %d question(s) left pending by the previous runtime", len(withdrawn)))
 	}
 	a.releaseStrandedAllows()
+	a.rights.retryFullToolsRemovals()
 	return nil
 }
 
@@ -267,6 +273,8 @@ func composeAsks(options runtimeFlags, r *runtimeRights, report func(error)) (*r
 	if err != nil {
 		return nil, err
 	}
+	r.fullTools = &fullToolsRemovals{record: &appliedEffects{path: filepath.Join(dir, "full-tools-removals.json"), report: report, keepAll: true}}
+	r.fullTools.load()
 	if err := keepOpenQuestions(book); err != nil {
 		return nil, err
 	}
@@ -288,6 +296,7 @@ func composeAsks(options runtimeFlags, r *runtimeRights, report func(error)) (*r
 		a.boxes = root
 	}
 	r.firstUse = a.admitFirstUse
+	a.bindFullToolsQuestions()
 	r.firstUseHost = a.admitSelectedHostFirstUse
 	r.firstUseExtension = a.admitFirstUseFromExtension
 	r.awaitQuestions = a.awaitQuestions
@@ -495,6 +504,9 @@ func (a *runtimeAsks) tryOperatorAllow(caller context.Context, by rwire.Subject,
 		attempted = true
 		result, err = a.rights.policy.ApplyFirstUseAllow(ctx, expected, rules, edit, record.ID, retained, func() error {
 			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := a.rights.fullToolsSendersPresent(rules); err != nil {
 				return err
 			}
 			if providerGuard != nil {
@@ -971,7 +983,7 @@ type permissionQuestionEdits interface {
 // question targets its app's boxes and pins box, or the display resolved
 // from the box root when box is nil (ASK-B1). A browser extension's question
 // pins extension (inference ruling 39).
-func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, permission asks.PermissionRequest, box *asks.BoxDisplay, extension *asks.ExtensionDisplay) string {
+func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, permission asks.PermissionRequest, box *asks.BoxDisplay, extension *asks.ExtensionDisplay, chat ...asks.ChatDisplay) string {
 	if !asks.ValidPermissionRequest(permission) || a.rights == nil || subject.Account != a.rights.owner {
 		return ""
 	}
@@ -1035,6 +1047,8 @@ func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Sub
 				record, outcome, err = edits.AskPermissionFromBox(a.scope, requestKey, permission, via, evidence, *box)
 			} else if extension != nil {
 				record, outcome, err = edits.AskPermissionFromExtension(a.scope, requestKey, permission, via, evidence, *extension)
+			} else if len(chat) == 1 && guard == nil {
+				record, outcome, err = a.book.AskPermissionAboutChat(a.scope, requestKey, permission, via, evidence, chat[0])
 			} else {
 				record, outcome, err = edits.AskPermissionFrom(a.scope, a.display, requestKey, permission, via, evidence)
 			}
@@ -1643,4 +1657,32 @@ func (r *runtimeRights) pendingNativeQuestions(ctx context.Context, s inference.
 		return nil, nil
 	}
 	return r.pendingQuestionsContext(ctx, subject, ids)
+}
+
+// bindFullToolsQuestions lets a sender's or receiver's removal withdraw its
+// open full-tools questions, so a later Allow has nothing to answer. It also
+// makes every Rights decision, the served one included, count no full-tools
+// rule of a removed sender, a retired chat or a removed receiving app while
+// it is still being removed.
+func (a *runtimeAsks) bindFullToolsQuestions() {
+	r := a.rights
+	if r.policy != nil {
+		r.policy.Revoking = func(subject rwire.Subject, action, resource string) bool {
+			return action == grants.ApplicationMessageFullToolsAction &&
+				(r.fullToolsPendingFor(subject.Account, resource) || r.receiverRemovalPending(subject.Program))
+		}
+	}
+	a.rights.fullToolsQuestions = func(match func(subject, resource string) bool) {
+		withdrawn, err := a.book.WithdrawPendingPermissions(a.rights.owner, func(p asks.PermissionRequest) bool {
+			return slices.ContainsFunc(p.Targets, func(t asks.PermissionTarget) bool {
+				return t.Action == grants.ApplicationMessageFullToolsAction && match(t.Program, t.Resource)
+			})
+		})
+		if err != nil {
+			slog.Warn("asks: the removed app's open full-tools questions could not be withdrawn", "error", err)
+		}
+		for _, record := range withdrawn {
+			slog.Info("asks: full-tools question withdrawn with its app", "question_id", record.ID)
+		}
+	}
 }

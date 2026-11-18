@@ -3,6 +3,7 @@ package agentconn
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -68,7 +69,7 @@ func TestReplyOnlyWokenTurnKnowsSenderChatFromWake(t *testing.T) {
 			if err != nil || out.Outcome != "pending" {
 				t.Fatal("without an Allow the request did not ask the person", out, err)
 			}
-			if len(probe.askedFullTools) != 1 || probe.askedFullTools[0] != "app:peer-app peer-chat" {
+			if !onlyAsked(probe.askedFullTools, "app:peer-app peer-chat") {
 				t.Fatal("the request asked for the wrong chat", probe.askedFullTools)
 			}
 			probe.fullTools["app:peer-app peer-chat"] = time.Now().Add(wakeChatTestFuture).UnixMilli()
@@ -187,8 +188,68 @@ func TestReplyOnlyAnswerPromptOwnQuestion(t *testing.T) {
 	if yes, _, _ := b.promptLimit(ctx, "answer"); yes == nil || !*yes {
 		t.Fatal("answer lost its question mark")
 	}
+	// A failed permission lookup is no answer: the plugin keeps its known Allow.
+	p.fullToolsErr = errors.New("runtime unavailable")
+	if yes, _, reason := b.promptLimit(ctx, "answer"); yes != nil || reason != "" {
+		t.Fatal("an unavailable check read as a withdrawal", yes, reason)
+	}
+	p.fullToolsErr = nil
 	delete(p.fullTools, "app:peer-app peer-chat")
 	if yes, _, _ := b.promptLimit(ctx, "answer"); yes == nil || *yes {
 		t.Fatal("revocation ignored")
+	}
+	if yes, _, _ := b.promptLimit(ctx, "never-reserved"); yes == nil || *yes {
+		t.Fatal("an unknown prompt was not refused")
+	}
+}
+
+// answeringPerson is the person answering the question a refused tool
+// raised: the wait for it ends with the Allow in force.
+type answeringPerson struct {
+	*replyOnlyOA
+	answer func()
+	waited []string
+}
+
+func (p *answeringPerson) AwaitPermissionQuestions(_ context.Context, ids []string) (string, error) {
+	p.waited = append(p.waited, ids...)
+	p.answer()
+	return "permitted", nil
+}
+
+// A tool refused for the missing yes raises the question itself and waits
+// for it; after the person's Allow the same call runs.
+func TestReplyOnlyRefusedToolAsksAndWaits(t *testing.T) {
+	_, ctx, _ := mainDiagnosticFixture(t)
+	binding := codexReceiverTestBinding(t)
+	chat := "chat-" + strings.Repeat("9", 48)
+	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := wire.Header{MessageID: "m1", From: "app:peer-app", FromContext: "peer-chat", To: "app:oa-claude-integration",
+		Context: chat, Kind: wire.KindNote, ExpiresUnixMs: time.Now().Add(wakeChatTestFuture).UnixMilli()}
+	probe := &messagesProbe{page: wire.Page{Outcome: wire.OutcomePage, Wake: "0001", Headers: []wire.Header{header}}, fullTools: map[string]int64{}, fullToolsQuestion: "q-1"}
+	person := &answeringPerson{replyOnlyOA: &replyOnlyOA{}, answer: func() {
+		probe.fullTools["app:peer-app peer-chat"] = time.Now().Add(wakeChatTestFuture).UnixMilli()
+	}}
+	b := &messagesBackend{Backend: person, application: "oa-claude-integration", instance: "owned", contextName: chat,
+		native:    func(context.Context) (nativeMessages, error) { return probe, nil },
+		adapter:   new(messagesAdapter),
+		replyOnly: new(gateway.ReplyOnlyTurn),
+		decideFullTools: func(context.Context, string) (rightswire.Decision, error) {
+			return rightswire.Decision{Outcome: rightswire.DecisionOutcomeNotGranted}, nil
+		}}
+	b.useWakeState(state)
+	key := strings.Repeat("ab", 16)
+	b.adapter.present(key)
+	if watched, err := b.MessagesWatch(ctx, gateway.MessagesWatchInput{AdapterKey: key, ReserveWake: "0001"}); err != nil || watched.WakeTicket == "" {
+		t.Fatal("the wake reservation did not mark the turn", watched, err)
+	}
+	if reason := b.ReplyOnlyRefusal(ctx, "bash", nil); reason != "" {
+		t.Fatal("the refused tool did not wait for the person's answer", reason)
+	}
+	if !onlyAsked(probe.askedFullTools, "app:peer-app peer-chat") || len(person.waited) != 1 || person.waited[0] != "q-1" {
+		t.Fatal("asked", probe.askedFullTools, "waited", person.waited)
 	}
 }

@@ -284,6 +284,15 @@ export const ChatReasoningEffort = Object.freeze({
   High: "high",
 });
 
+export const ChatReasoningLevel = Object.freeze({
+  None: "none",
+  Low: "low",
+  Medium: "medium",
+  High: "high",
+  Max: "max",
+  On: "on",
+});
+
 export const SealOmission = Object.freeze({
   EncodedSize: "encoded_size",
   IncompatibleOrigin: "incompatible_origin",
@@ -2260,6 +2269,9 @@ function writeChatReasoningApplied(out, v, depth) {
     if (v.budgetSupport !== null) {
     if (typeof v.budgetSupport !== "string") throw new Refusal("wrong_type",0);
     }
+    if (v.level !== null) {
+    if (typeof v.level !== "string") throw new Refusal("wrong_type",0);
+    }
   out.byte(0x7b);
   let first = true;
   if (v.effort !== undefined && v.effort !== null) {
@@ -2292,6 +2304,14 @@ function writeChatReasoningApplied(out, v, depth) {
     esc(out, "budget_support");
     out.ascii(": ");
     esc(out, v.budgetSupport);
+  }
+  if (v.level !== undefined && v.level !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "level");
+    out.ascii(": ");
+    esc(out, v.level);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -7377,13 +7397,12 @@ export function newChatReasoning() {
 // chat@3 controls. max_output is the total generated-output token cap,
 // including reasoning where the provider counts it; zero keeps the provider
 // default. reasoning is the caller's reasoning effort and optional reasoning
-// budget; absent keeps the model's catalogue default, which is always bounded
-// on a model served on this machine, and a hosted provider's own default with
-// no parameter sent. stop retains the existing eight-sequence bound. JSON
-// Schema and stop payload ceilings derive from IPC-F1; the whole request must
-// fit one frame. Required tool/schema semantics are checked against
-// router-owned capabilities before upstream bytes. No option promises an answer
-// or increases a declared cost/resource/operation bound.
+// budget; absent sends no reasoning parameter, and the model reasons as it does
+// by itself. stop retains the existing eight-sequence bound. JSON Schema and
+// stop payload ceilings derive from IPC-F1; the whole request must fit one
+// frame. Required tool/schema semantics are checked against router-owned
+// capabilities before upstream bytes. No option promises an answer or increases
+// a declared cost/resource/operation bound.
 export function newChatOptions() {
   return { maxOutput: 0n, temperature: null, stop: [], jsonSchema: "", toolChoice: null, parallelTools: undefined, reasoning: null };
 }
@@ -7505,12 +7524,13 @@ export function newChatTiming() {
   return { queueMs: undefined, loadMs: undefined, restoreMs: undefined, prefillMs: undefined, decodeMs: undefined, prefillTokens: undefined, reusedTokens: undefined, load: null, loadSource: null };
 }
 
-// The reasoning a chat@3 answer ran with. effort and budget are what the model
-// was given, or the model's bounded default when the caller named none; support
-// says what became of the effort, and budget_support of a budget the caller
-// named. A display fact; it grants nothing.
+// The reasoning a chat@3 answer ran with. level and budget are what the model
+// was given, or the model's own default when the caller named none; effort
+// repeats level when it is none, low, medium or high, and is absent for max and
+// on. support says what became of the effort, and budget_support of a budget
+// the caller named. A display fact; it grants nothing.
 export function newChatReasoningApplied() {
-  return { effort: null, budget: undefined, support: "", budgetSupport: null };
+  return { effort: null, budget: undefined, support: "", budgetSupport: null, level: null };
 }
 
 // The one terminal result of chat@3 accepted work. reasoning_applied is the
@@ -10476,6 +10496,10 @@ function readChatReasoningApplied(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.budgetSupport = r.string();
+      } else if (key === "level") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.level = r.string();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -18338,7 +18362,7 @@ _serviceRecords["ChatTarget"] = [["model","string","zero"],["selectionPolicy","s
 _serviceRecords["ChatContent"] = [["messages","list<ChatMessage>","never"],["tools","list<ChatTool>","zero"],["options","ChatOptions","absent"],["extensions","map<string,string>","zero"],["requiredExtensions","list<string>","zero"],["guarantees","list<string>","never"],["credential","string","zero"],];
 _serviceRecords["RequestV3"] = [["identity","OAImported0","never"],["target","ChatTarget","never"],["content","ChatContent","never"],["modelRef","string","absent"],["conversation","string","zero"],["use","string","absent"],];
 _serviceRecords["ChatTiming"] = [["queueMs","i64","absent"],["loadMs","i64","absent"],["restoreMs","i64","absent"],["prefillMs","i64","absent"],["decodeMs","i64","absent"],["prefillTokens","i64","absent"],["reusedTokens","i64","absent"],["load","string","absent"],["loadSource","string","absent"],];
-_serviceRecords["ChatReasoningApplied"] = [["effort","string","absent"],["budget","i64","absent"],["support","string","never"],["budgetSupport","string","absent"],];
+_serviceRecords["ChatReasoningApplied"] = [["effort","string","absent"],["budget","i64","absent"],["support","string","never"],["budgetSupport","string","absent"],["level","string","absent"],];
 _serviceRecords["ChatResult"] = [["outcome","string","never"],["cause","string","never"],["finishReason","string","absent"],["stopSequence","string","absent"],["usage","ChatUsage","never"],["servedBy","ServedBy","absent"],["cost","Cost","absent"],["refusal","OAImported1","absent"],["retryAfterMs","i64","absent"],["timing","ChatTiming","absent"],["reasoningApplied","ChatReasoningApplied","absent"],["droppedExtensions","list<string>","zero"],];
 _serviceRecords["ChatEvent"] = [["sequence","i64","never"],["kind","string","never"],["progress","ChatProgress","absent"],["part","ChatPart","absent"],["blockEnd","ChatBlockEnd","absent"],["usage","ChatUsage","absent"],["end","ChatResult","absent"],];
 _serviceRecords["ChatAdmission"] = [["outcome","string","never"],["reason","string","never"],["request","string","never"],["server","string","never"],["model","string","never"],["retentionMs","i64","never"],["idleMs","i64","never"],["retainedDeltas","i64","never"],["preferredModel","string","zero"],["selectionReason","string","absent"],["refusal","OAImported1","absent"],["retryAfterMs","i64","absent"],];
@@ -19691,7 +19715,7 @@ _namedRecords["ChatTarget"] = [["model","string","zero"],["selectionPolicy","str
 _namedRecords["ChatContent"] = [["messages","list<ChatMessage>","never"],["tools","list<ChatTool>","zero"],["options","ChatOptions","absent"],["extensions","map<string,string>","zero"],["requiredExtensions","list<string>","zero"],["guarantees","list<string>","never"],["credential","string","zero"],];
 _namedRecords["RequestV3"] = [["identity","OAImported0","never"],["target","ChatTarget","never"],["content","ChatContent","never"],["modelRef","string","absent"],["conversation","string","zero"],["use","string","absent"],];
 _namedRecords["ChatTiming"] = [["queueMs","i64","absent"],["loadMs","i64","absent"],["restoreMs","i64","absent"],["prefillMs","i64","absent"],["decodeMs","i64","absent"],["prefillTokens","i64","absent"],["reusedTokens","i64","absent"],["load","string","absent"],["loadSource","string","absent"],];
-_namedRecords["ChatReasoningApplied"] = [["effort","string","absent"],["budget","i64","absent"],["support","string","never"],["budgetSupport","string","absent"],];
+_namedRecords["ChatReasoningApplied"] = [["effort","string","absent"],["budget","i64","absent"],["support","string","never"],["budgetSupport","string","absent"],["level","string","absent"],];
 _namedRecords["ChatResult"] = [["outcome","string","never"],["cause","string","never"],["finishReason","string","absent"],["stopSequence","string","absent"],["usage","ChatUsage","never"],["servedBy","ServedBy","absent"],["cost","Cost","absent"],["refusal","OAImported1","absent"],["retryAfterMs","i64","absent"],["timing","ChatTiming","absent"],["reasoningApplied","ChatReasoningApplied","absent"],["droppedExtensions","list<string>","zero"],];
 _namedRecords["ChatEvent"] = [["sequence","i64","never"],["kind","string","never"],["progress","ChatProgress","absent"],["part","ChatPart","absent"],["blockEnd","ChatBlockEnd","absent"],["usage","ChatUsage","absent"],["end","ChatResult","absent"],];
 _namedRecords["ChatAdmission"] = [["outcome","string","never"],["reason","string","never"],["request","string","never"],["server","string","never"],["model","string","never"],["retentionMs","i64","never"],["idleMs","i64","never"],["retainedDeltas","i64","never"],["preferredModel","string","zero"],["selectionReason","string","absent"],["refusal","OAImported1","absent"],["retryAfterMs","i64","absent"],];

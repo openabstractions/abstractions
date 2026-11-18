@@ -235,12 +235,20 @@ enum ReasoningEffort
   LOW = 'low'
   MEDIUM = 'medium'
   HIGH = 'high'
+  MAX = 'max'
+  ON = 'on'
 dataclass ReasoningSupport
   efforts: list[ReasoningEffort | str]
   budget: bool
   default_effort: ReasoningEffort | None
 class Refusal(ValueError)
   __init__(word, offset)
+dataclass ResidentChange
+  outcome: ResidentOutcome | str
+  host: str
+  model: str
+  freed: int
+  reason: str
 dataclass ResidentModel
   model: str
   cards: list[str]
@@ -249,6 +257,34 @@ dataclass ResidentModel
   unload_at: str
   loaded_by: str
   load_reason: str
+  unloadable: bool
+enum ResidentOutcome
+  LOADED = 'loaded'
+  LOADING = 'loading'
+  UNLOADED = 'unloaded'
+  UNLOADING = 'unloading'
+  NOT_LOADED = 'not_loaded'
+  INSUFFICIENT = 'insufficient'
+  KEPT = 'kept'
+  UNSUPPORTED = 'unsupported'
+  UNKNOWN = 'unknown'
+  INVALID = 'invalid'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+class Residents
+  load(host: str, model: str) -> ResidentChange
+  unload(host: str, model: str) -> ResidentChange
+class ResidentsClient(Residents)
+  __init__(transport)
+  load(host: str, model: str) -> ResidentChange
+  unload(host: str, model: str) -> ResidentChange
+class ResidentsDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 class Router
   modalities(cursor: str, limit: int) -> ModalityPage
   models(fresh: bool) -> ModelsSnapshot
@@ -300,4 +336,5 @@ def decode(data)
 def encode(v)
 def from_json(kind, data)
 def serve_endpoint(frame, program, version, *services, closed)
+def service_name(frame)
 def to_json(value)

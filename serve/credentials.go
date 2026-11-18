@@ -735,7 +735,7 @@ func setApplyRuleOn(machine *client.Machine, source endpointSource, w *waiting, 
 	rule := rights.PolicyRule{Subject: rights.Subject{Account: account, Program: program}, Action: credentials.ActionApply, Resource: credentials.ResourceFor(name), Permit: permit}
 	// A rights change from the command line is a request the person confirms
 	// in a popup (rights RIGHTS-O17); it waits as long as a rights grant does.
-	state, err := requestChange(operator, rightswire.PolicyChange{Kind: rightswire.ChangeKindSetRule, Rule: &rule}, defaultChangeWait, timeoutOf(func() (context.Context, context.CancelFunc) {
+	state, err := requestChange(operator, rightswire.PolicyChange{Kind: rightswire.ChangeKindSetRule, Rule: &rule}, untilSettled, timeoutOf(func() (context.Context, context.CancelFunc) {
 		ctx, cancel := w.call()
 		return ctx, context.CancelFunc(cancel)
 	}))

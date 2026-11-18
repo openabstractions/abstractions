@@ -121,6 +121,11 @@ func newPackBed(t *testing.T, edit func(*packingSetup)) *packBed {
 		rates:    modelpack.Rates{BF16: 15e9, F16: 15e9, Disk: 6.5e9},
 		onResult: func(f modelpack.IngestFile, r modelpack.IngestResult) { b.results <- packResult{f, r} },
 	}
+	// The packing tests pack OA's own downloads, which the runtime does
+	// only where a package replaces the plain file.
+	packPolicy := modelpack.DefaultPackPolicy()
+	packPolicy.ReplacePlain = true
+	setup.policy = &packPolicy
 	if edit != nil {
 		edit(&setup)
 	}
@@ -579,9 +584,7 @@ func TestRuntimeSettlesAProviderProvenFill(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			policy := modelpack.DefaultPackPolicy()
 			policy.ReplacePlain = c.replace
-			b := newPackBed(t, func(s *packingSetup) {
-				s.policy = &policy
-			})
+			b := newPackBed(t, nil)
 			body := bf16Safetensors()
 			b.download("model.safetensors", body, packTestOperator)
 			digest := sha256Digest(body)

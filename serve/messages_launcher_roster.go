@@ -7,6 +7,7 @@ import (
 	"log"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -184,10 +185,6 @@ func (s *messageStore) checkLauncherVendorBinding(ctx context.Context, account, 
 
 // A boxed native binding keeps its observed claim only in memory. The
 // verified launcher roster is the sole durable owner of the boxed chat.
-func (s *messageStore) contextForChatScope(ctx context.Context, account, program, chat, box string, claims ...*msg.ChatBinding) (string, error) {
-	return s.contextForAdmittedChatScope(ctx, account, program, chat, box, "", claims...)
-}
-
 func (s *messageStore) contextForAdmittedChatScope(ctx context.Context, account, program, chat, box, enrollment string, claims ...*msg.ChatBinding) (string, error) {
 	if account == "" || program == "" || !validLauncherChatID(chat) || !identity.ValidOneBoxSubject(box) ||
 		len(claims) != 1 || claims[0] == nil || claims[0].ChatID != chat || claims[0].Launch != nil {
@@ -588,12 +585,24 @@ func (s *messageStore) retireLauncherQueue(ctx context.Context, account, program
 // inbox as undelivered with reason, reported to its sender, and empties the
 // queue. addressed confirms each record still names this kind of inbox.
 func (s *messageStore) retireChatQueue(ctx context.Context, account, program, name string, reason msg.UndeliveredReason, addressed func(*msg.SendRequest) bool) error {
+	s.noteChatRetired(account, program, name)
 	for _, path := range []string{s.queuePath(account, program, name), s.heldQueuePath(account, program, name)} {
 		if err := s.retireQueueFile(ctx, path, account, program, name, reason, addressed); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// noteChatRetired tells the rights owner which sender chat retired. A
+// full-tools rule names the sender chat by its inbox, the context its thread
+// records (actor.returnContext): name itself.
+func (s *messageStore) noteChatRetired(account, program, name string) {
+	sender, ok := strings.CutPrefix(program, "app:")
+	if s.chatRetired == nil || !ok {
+		return
+	}
+	s.chatRetired(account, sender, name)
 }
 
 func (s *messageStore) retireQueueFile(ctx context.Context, path, account, program, name string, reason msg.UndeliveredReason, addressed func(*msg.SendRequest) bool) error {

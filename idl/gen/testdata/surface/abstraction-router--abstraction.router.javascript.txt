@@ -48,7 +48,26 @@ enum ReasoningEffort
   Low
   Medium
   High
+  Max
+  On
 class Refusal
+enum ResidentOutcome
+  Loaded
+  Loading
+  Unloaded
+  Unloading
+  NotLoaded
+  Insufficient
+  Kept
+  Unsupported
+  Unknown
+  Invalid
+  Forbidden
+  Unavailable
+class ResidentsClient
+  load(host, model)
+  unload(host, model)
+object ResidentsService {wireName, Client}
 class RouterClient
   modalities(cursor, limit)
   models(fresh)
@@ -259,6 +278,12 @@ function newReasoningSupport()
   efforts
   budget
   defaultEffort
+function newResidentChange()
+  outcome
+  host
+  model
+  freed
+  reason
 function newResidentModel()
   model
   cards
@@ -267,14 +292,17 @@ function newResidentModel()
   unloadAt
   loadedBy
   loadReason
+  unloadable
 function newVoice()
   id
   name
   languages
 const profiles
 function resolveRouter(machine, options)
+function resolveRouterResidents(machine, options)
 string routerContract
 const routerErrorCodes
+string routerResidentsContract
 function toJson(kind, value)
 const verdicts
 const wireKinds

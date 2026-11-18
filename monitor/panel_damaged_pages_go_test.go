@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,8 +19,13 @@ func TestEveryPanelPageSurvivesDamagedAnswers(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is unavailable")
 	}
-	ids := make([]string, 0, len(panelPageRegistry))
-	for id := range panelPageRegistry {
+	panel := &servicePanel{}
+	mux := http.NewServeMux()
+	panel.claudeConnectionRoutes(mux, "fixture")
+	panel.codexConnectionRoutes(mux, "fixture")
+	pages := panelPages()
+	ids := make([]string, 0, len(pages))
+	for id := range pages {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
@@ -31,7 +37,7 @@ func TestEveryPanelPageSurvivesDamagedAnswers(t *testing.T) {
 		Pages []page `json:"pages"`
 	}{}
 	for _, id := range ids {
-		fragment := panelPageRegistry[id]
+		fragment := pages[id]
 		if !strings.Contains(fragment, "<script>") {
 			t.Fatalf("page %s has no script registered for the damaged-answer test", id)
 		}

@@ -512,7 +512,7 @@ func TestClaudeOpaqueWakeCustodyKeepsIndependentSessionsAcrossColdConnection(t *
 	if _, ok, err := a.ConfirmChatWake(ctx, ta); ok || err != nil {
 		t.Fatal("a pointer was read twice", ok, err)
 	}
-	if _, err := codexWakeReceipt(ctx, "oa-codex-integration", "chat-"+strings.Repeat("1", 48), "local_a9343ad9"); err == nil {
+	if _, err := openTurnWakeReceipt(ctx, "oa-codex-integration", "chat-"+strings.Repeat("1", 48), "local_a9343ad9"); err == nil {
 		t.Fatal("Claude wake correction widened Codex grammar")
 	}
 }

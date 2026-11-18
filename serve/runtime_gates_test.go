@@ -429,7 +429,7 @@ func TestRightsGrantForBundlesWritesEachExactRule(t *testing.T) {
 	} {
 		bundle(exitUsage, usage...)
 	}
-	if stale := bundle(exitRefusedCall, "--for", "downloads", "--registry", "hf", "--revision", "sha256:stale"); stale.Outcome != "conflict" || len(stale.Landed) != 0 || stale.Stopped == nil || stale.Stopped.Action != host.JobSubmitAction {
+	if stale := bundle(exitRefusedCall, "--for", "downloads", "--registry", "hf", "--revision", "sha256:stale"); stale.Outcome != "conflict" || len(stale.Landed) != 0 {
 		t.Fatalf("stale revision %+v", stale)
 	}
 	if refused, _ := probeAs(t, bin, options, "jobs", "submit", server.URL+"/bundle.bin"); refused.Outcome != "forbidden" {

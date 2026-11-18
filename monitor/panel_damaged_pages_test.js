@@ -82,7 +82,7 @@ async function runPage(page){
  const unique=[...new Set(calls)];
  const failures=[];let counts=[];
  for(const target of unique){
-  for(const mode of ['missing','unknown','empty','half','500']){
+  for(const mode of ['missing','unknown','bare','empty','half','500']){
    errors.length=0;logs.length=0;calls.length=0;activeErrors=errors;
    const ctx2=Object.assign({},context);
    // fresh context per damaged run
@@ -100,6 +100,7 @@ async function runPage(page){
      if(m==='empty')return {ok:true,status:200,headers:{get:()=>''},text:async()=>'',json:async()=>{throw SyntaxError('empty body')}};
      if(m==='half')return {ok:true,status:200,headers:{get:()=>''},text:async()=>'{"a":[',json:async()=>{throw SyntaxError('half body')}};
      if(m==='missing'){const o=goodObject();delete o.items;return {ok:true,status:200,headers:{get:()=>''},text:async()=>'{}',json:async()=>o}}
+     if(m==='bare')return {ok:true,status:200,headers:{get:()=>''},text:async()=>'{}',json:async()=>({})};
      if(m==='unknown'){const o=goodObject();o.outcome='unknown-word';o.state='unknown-word';return {ok:true,status:200,headers:{get:()=>''},text:async()=>'{}',json:async()=>o}}
      return {ok:true,status:200,headers:{get:()=>''},text:async()=>'{}',json:async()=>goodObject()};
     }
@@ -107,6 +108,9 @@ async function runPage(page){
     await new Promise(r=>setTimeout(r,30));
    }catch(e){errors.push(mode+'@'+target+': '+String(e&&e.stack||e))}
    if(ctx.__errors&&ctx.__errors.length)errors.push(...ctx.__errors);
+   // A missing or unknown answer reads as a plain sentence: no element
+   // shows "undefined", "NaN" or "[object Object]".
+   const seen=new Set(),walk=n=>{if(!n||typeof n!=='object'||seen.has(n))return;seen.add(n);const t=typeof n.textContent==='string'?n.textContent:'';if(/\bundefined\b|\bNaN\b|\[object Object\]/.test(t))errors.push(mode+'@'+target+': shows '+JSON.stringify(t.slice(0,120))+' in #'+(n.id||n.tagName));for(const c of n.children||[])walk(c)};for(const id in dom2)walk(dom2[id]);
    if(errors.length)failures.push({target,mode,errors:errors.slice(0,2),logs:logs.length});
    else if(logs.length>1)failures.push({target,mode,error:'more than one report: '+logs.length});
   }

@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"time"
 )
 
 // This uses the UI's read-only selection and bounded inventory path. It never
 // calls prepare/enroll/change, and deliberately omits vendor records and paths.
 func reportCodexConnectionAvailability(parent context.Context, out io.Writer, read func(context.Context) (codexConnectionView, error)) int {
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	view, err := read(ctx)
 	switch view.Reason {

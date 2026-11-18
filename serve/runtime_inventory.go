@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -24,9 +24,9 @@ import (
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
-// ActionInventoryRead gates abstraction.storage/inventory@1, the runtime's
+// inventoryReadAction gates abstraction.storage/inventory@1, the runtime's
 // composition of every accepted declared source.
-const ActionInventoryRead = "abstraction.storage/inventory.read"
+const inventoryReadAction = "abstraction.storage/inventory.read"
 
 // inventorySource is the reader of one ready declared source and the stores
 // the runtime accepted for it, or false when this declaration is not one.
@@ -191,7 +191,11 @@ type inventoryProvenance struct {
 	readsMu       sync.Mutex
 	readsStarted  uint64
 	readsFinished uint64
-	readsDone     chan struct{}
+	// changedFunc is changed as a value for hooks of other parts.
+	changedFunc func()
+	// readsAsked is the refresh a start or a change asked for.
+	readsAsked uint64
+	readsDone  chan struct{}
 	// pending asks the next demand survey for a refresh: a source or
 	// package folder had no watch coverage at the last read.
 	pending atomic.Bool
@@ -236,6 +240,7 @@ func newInventoryProvenance(providers *runtimeProviders, r *router.Router, repor
 		return nil
 	}
 	p := &inventoryProvenance{providers: providers, router: r, report: report, wake: make(chan struct{}, 1), readsDone: make(chan struct{})}
+	p.changedFunc = p.changed
 	r.SetHeldDemand(func() {
 		if p.pending.Swap(false) {
 			p.changed()
@@ -253,6 +258,7 @@ func (p *inventoryProvenance) changed() {
 	if p == nil {
 		return
 	}
+	p.asked()
 	select {
 	case p.wake <- struct{}{}:
 	default:
@@ -276,6 +282,50 @@ func (p *inventoryProvenance) readNow(ctx context.Context) {
 			return
 		}
 		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+		}
+	}
+}
+
+// asked records that the next refresh to start covers an ask made now.
+func (p *inventoryProvenance) asked() {
+	p.readsMu.Lock()
+	p.readsAsked = p.readsStarted + 1
+	p.readsMu.Unlock()
+}
+
+// awaitRunning waits until every refresh started or asked for before the
+// call has told the router what the stores hold, or ctx ends. A store with
+// no watch coverage at the last refresh is read now; a watched store is
+// read only when its watch reports a change.
+func (p *inventoryProvenance) awaitRunning(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	if p.pending.Swap(false) {
+		p.changed()
+	}
+	p.readsMu.Lock()
+	target := max(p.readsStarted, p.readsAsked)
+	p.readsMu.Unlock()
+	p.lifecycle.Lock()
+	running := p.done
+	p.lifecycle.Unlock()
+	if running == nil {
+		return
+	}
+	for {
+		p.readsMu.Lock()
+		finished, done := p.readsFinished, p.readsDone
+		p.readsMu.Unlock()
+		if finished >= target {
+			return
+		}
+		select {
+		case <-running:
+			return
 		case <-ctx.Done():
 			return
 		case <-done:
@@ -312,6 +362,7 @@ func (p *inventoryProvenance) start(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	p.cancel, p.done = cancel, done
+	p.asked()
 	go func() {
 		defer close(done)
 		p.run(ctx)

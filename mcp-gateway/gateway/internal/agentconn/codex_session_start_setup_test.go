@@ -16,10 +16,10 @@ type codexHookVendorFixture struct {
 	writes                   int
 }
 
-func (v *codexHookVendorFixture) run(args []string) (codexCLIResult, error) {
-	out := func(value any) (codexCLIResult, error) {
+func (v *codexHookVendorFixture) run(args []string) (cliResult, error) {
+	out := func(value any) (cliResult, error) {
 		raw, _ := json.Marshal(value)
-		return codexCLIResult{Output: raw}, nil
+		return cliResult{Output: raw}, nil
 	}
 	if args[1] == "marketplace" {
 		switch args[2] {
@@ -33,11 +33,11 @@ func (v *codexHookVendorFixture) run(args []string) (codexCLIResult, error) {
 			v.root = args[3]
 			raw, err := os.ReadFile(filepath.Join(v.root, ".agents", "plugins", "marketplace.json"))
 			if err != nil {
-				return codexCLIResult{}, err
+				return cliResult{}, err
 			}
 			var catalog struct{ Name string }
 			if json.Unmarshal(raw, &catalog) != nil {
-				return codexCLIResult{}, errors.New("catalog")
+				return cliResult{}, errors.New("catalog")
 			}
 			v.name = catalog.Name
 			v.market = map[string]any{"name": v.name, "root": v.root}
@@ -60,19 +60,19 @@ func (v *codexHookVendorFixture) run(args []string) (codexCLIResult, error) {
 		v.plugin = map[string]any{"pluginId": codexHookPlugin + "@" + v.name, "name": codexHookPlugin, "marketplaceName": v.name, "version": codexHookVersion, "installed": true, "enabled": true, "source": map[string]any{"source": "local", "path": filepath.Join(v.root, "plugins", codexHookPlugin)}}
 		cache := filepath.Join(v.home, "plugins", "cache", v.name, codexHookPlugin, codexHookVersion)
 		if err := os.MkdirAll(filepath.Join(cache, "hooks"), 0700); err != nil {
-			return codexCLIResult{}, err
+			return cliResult{}, err
 		}
 		for path, raw := range codexHookFiles(v.server) {
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(cache, filepath.FromSlash(path))), 0700); err != nil {
-				return codexCLIResult{}, err
+				return cliResult{}, err
 			}
 			var err error
 			raw, err = os.ReadFile(filepath.Join(v.root, "plugins", codexHookPlugin, filepath.FromSlash(path)))
 			if err != nil {
-				return codexCLIResult{}, err
+				return cliResult{}, err
 			}
 			if err := os.WriteFile(filepath.Join(cache, filepath.FromSlash(path)), raw, 0600); err != nil {
-				return codexCLIResult{}, err
+				return cliResult{}, err
 			}
 		}
 		v.writes++
@@ -82,16 +82,16 @@ func (v *codexHookVendorFixture) run(args []string) (codexCLIResult, error) {
 		v.writes++
 		return out(map[string]any{})
 	}
-	return codexCLIResult{}, errors.New("unexpected plugin command")
+	return cliResult{}, errors.New("unexpected plugin command")
 }
 
 func TestCodexSessionStartNoPluginCLIPreservesMCPActions(t *testing.T) {
 	o, self, home, v := codexFixture(t)
 	pluginCalls := 0
-	run := func(ctx context.Context, program, directory string, args []string) (codexCLIResult, error) {
+	run := func(ctx context.Context, program, directory string, args []string) (cliResult, error) {
 		if args[0] == "plugin" {
 			pluginCalls++
-			return codexCLIResult{Code: 2}, nil
+			return cliResult{Code: 2}, nil
 		}
 		return v.run(ctx, program, directory, args)
 	}
@@ -150,12 +150,12 @@ func TestCodexSessionStartReadbackFailurePreservesMCPView(t *testing.T) {
 				t.Fatal(err)
 			}
 			writes := v.hooks.writes
-			run := func(ctx context.Context, program, directory string, args []string) (codexCLIResult, error) {
+			run := func(ctx context.Context, program, directory string, args []string) (cliResult, error) {
 				if args[0] == "plugin" {
 					if mode == "malformed" {
-						return codexCLIResult{Output: []byte("unsupported-json")}, nil
+						return cliResult{Output: []byte("unsupported-json")}, nil
 					}
-					return codexCLIResult{Code: 2}, nil
+					return cliResult{Code: 2}, nil
 				}
 				return v.run(ctx, program, directory, args)
 			}

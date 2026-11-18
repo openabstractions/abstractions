@@ -159,9 +159,9 @@ func TestMessagesNativeHintsReplyCompletionAndAcknowledgmentAcrossHosts(t *testi
 				return backend.MessagesWatch(ctx, in)
 			})
 			stop := errors.New("corpus complete")
-			err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (codexCLIResult, error) {
+			err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
 				queues++ // Host acceptance can outlive the reply being acknowledged.
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			}, func() time.Time { return at }, func(context.Context, time.Duration) error {
 				at = at.Add(time.Minute)
 				if reads == len(pages) {
@@ -203,12 +203,12 @@ func TestCodexNativeWakeOutsideBoundedHeadersIgnoresRevisionChanges(t *testing.T
 		return out, err
 	})
 	stop := errors.New("bounded corpus complete")
-	err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (codexCLIResult, error) {
+	err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
 		queues++
 		// The queue runner records the wake in the chat's record, which
 		// covers it in later headers.
 		_, _ = probe.TurnWake("", "", "0001")
-		return codexCLIResult{}, nil
+		return cliResult{}, nil
 	}, func() time.Time { return at }, func(context.Context, time.Duration) error {
 		if reads == 2 && queues != 1 {
 			t.Fatal("unchanged revision repeated or eligible hint was suppressed", queues)
@@ -263,10 +263,10 @@ func TestMessagesNativeWatchOneQuestionIgnoresUnrelatedRevisionChurn(t *testing.
 		return out, err
 	})
 	stop := errors.New("sequence complete")
-	err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (codexCLIResult, error) {
+	err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
 		queues++
 		_, _ = probe.TurnWake("", "", "0001")
-		return codexCLIResult{}, nil
+		return cliResult{}, nil
 	}, func() time.Time { return at }, func(context.Context, time.Duration) error {
 		at = at.Add(10 * time.Second) // every revision is outside the wake cooldown
 		if reads == 7 {

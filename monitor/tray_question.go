@@ -16,6 +16,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/remote"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -717,6 +718,15 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 		scope = grants.MessageStartBody(display)
 		extras = append(extras, grants.MessageStartDetails(display))
 	}
+	// A question about another app's chat names that chat. Its title is the
+	// sending app's text and stays inside quotes, out of the heading.
+	if retained != nil && action == grants.ApplicationMessageFullToolsAction {
+		if chat, ok := asks.ChatDisplayOf(retained.Slots); ok {
+			scope = name + " can then read and change files and run commands for tasks that " + chat.Sender + " sends from " + chat.Chat() +
+				", also while you are away. This stays on until you turn it off on the Permissions page in OpenAbstractions."
+			extras = append(extras, "Tasks from: "+chat.Sender+", "+strings.TrimPrefix(chat.Chat(), "the "))
+		}
+	}
 	if len(extras) > 0 {
 		details = append(append(details, ""), extras...)
 	}
@@ -825,11 +835,14 @@ func firstUseHeadingPhrase(names *programTitler, action, resource string) string
 		if as, _, ok := strings.Cut(object, ";"); ok {
 			return verb + " " + as
 		}
+	case grants.ApplicationMessageFullToolsAction:
+		return verb + " " + object
 	case grants.ApplicationMessageAction:
-		// "to “codex”, which receives them as tasks …" reads up to its comma.
-		if to, _, ok := strings.Cut(object, ","); ok && !strings.Contains(to, " on paired computer ") {
-			return verb + " " + to
-		}
+		// "to “codex”'s chats", or "to “codex” on paired computer “mac”,
+		// which receives them …" up to its comma: the heading names who
+		// receives.
+		to, _, _ := strings.Cut(object, ",")
+		return verb + " " + to
 	}
 	return verb
 }
@@ -1096,6 +1109,11 @@ const maxProgramName = 64
 // wording 2026-11-10). A description is shortened to maxProgramName runes.
 func programDisplayName(publisher trayPublisher, program string) string {
 	if publisher.Prompt {
+		// An agent connector OpenAbstractions installed is named by its
+		// agent's title, as the person knows the app.
+		if title, ok := publisher.Names.connectorTitle(program); ok {
+			return title
+		}
 		// A prompt names a registered app by its held name: it is unique on
 		// the machine and is the address rules target.
 		if name, ok := publisher.Names.registeredName(program); ok {
@@ -1197,6 +1215,16 @@ func plainFirstUseNamed(names *programTitler, action, resource string) (verb, ob
 			if title, ok := names.applicationTitle(application); ok {
 				return grants.MessageStartWords(title)
 			}
+		}
+	}
+	if action == grants.ApplicationMessageFullToolsAction {
+		if sender, _, ok := grants.MessageFullToolsResource(resource); ok {
+			// The sender reads as the runtime names it in the body: an agent
+			// connector by its agent's title, any other app by its held name.
+			if title, ok := agentConnectorTitle(nativecli.AgentApplicationBase(sender)); ok {
+				return "work on tasks", "from " + title
+			}
+			return "work on tasks", "from " + sender
 		}
 	}
 	return plainFirstUse(action, resource)

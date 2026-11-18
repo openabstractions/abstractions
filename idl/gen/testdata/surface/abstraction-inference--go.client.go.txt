@@ -36,6 +36,14 @@ const ChatReasoningEffortMedium
 const ChatReasoningEffortHigh
 func ChatReasoningEffortValues() []ChatReasoningEffort
 func ParseChatReasoningEffort(word string) (ChatReasoningEffort, bool)
+type ChatReasoningLevel wire.ChatReasoningLevel
+const ChatReasoningLevelNone
+const ChatReasoningLevelLow
+const ChatReasoningLevelMedium
+const ChatReasoningLevelHigh
+const ChatReasoningLevelMax
+const ChatReasoningLevelOn
+func ChatReasoningLevelValues() []ChatReasoningLevel
 type ChatReasoningSupport wire.ChatReasoningSupport
 const ChatReasoningSupportApplied
 const ChatReasoningSupportApproximated

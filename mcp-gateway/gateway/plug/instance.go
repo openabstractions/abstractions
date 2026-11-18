@@ -266,7 +266,8 @@ func (i *plugInstance) hostProperties(ctx context.Context) []byte {
 }
 
 // startTurn starts command as the person signed in to this computer and
-// logs how it ended. The turn outlives the call that started it.
+// logs how it ended. A command that hands over is waited for; any other turn
+// outlives the call that started it.
 func startTurn(ctx context.Context, command Command) error {
 	if command.Program == "" {
 		return errors.New("the Host's command names no program")
@@ -276,6 +277,23 @@ func startTurn(ctx context.Context, command Command) error {
 	cmd.Dir = command.Dir
 	if err := cmd.Start(); err != nil {
 		return err
+	}
+	if command.HandsOver {
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				slog.InfoContext(ctx, "agent plug turn was not queued", "program", command.Program, "pid", cmd.Process.Pid, "ended", err.Error())
+				return fmt.Errorf("the program did not queue the turn: %w", err)
+			}
+			slog.InfoContext(ctx, "agent plug turn queued", "program", command.Program, "pid", cmd.Process.Pid)
+			return nil
+		case <-ctx.Done():
+			_ = cmd.Process.Kill()
+			<-done
+			return ctx.Err()
+		}
 	}
 	slog.InfoContext(ctx, "agent plug turn started", "program", command.Program, "pid", cmd.Process.Pid)
 	go func() {

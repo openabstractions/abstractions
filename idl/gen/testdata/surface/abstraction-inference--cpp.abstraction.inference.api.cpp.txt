@@ -117,6 +117,13 @@ inline constexpr bool operator!=(ChatReasoningEffort value, std::string_view nam
 inline constexpr bool operator==(std::string_view name, ChatReasoningEffort value)
 inline constexpr bool operator!=(std::string_view name, ChatReasoningEffort value)
 inline const std::vector<std::string> kChatReasoningEffortNames
+inline const std::vector<std::string> kChatReasoningLevelNames
+inline constexpr std::string_view kChatReasoningLevelNone
+inline constexpr std::string_view kChatReasoningLevelLow
+inline constexpr std::string_view kChatReasoningLevelMedium
+inline constexpr std::string_view kChatReasoningLevelHigh
+inline constexpr std::string_view kChatReasoningLevelMax
+inline constexpr std::string_view kChatReasoningLevelOn
 inline const std::vector<std::string> kSealOmissionNames
 inline constexpr std::string_view kSealOmissionEncodedSize
 inline constexpr std::string_view kSealOmissionIncompatibleOrigin
@@ -661,6 +668,7 @@ struct ChatReasoningApplied
   std::optional<std::int64_t> budget
   std::string support
   std::optional<std::string> budget_support
+  std::optional<std::string> level
 struct ChatResult
   ChatResultOutcome outcome
   std::string cause

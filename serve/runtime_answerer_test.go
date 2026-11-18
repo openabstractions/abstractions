@@ -94,6 +94,7 @@ func newAnswererFixture(t *testing.T) *answererFixture {
 	// Enrollment followers can report while the test context is closing.
 	f.a = &runtimeAsks{book: book, rights: r, report: func(err error) { log.Print(err) }, scope: "asks-owner-program@1:runtime", display: "runtime",
 		applied: &appliedEffects{path: filepath.Join(dir, "first-use-effects.json")}}
+	f.a.bindFullToolsQuestions()
 	f.a.tierFacts = grants.TierFacts{
 		LocalServer:    func(name string) bool { return name == "lemonade" },
 		ListedRegistry: func(name string) bool { return name == "hf" || name == "ollama" },

@@ -60,8 +60,7 @@ func rightsWithAsks(t *testing.T) (app *rights.Client, person *asks.Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	personAdmin, _ := os.ReadFile(filepath.Join(asksDir, "admin.secret"))
-	return &rights.Client{Endpoint: at}, &asks.Client{Endpoint: asksEP, Admin: string(personAdmin)}
+	return &rights.Client{Endpoint: at}, &asks.Client{Endpoint: asksEP, Admin: a.AdminSecret()}
 }
 
 func firstAsksQuestion(t *testing.T, person *asks.Client) asks.Record {

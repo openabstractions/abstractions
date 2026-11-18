@@ -209,3 +209,4 @@ const resourceErrorCodes
 string resourceLeasesContract
 string resourceTableContract
 function toJson(kind, value)
+const yieldCauses

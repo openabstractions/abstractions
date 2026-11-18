@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
-	"os"
-	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -42,10 +40,7 @@ func TestLegacyRightsBridgeUsesOriginalSubjectAndResourceLifetime(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer s.Close()
-	admin, err := os.ReadFile(filepath.Join(dir, "admin.secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	admin := s.AdminSecret()
 	app := &rights.Client{Endpoint: at}
 	secret, err := app.Register("downloader", rights.RightAwake)
 	if err != nil {
@@ -60,7 +55,7 @@ func TestLegacyRightsBridgeUsesOriginalSubjectAndResourceLifetime(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer lease.Release()
-	tool := &rights.Client{Endpoint: at, Admin: string(admin)}
+	tool := &rights.Client{Endpoint: at, Admin: admin}
 	holds, err := tool.Holds()
 	if err != nil || len(holds) != 1 {
 		t.Fatal(holds, err)

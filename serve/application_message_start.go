@@ -331,8 +331,10 @@ func (d *applicationDirectory) startMessageReceiver(ctx context.Context, r appli
 		defer d.messageWakes.begin(r.Application, r.inbox(), r.Attempt, r.Origin)()
 		result <- d.launchMessageStart(ctx, r, authority)
 	}()
-	readyCtx, cancel := context.WithTimeout(ctx, time.Duration(r.Descriptor.Activation.ReadinessTimeoutMs)*time.Millisecond)
-	defer cancel()
+	// The application's readiness window starts once its launch returned;
+	// until then the caller's context bounds the wait.
+	readyCtx, cancelReady := context.WithCancel(ctx)
+	defer func() { cancelReady() }()
 	for {
 		if !d.lock(readyCtx) {
 			return applicationMessageStartResult{State: "unknown", Reason: "readiness"}
@@ -349,6 +351,9 @@ func (d *applicationDirectory) startMessageReceiver(ctx context.Context, r appli
 			if launchErr != nil {
 				return applicationMessageStartResult{State: "unknown", Reason: "launch"}
 			}
+			cancelReady()
+			window, cancelWindow := context.WithTimeout(ctx, time.Duration(r.Descriptor.Activation.ReadinessTimeoutMs)*time.Millisecond)
+			readyCtx, cancelReady = window, cancelWindow
 		case <-changed:
 		case <-readyCtx.Done():
 			return applicationMessageStartResult{State: "unknown", Reason: "readiness"}

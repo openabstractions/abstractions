@@ -44,7 +44,7 @@ func TestRequestSetupRefusesMissingChosenPictureEngineWithoutQuestion(t *testing
 	q.bind(check)
 	d := setupImageManifestDirectory()
 	got := q.request(ctx, d, s, "image")
-	if got.Outcome != applications.SetupOutcomeCannotRun || got.Reason != "Install Diffusers Image for OpenAbstractions from its own installer." ||
+	if got.Outcome != applications.SetupOutcomeCannotRun || got.Reason != "Install OpenAbstractions for Diffusers Image from its own installer." ||
 		q.pending != nil || probes != 1 {
 		t.Fatalf("request got %+v, pending %v, probes %d", got, q.pending, probes)
 	}

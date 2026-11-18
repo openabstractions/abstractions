@@ -187,7 +187,7 @@ func TestLiveLendTheSmallestGGUFToLMStudio(t *testing.T) {
 			t.Fatalf("permit %s on %s: %+v %v", action, resource, edit, err)
 		}
 	}
-	permit(ActionInventoryRead, storageservice.InventoryResource)
+	permit(inventoryReadAction, storageservice.InventoryResource)
 	permit(contentReadAction, storageservice.InventoryResource)
 
 	// The smallest GGUF the inventory lists outside LM Studio's own store.

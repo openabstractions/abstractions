@@ -108,7 +108,7 @@ func TestMessagesInboxDisclosureAcrossNativeHeartbeat(t *testing.T) {
 		t.Fatal(outcome)
 	}
 	defer observer.pin.Close()
-	before, digest, err := observer.inboxSnapshot()
+	before, _, digest, err := observer.inboxDiscoverySnapshot()
 	if err != nil || len(before) != 1 {
 		t.Fatal(before, err)
 	}
@@ -119,7 +119,7 @@ func TestMessagesInboxDisclosureAcrossNativeHeartbeat(t *testing.T) {
 	if err != nil || renewed.Outcome != msg.OutcomeOpened || renewed.OpenedUnixMs != opened.OpenedUnixMs+time.Second.Milliseconds() || renewed.Revision != opened.Revision {
 		t.Fatal(opened, renewed, err)
 	}
-	after, current, err := observer.inboxSnapshot()
+	after, _, current, err := observer.inboxDiscoverySnapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestMessagesInboxDisclosureAcrossNativeHeartbeat(t *testing.T) {
 	if changed, err := f.other.InboxOpen(instance, "receiving", "changed"); err != nil || changed.Outcome != msg.OutcomeOpened {
 		t.Fatal(changed, err)
 	}
-	changed, _, err := observer.inboxSnapshot()
+	changed, _, _, err := observer.inboxDiscoverySnapshot()
 	if err != nil || messageInboxDisclosureEqual(before, changed) {
 		t.Fatal("changed status accepted", changed, err)
 	}
@@ -148,7 +148,7 @@ func TestMessagesInboxDisclosureAcrossNativeHeartbeat(t *testing.T) {
 	if err := f.reader.host.messageRights.policy.Set(f.self, ActionApplicationMessage, "app:other-agent", false); err != nil {
 		t.Fatal(err)
 	}
-	revoked, _, err := observer.inboxSnapshot()
+	revoked, _, _, err := observer.inboxDiscoverySnapshot()
 	if err != nil || messageInboxDisclosureEqual(before, revoked) {
 		t.Fatal("revoked disclosure accepted", revoked, err)
 	}

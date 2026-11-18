@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 )
 
@@ -141,13 +142,8 @@ func (c *claudePanelConnections) setBackgroundScope(ctx context.Context, revisio
 		return result, err
 	}
 	if action == "enable" {
-		review := c.backgroundReview
-		if scope == "asks" {
-			review = c.asksBackgroundReview
-		}
-		if review == nil {
-			return result, errors.New("native background message review unavailable")
-		}
+		// The person's press on this page is the answer: the route
+		// admits only the Panel's own window, so no second question follows.
 		if row.HelperState != "current" {
 			return result, errors.New("update the OA connection before enabling background messages")
 		}
@@ -166,13 +162,6 @@ func (c *claudePanelConnections) setBackgroundScope(ctx context.Context, revisio
 		defer func() { err = errors.Join(err, held.Close()) }()
 		if held.Program() != row.Program || held.FileKey() != row.ProgramKey {
 			return result, errors.New("saved connection admission changed; check again")
-		}
-		approved, reviewErr := review(ctx, cli, state)
-		if reviewErr != nil {
-			return result, reviewErr
-		}
-		if !approved {
-			return claudeBackgroundState{Outcome: "declined", State: "unreviewed"}, nil
 		}
 		if err := held.Check(ctx); err != nil {
 			return result, err
@@ -281,6 +270,7 @@ func (p *servicePanel) claudeBackgroundRoutes(mux *http.ServeMux, key string) {
 			}
 			result, err := p.claudeConnectionsForPanel().setBackgroundScope(r.Context(), request.Revision, request.Action, scope)
 			if err != nil {
+				log.Printf("claude page: background %s %s did not complete: %v", scope, request.Action, err)
 				http.Error(w, "Background message setup could not be confirmed. Check again before retrying.", http.StatusBadRequest)
 				return
 			}

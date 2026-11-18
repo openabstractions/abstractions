@@ -1,107 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
-
-func TestClaudeBackgroundAsksNeedsOwnPersonReviewAndKeepsMessageCompanion(t *testing.T) {
-	c, commands := backgroundFixture(t)
-	c.backgroundReview = func(context.Context, claudePanelCLI, string) (bool, error) {
-		t.Fatal("message review substituted for Asks")
-		return false, nil
-	}
-	if _, err := c.setBackgroundScope(context.Background(), "1", "enable", "asks"); err == nil || len(*commands) != 0 {
-		t.Fatal("missing Asks review mutated", err, *commands)
-	}
-	reviewed := false
-	c.asksBackgroundReview = func(context.Context, claudePanelCLI, string) (bool, error) {
-		if len(*commands) != 0 {
-			t.Fatal("mutation preceded Asks person review")
-		}
-		reviewed = true
-		return true, nil
-	}
-	if out, err := c.setBackgroundScope(context.Background(), "1", "enable", "asks"); err != nil || out.State != "owned" || !reviewed {
-		t.Fatal(out, err)
-	}
-	found := false
-	for _, command := range *commands {
-		found = found || strings.Contains(command, "--scope asks")
-	}
-	if !found {
-		t.Fatal("Asks scope not explicit", *commands)
-	}
-	_, _ = c.command(context.Background(), "fixture", "watch-permission", "claude", "enable")
-	*commands = nil
-	if out, err := c.setBackgroundScope(context.Background(), "1", "disable", "asks"); err != nil || out.State != "disabled" {
-		t.Fatal(out, err)
-	}
-	for _, command := range *commands {
-		if strings.Contains(command, "[plugin claude remove") {
-			t.Fatal("Asks disable removed message companion", *commands)
-		}
-	}
-}
-
-func TestClaudeBackgroundRequiresExactPersonAnswer(t *testing.T) {
-	now := time.Now().UTC()
-	created := now.Add(-time.Minute)
-	expires := now.Add(time.Minute)
-	program := "C:/OpenAbstractions/Panel.exe"
-	question := askclient.ApplicationQuestion{RequestKey: "request", Key: "content.replace", Slots: map[string]string{"target": "Claude user watch permission", "replacement": "allow header checks only", "code": "bound-request", "until": expires.Format(time.RFC3339)}}
-	template, _ := asks.Find(question.Key)
-	text, err := template.Render(asks.Ask{Asker: asks.AskerDisplay(program), Slots: question.Slots})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []string{"person", "responder", "wrong-id", "wrong-text", "wrong-target", "wrong-key", "wrong-asker", "kept", "refuse", "pending", "expired", "future", "before-request"} {
-		t.Run(mode, func(t *testing.T) {
-			by := askclient.AnswererOperator
-			record := askclient.RecordMetadata{ID: "q", Key: question.Key, Asker: asks.AskerDisplay(program), About: question.Slots["target"], Text: text, Option: "once", Yes: true, Answered: now.Add(-time.Second).Format(time.RFC3339Nano)}
-			switch mode {
-			case "responder":
-				by = askclient.AnswererResponder
-			case "wrong-id":
-				record.ID = "other"
-			case "wrong-text":
-				record.Text += " changed"
-			case "wrong-target":
-				record.About = "other"
-			case "wrong-key":
-				record.Key = "other"
-			case "wrong-asker":
-				record.Asker = "other"
-			case "kept":
-				record.Kept = true
-			case "refuse":
-				record.Yes = false
-			case "pending":
-				record.Option = ""
-			case "expired":
-				expires = now
-			case "future":
-				record.Answered = now.Add(time.Second).Format(time.RFC3339Nano)
-			case "before-request":
-				record.Answered = created.Add(-time.Second).Format(time.RFC3339Nano)
-			}
-			read := askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeFound, Record: &record, AnsweredBy: &by}
-			if got := approvedClaudeBackground(read, "q", program, question, created, expires, now); got != (mode == "person") {
-				t.Fatal(mode, got)
-			}
-		})
-	}
-}
 
 func backgroundFixture(t *testing.T) (*claudePanelConnections, *[]string) {
 	t.Helper()
@@ -139,18 +51,10 @@ func backgroundFixture(t *testing.T) (*claudePanelConnections, *[]string) {
 	return c, &commands
 }
 
-func TestClaudeBackgroundEnableReviewPrecedesMutationAndDisableKeepsConnection(t *testing.T) {
+func TestClaudeBackgroundEnableAndDisableKeepConnection(t *testing.T) {
 	c, commands := backgroundFixture(t)
-	reviewed := false
-	c.backgroundReview = func(context.Context, claudePanelCLI, string) (bool, error) {
-		if len(*commands) != 0 {
-			t.Fatal("mutation preceded person review")
-		}
-		reviewed = true
-		return true, nil
-	}
 	result, err := c.setBackground(context.Background(), "1", "enable")
-	if err != nil || result.State != "owned" || !reviewed || len(*commands) != 4 {
+	if err != nil || result.State != "owned" || len(*commands) != 4 {
 		t.Fatal(result, err, *commands)
 	}
 	if (*commands)[1][:17] != "[watch-permission" || (*commands)[3][:7] != "[plugin" {
@@ -166,26 +70,15 @@ func TestClaudeBackgroundEnableReviewPrecedesMutationAndDisableKeepsConnection(t
 	}
 }
 
-func TestClaudeBackgroundDeclineAndStaleViewChangeNothing(t *testing.T) {
+func TestClaudeBackgroundStaleViewChangesNothing(t *testing.T) {
 	c, commands := backgroundFixture(t)
-	c.backgroundReview = func(context.Context, claudePanelCLI, string) (bool, error) { return false, nil }
-	result, err := c.setBackground(context.Background(), "1", "enable")
-	if err != nil || result.Outcome != "declined" || len(*commands) != 0 {
-		t.Fatal(result, err, *commands)
-	}
-	if _, err = c.setBackground(context.Background(), "stale", "enable"); err == nil || len(*commands) != 0 {
+	if _, err := c.setBackground(context.Background(), "stale", "enable"); err == nil || len(*commands) != 0 {
 		t.Fatal(err, *commands)
-	}
-	c.backgroundReview = nil
-	if _, err = c.setBackground(context.Background(), "1", "enable"); err == nil || len(*commands) != 0 {
-		t.Fatal("missing native review mutated settings", err, *commands)
 	}
 }
 
 func TestClaudeBackgroundAsksEnableAfterMessagesDisableAndMaintenance(t *testing.T) {
 	c, commands := backgroundFixture(t)
-	c.backgroundReview = func(context.Context, claudePanelCLI, string) (bool, error) { return true, nil }
-	c.asksBackgroundReview = c.backgroundReview
 	defer c.close()
 	for _, step := range []struct{ scope, action string }{{"messages", "enable"}, {"messages", "disable"}, {"asks", "enable"}} {
 		if _, err := c.setBackgroundScope(context.Background(), "1", step.action, step.scope); err != nil {
@@ -225,11 +118,12 @@ func TestClaudeBackgroundStatusUsesOnlyReceiptCommand(t *testing.T) {
 	}
 }
 
-func TestClaudeBackgroundChangedConnectionAfterReviewWritesNoHostRule(t *testing.T) {
+func TestClaudeBackgroundChangedConnectionAfterPressWritesNoHostRule(t *testing.T) {
 	c, commands := backgroundFixture(t)
-	c.backgroundReview = func(context.Context, claudePanelCLI, string) (bool, error) {
+	admit := c.admit
+	c.admit = func(ctx context.Context, image claudePanelImage) (claudePanelImage, error) {
 		c.rows[0].Registration = "changed"
-		return true, nil
+		return admit(ctx, image)
 	}
 	if _, err := c.setBackground(context.Background(), "1", "enable"); err == nil || len(*commands) != 1 || (*commands)[0][:12] != "[connections" {
 		t.Fatal(err, *commands)
@@ -240,7 +134,6 @@ func TestClaudeBackgroundDisabledIntentSurvivesConnectAndHelperMaintenance(t *te
 	c, commands := backgroundFixture(t)
 	c.userMod = true
 	c.enroll = func(context.Context, claudePanelImage) (string, error) { return "enrolled", nil }
-	c.backgroundReview = func(context.Context, claudePanelCLI, string) (bool, error) { return true, nil }
 	defer c.close()
 	removed, err := c.setBackground(context.Background(), "1", "disable")
 	if err != nil || removed.State != "disabled" || !removed.Preserved {
@@ -318,5 +211,71 @@ func TestClaudeBackgroundDisablePreservesApprovedSiblingAndFailedUndoCompanion(t
 				}
 			}
 		})
+	}
+}
+
+// The person's press on the Claude page is the answer: Enable runs the
+// command at once and raises no question. Only the Panel's own window, which
+// holds the route key, reaches the route; a call without the key or with
+// another key changes nothing.
+func TestClaudeBackgroundEnableRunsOnPressWithoutQuestion(t *testing.T) {
+	c, commands := backgroundFixture(t)
+	defer c.close()
+	p := &servicePanel{claudeConnections: c}
+	mux := http.NewServeMux()
+	const key = "panel-window-key"
+	p.claudeBackgroundRoutes(mux, key)
+	press := func(header string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/connections/claude/background", bytes.NewReader([]byte(`{"revision":"1","action":"enable"}`)))
+		if header != "" {
+			r.Header.Set("X-Panel-Key", header)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	for _, forged := range []string{"", "another-program-key"} {
+		if w := press(forged); w.Code != http.StatusForbidden || len(*commands) != 0 {
+			t.Fatalf("a call without the window's key reached the route: %d %v", w.Code, *commands)
+		}
+	}
+	w := press(key)
+	var result claudeBackgroundState
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.State != "owned" {
+		t.Fatalf("the press: %d %s", w.Code, w.Body.String())
+	}
+	enabled := false
+	for _, command := range *commands {
+		enabled = enabled || strings.HasPrefix(command, "[watch-permission claude enable")
+	}
+	if !enabled {
+		t.Fatalf("the press did not run the command: %v", *commands)
+	}
+}
+
+// Enabling the Asks scope on a press names that scope to the command, and
+// disabling it keeps the message companion the messages scope still needs.
+func TestClaudeBackgroundAsksPressNamesItsScopeAndKeepsMessageCompanion(t *testing.T) {
+	c, commands := backgroundFixture(t)
+	defer c.close()
+	if out, err := c.setBackgroundScope(context.Background(), "1", "enable", "asks"); err != nil || out.State != "owned" {
+		t.Fatal(out, err)
+	}
+	found := false
+	for _, command := range *commands {
+		found = found || strings.HasPrefix(command, "[watch-permission claude enable") && strings.Contains(command, "--scope asks")
+	}
+	if !found {
+		t.Fatal("Asks scope not explicit", *commands)
+	}
+	_, _ = c.command(context.Background(), "fixture", "watch-permission", "claude", "enable")
+	*commands = nil
+	if out, err := c.setBackgroundScope(context.Background(), "1", "disable", "asks"); err != nil || out.State != "disabled" {
+		t.Fatal(out, err)
+	}
+	for _, command := range *commands {
+		if strings.Contains(command, "[plugin claude remove") {
+			t.Fatal("Asks disable removed message companion", *commands)
+		}
 	}
 }

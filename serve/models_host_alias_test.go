@@ -89,7 +89,7 @@ func TestModelsHostAsKeepsThePersonsNameThroughTheRefresh(t *testing.T) {
 	eventually(t, 60*time.Second, "the source's store being accepted", func() bool {
 		return len(providerStates(t, endpoint)[name].Accepted) > 0
 	})
-	if granted, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", ActionInventoryRead,
+	if granted, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", inventoryReadAction,
 		"--resource", storageservice.InventoryResource, "--endpoint", options.endpoint); err != nil || granted.Outcome != "applied" {
 		t.Fatalf("grant inventory read: %+v %v", granted, err)
 	}
@@ -267,7 +267,7 @@ func TestModelsHostAsListsOneServableModelHeldInTheStore(t *testing.T) {
 	eventually(t, 60*time.Second, "the source's store being accepted", func() bool {
 		return len(providerStates(t, endpoint)[name].Accepted) > 0
 	})
-	if granted, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", ActionInventoryRead,
+	if granted, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", inventoryReadAction,
 		"--resource", storageservice.InventoryResource, "--endpoint", options.endpoint); err != nil || granted.Outcome != "applied" {
 		t.Fatalf("grant inventory read: %+v %v", granted, err)
 	}

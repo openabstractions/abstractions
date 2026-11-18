@@ -5,6 +5,8 @@ import (
 	"errors"
 	watchwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,22 +24,22 @@ type codexReceiverTestWatch func(context.Context, gateway.MessagesWatchInput) (g
 func (f codexReceiverTestWatch) MessagesWatch(ctx context.Context, in gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
 	return f(ctx, in)
 }
-func codexReceiverTestBinding(t *testing.T) codexReceiverBinding {
-	return codexReceiverBinding{context: "native-11111111111111111111111111111111", thread: "01a10a6d-d9f4-7c61-9e33-4fe29defa7c6", directory: t.TempDir(), cli: &codexReceiverTestCLI{}, current: func(context.Context) error { return nil }}
+func codexReceiverTestBinding(t *testing.T) receiverBinding {
+	return receiverBinding{context: "native-11111111111111111111111111111111", thread: "01a10a6d-d9f4-7c61-9e33-4fe29defa7c6", directory: t.TempDir(), cli: &codexReceiverTestCLI{}, current: func(context.Context) error { return nil }}
 }
 
 func TestCodexReceiverFixedQueueAndBindingRecheck(t *testing.T) {
 	b := codexReceiverTestBinding(t)
 	calls := 0
-	run := func(ctx context.Context, program, directory string, args []string) (codexCLIResult, error) {
+	run := func(ctx context.Context, program, directory string, args []string) (cliResult, error) {
 		calls++
 		if program != b.cli.Program() || directory != b.directory || !reflect.DeepEqual(args, []string{"queue", "--thread", b.thread, "--message", messagesHookPointer, "--resume"}) {
 			t.Fatal(program, directory, args)
 		}
-		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 10*time.Second {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > codexWakeLease {
 			t.Fatal("unbounded queue")
 		}
-		return codexCLIResult{}, nil
+		return cliResult{}, nil
 	}
 	if err := b.dispatch(context.Background(), run); err != nil || calls != 1 {
 		t.Fatal(err, calls)
@@ -45,6 +47,32 @@ func TestCodexReceiverFixedQueueAndBindingRecheck(t *testing.T) {
 	b.current = func(context.Context) error { return errors.New("connection ended or paused") }
 	if err := b.dispatch(context.Background(), run); err == nil || calls != 1 {
 		t.Fatal("lost binding dispatched", err, calls)
+	}
+}
+
+// A queue command that never returns ends when the wake's lease ends; the
+// dispatch reports a queue failure, so the receiver restarts, and the log
+// names the lease.
+func TestCodexQueueThatHangsEndsAtTheWakeLease(t *testing.T) {
+	prior, priorLog := codexWakeLease, messagesCauseLog
+	var mu sync.Mutex
+	var logged strings.Builder
+	codexWakeLease, messagesCauseLog = 0, lockedWriter{&mu, &logged}
+	t.Cleanup(func() { codexWakeLease, messagesCauseLog = prior, priorLog })
+	b := codexReceiverTestBinding(t)
+	run := func(ctx context.Context, _, _ string, _ []string) (cliResult, error) {
+		<-ctx.Done()
+		return cliResult{}, ctx.Err()
+	}
+	err := b.dispatch(t.Context(), run)
+	var queue *codexReceiverQueueError
+	if !errors.As(err, &queue) {
+		t.Fatalf("a hung queue: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(logged.String(), "OA_CODEX_RECEIVING queue_lease_ended thread="+b.thread) {
+		t.Fatalf("the log: %q", logged.String())
 	}
 }
 
@@ -82,18 +110,18 @@ func TestCodexReceiverSuspensionAtWatchAndQueueBoundaries(t *testing.T) {
 				}
 				return gateway.MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "same", Wake: wake, PendingUntilUnixMs: time.Now().Add(time.Minute).UnixMilli()}, WatchMetadata: gateway.WatchMetadata{Context: binding.context}}, nil
 			})
-			run := codexReceivingQueue(context.Background(), b, binding.cli, binding.thread, func(context.Context, string, string, []string) (codexCLIResult, error) {
+			run := codexReceivingQueue(context.Background(), b, binding.cli, binding.thread, func(context.Context, string, string, []string) (cliResult, error) {
 				queues++
 				if phase == "unknown-queue" {
-					return codexCLIResult{}, errors.New("driver reply lost")
+					return cliResult{}, errors.New("driver reply lost")
 				}
 				if phase == "warning-queue" {
-					return codexCLIResult{Diagnostic: []byte("resume failed")}, nil
+					return cliResult{Diagnostic: []byte("resume failed")}, nil
 				}
 				if phase == "accepted" {
 					a.SetReady(false)
 				}
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			})
 			err := runCodexInboxReceiver(context.Background(), binding, watch, run, time.Now, func(context.Context, time.Duration) error {
 				pauses++
@@ -143,9 +171,9 @@ func TestCodexReceiverSuspensionNeverCrossesLeaseRevocationOrCLIIdentity(t *test
 			err := runCodexInboxReceiver(context.Background(), binding, codexReceiverTestWatch(func(context.Context, gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
 				reads++
 				return gateway.MessagesWatchResult{}, nil
-			}), func(context.Context, string, string, []string) (codexCLIResult, error) {
+			}), func(context.Context, string, string, []string) (cliResult, error) {
 				queues++
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			}, time.Now, func(context.Context, time.Duration) error {
 				pauses++
 				if pauses > 1 {
@@ -192,9 +220,9 @@ func TestCodexReceiverTransientReadRecoversOriginalRevision(t *testing.T) {
 				}
 				return gateway.MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: revision, Wake: revision, PendingUntilUnixMs: at.Add(time.Minute).UnixMilli()}, WatchMetadata: gateway.WatchMetadata{Context: b.context}}, nil
 			})
-			err := runCodexInboxReceiver(context.Background(), b, watch, func(context.Context, string, string, []string) (codexCLIResult, error) {
+			err := runCodexInboxReceiver(context.Background(), b, watch, func(context.Context, string, string, []string) (cliResult, error) {
 				queued++
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			}, func() time.Time { return at }, func(context.Context, time.Duration) error {
 				if reads == 3 {
 					return stop
@@ -238,9 +266,9 @@ func TestCodexReceiverRecoveryRefusesLossAndExpires(t *testing.T) {
 				}
 				return page, nil
 			})
-			err := runCodexInboxReceiver(ctx, b, watch, func(context.Context, string, string, []string) (codexCLIResult, error) {
+			err := runCodexInboxReceiver(ctx, b, watch, func(context.Context, string, string, []string) (cliResult, error) {
 				queued++
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			}, func() time.Time { return at }, func(context.Context, time.Duration) error {
 				if mode == "cancel" {
 					cancel()
@@ -284,9 +312,9 @@ func TestCodexReceiverMalformedNativeReplyNeverRetries(t *testing.T) {
 			return good.ExchangeFrame(frame)
 		})), nil
 	}}
-	err := runCodexInboxReceiver(context.Background(), binding, b, func(context.Context, string, string, []string) (codexCLIResult, error) {
+	err := runCodexInboxReceiver(context.Background(), binding, b, func(context.Context, string, string, []string) (cliResult, error) {
 		queued++
-		return codexCLIResult{}, nil
+		return cliResult{}, nil
 	}, time.Now, func(context.Context, time.Duration) error { return nil })
 	if err == nil || frames != 1 || queued != 0 {
 		t.Fatal(err, frames, queued)
@@ -337,14 +365,14 @@ func TestCodexReceiverNativeWatchTransportRecovery(t *testing.T) {
 	}}
 	binding.current = func(ctx context.Context) error { return codexReceivingPresence(ctx, b) }
 	stop := errors.New("finished")
-	err := runCodexInboxReceiver(context.Background(), binding, b, func(ctx context.Context, _, _ string, _ []string) (codexCLIResult, error) {
+	err := runCodexInboxReceiver(context.Background(), binding, b, func(ctx context.Context, _, _ string, _ []string) (cliResult, error) {
 		call, done, ok := b.BeginNativeTool(ctx, "oa_messages_watch")
 		defer done()
 		if !ok || call.Err() != nil {
-			return codexCLIResult{}, errors.New("admission failed")
+			return cliResult{}, errors.New("admission failed")
 		}
 		queued++
-		return codexCLIResult{}, nil
+		return cliResult{}, nil
 	}, func() time.Time { return at }, func(context.Context, time.Duration) error {
 		if reads == 3 {
 			return stop
@@ -378,9 +406,9 @@ func TestCodexReceiverRecoveryRejectsLatePageAndSuspendedAdmission(t *testing.T)
 				at = at.Add(codexObservationRecovery)
 				return gateway.MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "late", Wake: "0001", PendingUntilUnixMs: at.Add(time.Minute).UnixMilli()}, WatchMetadata: gateway.WatchMetadata{Context: binding.context}}, nil
 			})
-			err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (codexCLIResult, error) {
+			err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
 				queued++
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			}, func() time.Time { return at }, func(context.Context, time.Duration) error {
 				pauses++
 				if mode == "suspended" {
@@ -412,10 +440,10 @@ func TestCodexReceiverCancellationJoinsSingleDispatch(t *testing.T) {
 		return gateway.MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "one", Wake: "0001", PendingUntilUnixMs: time.Now().Add(time.Minute).UnixMilli()}, WatchMetadata: gateway.WatchMetadata{Context: b.context}}, nil
 	})
 	go func() {
-		done <- runCodexInboxReceiver(ctx, b, watch, func(call context.Context, _ string, _ string, _ []string) (codexCLIResult, error) {
+		done <- runCodexInboxReceiver(ctx, b, watch, func(call context.Context, _ string, _ string, _ []string) (cliResult, error) {
 			close(entered)
 			<-call.Done()
-			return codexCLIResult{}, call.Err()
+			return cliResult{}, call.Err()
 		}, time.Now, func(ctx context.Context, _ time.Duration) error { return ctx.Err() })
 	}()
 	<-entered

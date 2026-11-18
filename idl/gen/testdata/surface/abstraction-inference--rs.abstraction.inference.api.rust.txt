@@ -140,6 +140,14 @@ pub enum ChatReasoningEffort
   pub const ALL: [Self; 4]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod chat_reasoning_level
+  pub const NONE: &str
+  pub const LOW: &str
+  pub const MEDIUM: &str
+  pub const HIGH: &str
+  pub const MAX: &str
+  pub const ON: &str
+  pub const ALL: [&str; 6]
 pub mod seal_omission
   pub const ENCODED_SIZE: &str
   pub const INCOMPATIBLE_ORIGIN: &str
@@ -611,6 +619,7 @@ pub struct ChatReasoningApplied
   budget: ::std::option::Option<i64>
   support: ::std::string::String
   budget_support: ::std::option::Option<::std::string::String>
+  level: ::std::option::Option<::std::string::String>
 pub struct ChatResult
   outcome: ChatResultOutcome
   cause: ::std::string::String

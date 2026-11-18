@@ -332,6 +332,29 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 			t.Fatalf("removal: %+v %v, want %v", got, err, want)
 		}
 	}
+	// removeVerified removes the file a fresh verified pair names. The
+	// removal is a third observation, which must come within ten Graces of
+	// the pair's first; on a loaded machine it can come later, and the
+	// product then refuses without removing anything. Only that refusal,
+	// with the file still in the store, starts a new pair.
+	removeVerified := func(remover api.ContentRemover, inventory api.InventorySource, want api.RemoveOutcome) string {
+		t.Helper()
+		deadline := testWaitDeadline(t)
+		for {
+			ticket := target(inventory)
+			got, err := remover.Remove(ticket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, present := store.Find(digest); got.Outcome == api.RemoveOutcomeUnavailable && present && time.Now().Before(deadline) {
+				continue
+			}
+			if got.Outcome != want {
+				t.Fatalf("removal: %+v, want %v", got, want)
+			}
+			return ticket
+		}
+	}
 	var earlier string
 	run(func(remove api.ContentRemover, inventory api.InventorySource, _ listen.FrameClient) {
 		expect(remove, digest, api.RemoveOutcomeForbidden)
@@ -358,7 +381,7 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 		ticket := target(inventory)
 		bits := strings.Split(ticket, ".")
 		expect(remove, strings.Replace(ticket, bits[2], strings.Repeat("a", 32), 1), api.RemoveOutcomeForbidden)
-		expect(remove, ticket, api.RemoveOutcomeUnavailable)
+		ticket = removeVerified(remove, inventory, api.RemoveOutcomeUnavailable)
 		expect(remove, ticket, api.RemoveOutcomeNotFound)
 		book, err := asks.LoadApplicationBook(bookPath)
 		if err != nil {
@@ -470,7 +493,7 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 	}
 	_ = keep()
 	run(func(remover api.ContentRemover, inventory api.InventorySource, transport listen.FrameClient) {
-		expect(remover, target(inventory), api.RemoveOutcomeRemoved)
+		removeVerified(remover, inventory, api.RemoveOutcomeRemoved)
 		page, err := storageservice.ArchiveRestore(ctx, transport, "")
 		if err != nil || len(page.Entries) != 1 || !page.Entries[0].Available || page.Entries[0].Occurrence == acceptedSelection {
 			t.Fatalf("a fresh exact removal did not offer its own restore: %+v %v", page, err)

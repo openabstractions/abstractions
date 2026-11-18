@@ -187,8 +187,11 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, zipfile.BadZipFile, json.JSONDecodeError) as error:
         print("FAIL ", error)
         return 1
-    msi = out / f"{args.app_id}-{args.version}.msi"
     sys.path.insert(0, str(HERE.parent))
+    import package_names  # noqa: PLC0415
+    # A title that follows "OpenAbstractions for <App>" names the file; an older title keeps the app id.
+    msi = out / (package_names.file_name(args.title, args.version) if package_names.is_title(args.title)
+                 else f"{args.app_id}-{args.version}.msi")
     from wix_paths import refuse_long_staged_paths  # noqa: PLC0415
     try:
         refuse_long_staged_paths(out, payload, msi)

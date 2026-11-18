@@ -93,7 +93,7 @@ func TestModelsHostCommandDeclaresNoLeaseEndpoint(t *testing.T) {
 
 	// models host reads the inventory as this program, which the person
 	// would allow once.
-	if granted, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", ActionInventoryRead,
+	if granted, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", inventoryReadAction,
 		"--resource", storageservice.InventoryResource, "--endpoint", options.endpoint); err != nil || granted.Outcome != "applied" {
 		t.Fatalf("grant inventory read: %+v %v", granted, err)
 	}

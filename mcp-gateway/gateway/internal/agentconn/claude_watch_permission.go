@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
@@ -177,7 +176,7 @@ func claudeWatchCommand(args []string, output, diagnostics io.Writer) int {
 	if f.NArg() != 0 || !filepath.IsAbs(*state) || !filepath.IsAbs(*cli) || (*scope != "messages" && *scope != "asks") || (action != "status" && action != "enable" && action != "disable") {
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := starterContext()
 	defer cancel()
 	rule := claudeWatchRule
 	if *scope == "asks" {

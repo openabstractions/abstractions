@@ -11,8 +11,9 @@ import (
 // 30-day lapse, the one-question delegation shows no lifetime, and the
 // general editor points to Answering access for the answer-for-you permission.
 func TestRightsPageAnsweringAccessNamesLapse(t *testing.T) {
-	section := rightsPage[strings.Index(rightsPage, `<section id="assistant"`):]
-	section = section[:strings.Index(section, `</section>`)]
+	// Answering access opens under More, as an expander.
+	section := rightsPage[strings.Index(rightsPage, `<details id="assistant"`):]
+	section = section[:strings.Index(section, `<details id="rights-advanced"`)]
 	if !strings.Contains(section, `Stays on until you stop it.`) {
 		t.Fatal("Answering access lacks the 30-day lapse line")
 	}

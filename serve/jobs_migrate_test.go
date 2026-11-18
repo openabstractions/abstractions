@@ -316,7 +316,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 			t.Fatal("managed runtime did not start on the migrated root:", err)
 		}
 		assertListenersReleased(t, o)
-	case <-time.After(20 * time.Second):
+	case <-testWait(t):
 		t.Fatal("managed runtime startup")
 	}
 	if started {
@@ -328,7 +328,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 		}
 	}
 
-	wait, cancelWait := context.WithTimeout(context.Background(), 20*time.Second)
+	wait, cancelWait := testWaitContext(t, context.Background())
 	defer cancelWait()
 	finalState := map[job.State]string{job.StatePending: "cancelled", job.StateRunning: "complete", job.StateTransferred: "failed", job.StateComplete: "complete", job.StateFailed: "failed", job.StateCancelled: "cancelled"}
 	// Darwin's peer transport cannot satisfy listen.Program. The measured

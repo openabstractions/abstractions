@@ -252,7 +252,7 @@ func (h *hostChatBinding) bind(call context.Context, meta []byte) (*messagesBack
 			var state *wakeTicketState
 			var err error
 			if starter, ok := h.host.(HostChatTurnStarter); ok && starter.StartsOpenTurns() {
-				state, err = codexWakeReceipt(route, h.b.application, receiver.contextName, binding.ChatID)
+				state, err = openTurnWakeReceipt(route, h.b.application, receiver.contextName, binding.ChatID)
 			} else {
 				state, err = chatWakeReceiptWithRandom(route, h.b.application, receiver.contextName, binding.ChatID, rand.Reader)
 			}
@@ -385,7 +385,7 @@ func (hostChatWakeCLI) Check(context.Context) error { return nil }
 // the watch resumes for the next message; ctx ends the loop.
 func runHostChatWake(ctx context.Context, host HostChat, b *messagesBackend, chatID string, wakeState func() *wakeTicketState) {
 	pause := func(ctx context.Context, d time.Duration) error {
-		timer := time.NewTimer(d / codexReceiverPauseDivisor)
+		timer := time.NewTimer(d / receiverPauseDivisor)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
@@ -394,7 +394,7 @@ func runHostChatWake(ctx context.Context, host HostChat, b *messagesBackend, cha
 			return nil
 		}
 	}
-	progress := new(codexReceiverProgress)
+	progress := new(receiverProgress)
 	for ctx.Err() == nil {
 		state := wakeState()
 		if state == nil {
@@ -406,7 +406,7 @@ func runHostChatWake(ctx context.Context, host HostChat, b *messagesBackend, cha
 		if receiver == nil {
 			return
 		}
-		binding := codexReceiverBinding{
+		binding := receiverBinding{
 			context:  receiver.contextName,
 			thread:   chatID,
 			hostTurn: true,
@@ -415,7 +415,7 @@ func runHostChatWake(ctx context.Context, host HostChat, b *messagesBackend, cha
 			observe:  func(string) {},
 		}
 		run := hostChatWakeRunner(ctx, host, receiver, state, chatID)
-		err := runCodexInboxReceiverProgress(ctx, binding, receiver, run, time.Now, pause, progress)
+		err := runInboxReceiverProgress(ctx, binding, receiver, run, time.Now, pause, progress)
 		if ctx.Err() != nil {
 			return
 		}
@@ -430,51 +430,56 @@ func runHostChatWake(ctx context.Context, host HostChat, b *messagesBackend, cha
 
 // hostChatWakeRunner reserves the offered wake's ticket, builds its pointer,
 // starts the Host's turn and records the wake only when a turn started.
-func hostChatWakeRunner(ctx context.Context, host HostChat, receiver *messagesBackend, state *wakeTicketState, chatID string) codexSetupRunner {
-	return func(request context.Context, _, _ string, _ []string) (codexCLIResult, error) {
+func hostChatWakeRunner(ctx context.Context, host HostChat, receiver *messagesBackend, state *wakeTicketState, chatID string) setupRunner {
+	return func(request context.Context, _, _ string, _ []string) (cliResult, error) {
 		page, err := receiver.MessagesWatch(request, gateway.MessagesWatchInput{WaitMs: 0})
 		if err != nil || page.Outcome.String() != "page" {
-			return codexCLIResult{}, &codexQueueNotStarted{cause: errors.Join(err, errors.New("host chat wake recheck unavailable"))}
+			return cliResult{}, &queueNotStarted{cause: errors.Join(err, errors.New("host chat wake recheck unavailable"))}
 		}
 		wake := page.Wake
 		if wake == "" {
-			return codexCLIResult{}, &codexQueueNotStarted{cause: errors.New("host chat wake no longer offered")}
+			return cliResult{}, &queueNotStarted{cause: errors.New("host chat wake no longer offered")}
 		}
 		if state == nil || state.Pointer == nil || state.Reserve == nil {
-			return codexCLIResult{}, &codexQueueNotStarted{cause: errors.New("host chat wake state unavailable")}
+			return cliResult{}, &queueNotStarted{cause: errors.New("host chat wake state unavailable")}
 		}
 		if state.Held != nil {
 			if held, err := state.Held(request); err != nil {
-				return codexCLIResult{}, &codexQueueNotStarted{cause: err}
+				return cliResult{}, &queueNotStarted{cause: err}
 			} else if held {
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			}
 		}
 		ticket, err := state.Reserve(request, wake)
 		if err != nil {
-			return codexCLIResult{}, &codexQueueNotStarted{cause: err}
+			return cliResult{}, &queueNotStarted{cause: err}
 		}
 		text, promptErr := state.Pointer(request, ticket, page.WakeSender)
 		if promptErr != nil || text == "" {
-			return codexCLIResult{}, &codexQueueNotStarted{cause: errors.Join(promptErr, errors.New("host chat wake pointer unavailable"))}
+			return cliResult{}, &queueNotStarted{cause: errors.Join(promptErr, errors.New("host chat wake pointer unavailable"))}
 		}
 		started, err := startHostChatTurn(ctx, host, receiver.contextName, text, chatID)
-		if err != nil {
+		if err != nil || !started {
 			if state.Withdraw != nil {
 				_ = state.Withdraw(request, wake)
 			}
-			return codexCLIResult{}, &codexQueueNotStarted{cause: err}
-		}
-		if !started {
-			if state.Withdraw != nil {
-				_ = state.Withdraw(request, wake)
+			reason := wire.WakeBlockedWakeUnsupported
+			if err != nil {
+				reason = wire.WakeBlockedWakeFailed
 			}
-			return codexCLIResult{}, nil
+			log.Printf("agent plug: open chat wake did not start: the Host has no turn for chat %s now (%s: %v); the message waits in the inbox", chatID, reason, err)
+			if c, nativeErr := receiver.native(request); nativeErr == nil {
+				receiver.turnWakeBlocked(c, reason)
+			}
+			if err != nil {
+				return cliResult{}, &queueNotStarted{cause: err}
+			}
+			return cliResult{}, nil
 		}
 		if c, nativeErr := receiver.native(request); nativeErr == nil {
 			receiver.turnWake(c, wake)
 		}
-		return codexCLIResult{}, nil
+		return cliResult{}, nil
 	}
 }
 

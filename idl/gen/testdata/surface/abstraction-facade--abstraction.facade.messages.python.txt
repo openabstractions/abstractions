@@ -298,6 +298,7 @@ class MessagesClient(Messages)
   stop_for_person(message_id: str) -> StopResult
   request_full_tools(instance: str, source_context: str, request: FullToolsRequest) -> FullToolsResult
   turn_wake(instance: str, source_context: str, wake: str) -> TurnWakeResult
+  turn_wake_with_blocked(instance: str, source_context: str, wake: str, blocked: WakeBlocked | None) -> TurnWakeResult
   person_turn(instance: str, source_context: str) -> TurnWakeResult
 class MessagesDispatcher
   __init__(handler)

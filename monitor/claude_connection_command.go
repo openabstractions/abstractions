@@ -56,17 +56,10 @@ func (e *panelConfigurationError) Error() string {
 }
 func (e *panelConfigurationError) Unwrap() error { return e.cause }
 
-// The plugin owner has a thirty-second deadline. Let it report and join before
-// the outer command owner expires; ordinary inventory commands keep their budget.
-func panelConfigurationBudget(args []string) time.Duration {
-	if len(args) >= 3 && args[0] == "plugin" && args[1] == "claude" {
-		switch args[2] {
-		case "install", "update", "remove":
-			return 35 * time.Second
-		}
-	}
-	return 25 * time.Second
-}
+// panelCommandStopConfirm bounds the confirmation that a stopped connection
+// command's process tree has exited. The command itself runs until its caller
+// ends it: the person's Cancel, the closed window or the ended request.
+const panelCommandStopConfirm = 10 * time.Second
 
 // Never forward raw vendor stderr, which may contain profile or credential
 // values. Accept only the gateway's closed diagnostic vocabulary:
@@ -213,7 +206,7 @@ func runPanelConfigurationCommand(parent context.Context, program string, args [
 			err = failure
 		}
 	}()
-	ctx, cancel := context.WithTimeout(parent, panelConfigurationBudget(args))
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	platform := layout.Current()
 	roots, err := layout.Resolve(platform)
@@ -276,7 +269,7 @@ func runPanelConfigurationCommand(parent context.Context, program string, args [
 	stage = "command_start"
 	child, err := supervision.Start(ctx, supervision.Options{Executable: program, Args: args,
 		Dir: temporary, Env: env, Stdin: input, Stdout: outWrite, Stderr: errWrite,
-		ForceTimeout: 3 * time.Second, ProcessMemoryLimit: 1 << 30})
+		ForceTimeout: panelCommandStopConfirm, ProcessMemoryLimit: 1 << 30})
 	if err != nil {
 		return nil, err
 	}
@@ -303,6 +296,10 @@ func runPanelConfigurationCommand(parent context.Context, program string, args [
 	status, waitErr := child.Wait()
 	exit, known := child.Exit()
 	closed = known && exit.Unknown == ""
+	if waitErr != nil {
+		// Supervision's own words; the command's output stays out of the log.
+		log.Printf("connection command: %v", waitErr)
+	}
 	if waitErr != nil || !closed {
 		_ = outRead.Close()
 		_ = errRead.Close()

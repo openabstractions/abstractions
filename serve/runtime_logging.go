@@ -49,6 +49,49 @@ func runtimeSetupMilestones(r *runtimeRights, signed func(context.Context, *iden
 	}
 }
 
+// providerLifecycleRecords are the model host's records of a model's load
+// and its engine's stop and of a saved chat state's save, restore and
+// discard: a few records per load.
+var providerLifecycleRecords = map[string]bool{
+	"model load":         true,
+	"model engine stops": true,
+	"prompt cache":       true,
+	"prompt cache: discarded a saved chat state": true,
+}
+
+// runtimeKeptMilestones recognizes the INFO records the log keeps at every
+// keep level: the installed Panel's setup milestones (setup) and the
+// lifecycle records of OA's own providers. A provider is OA's own when the
+// writing process is the child this runtime started for a declaration with
+// product standing and still supervises. The program or message a record
+// names decides nothing.
+func runtimeKeptMilestones(setup func(context.Context, *identity.Peer, string) bool, providers *runtimeProviders) func(context.Context, *identity.Peer, string) bool {
+	if providers == nil {
+		return setup
+	}
+	return func(ctx context.Context, peer *identity.Peer, message string) bool {
+		if providerLifecycleRecords[message] {
+			return ownProviderProcess(providers.sorted(), providers.shippedProvider, peer)
+		}
+		return setup != nil && setup(ctx, peer, message)
+	}
+}
+
+// ownProviderProcess reports whether peer is the process a supervisor in
+// supervisors started and still supervises, by program, PID and start time
+// as wrap@1 admits its model host, for a local declaration with product
+// standing (shipped).
+func ownProviderProcess(supervisors []*providerSupervisor, shipped func(providerFile) bool, peer *identity.Peer) bool {
+	for _, s := range supervisors {
+		d := s.file.Declaration
+		if d.remote() || d.host() || s.file.Disabled || !keyWrapAdmits([]*providerSupervisor{s}, peer) {
+			continue
+		}
+		return shipped(s.file)
+	}
+	return false
+}
+
 // runtimeAttributedLogWriter is only for trusted self-generated events. The
 // raw provider remains the receiving service's sink and retention consumer.
 func runtimeAttributedLogWriter(out logstore.Sink) (logstore.Sink, error) {
@@ -238,7 +281,6 @@ func runtimeLogReads(directory *applicationDirectory, decide func(context.Contex
 	}
 }
 
-
 // runtimeSameImage recognizes a process of the runtime's own held image:
 // the image file this process runs, by file identity and digest. On Linux
 // the file identity is the device and inode of /proc/<pid>/exe; when it
@@ -292,4 +334,5 @@ func runtimeImage() (key, digest string, err error) {
 	}
 	return key, hex.EncodeToString(sum.Sum(nil)), nil
 }
+
 var errRuntimeLogBoxed = fmt.Errorf("%w: a box reads no runtime records", logservice.ErrRuntimeLogRefused)

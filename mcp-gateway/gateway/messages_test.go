@@ -273,7 +273,8 @@ func TestMessagesRemoteClaimsAreExplicitlyUnverified(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "from paired peer "+fmt.Sprintf("%q", peer)) || !strings.Contains(text, "unverified program claim \"claim.exe\"") || !strings.Contains(text, "not person consent") {
+	header, inside, _ := strings.Cut(text, "OA_UNTRUSTED_")
+	if !strings.Contains(header, "from paired computer "+fmt.Sprintf("%q", peer)) || strings.Contains(header, "claim.exe") || !strings.Contains(inside, `"program_label": "claim.exe"`) || !strings.Contains(header, "not person consent") {
 		t.Fatal(text)
 	}
 }

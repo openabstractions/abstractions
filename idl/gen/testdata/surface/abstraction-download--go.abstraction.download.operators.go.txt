@@ -1,4 +1,31 @@
 type Raw string
+type RestartOutcome string
+const RestartOutcomeRestarted
+const RestartOutcomeUnfinished
+const RestartOutcomeComplete
+const RestartOutcomeUnsupported
+const RestartOutcomeInvalid
+const RestartOutcomeUnknown
+const RestartOutcomeForbidden
+const RestartOutcomeUnavailable
+const RestartOutcomeAppRemoved
+const RestartOutcomeNotPermitted
+func RestartOutcomeValues() []RestartOutcome
+func (RestartOutcome) IsKnown() bool
+func (RestartOutcome) Known() bool
+type DeletePartialOutcome string
+const DeletePartialOutcomeDeleted
+const DeletePartialOutcomeNothingKept
+const DeletePartialOutcomeUnfinished
+const DeletePartialOutcomeInUse
+const DeletePartialOutcomeUnsupported
+const DeletePartialOutcomeInvalid
+const DeletePartialOutcomeUnknown
+const DeletePartialOutcomeForbidden
+const DeletePartialOutcomeUnavailable
+func DeletePartialOutcomeValues() []DeletePartialOutcome
+func (DeletePartialOutcome) IsKnown() bool
+func (DeletePartialOutcome) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -95,6 +122,7 @@ func (EndpointDescriptionOutcome) IsKnown() bool
 func (EndpointDescriptionOutcome) Known() bool
 var ResourceActions
 var RaiseExtensions
+var SourceWords
 var RefusalRules
 type DownloadRow struct
   Head string
@@ -117,11 +145,22 @@ type DownloadRow struct
   Refusal string
   UpdatedAt string
   Digest string
+  PartialBytes int64
+  Source string
 type DownloadPage struct
   Outcome oaImported3
   Rows []DownloadRow
   Next string
   Complete bool
+type RestartResult struct
+  Outcome RestartOutcome
+  Operation string
+  KeptBytes int64
+  Reason string
+type DeletePartialResult struct
+  Outcome DeletePartialOutcome
+  Freed int64
+  Reason string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -192,6 +231,8 @@ func RemoteMethodProfile(service interface{}, contract, method string) string
 type DownloadOperator interface
   ListDownloads(cursor string, limit int64) (DownloadPage, error)
   RaiseOperation(operationID string) (oaImported4, error)
+  RestartOperation(operationID string) (RestartResult, error)
+  DeletePartial(operationID string) (DeletePartialResult, error)
 type DownloadOperatorTransport interface
   FrameExchanger
 type DownloadOperatorClient struct
@@ -203,6 +244,8 @@ func (DownloadOperatorClient) WithContext(ctx context.Context) *DownloadOperator
 func (DownloadOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (DownloadOperatorClient) ListDownloads(cursor string, limit int64) (result DownloadPage, err error)
 func (DownloadOperatorClient) RaiseOperation(operationID string) (result oaImported4, err error)
+func (DownloadOperatorClient) RestartOperation(operationID string) (result RestartResult, err error)
+func (DownloadOperatorClient) DeletePartial(operationID string) (result DeletePartialResult, err error)
 func (DownloadOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
 func (DownloadOperatorDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (DownloadOperatorDispatcher) ServiceContract() string
@@ -218,3 +261,11 @@ func DecodeDownloadPageAt(in []byte, depth, limit int) (*DownloadPage, int, erro
 func EncodeDownloadPageAt(v *DownloadPage, depth int) []byte
 func EncodeDownloadPage(v *DownloadPage) []byte
 func DecodeDownloadPage(in []byte) (*DownloadPage, error)
+func DecodeRestartResultAt(in []byte, depth, limit int) (*RestartResult, int, error)
+func EncodeRestartResultAt(v *RestartResult, depth int) []byte
+func EncodeRestartResult(v *RestartResult) []byte
+func DecodeRestartResult(in []byte) (*RestartResult, error)
+func DecodeDeletePartialResultAt(in []byte, depth, limit int) (*DeletePartialResult, int, error)
+func EncodeDeletePartialResultAt(v *DeletePartialResult, depth int) []byte
+func EncodeDeletePartialResult(v *DeletePartialResult) []byte
+func DecodeDeletePartialResult(in []byte) (*DeletePartialResult, error)

@@ -223,10 +223,10 @@ func factoryResetCommandWithRoots(args []string, out io.Writer, roots func(bool)
 	if err != nil {
 		// What holds the account is usually a product or program the same
 		// refusal names.
-		return errors.Join(fmt.Errorf("factory-reset: runtime or Panel is busy: %w", err), factoryResetOffline())
+		return errors.Join(fmt.Errorf("factory-reset: runtime or Panel is busy: %w", err), factoryResetOffline(io.Discard))
 	}
 	defer unlock()
-	if err := factoryResetOffline(); err != nil {
+	if err := factoryResetOffline(out); err != nil {
 		return err
 	}
 	releaseProfile, err := factoryResetProfileGuard(ctx, r)

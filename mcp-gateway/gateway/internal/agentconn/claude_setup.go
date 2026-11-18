@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
@@ -99,7 +98,7 @@ func claudeSetupCommand(args []string, output, diagnostics io.Writer) int {
 		checkLine(diagnostics, "Claude setup: invalid command; use connect claude --help or disconnect claude --help")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := starterContext()
 	defer cancel()
 	self, err := options.helper.resolve(ctx)
 	if err == nil {

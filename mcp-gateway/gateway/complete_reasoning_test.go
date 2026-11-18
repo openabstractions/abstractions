@@ -99,8 +99,8 @@ func TestCompleteSendsReasoningAndAnImageOnChat3(t *testing.T) {
 	if err != nil || resumed.OperationID != out.OperationID || resumed.Text != "answer" {
 		t.Fatalf("resume %+v %v", resumed, err)
 	}
-	if _, err := chat3Reasoning(CompleteInput{ReasoningEffort: "max"}); err == nil {
-		t.Fatal("an effort outside none, low, medium and high was taken")
+	if _, err := chat3Reasoning(CompleteInput{ReasoningEffort: "xhigh"}); err == nil {
+		t.Fatal("an effort outside none, low, medium, high, max and on was taken")
 	}
 }
 

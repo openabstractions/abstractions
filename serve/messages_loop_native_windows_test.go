@@ -186,6 +186,8 @@ func TestMessageLoopNativeDefaultAndExplicitLimitsStopOneThreadAndNewSendWorks(t
 func assertNativeLoopStopsAt(t *testing.T, limit int, explicit bool) {
 	t.Helper()
 	f := messagesObserveFixture(t)
+	// The one-minute presence leases outlast the sends however slowly they run.
+	f.run.d.now = func() time.Time { return *f.now }
 	f.store.loopLimit = f.store.configuredMessageLoopLimit
 	if explicit {
 		setMessageLoopFixtureLimit(t, f.store, limit)

@@ -249,11 +249,24 @@ func (d *applicationDirectory) agentOperatorWhy(ctx context.Context, s rights.Su
 // enrollmentImageContinues asks the rights owner's AppContinues when the
 // image at an enrolled app's place changed key.
 func (d *applicationDirectory) enrollmentImageContinues(ctx context.Context, name string, m selfMark, image applicationAgentImage) bool {
-	if m.Agent == nil || m.Agent.Account != d.owner || m.Agent.Binding != image.Binding || !samePrograms(m.Program, image.Program) || d.connectRules == nil || d.connectRules.policy == nil {
+	if m.Agent == nil || m.Agent.Account != d.owner || m.Agent.Binding != image.Binding || !samePrograms(m.Program, image.Program) {
 		return false
 	}
-	accepted, err := d.connectRules.policy.ProgramImageContinues(ctx, rights.Subject{Account: d.owner, Program: m.Program}, name, image.Key, image.Hash)
+	accepted, err := d.appImageContinues(ctx, name, m.Program, image.Key, image.Hash)
 	return err == nil && accepted
+}
+
+// appImageContinues reports whether Rights accepts the image now at program as
+// the app the person approved under name.
+func (d *applicationDirectory) appImageContinues(ctx context.Context, name, program, key, hash string) (bool, error) {
+	subject := rights.Subject{Account: d.owner, Program: program}
+	if d.imageContinues != nil {
+		return d.imageContinues(ctx, subject, name, key, hash)
+	}
+	if d.connectRules == nil || d.connectRules.policy == nil {
+		return false, nil
+	}
+	return d.connectRules.policy.ProgramImageContinues(ctx, subject, name, key, hash)
 }
 
 func agentEnrollmentView(name, program, binding, account string, m selfMark) applications.AgentEnrollment {

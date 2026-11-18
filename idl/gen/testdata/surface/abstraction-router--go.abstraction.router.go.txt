@@ -4,6 +4,8 @@ const ReasoningEffortNone
 const ReasoningEffortLow
 const ReasoningEffortMedium
 const ReasoningEffortHigh
+const ReasoningEffortMax
+const ReasoningEffortOn
 func ReasoningEffortValues() []ReasoningEffort
 func (ReasoningEffort) IsKnown() bool
 func (ReasoningEffort) Known() bool
@@ -100,6 +102,22 @@ func (HostsObservationOutcome) UnmarshalJSON(data []byte) error
 func HostsObservationOutcomeValues() []HostsObservationOutcome
 func (HostsObservationOutcome) IsKnown() bool
 func (HostsObservationOutcome) Known() bool
+type ResidentOutcome string
+const ResidentOutcomeLoaded
+const ResidentOutcomeLoading
+const ResidentOutcomeUnloaded
+const ResidentOutcomeUnloading
+const ResidentOutcomeNotLoaded
+const ResidentOutcomeInsufficient
+const ResidentOutcomeKept
+const ResidentOutcomeUnsupported
+const ResidentOutcomeUnknown
+const ResidentOutcomeInvalid
+const ResidentOutcomeForbidden
+const ResidentOutcomeUnavailable
+func ResidentOutcomeValues() []ResidentOutcome
+func (ResidentOutcome) IsKnown() bool
+func (ResidentOutcome) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -300,6 +318,7 @@ type ResidentModel struct
   UnloadAt string
   LoadedBy string
   LoadReason string
+  Unloadable bool
 type HostState struct
   Host string
   Base string
@@ -398,6 +417,12 @@ type ModalityPage struct
 type HostsObservation struct
   Outcome HostsObservationOutcome
   Next string
+type ResidentChange struct
+  Outcome ResidentOutcome
+  Host string
+  Model string
+  Freed int64
+  Reason string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -445,6 +470,8 @@ type DispatchError string
 func (DispatchError) Error() string
 func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
 func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
+func ServiceName(frame []byte) (string, error)
+func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
   ExchangeFrame(frame []byte) ([]byte, error)
 type ServiceError struct
@@ -497,3 +524,24 @@ func (RouterDispatcher) DescribeServiceDefinitionHash() string
 func (RouterDispatcher) WriteFrame(frame []byte) error
 func (RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 func (RouterDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+type Residents interface
+  Load(host, model string) (ResidentChange, error)
+  Unload(host, model string) (ResidentChange, error)
+type ResidentsTransport interface
+  FrameExchanger
+type ResidentsClient struct
+func NewResidentsClient(t ResidentsTransport) *ResidentsClient
+type ResidentsDispatcher struct
+  Handler Residents
+  HandlerFor func(ctx context.Context) Residents
+func (ResidentsClient) WithContext(ctx context.Context) *ResidentsClient
+func (ResidentsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (ResidentsClient) Load(host, model string) (result ResidentChange, err error)
+func (ResidentsClient) Unload(host, model string) (result ResidentChange, err error)
+func (ResidentsDispatcher) DescribeService() (contract string, ready bool, why string)
+func (ResidentsDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
+func (ResidentsDispatcher) ServiceContract() string
+func (ResidentsDispatcher) DescribeServiceDefinitionHash() string
+func (ResidentsDispatcher) WriteFrame(frame []byte) error
+func (ResidentsDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ResidentsDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)

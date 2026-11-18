@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,8 +28,11 @@ func newIntegrationRun(t *testing.T) (*unsignedRun, string) {
 	check := integrationMachineCheck
 	// The temporary root stands for the administrator-only folder.
 	integrationMachineCheck = func(string) error { return nil }
+	mutex := installerExecuteMutex
+	installerExecuteMutex = fmt.Sprintf(`Local\oa-integration-test-%d`, time.Now().UnixNano())
 	t.Cleanup(func() {
 		integrationMachineRoot, integrationAccountRoot, integrationMachineCheck = machine, account, check
+		installerExecuteMutex = mutex
 	})
 	return run, root
 }

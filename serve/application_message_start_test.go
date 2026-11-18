@@ -322,3 +322,22 @@ func TestApplicationMessageStartNeverFallsBackToLegacyLauncher(t *testing.T) {
 		t.Fatalf("%+v legacy launch %v", got, called)
 	}
 }
+
+// The application's readiness window counts from its launch. A launch slower
+// than that window, as on a loaded PC, still happens before readiness is
+// judged.
+func TestApplicationMessageStartReadinessCountsFromTheLaunch(t *testing.T) {
+	d, r := messageStartFixture1871(t)
+	var calls atomic.Int32
+	slow := time.Duration(r.Descriptor.Activation.ReadinessTimeoutMs) * time.Millisecond * 3
+	d.launch = func(string, []string) error { calls.Add(1); return nil }
+	launch := d.launchMessageStart
+	d.launchMessageStart = func(ctx context.Context, r applicationMessageStartRequest, authority func(context.Context) error) error {
+		time.Sleep(slow)
+		return launch(ctx, r, authority)
+	}
+	got := d.startMessageReceiver(context.Background(), r)
+	if got.State != "unknown" || got.Reason != "readiness" || calls.Load() != 1 {
+		t.Fatalf("%+v calls %d", got, calls.Load())
+	}
+}

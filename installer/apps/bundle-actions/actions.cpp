@@ -404,8 +404,38 @@ static LSTATUS retireOrphanedSetup(LPCWSTR bundleId)
     return result;
 }
 
+// A per-machine Setup does not report this account's per-user registrations
+// as related bundles, so the account's own list is
+// read as well. Each entry still passes the exact 0.8.0 orphan check.
+static void listUserSetups(OA_ACTIONS_CONTEXT* current)
+{
+    HKEY list = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0,
+            KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS | KEY_WOW64_64KEY, &list) != ERROR_SUCCESS) return;
+    for (DWORD index = 0; current->orphanedSetupCount < ARRAYSIZE(current->orphanedSetups); ++index) {
+        WCHAR name[64];
+        DWORD size = ARRAYSIZE(name);
+        const LSTATUS result = RegEnumKeyExW(list, index, name, &size, NULL, NULL, NULL, NULL);
+        if (result == ERROR_MORE_DATA) continue;
+        if (result != ERROR_SUCCESS) break;
+        if (!msiGuid(name)) continue;
+        // Only our own entries take one of the few places.
+        WCHAR title[64];
+        DWORD titleSize = sizeof(title);
+        if (RegGetValueW(list, name, L"DisplayName", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, title, &titleSize) != ERROR_SUCCESS ||
+            wcscmp(title, L"OpenAbstractions Setup")) continue;
+        BOOL known = FALSE;
+        for (SIZE_T i = 0; i < current->orphanedSetupCount; ++i)
+            if (!_wcsicmp(current->orphanedSetups[i], name)) known = TRUE;
+        if (!known && !wcscpy_s(current->orphanedSetups[current->orphanedSetupCount], name))
+            ++current->orphanedSetupCount;
+    }
+    RegCloseKey(list);
+}
+
 static void retireOrphanedSetups(OA_ACTIONS_CONTEXT* current)
 {
+    listUserSetups(current);
     for (SIZE_T i = 0; i < current->orphanedSetupCount; ++i) {
         const LSTATUS result = retireOrphanedSetup(current->orphanedSetups[i]);
         if (result == ERROR_SUCCESS) {

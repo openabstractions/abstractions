@@ -57,10 +57,10 @@ func resolveCodexChatStart(ctx context.Context, p startprofile.Profile, selected
 		if err := check(ctx); err != nil {
 			return err
 		}
-		probe := func(call context.Context, program, directory string, args []string) (codexCLIResult, error) {
+		probe := func(call context.Context, program, directory string, args []string) (cliResult, error) {
 			var output, diagnostic claudeSetupOutput
 			err := runOwnedAgentStartStreams(call, program, directory, args, environment, &output, &diagnostic, memory, nil)
-			return codexCLIResult{Output: output.Bytes(), Diagnostic: diagnostic.Bytes()}, err
+			return cliResult{Output: output.Bytes(), Diagnostic: diagnostic.Bytes()}, err
 		}
 		if err := checkCodexQueueResume(ctx, selected, p.Folder, probe); err != nil {
 			return sessionRefusal("native_configuration_unavailable")

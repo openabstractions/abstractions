@@ -13,11 +13,12 @@ assert(pageSource.includes('id="rights-admin-access" class="oa-expander" hidden>
 const markup=pageSource.slice(pageSource.indexOf('var rightsPage = ')).split('<script>')[0];
 function disclosed(id){const stack=[];for(const match of markup.matchAll(/<\/?([a-z][a-z0-9-]*)\b[^>]*>/gi)){const tag=match[1],html=match[0];if(html.startsWith('</')){const at=stack.map(n=>n.tag).lastIndexOf(tag);if(at>=0)stack.length=at;continue}if(html.includes('id="'+id+'"'))return stack.some(n=>n.tag==='details'&&!/\bopen(?:[\s=>])/.test(n.html));if(!['input','br','hr'].includes(tag))stack.push({tag,html})}throw Error('missing '+id)}
 for(const id of ['rights-grant','assistant-form','questions-history-list','choices-history-list','answered-list'])assert(disclosed(id),'secondary content starts inside a closed native disclosure: '+id);
-for(const id of ['rights-status','questions-status','choices-status','assistant-status','answered-status'])assert(!disclosed(id),'service status remains visible with panels collapsed: '+id);
+for(const id of ['rights-status','questions-status','choices-status'])assert(!disclosed(id),'service status remains visible with panels collapsed: '+id);
 // Owner's Panel rules (2026-10-06): each section opens with its heading and one short caption.
 const sections=markup.split('<section').slice(1);
-assert.deepEqual(sections.map(section=>/^ id="([^"]+)"/.exec(section)[1]),['questions','rights-section','defaults','assistant','rights-advanced','app-questions'],'Questions waiting, saved permissions, defaults for all apps (VISION 2026-10-07), answering access, Advanced, then past answers (SPEC §4)');
-for(const section of sections)assert(/^[^>]*><h2[^>]*>[^<]*<\/h2><p class="oa-caption">[^<]{1,120}<\/p>/.test(section),'section heading with one short caption: '+section.slice(0,80));
+assert.deepEqual(sections.map(section=>/^ id="([^"]+)"/.exec(section)[1]),['questions','agent-tools','rights-section','rights-more'],'Questions waiting, Can change files and run commands, Apps, then More, as the approved drawing; defaults, answering access, Advanced and past answers open under More');
+for(const section of sections)assert(/^[^>]*><h2[^>]*>[^<]*<\/h2>(<p class="oa-caption">[^<]{1,120}<\/p>)?(?!<p class="oa-caption">)/.test(section),'section heading with at most one short caption: '+section.slice(0,80));
+for(const id of ['defaults','assistant','rights-advanced','app-questions'])assert(new RegExp('<details id="'+id+'"').test(markup),'under More: '+id);
 for(const id of ['questions-next','rights-next'])assert(new RegExp('id="'+id+'"[^>]*hidden>Show more<').test(markup),'Show more appears only past a page: '+id);
 // Questions waiting has one Show more for its three sources (architect
 // ruling 2026-11-09, second block).
@@ -45,7 +46,7 @@ const context={console,URLSearchParams,AbortController,location:{search:'?k=test
  if(path==='/rights/answered')return ok({outcome:'page',answers:[]});
  if(path==='/rights/defaults')return ok({Outcome:'page',Revision:policy.Revision,Defaults:[{Name:'fixture-default',Label:'Fixture default',On:true,Action:action,Resource:'exact-default'}]});
  throw Error('unexpected '+path);
-}};context.window=context;vm.createContext(context);vm.runInContext(plain,context);vm.runInContext(page,context);
+}};const contextBase=Object.keys(context);context.window=context;vm.createContext(context);vm.runInContext(plain,context);vm.runInContext(page,context);
 const value=s=>vm.runInContext(s,context);
 async function until(predicate){for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setImmediate(resolve))}throw Error('expected script progress')}
 const take=()=>{assert(observes.length);return observes.shift()};
@@ -54,7 +55,9 @@ function noCurrentPolicy(){assert.equal(value('rightsListedRules.length'),0,'fai
 async function closeRace(kind){
  const localFields=new Map(),localEvents=new Map();let release,reads=0,observations=0;
  const find=id=>{if(!localFields.has(id))localFields.set(id,node(id.includes('select')||id==='rights-action'?'select':'div'));return localFields.get(id)};find('rights-grant').save=node('button');
- const c={...context,document:{...context.document,getElementById:find},addEventListener:(n,f)=>localEvents.set(n,f),fetch:async(path,opts={})=>{
+ // A fresh page context takes the test's own fixtures only: the first
+ // page's globals (its call, among them) stay with that page.
+ const c={...Object.fromEntries(contextBase.map(k=>[k,context[k]])),document:{...context.document,getElementById:find},addEventListener:(n,f)=>localEvents.set(n,f),fetch:async(path,opts={})=>{
   if(path.startsWith('/rights?')){reads++;if(kind==='initial'&&reads===1)return new Promise(resolve=>{release=()=>resolve(ok(policy))});return ok(policy)}
   if(path==='/rights'&&opts.body)return new Promise(resolve=>{release=()=>resolve(ok({Outcome:'applied',Current:policy.Rules[0]}))});
   if(path.startsWith('/rights/observe?')){observations++;return new Promise((resolve,reject)=>opts.signal.addEventListener('abort',()=>reject(Object.assign(Error('aborted'),{name:'AbortError'})),{once:true}))}

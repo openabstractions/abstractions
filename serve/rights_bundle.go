@@ -40,44 +40,57 @@ func splitList(s string) []string {
 	return out
 }
 
-// rightsBundle requests each rule of a bundle as a permit for the named
-// program, one change request at a time within one --wait (RIGHTS-O17): the
-// person confirms each in its own popup. The first rule that does not apply
-// stops the bundle, a pending one included; the command prints the rules
-// that landed and the one that stopped it, and never retries. --revision
-// applies the first rule only at that revision; later rules apply at the
-// current one.
+// rightsBundle requests every rule of a bundle as one RequestSetRules call
+// for the named program (RIGHTS-O17): the person reads one question and Allow
+// writes all of the rules or none. The command waits as its caller named.
+// A runtime without RequestSetRules needs an update; the command never falls
+// back to a request per rule or to a direct edit.
 func rightsBundle(machine *client.Machine, source endpointSource, call func() (context.Context, context.CancelFunc), command, bundle string, rule rightsRule, rules []grants.Rule, revision, why string, ttl, wait time.Duration, asJSON bool, output io.Writer) error {
 	command += " --for " + bundle
 	operator, err := resolveOperator(machine, source, call, command)
 	if err != nil {
 		return err
 	}
-	reply := bundleReply{Command: command, Bundle: bundle, Subject: subjectOf(rule.subject()), Why: why, Rules: rules, Landed: []grants.Rule{}, Outcome: "applied"}
-	deadline := time.Now().Add(wait)
-	var failure error
+	return requestBundle(operator, command, bundle, rule.subject(), rules, revision, why, ttl, wait, timeoutOf(call), asJSON, output)
+}
+
+// setOperator is the rights operator surface a set request uses.
+type setOperator interface {
+	RequestSetRulesContext(context.Context, rightswire.SetRulesChange, int64) (rightswire.SetRulesRequest, error)
+	ObserveChangeRequestContext(context.Context, string, int64) (rightswire.ChangeRequestState, error)
+}
+
+// requestSet requests set and follows it within wait as requestChange does.
+func requestSet(operator setOperator, set rightswire.SetRulesChange, wait, timeout time.Duration) (rightswire.ChangeRequestState, error) {
+	return followChange(operator.ObserveChangeRequestContext, func(ctx context.Context, waitMs int64) (rightswire.ChangeRequestState, error) {
+		reply, err := operator.RequestSetRulesContext(ctx, set, waitMs)
+		return reply.State, err
+	}, wait, timeout)
+}
+
+// requestBundle sends one bundle's set request through operator and prints
+// its outcome.
+func requestBundle(operator setOperator, command, bundle string, subject rights.Subject, rules []grants.Rule, revision, why string, ttl, wait, timeout time.Duration, asJSON bool, output io.Writer) error {
+	reply := bundleReply{Command: command, Bundle: bundle, Subject: subjectOf(subject), Why: why, Rules: rules, Landed: []grants.Rule{}}
+	set := rightswire.SetRulesChange{ExpectedRevision: revision, TTLMs: ttl.Milliseconds(), Why: why}
 	for _, r := range rules {
-		state, err := requestRuleChange(operator, command, rights.PolicyRule{Subject: rule.subject(), Action: r.Action, Resource: r.Resource, Permit: true}, revision, false, why, ttl, max(time.Until(deadline), 0), timeoutOf(call))
-		revision = ""
-		if err != nil {
-			stopped := r
-			reply.Outcome, reply.Stopped = "uncertain", &stopped
-			failure = err
-			break
+		set.Rules = append(set.Rules, rights.PolicyRule{Subject: subject, Action: r.Action, Resource: r.Resource, Permit: true})
+	}
+	state, err := requestSet(operator, set, wait, timeout)
+	var failure error
+	switch {
+	case err != nil && unknownChangeMethod(err):
+		reply.Outcome = "unavailable"
+		failure = &exitError{exitRefusedCall, fmt.Errorf("%s: OpenAbstractions needs an update to ask for these permissions in one question; nothing changed", command)}
+	case err != nil:
+		reply.Outcome = "uncertain"
+		failure = changeUncertain(command, err)
+	default:
+		reply.Outcome, reply.Revision, reply.Request, reply.Expires = state.Outcome.String(), state.Revision, state.ID, state.Expires
+		failure = changeFailure(command, state)
+		if state.Outcome == rightswire.ChangeRequestOutcomeApplied {
+			reply.Landed = rules
 		}
-		if state.Revision != "" {
-			reply.Revision = state.Revision
-		}
-		if state.Outcome != rightswire.ChangeRequestOutcomeApplied {
-			stopped := r
-			reply.Outcome, reply.Stopped, reply.Request, reply.Expires = state.Outcome.String(), &stopped, state.ID, state.Expires
-			failure = changeFailure(command, state)
-			if state.Outcome != rightswire.ChangeRequestOutcomePending {
-				failure = refusal(command, state.Outcome.String(), fmt.Sprintf("%s on %s did not apply; %d of %d rules landed", r.Action, r.Resource, len(reply.Landed), len(rules)))
-			}
-			break
-		}
-		reply.Landed = append(reply.Landed, r)
 	}
 	return bundlePrint(output, asJSON, reply, failure)
 }

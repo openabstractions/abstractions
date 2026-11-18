@@ -15,7 +15,6 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
@@ -63,7 +62,7 @@ func claudeConnectionsCommand(args []string, output, diagnostics io.Writer) int 
 	if flags.NArg() != 0 || !filepath.IsAbs(*state) {
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := starterContext()
 	defer cancel()
 	page, err := readClaudeConnectionsWithOptions(ctx, *state, claudeUserConfigurationHome, *cliLocator)
 	if err == nil && *lifecycle {

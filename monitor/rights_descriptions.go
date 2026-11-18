@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
@@ -286,27 +287,28 @@ func joinPolicyDescriptions(ctx context.Context, view policyPageView, reader pol
 			}
 			items[item.Action] = item
 		}
-		if len(items) > 64 {
-			return failed("unavailable")
-		}
 		if page.Complete {
-			if len(items) != len(view.Catalog) {
-				return failed("gap")
+			// A policy page names only its own actions; the descriptions list
+			// the whole catalogue, so they hold every action the page names
+			// and become the page's catalogue.
+			for _, action := range view.Catalog {
+				if _, found := items[action]; !found {
+					return failed("gap")
+				}
 			}
 			plain := make(map[string]string, len(view.ActionPlain))
 			for action, phrase := range view.ActionPlain {
 				plain[action] = phrase
 			}
-			for _, action := range view.Catalog {
-				item, found := items[action]
-				if !found {
-					return failed("gap")
-				}
+			catalog := make([]string, 0, len(items))
+			for action, item := range items {
+				catalog = append(catalog, action)
 				if d := item.Description; d != nil {
 					plain[action] = d.AppLabel + ": " + d.Description
 				}
 			}
-			view.ActionPlain, view.Descriptions = plain, items
+			slices.Sort(catalog)
+			view.Catalog, view.ActionPlain, view.Descriptions = catalog, plain, items
 			return view
 		}
 		if page.Next == "" || page.Next == cursor {

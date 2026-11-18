@@ -12,13 +12,13 @@ package main
 // Each named policy keeps its own revision, first choice and fallback order.
 // Removing an override reveals the same-name account default, when present.
 // Explicit model requests keep their own meaning. Routing stays service-owned.
-var selectionPolicySection = `<section id="selection-section" class="oa-group"><h2>Default models</h2>` + setupStepRow +
+var selectionPolicySection = `<section id="selection-section" class="oa-group"><h2>Used by default</h2><div id="setup-step-wrap">` + setupStepRow + `</div>` +
 	// Use shows once the runtime's uses are read (inference_page.go
 	// readUses): no empty chooser (R19b render check, 2026-11-09).
 	`<div id="models-profile-row" hidden>` + oaRow("Defaults for", "Each use has its own default model.", `<select id="models-profile" aria-label="Defaults for" disabled></select>`, "") + `</div>` +
 	`<div id="selection-defaults"></div>` +
 	`<div id="selection-apps"></div>` + oaStatus("selection-status") +
-	`<div id="selection-fallback" hidden>` + oaExpander("Fallback order",
+	`<div id="selection-fallback" hidden>` + oaExpanderCaption("If a model can't run", "The app uses the next model on this list.",
 	oaRow("App", "", `<select id="selection-fallback-app" aria-label="App"></select>`, "")+
 		`<div id="selection-fallback-rows"></div>`+
 		oaRow("Add a fallback", "", `<select id="selection-fallback-model" aria-label="Model to add"></select><button id="selection-fallback-add" type="button">Add</button>`, "selection-fallback-status")) +
@@ -67,9 +67,9 @@ async function displayRead(payload,warning){
  return {outcome:'unavailable'};
 }
 // Registered applications (the Facade's directory), each once, by title.
-async function loadApps(use){const r=await fetch('/apps/registrations?'+new URLSearchParams({source:'applications',selection:'true',cursor:'',wait_ms:'0'}),{headers:{'X-Panel-Key':key}});if(!r.ok)throw Error(await r.text());const page=await r.json();if(page.outcome!=='page')throw Error(page.error||page.outcome);const groups=new Map();for(const entry of page.entries||[]){const program=entry.program||'';if(!program)continue;const d=entry.application&&entry.application.Descriptor||{},title=String(entry.title||d.Title||entry.name||oaShortName(program));if(!groups.has(program))groups.set(program,[]);groups.get(program).push({entry,title})}
+async function loadApps(use){const r=await fetch('/apps/registrations?'+new URLSearchParams({source:'applications',selection:'true',cursor:'',wait_ms:'0'}),{headers:{'X-Panel-Key':key}});if(!r.ok)throw Error(await r.text());const page=await r.json();if(page.outcome!=='page')throw Error(page.error||page.outcome);const groups=new Map();for(const entry of page.entries||[]){const program=entry.program||'';if(!program)continue;const d=entry.application&&entry.application.Descriptor||{},title=String(entry.title||d.Title||(entry.name?oaNameWords(entry.name):'')||oaShortName(program));if(!groups.has(program))groups.set(program,[]);groups.get(program).push({entry,title})}
  const legacyName=use==='chat'||use==='image'?policyNames[use]:'';
- const list=[];for(const [program,entries] of groups){entries.sort((a,b)=>compare(String(a.entry.name||''),String(b.entry.name||''))||compare(a.title,b.title));const title=entries[0].title,declared=entries.filter(v=>v.entry.choosers_status==='declared'),unavailable=entries.some(v=>v.entry.choosers_status==='unavailable');if(unavailable){list.push({program,title,use,name:legacyName,key:JSON.stringify([program,'unavailable']),blocked:'OpenAbstractions could not read this app’s declared choices.','declared':false});continue}if(declared.length){const names=new Map();for(const v of declared)for(const p of v.entry.choosers&&v.entry.choosers.Entries||[]){if(!names.has(p.Name))names.set(p.Name,new Set());names.get(p.Name).add(p.Modality)}for(const [name,profiles] of [...names].sort((a,b)=>compare(a[0],b[0])))if(profiles.has(use))list.push({program,title,use,name,key:JSON.stringify([program,name]),declared:true,blocked:profiles.size>1?'This policy name declares conflicting uses.':''})}else if(legacyName){list.push({program,title,use,name:legacyName,key:JSON.stringify([program,legacyName]),declared:false,blocked:''})}}
+ const list=[];for(const [program,entries] of groups){entries.sort((a,b)=>compare(String(a.entry.name||''),String(b.entry.name||''))||compare(a.title,b.title));const title=entries[0].title,declared=entries.filter(v=>v.entry.choosers_status==='declared'),unavailable=entries.some(v=>v.entry.choosers_status==='unavailable');if(unavailable){list.push({program,title,use,name:legacyName,key:JSON.stringify([program,'unavailable']),blocked:'OpenAbstractions could not read this app’s declared choices.','declared':false});continue}if(declared.length){const names=new Map(),titles=new Map();for(const v of declared)for(const p of v.entry.choosers&&v.entry.choosers.Entries||[]){if(!names.has(p.Name))names.set(p.Name,new Set());names.get(p.Name).add(p.Modality);if(p.Title)titles.set(p.Name,String(p.Title))}for(const [name,profiles] of [...names].sort((a,b)=>compare(a[0],b[0])))if(profiles.has(use))list.push({program,title,use,name,choiceTitle:[...names.values()].filter(p=>p.has(use)).length>1?titles.get(name)||'':'',key:JSON.stringify([program,name]),declared:true,blocked:profiles.size>1?'This policy name declares conflicting uses.':''})}else if(legacyName){list.push({program,title,use,name:legacyName,key:JSON.stringify([program,legacyName]),declared:false,blocked:''})}}
  list.registered=groups.size;return list}
 
 function wire(c){return{model:c.model,placement:c.placement==='hosted'?'hosted':'local',credential:c.credential||'',provider:c.provider||''}}
@@ -91,11 +91,11 @@ function fillChooser(select,read,offers,force,emptyLabel){if(!force&&focused(sel
 function createAppRow(app){const row=node('div','oa-row'),text=node('div','oa-row-text'),control=node('div','oa-row-control'),label=node('span','oa-row-label'),select=node('select'),status=statusLine();text.append(label);control.append(select);row.append(text,control,status);row.parts={label,select,status};select.onchange=()=>choose(row.key,row);return row}
 function updateAppRow(row,app,read,offers,use){
  row.program=app.program;row.key=app.key;
- const def=accountReads[app.name]||{},inherited=read.outcome==='unknown',first=candidates(def)[0],label=(rowWords[use]||modelsUseLabel(use)+' model')+' for '+app.title+(app.declared?' — '+policyWord(app.name):'');
- row.parts.label.textContent=label;
+ const def=accountReads[app.name]||{},inherited=read.outcome==='unknown',first=candidates(def)[0],label=app.title+(app.choiceTitle?' — '+app.choiceTitle:'');
+ row.parts.label.textContent=label;row.parts.label.title=app.declared?app.name:'';
  if(!row.parts.caption){row.parts.caption=node('span','oa-row-caption');row.children[0].append(row.parts.caption)}
  const setup=setupFirst(app.name),noSetupChoice=setupReads[app.name]===null;
- row.parts.caption.textContent=read.outcome==='found'?'Custom':inherited&&def.outcome==='found'?'Uses the default for '+policyWord(app.name)+'.':inherited&&setup?'Follows the '+modelsUseWord(use)+' model Setup chose.':inherited&&def.outcome==='unknown'&&noSetupChoice?'No saved choice; this app chooses its own model.':'';
+ row.parts.caption.textContent=read.outcome==='found'?'Used when '+app.title+' doesn\'t choose one':inherited&&def.outcome==='found'?'Uses the model for all apps when '+app.title+' doesn\'t choose one':inherited&&setup?'Follows the '+modelsUseWord(use)+' model Setup chose.':inherited&&def.outcome==='unknown'&&noSetupChoice?'No saved choice; this app chooses its own model.':'';
  row.parts.select.setAttribute('aria-label',label);
  if(app.blocked){row.readError=true;row.parts.select.replaceChildren();row.parts.select.disabled=true;oaSetStatus(row.parts.status.id,'error',app.blocked);return}
  if(row.dataset.busy)return;
@@ -133,13 +133,16 @@ async function showDefaults(use,entries,offers){
  if(modelsUse()!==use||epoch!==defaultEpoch)return false;
  accountReads=Object.fromEntries(names.map((name,i)=>[name,results[i]]));
  setupReads=Object.fromEntries(names.map((name,i)=>[name,effective[i]]));
- oaKeyedRows(el('selection-defaults'),names,name=>name,createDefaultRow,(row,name)=>{
+ // One row for all apps: an app's own declared name keeps its default
+ // record (read above, for the app rows' captions), shown on the app's row.
+ const shownNames=policyNames[use]&&names.includes(policyNames[use])?[policyNames[use]]:names.slice(0,1);
+ oaKeyedRows(el('selection-defaults'),shownNames,name=>name,createDefaultRow,(row,name)=>{
   row.name=name;row.use=use;
-  const read=accountReads[name],label='All apps'+(name===policyNames[use]?'':' — '+policyWord(name)),refused=read.outcome!=='found'&&read.outcome!=='unknown';
+  const read=accountReads[name],label=(rowWords[use]||modelsUseLabel(use)+' model')+' for all apps',refused=read.outcome!=='found'&&read.outcome!=='unknown';
   row.parts.label.textContent=label;
   if(!row.parts.caption){row.parts.caption=node('span','oa-row-caption');row.children[0].append(row.parts.caption)}
   const setup=setupFirst(name);
-  row.parts.caption.textContent=refused?'':setup?'Recommended for this computer.':'Apps use this unless they choose their own.';
+  row.parts.caption.textContent=refused?'OpenAbstractions could not read this choice. It shows here once the model service answers.':setup?'Recommended for this computer.':'Apps use this unless they choose their own.';
   row.parts.select.setAttribute('aria-label',label);
   if(defaultBusy)return;
   let emptyLabel='No default';
@@ -190,11 +193,14 @@ function candidateKey(c){return [c.placement,c.model,c.credential||'',c.provider
 function wireKey(c){return [c.placement,c.model,c.credential||'',c.provider||''].join('|')}
 function createFallbackRow(){const row=node('div','oa-row'),text=node('div','oa-row-text'),control=node('div','oa-row-control'),label=node('span','oa-row-label'),caption=node('span','oa-row-caption'),up=node('button',null,'Move up'),remove=node('button',null,'Remove'),status=statusLine();up.type='button';remove.type='button';text.append(label,caption);control.append(up,remove);row.append(text,control,status);row.parts={label,caption,up,remove,status};up.onclick=()=>reorder(row.index,row.index-1,oaModelName(row.cand.model)+' moved up.',row.parts.status.id);remove.onclick=()=>reorder(row.index,-1,oaModelName(row.cand.model)+' is no longer a fallback.','selection-fallback-status');return row}
 function updateFallbackRow(row,c,i){row.index=i+1;row.cand=c;row.parts.label.textContent=(i+1)+'. '+oaModelName(c.model);row.parts.caption.textContent=c.placement==='hosted'?'Hosted with the key '+(c.credential||''):'On this device';row.parts.up.hidden=i===0}
-async function renderFallback(){const use=modelsUse(),pick=el('selection-fallback-app'),list=el('selection-fallback-rows'),add=el('selection-fallback-add'),model=el('selection-fallback-model');if(!apps.some(a=>a.key===fallbackProgram))fallbackProgram=apps.length?apps[0].key:'';if(!focused(pick)){pick.replaceChildren(...apps.map(a=>option(a.key,a.title+(a.declared?' — '+policyWord(a.name):''))));pick.value=fallbackProgram}const app=apps.find(a=>a.key===fallbackProgram);add.disabled=false;if(!app||app.blocked){add.reason=app?app.blocked:'No apps are registered yet.';list.replaceChildren(empty(add.reason));model.replaceChildren();return}
+// renderFallback draws the app's order; with no model left to add, the
+// chooser and Add give way to the sentence that says why.
+async function renderFallback(){await renderFallbackRows();const model=el('selection-fallback-model'),add=el('selection-fallback-add'),none=!(model.children||[]).length;model.hidden=none;add.hidden=none;if(none&&add.reason)oaSetStatus('selection-fallback-status','idle',add.reason)}
+async function renderFallbackRows(){const use=modelsUse(),pick=el('selection-fallback-app'),list=el('selection-fallback-rows'),add=el('selection-fallback-add'),model=el('selection-fallback-model');if(!apps.some(a=>a.key===fallbackProgram))fallbackProgram=apps.length?apps[0].key:'';if(!focused(pick)){pick.replaceChildren(...apps.map(a=>option(a.key,a.title+(a.choiceTitle?' — '+a.choiceTitle:''))));pick.value=fallbackProgram}const app=apps.find(a=>a.key===fallbackProgram);add.disabled=false;if(!app||app.blocked){add.reason=app?app.blocked:'No apps are registered yet.';list.replaceChildren(empty(add.reason));model.replaceChildren();return}
  const read=reads[app.key]||{};
  if(read.outcome!=='found'&&read.outcome!=='unknown'){list.replaceChildren();model.replaceChildren();add.reason='';add.disabled=true;return}
  const cands=candidates(read),offers=await modelsOffers(use);if(app.use!==modelsUse()||app.key!==fallbackProgram)return;
- if(read.outcome==='unknown'&&(accountReads[app.name]||{}).outcome==='found'){list.replaceChildren(empty('Uses the default for '+policyWord(app.name)+'.'));model.replaceChildren();add.reason=app.title+' follows the account default. Choose its own '+modelsUseWord(use)+' model above first.';return}if(cands.length<2)list.replaceChildren(empty(app.title+' has no fallback models.'));else oaKeyedRows(list,cands.slice(1),candidateKey,createFallbackRow,updateFallbackRow);
+ if(read.outcome==='unknown'&&(accountReads[app.name]||{}).outcome==='found'){list.replaceChildren(empty(app.title+' uses the model for all apps.'));model.replaceChildren();add.reason=app.title+' follows the account default. Choose its own '+modelsUseWord(use)+' model above first.';return}if(cands.length<2)list.replaceChildren(empty(app.title+' has no fallback models.'));else oaKeyedRows(list,cands.slice(1),candidateKey,createFallbackRow,updateFallbackRow);
  const left=offers.filter(o=>!cands.some(c=>offerFor([o],c.model)));if(!focused(model)){const chosen=model.value;model.replaceChildren(...left.map(o=>option(o.Family,o.Title||oaModelName(o.Family))));if(left.some(o=>o.Family===chosen))model.value=chosen}add.reason=!cands.length||read.outcome!=='found'?app.title+' has no '+modelsUseWord(use)+' model of its own yet. Choose one above first.':cands.length>=8?app.title+' already has eight models in its order.':!left.length?'Every model on offer is already in '+app.title+'’s order.':''}
 async function saveFallback(app,read,list,done,statusID){if(!app||app.key!==fallbackProgram||app.blocked||app.use!==modelsUse()||!apps.some(a=>a.key===app.key&&!a.blocked&&a.use===app.use)){oaSetStatus(statusID,'error','The app list changed; nothing was saved. Choose the app again.');return}const name=app.name;busy++;bump(app.key);oaSetStatus(statusID,'loading','Saving…');try{const change=(await selectionRequest({edit:'put',target_program:app.program,name,revision:read.revision||'',candidates:list})).change;await reread(app,name);await renderFallback();oaSetStatus(statusID,change.outcome==='applied'?'ok':'error',changeSentence(change,done))}catch(e){oaShowError(statusID,e)}finally{bump(app.key);busy--}}
 function reorder(from,to,done,statusID){const app=apps.find(a=>a.key===fallbackProgram),read=reads[fallbackProgram]||{},list=candidates(read).map(wire),[moved]=list.splice(from,1);if(to>=0)list.splice(to,0,moved);return saveFallback(app,read,list,done,statusID)}

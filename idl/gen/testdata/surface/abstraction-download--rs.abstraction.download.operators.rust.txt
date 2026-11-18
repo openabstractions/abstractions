@@ -1,4 +1,27 @@
 pub type Raw
+pub mod restart_outcome
+  pub const RESTARTED: &str
+  pub const UNFINISHED: &str
+  pub const COMPLETE: &str
+  pub const UNSUPPORTED: &str
+  pub const INVALID: &str
+  pub const UNKNOWN: &str
+  pub const FORBIDDEN: &str
+  pub const UNAVAILABLE: &str
+  pub const APP_REMOVED: &str
+  pub const NOT_PERMITTED: &str
+  pub const ALL: [&str; 10]
+pub mod delete_partial_outcome
+  pub const DELETED: &str
+  pub const NOTHING_KEPT: &str
+  pub const UNFINISHED: &str
+  pub const IN_USE: &str
+  pub const UNSUPPORTED: &str
+  pub const INVALID: &str
+  pub const UNKNOWN: &str
+  pub const FORBIDDEN: &str
+  pub const UNAVAILABLE: &str
+  pub const ALL: [&str; 9]
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -8,8 +31,9 @@ pub mod service_error_code
   pub const WRONG_MODE: &str
   pub const INTERNAL: &str
   pub const ALL: [&str; 7]
-pub const RESOURCE_ACTIONS: [&str; 2]
-pub const RAISE_EXTENSIONS: [&str; 1]
+pub const RESOURCE_ACTIONS: [&str; 4]
+pub const RAISE_EXTENSIONS: [&str; 2]
+pub const SOURCE_WORDS: [&str; 4]
 pub const REFUSAL_RULES: [&str; 6]
 pub struct DownloadRow
   head: ::std::string::String
@@ -32,11 +56,22 @@ pub struct DownloadRow
   refusal: ::std::string::String
   updated_at: ::std::string::String
   digest: ::std::string::String
+  partial_bytes: i64
+  source: ::std::string::String
 pub struct DownloadPage
   outcome: OaImported3
   rows: ::std::vec::Vec<DownloadRow>
   next: ::std::string::String
   complete: bool
+pub struct RestartResult
+  outcome: ::std::string::String
+  operation: ::std::string::String
+  kept_bytes: i64
+  reason: ::std::string::String
+pub struct DeletePartialResult
+  outcome: ::std::string::String
+  freed: i64
+  reason: ::std::string::String
 pub fn encode(v: &DownloadPage) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -58,6 +93,8 @@ pub trait DownloadOperator
   type Error
   fn list_downloads(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<DownloadPage, Self::Error>
   fn raise_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OAImported4, Self::Error>
+  fn restart_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<RestartResult, Self::Error>
+  fn delete_partial(&self, operation_id: ::std::string::String) -> ::std::result::Result<DeletePartialResult, Self::Error>
 pub struct DownloadOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -65,6 +102,10 @@ pub fn encode_download_row_document(v: &DownloadRow) -> ::std::result::Result<::
 pub fn decode_download_row_document(data: &[u8]) -> ::std::result::Result<DownloadRow, Refusal>
 pub fn encode_download_page_document(v: &DownloadPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_download_page_document(data: &[u8]) -> ::std::result::Result<DownloadPage, Refusal>
+pub fn encode_restart_result_document(v: &RestartResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_restart_result_document(data: &[u8]) -> ::std::result::Result<RestartResult, Refusal>
+pub fn encode_delete_partial_result_document(v: &DeletePartialResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_delete_partial_result_document(data: &[u8]) -> ::std::result::Result<DeletePartialResult, Refusal>
 pub mod internal
   pub fn micros_timestamp(text: &str) -> bool
   pub fn wide_timestamp(text: &str) -> bool
@@ -74,3 +115,9 @@ pub mod internal
   pub fn decode_download_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DownloadPage, usize), super::Refusal>
   pub fn check_download_page(v: &super::DownloadPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_download_page_at(v: &super::DownloadPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_restart_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RestartResult, usize), super::Refusal>
+  pub fn check_restart_result(v: &super::RestartResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_restart_result_at(v: &super::RestartResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_delete_partial_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DeletePartialResult, usize), super::Refusal>
+  pub fn check_delete_partial_result(v: &super::DeletePartialResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_delete_partial_result_at(v: &super::DeletePartialResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

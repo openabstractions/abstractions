@@ -11,6 +11,17 @@ are retained for maintainers tracing the migration.
 
 ## Entries
 
+### 23. 2026-12-22, the `modelget` command
+
+- **Was:** `abstraction-model/go/cmd/modelget`, a developer command that
+  resolved, downloaded and resumed models in its own process through the
+  legacy file job store.
+- **Went because:** no OpenAbstractions installer shipped it, and the runtime's
+  download service and model resolver do its work for every app.
+- **Replaced by:** `abstraction.model/resolver@1` and the download service.
+  Jobs it left in `~/.modelget`, `~/.abstraction` or `job-store` under the data
+  folder stay where they are; no OpenAbstractions program reads or removes them.
+
 ### 22. 2026-12-04, the legacy first-run and Vault script paths (OA5501)
 
 - **Retired:** `scripts/first-run.sh`, which built `dl` and `jobd` and used

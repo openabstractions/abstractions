@@ -3,6 +3,7 @@ package plug
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 
@@ -34,14 +35,40 @@ func TestPlugChatFixture(t *testing.T) {
 	if raw == "" {
 		return
 	}
+	// The protocol owns standard output: the fixture leaves with its own
+	// exit code before the test framework writes its result there.
+	defer protocolFixtureExit(t)
 	var cfg struct {
 		Endpoint, State, Application string
 		Server                       listen.ServerExpectation
 	}
 	if json.Unmarshal([]byte(raw), &cfg) != nil || cfg.Endpoint == "" || cfg.State == "" || cfg.Application == "" {
-		t.Fatal("fixture configuration")
+		fixtureFatal(t, "fixture configuration")
 	}
 	if err := serveChatOn(t.Context(), &metaHost{}, cfg.Application, facade.NewVerified(cfg.Endpoint, cfg.Server), cfg.State); err != nil && t.Context().Err() == nil {
-		t.Fatal(err)
+		fixtureFatal(t, err)
 	}
+}
+
+// fixtureFatal ends a protocol fixture: its reason goes to standard error,
+// which the parent test keeps, and never to standard output.
+func fixtureFatal(t *testing.T, v ...any) {
+	t.Helper()
+	//unchecked: standard error is the fixture's only report
+	_, _ = fmt.Fprintln(os.Stderr, v...)
+	t.FailNow()
+}
+
+func fixtureFatalf(t *testing.T, format string, v ...any) {
+	t.Helper()
+	fixtureFatal(t, fmt.Sprintf(format, v...))
+}
+
+// protocolFixtureExit leaves the fixture process with its outcome, so the
+// test framework writes no result line onto the protocol's output.
+func protocolFixtureExit(t *testing.T) {
+	if t.Failed() {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }

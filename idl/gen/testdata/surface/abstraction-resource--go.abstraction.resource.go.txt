@@ -230,6 +230,7 @@ func (EndpointDescriptionOutcome) IsKnown() bool
 func (EndpointDescriptionOutcome) Known() bool
 var KnownResources
 var ResourceErrorCodes
+var YieldCauses
 type Holder struct
   Program string
   Account string

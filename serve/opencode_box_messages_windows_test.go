@@ -496,9 +496,10 @@ func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, diag bytes.Buffer
+	guest := openCodeGuestData(t, plugin, filepath.Join(base, "opencode.json"))
 	done := make(chan error, 1)
 	go func() {
-		done <- openCodeBoxOpen(t, options, runtimeProgram, ws, program, plugin, filepath.Join(base, "opencode.json"), &stdout, &diag)
+		done <- openCodeBoxOpen(options, runtimeProgram, ws, program, plugin, guest, &stdout, &diag)
 	}()
 	t.Cleanup(func() {
 		b, err := openCodeBoxOf(options.stateDir, ws)

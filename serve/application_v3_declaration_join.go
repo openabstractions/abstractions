@@ -295,19 +295,6 @@ func (d *applicationDirectory) holdDeclarationJoin(ctx context.Context, file app
 	return proof, nil
 }
 
-func (d *applicationDirectory) captureDeclarationLegacy(ctx context.Context, name string) (wire.ApplicationDescriptor, error) {
-	if !d.lock(ctx) {
-		return wire.ApplicationDescriptor{}, ctx.Err()
-	}
-	defer d.unlock()
-	var captured wire.ApplicationDescriptor
-	err := d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
-		captured = legacy[name]
-		return nil
-	})
-	return captured, err
-}
-
 func (p *declarationJoinProof) matchesDeclaration(ctx context.Context, declaration string) bool {
 	return p != nil && p.declaration == declaration && p.Recheck(ctx) == nil
 }

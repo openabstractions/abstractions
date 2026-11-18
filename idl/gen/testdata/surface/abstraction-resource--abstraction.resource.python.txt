@@ -185,6 +185,7 @@ class TableDispatcher
   describe_service_metadata()
   write_frame(frame)
   exchange_frame(frame, closed)
+const YIELD_CAUSES
 enum YieldAnswer
   YIELDED = 'yielded'
   REFUSED = 'refused'

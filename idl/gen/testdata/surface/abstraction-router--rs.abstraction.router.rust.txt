@@ -4,7 +4,9 @@ pub mod reasoning_effort
   pub const LOW: &str
   pub const MEDIUM: &str
   pub const HIGH: &str
-  pub const ALL: [&str; 4]
+  pub const MAX: &str
+  pub const ON: &str
+  pub const ALL: [&str; 6]
 pub mod engine_cause
   pub const BOUND: &str
   pub const SOURCE_ONLY: &str
@@ -64,6 +66,20 @@ pub enum HostsObservationOutcome
   pub const ALL: [Self; 6]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod resident_outcome
+  pub const LOADED: &str
+  pub const LOADING: &str
+  pub const UNLOADED: &str
+  pub const UNLOADING: &str
+  pub const NOT_LOADED: &str
+  pub const INSUFFICIENT: &str
+  pub const KEPT: &str
+  pub const UNSUPPORTED: &str
+  pub const UNKNOWN: &str
+  pub const INVALID: &str
+  pub const FORBIDDEN: &str
+  pub const UNAVAILABLE: &str
+  pub const ALL: [&str; 12]
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -179,6 +195,7 @@ pub struct ResidentModel
   unload_at: ::std::string::String
   loaded_by: ::std::string::String
   load_reason: ::std::string::String
+  unloadable: bool
 pub struct HostState
   host: ::std::string::String
   base: ::std::string::String
@@ -277,6 +294,12 @@ pub struct ModalityPage
 pub struct HostsObservation
   outcome: HostsObservationOutcome
   next: ::std::string::String
+pub struct ResidentChange
+  outcome: ::std::string::String
+  host: ::std::string::String
+  model: ::std::string::String
+  freed: i64
+  reason: ::std::string::String
 pub fn encode(v: &PickRequest) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -307,6 +330,13 @@ pub struct RouterClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
   pub fn observe_hosts_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<HostsObservation,CallError<T::Error>>> + '_
+pub trait Residents
+  type Error
+  fn load(&self, host: ::std::string::String, model: ::std::string::String) -> ::std::result::Result<ResidentChange, Self::Error>
+  fn unload(&self, host: ::std::string::String, model: ::std::string::String) -> ::std::result::Result<ResidentChange, Self::Error>
+pub struct ResidentsClient<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
 pub mod internal
   pub fn micros_timestamp(text: &str) -> bool
   pub fn wide_timestamp(text: &str) -> bool

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,15 +75,21 @@ func TestFirstReadingStartIsBounded(t *testing.T) {
 	// The runtime surveys its hosts on every provider change, and the survey
 	// asks this host's readiness.
 	p.Watch(func() { s.surveyReadyReading() })
+	// Every bounded start reports its stop once. The child itself may be
+	// stopped before its first instruction, so it can't count the starts.
+	const stop = "not ready for its first model reading"
+	launched := 0
 	launches := func() int {
-		entries, _ := os.ReadDir(dir)
-		n := 0
-		for _, e := range entries {
-			if _, err := strconv.Atoi(e.Name()); err == nil {
-				n++
+		for {
+			select {
+			case err := <-reports:
+				if strings.Contains(err.Error(), stop) {
+					launched++
+				}
+			default:
+				return launched
 			}
 		}
-		return n
 	}
 	s.start()
 	defer s.halt()
@@ -93,7 +98,8 @@ func TestFirstReadingStartIsBounded(t *testing.T) {
 		for {
 			select {
 			case err := <-reports:
-				if strings.Contains(err.Error(), "first model reading") {
+				if strings.Contains(err.Error(), stop) {
+					launched++
 					return
 				}
 			case <-t.Context().Done():

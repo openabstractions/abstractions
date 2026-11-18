@@ -467,6 +467,12 @@ async function modelsPage() {
     if (path === '/settings/typed') return ok({outcome: 'applied'});
     if (path === '/inference/library') { if (options.libraryFail) return {ok: false, text: async () => options.libraryFail}; return ok(JSON.parse(JSON.stringify(options.library || libraryReply))) }
     if (path === '/inference/offer-download') return ok({outcome:'started',size:42});
+    if (path === '/models/free') return ok(options.freeReply || {Outcome: 'unloaded', Freed: 21.4 * GB});
+    // The request records: the newest answered request names the app.
+    if (path.startsWith('/inference/requests?cursor=')) return ok(path.endsWith('=0') ? {Outcome: 'page', Entries: [{Entry: {Sequence: 1, UnixMs: Date.now() - 2 * 60000, Program: 'C:\\Apps\\chat.exe', Model: 'qwen3.6-demo', Outcome: 'completed'}}, {Entry: {Sequence: 2}}], Next: 3, AtEnd: true} : {Outcome: 'page', Entries: [], Next: 3, AtEnd: true});
+    // The graphics card memory, with one record the page cannot read.
+    if (path === '/card/table') { const n = x => Math.round(x * GB), holder = (program, amount) => ({program, account: 'S-1-5-21-7-1001', amount: n(amount), evidence: 'verified', since: '2026-12-22T09:00:00.000000Z', detail: ''});
+     return ok(options.card || {resources: ['{torn', {resource: 'card:0', capacity: n(32), held: n(29.8), instrument: 'windows-gpu-counters', observed: new Date().toISOString(), holders: [holder('host:modelhost', 21.4), holder('C:\\Apps\\paint.exe', 6.9)]}], titles: {'C:\\Apps\\paint.exe': 'Paint'}, memory: {total: 64 * GB, available: 46 * GB}}) }
     if (path === '/setup/step') return ok(body ? {message: 'Setup opened its question.'} : {label: 'Coding model and pictures for apps', model: 'Not set up yet', sign_in: 'Starts when an app is set up', chat_default: 'Apps choose their own model', action: 'Set up'});
     if (path === '/setup/modelhost/unhost') { if (unhostReply) return unhostReply(); return ok({unhosted: true}) }
     assert.strictEqual(path, '/registry/selection');
@@ -535,15 +541,15 @@ async function modelsPage() {
   // (architect ruling 2026-11-09, second block).
   // Layout ruling 2026-11-10: size, engine, state; the folders stay on the
   // caption's title and under Technical details.
-  ['Chat', ['Qwen3.6 demo | 21 GB · Runs on llama.cpp · Loaded now', 'Maximum | 4 GB · Ready']],
-  ['Pictures', ['FLUX.2 klein 4B | 8 GB · Runs on TheNoise · Ready']],
-  ['Other uses', ['Nomic embed | Ready']],
+  ['Chat and coding', ['Qwen3.6 demo | 21 GB · Runs on llama.cpp · In memory', 'Maximum | 4 GB · Not in memory']],
+  ['Pictures', ['FLUX.2 klein 4B | 8 GB · Runs on TheNoise, which keeps its file · Not in memory']],
+  ['Other uses', ['Nomic embed | Search · Not in memory']],
   ['', ['FLUX.1 dev | 23.8 GB · No engine runs it yet', 'Qwen3-8B-Q4 | 5 GB · No engine runs it yet']]]);
  const ungrouped=kids(element('models-local-rows')).find(g=>!g.children[0].textContent);
  assert(ungrouped.children[0].hidden, 'the unready files use no visible group heading');
  assert(!pageGo.includes('models-local-tech'), 'the model file list has no separate Technical details card');
  // A row is found by its label or by the model's own name.
- const modelRow = (d, name) => kids(d.element('models-local-rows')).flatMap(g => kids(g.children[1])).find(r => r.parts.label.textContent === name || (r.model && (r.model.name === name || r.model.key === name || (r.model.names || []).includes(name))));
+ const modelRow = (d, name) => kids(d.element('models-local-rows')).flatMap(g => g.children[1] ? kids(g.children[1]) : []).concat(kids(d.element('models-offers-rows'))).find(r => r.parts.label.textContent === name || (r.model && (r.model.name === name || r.model.key === name || (r.model.names || []).includes(name))));
  const actions = (d, name) => kids(modelRow(d, name).parts.control).filter(b => b.tagName === 'BUTTON').map(b => b.textContent);
  assert.deepStrictEqual(['qwen3.6-demo', 'maximum', 'flux2-klein-4b', 'nomic-embed', 'flux1-dev', 'Qwen3-8B-Q4'].map(n => actions(dom, n)),
   [['Use for chat', 'Remove'], ['Use for chat'], ['Use for pictures'], [], [], []], 'each row offers what the person can do');
@@ -567,8 +573,24 @@ async function modelsPage() {
  assert.strictEqual(modelRow(dom, 'qwen3.6-demo').parts.status.textContent, 'The new size applies to the next conversation.');
  function oaFolderTitle() { return 'C:\\Users\\p\\AppData\\Local\\Programs\\OpenAbstractions\\models' }
  assert.strictEqual(text('models-local-status'), '', 'the rows say it; the status line waits for an error');
- assert.deepStrictEqual(kids(element('models-running-rows')).map(r => rowText(r)[0]), ['Qwen3.6 demo | llama.cpp · 21.4 GB of graphics memory'], 'Loaded now names the loaded model, its engine and its graphics memory');
- assert.deepStrictEqual(kids(element('models-engine-rows')).map(r => rowText(r)[0]), ['Cloud | Online service · Up', 'Local http | On this computer · Up', 'llama.cpp | On this computer · Loaded now', 'ComfyUI | On this computer · Starts when an app asks'], 'native inference providers are engines too');
+ // Memory: the card's bar names the loaded model by its name, the other
+ // program by its title, and what is free; a torn record is left out and
+ // the page still draws.
+ assert.strictEqual(kids(element('models-running-rows'))[0].parts.used.textContent, 'Last used by chat 2 minutes ago', 'the newest answered request names the app (its file name while it has no title) and when');
+ const memoryRow = kids(element('models-memory-rows'))[0];
+ assert.strictEqual(memoryRow.parts.label.textContent, 'Graphics memory');
+ assert.strictEqual(memoryRow.parts.caption.textContent, '29.8 of 32 GB in use');
+ const legend = memoryRow.parts.meter.children[0].children[1];
+ assert.deepStrictEqual(kids(legend).map(k => k.textContent), ['Qwen3.6 demo, 21.4 GB', 'Paint, 6.9 GB', 'Other programs, 1.5 GB', 'Free, 2.2 GB']);
+ assert.strictEqual(memoryRow.parts.note.textContent, 'Qwen3.6 demo takes most of the graphics memory. Other models load once some is free.');
+ const rowsNow = kids(element('models-memory-rows'));
+ assert.strictEqual(rowsNow.length, 2, 'the torn record is left out; the card and the computer memory draw');
+ assert.deepStrictEqual([rowsNow[1].parts.label.textContent, rowsNow[1].parts.caption.textContent], ['Computer memory', '18 of 64 GB in use']);
+ assert.deepStrictEqual(kids(element('models-running-rows')).map(r => rowText(r)[0]), ['Qwen3.6 demo | Chat and coding · Holds 21.4 GB | Last used by chat 2 minutes ago | '], 'In memory now names the loaded model, what it is for and the memory it holds; its engine is in the details');
+ // Free memory shows only on a model its host can free, and posts the row's host and model.
+ const inMemory = kids(element('models-running-rows'))[0];
+ assert.strictEqual(inMemory.parts.free.hidden, true, 'a model its host cannot free shows no Free memory');
+ assert.deepStrictEqual(kids(element('models-engine-rows')).map(r => rowText(r)[0]), [ 'Local http | On this computer · Up', 'llama.cpp | On this computer · Runs Qwen3.6 demo', 'ComfyUI | On this computer · Starts when an app asks'], 'native inference providers are engines too; an online service is under Services');
  assert.strictEqual(element('models-providers').href, '/registry?k=test');
  assert.strictEqual(text('setup-step-caption'), 'Not set up yet');
  assert.strictEqual(element('setup-step-action').textContent, 'Set up');
@@ -577,12 +599,12 @@ async function modelsPage() {
 
  // Each app's chat chooser shows its stored choice on arrival.
  const appRows = kids(element('selection-apps'));
- assert.deepStrictEqual(appRows.map(r => r.children[0].children[0].textContent), ['Chat model for Chat App', 'Chat model for draw'], 'one row per registered app, by title');
+ assert.deepStrictEqual(appRows.map(r => r.children[0].children[0].textContent), ['Chat App', 'Draw'], 'one row per registered app, by title');
  const chatSelect = appRows[0].children[1].children[0], drawSelect = appRows[1].children[1].children[0];
  assert.strictEqual(chatSelect.value, 'qwen3.6-demo', 'a stored alias shows as the offered model it names');
  assert.deepStrictEqual(kids(chatSelect).map(o => o.textContent), ["App's own choice", 'Qwen3.6 demo', 'Reported', 'Maximum', 'Unnamed model']);
  assert.strictEqual(drawSelect.value, '', "an app with no policy shows its own choice");
- assert.strictEqual(element('selection-defaults').children[0].parts.label.textContent,'All apps');
+ assert.strictEqual(element('selection-defaults').children[0].parts.label.textContent,'Chat model for all apps');
  assert.deepStrictEqual(calls.filter(c => c.path === '/registry/selection'&&!c.body.account_default&&c.body.edit!=='effective').map(c => c.body), [
   {edit: 'read', target_program: 'C:\\Apps\\chat.exe', name: 'oa-chat-default'}, {edit: 'read', target_program: 'C:\\Apps\\draw.exe', name: 'oa-chat-default'}]);
  rules(dom);
@@ -653,11 +675,11 @@ async function modelsPage() {
  // A hosted one carries its server's key and no pin.
  drawSelect.value = 'reported'; await drawSelect.onchange(); await settle();
  assert.deepStrictEqual(lastPut().candidates, [{model: 'reported', placement: 'hosted', credential: 'cloudcred', provider: ''}]);
- assert.strictEqual(appStatus(1), 'draw now uses Reported as its chat model.');
+ assert.strictEqual(appStatus(1), 'Draw now uses Reported as its chat model.');
  // The app's own choice deletes its policy with its fallback order.
  drawSelect.value = ''; await drawSelect.onchange(); await settle();
  assert.strictEqual(calls.filter(c => c.body && c.body.edit === 'delete').at(-1).body.target_program, 'C:\\Apps\\draw.exe');
- assert.strictEqual(appStatus(1), 'draw now chooses its own chat model; its fallback order is removed.');
+ assert.strictEqual(appStatus(1), 'Draw now chooses its own chat model; its fallback order is removed.');
  assert.strictEqual(policies.has('C:\\Apps\\draw.exe|oa-chat-default'), false);
  // A conflicting write says so and shows the current choice.
  policies.get('C:\\Apps\\chat.exe|oa-chat-default').rev = 'elsewhere-4';
@@ -671,16 +693,16 @@ async function modelsPage() {
  holdRead = {program: 'C:\\Apps\\draw.exe', gate: new Promise(r => { release = r })};
  dom.context.modelsLive(); await settle();
  drawSelect.value = 'qwen3.6-demo'; const saving = drawSelect.onchange(); await settle(); await saving;
- assert.strictEqual(appStatus(1), 'draw now uses Qwen3.6 demo as its chat model.');
+ assert.strictEqual(appStatus(1), 'Draw now uses Qwen3.6 demo as its chat model.');
  release(); await settle();
  assert.strictEqual(drawSelect.value, 'qwen3.6-demo', 'the older read does not replace the saved choice');
- assert.strictEqual(appStatus(1), 'draw now uses Qwen3.6 demo as its chat model.');
+ assert.strictEqual(appStatus(1), 'Draw now uses Qwen3.6 demo as its chat model.');
 
  // Another use: pictures read their own policy; a use with no policy name
  // says apps choose their own.
  element('models-profile').value = 'image'; element('models-profile').onchange(); await settle();
  assert.strictEqual(calls.filter(c => c.path === '/registry/selection').at(-1).body.name, 'oa-image-default');
- assert.strictEqual(element('selection-apps').children[0].children[0].children[0].textContent, 'Picture model for Chat App');
+ assert.strictEqual(element('selection-apps').children[0].children[0].children[0].textContent, 'Chat App');
  element('models-profile').value = 'speech'; element('models-profile').onchange(); await settle();
  assert.strictEqual(element('selection-apps').children.length, 0, 'a use without per-app rows renders nothing');
  assert.strictEqual(element('selection-fallback').hidden, true, 'no fallback order without a policy');
@@ -697,7 +719,7 @@ async function modelsPage() {
   use.value = 'video'; use.onchange(); await settle();
   const defaultRow = video.element('selection-defaults').children[0];
   assert(defaultRow, 'Video has an account chooser even when no app declares a video policy');
-  assert.strictEqual(defaultRow.parts.label.textContent, 'All apps');
+  assert.match(defaultRow.parts.label.textContent, / for all apps$/);
   assert.strictEqual(defaultRow.parts.select.value, 'ltx-2.5');
   assert.deepStrictEqual(kids(defaultRow.parts.select).map(o => o.textContent), ['No default', offer.Title]);
   assert.strictEqual(video.element('selection-apps').children.length, 0, 'legacy app registrations do not imply video support');
@@ -724,7 +746,7 @@ async function modelsPage() {
 
  // Model rows expose choices and removal; Setup stays in its established row.
  const localRows = () => kids(element('add-model-rows'));
- assert.deepStrictEqual(localRows().map(r => rowText(r)[0]), ['Model folder | gguf folder · 2 models, read in place']);
+ assert.deepStrictEqual(localRows().map(r => rowText(r)[0]), ['Model folder | 2 models in your "gguf" folder. Apps use them from there, with no copy.']);
  const hostRow = modelRow(dom, 'Qwen3-8B-Q4');
  assert.deepStrictEqual(actions(dom, 'Qwen3-8B-Q4'), []);
  const hostedLibrary = JSON.parse(JSON.stringify(libraryReply));
@@ -786,11 +808,12 @@ async function modelsPage() {
   {Declaration: {Name: 'broken-engine', Contracts: ['abstraction.inference/chat@1']}, Role: 'provider', Readiness: 'refused', Why: 'program C:\missing.exe not found'}]}};
  const ready = load({view: readinessView}); await settle();
  const engineRows = kids(ready.element('models-engine-rows')), byName = name => engineRows.find(r => r.parts.label.title === name);
- assert.strictEqual(byName('modelhost').parts.caption.textContent, 'On this computer · Loaded now');
+ assert.strictEqual(byName('modelhost').parts.caption.textContent, 'On this computer · Runs Qwen3.6 demo');
  assert.strictEqual(byName('comfy-image-1828').parts.caption.textContent, 'On this computer · Starts when an app asks');
- assert.strictEqual(byName('broken-engine').parts.caption.textContent, 'On this computer · Cannot start');
+ assert.strictEqual(byName('broken-engine').parts.caption.textContent, 'Stopped: it was refused', 'a reason shaped like a path stays in the details');
+ assert.strictEqual(byName('broken-engine').parts.go.hidden, false, 'a stopped engine offers Open Services');
  assert.strictEqual(byName('broken-engine').parts.details.hidden, false);
- assert.strictEqual(byName('broken-engine').parts.details.children[1].textContent, 'program C:\missing.exe not found');
+ assert.strictEqual(byName('broken-engine').parts.details.children[1].textContent, 'program C:\missing.exe not found\nReadiness: refused');
  assert(!byName('comfy-image-1828').parts.details, 'a startable engine has no Technical details');
  const declared = load({view: {...readinessView, engine_packages: {
   modelhost: [
@@ -846,7 +869,7 @@ async function modelsPage() {
   await settle();
   const setup = setupUnknown.element('add-model-rows').children[0];
   const live = kids(setupUnknown.element('models-engine-rows')).find(r => r.parts.label.title === 'modelhost');
-  assert.strictEqual(live.parts.caption.textContent, 'On this computer · Loaded now');
+  assert.strictEqual(live.parts.caption.textContent, 'On this computer · Runs Qwen3.6 demo');
   assert.strictEqual(setup.parts.caption.textContent,'');
   const prepare = setup.children[1].children[0];
   assert.strictEqual(prepare.hidden, true);
@@ -894,11 +917,11 @@ async function modelsPage() {
  const inheritedRow=inherited.element('selection-apps').children[0],defaultRow=inherited.element('selection-defaults').children[0];
  assert.strictEqual(inheritedRow.parts.select.value,'','inheritance keeps the raw program policy absent');
  assert(inheritedRow.parts.select.children[0].textContent.startsWith('Default — '));
- assert(inheritedRow.parts.caption.textContent.includes('Uses the default for '));
+ assert(inheritedRow.parts.caption.textContent.startsWith('Uses the model for all apps when '));
  assert.strictEqual(defaultRow.parts.select.value,'qwen3.6-demo');
  inheritedRow.parts.select.value='reported';await inheritedRow.parts.select.onchange();await settle();
  assert.strictEqual(policies.get('account|oa-chat-default').rev,'account-r1','app override never edits account default');
- assert.strictEqual(inheritedRow.parts.caption.textContent,'Custom');
+ assert.strictEqual(inheritedRow.parts.caption.textContent,"Used when Chat App doesn't choose one");
  const overrideRevision=policies.get('C:\\Apps\\chat.exe|oa-chat-default').rev;
  inheritedRow.parts.select.value='';await inheritedRow.parts.select.onchange();await settle();
  assert(!policies.has('C:\\Apps\\chat.exe|oa-chat-default'));
@@ -927,7 +950,7 @@ async function modelsPage() {
  policies.set('C:\\Apps\\chat.exe|oa-chat-default',{rev:'explicit',candidates:[{Model:'qwen/tiny',Placement:'local'}]});
  const override=load({defaultReadOutcome:'forbidden'});await settle();
  assert(!override.element('selection-apps').children[0].parts.select.disabled,'proven app override remains readable despite refused account default');
- assert.strictEqual(override.element('selection-apps').children[0].parts.caption.textContent,'Custom');
+ assert.strictEqual(override.element('selection-apps').children[0].parts.caption.textContent.startsWith('Used when '),true);
  rules(inherited);rules(uncertain);rules(override);
  // The catalogue supplies custom uses, preserves selection across refreshes,
  // and discards stale choices on failure instead of substituting seed options.
@@ -964,12 +987,19 @@ async function modelsPage() {
   // It names Choose folder only while Engines shows the Model folder row
   // (agent-ux 2026-11-22: it named a folder control Engines did not have).
   assert.deepStrictEqual(kids(empty.element('models-local-rows')).map(c => [c.className, c.textContent]),
-   [['oa-empty', 'No model files are in the folders OpenAbstractions reads. Choose folder under Engines, or choose Set up under Default models.']]);
+   [['oa-empty', 'No model files are in the folders OpenAbstractions reads. Choose folder below, or choose Set up under Used by default.']]);
   assert(kids(empty.element('add-model-rows')).some(r => rowText(r)[0].startsWith('Model folder')), 'the folder control the sentence names is on the page');
   const noFolder = load({local: {available: false, unavailable: 'installation', reason: 'Open the installed OpenAbstractions Panel to add the llama.cpp feature'}, library: {reading: false, files_known: true, catalog_known: true, models: [], running: []}}); await settle();
   assert.deepStrictEqual(kids(noFolder.element('models-local-rows')).map(c => c.textContent),
-   ['No model files are in the folders OpenAbstractions reads. Choose Set up under Default models.'], 'no folder control, no folder instruction');
-  assert.deepStrictEqual(kids(empty.element('models-running-rows')).map(r => rowText(r)[0]), ['No model loaded | Apps load one when they ask.'], 'Loaded now shows one row when nothing is loaded');
+   ['No model files are in the folders OpenAbstractions reads. Choose Set up under Used by default.'], 'no folder control, no folder instruction');
+  assert.deepStrictEqual(kids(empty.element('models-running-rows')).map(r => rowText(r)[0]), ['No model in memory | A model loads when an app needs it.'], 'Loaded now shows one row when nothing is loaded');
+  const freeable = load({library: {reading: false, files_known: true, catalog_known: true, models: [], running: [{key: 'qwen3.6-demo', name: 'qwen3.6-demo', engine: 'modelhost', uses: ['chat'], memory: 21.4 * GB, resident: 'qwen3.6-demo', unloadable: true}]}}); await settle();
+  const freeRow = kids(freeable.element('models-running-rows'))[0];
+  assert.strictEqual(freeRow.parts.free.hidden, false, 'a model its host can free shows Free memory');
+  const freeBefore = calls.length;
+  await freeRow.parts.free.onclick({preventDefault() {}}); await settle();
+  assert.deepStrictEqual(calls.slice(freeBefore).find(c => c.path === "/models/free").body, {host: 'modelhost', model: 'qwen3.6-demo'});
+  assert.strictEqual(freeRow.parts.status.textContent, 'Freed 21.4 GB.');
   assert.strictEqual(empty.element('models-local-status').textContent, '');
   rules(empty);
   // A failed read says so in one sentence.
@@ -1012,7 +1042,7 @@ async function modelsPage() {
   assert.strictEqual(lastPut().name, 'oa-image-default');
   assert.strictEqual(lastPut().candidates[0].model, 'flux2-klein-4b');
   assert.strictEqual(flux2.parts.status.textContent, 'FLUX.2 klein 4B is now the picture model for your apps.');
-  assert.strictEqual(flux2.parts.caption.textContent, '8 GB · Runs on TheNoise · Picture model for your apps');
+  assert.strictEqual(flux2.parts.caption.textContent, '8 GB · Runs on TheNoise, which keeps its file · Picture model for your apps');
   // A stored file has no row Set up action; the established setup row remains.
   assert.deepStrictEqual(actions(page, 'flux1-dev'), []);
   // Remove from OA stops hosting the copy and keeps the file; a refusal
@@ -1093,6 +1123,9 @@ async function modelsPage() {
   const downloads = load({library:pictureLibrary}); await settle();
   const pictureRow = modelRow(downloads,'z-image-turbo');
   assert.deepStrictEqual(actions(downloads,'z-image-turbo'), ['Download']);
+  assert.strictEqual(downloads.element('models-offers-group').hidden,false,'a model with no copy sits under Can be added');
+  assert.strictEqual(kids(downloads.element('models-offers-rows'))[0],pictureRow);
+  assert.strictEqual(pictureRow.parts.caption.textContent,'43 bytes · Not on this computer');
   assert.strictEqual(pictureRow.parts.details.children[0].textContent,'Technical details');
   assert.deepStrictEqual(kids(pictureRow.parts.downloadAlternates).map(b=>b.textContent),['Download for stable-diffusion.cpp']);
   const initialDownload = pictureRow.parts.control.children[0];

@@ -3,15 +3,33 @@ class CallContext
   remaining()
   done()
   wait(timeout)
+enum DeletePartialOutcome
+  DELETED = 'deleted'
+  NOTHING_KEPT = 'nothing_kept'
+  UNFINISHED = 'unfinished'
+  IN_USE = 'in_use'
+  UNSUPPORTED = 'unsupported'
+  INVALID = 'invalid'
+  UNKNOWN = 'unknown'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+dataclass DeletePartialResult
+  outcome: DeletePartialOutcome | str
+  freed: int
+  reason: str
 class DispatchError(ValueError)
   __init__(code)
 class DownloadOperator
   list_downloads(cursor: str, limit: int) -> DownloadPage
   raise_operation(operation_id: str) -> _dependency_acceptance.OperatorIntent
+  restart_operation(operation_id: str) -> RestartResult
+  delete_partial(operation_id: str) -> DeletePartialResult
 class DownloadOperatorClient(DownloadOperator)
   __init__(transport)
   list_downloads(cursor: str, limit: int) -> DownloadPage
   raise_operation(operation_id: str) -> _dependency_acceptance.OperatorIntent
+  restart_operation(operation_id: str) -> RestartResult
+  delete_partial(operation_id: str) -> DeletePartialResult
 class DownloadOperatorDispatcher
   __init__(handler)
   service_contract()
@@ -45,11 +63,30 @@ dataclass DownloadRow
   refusal: str
   updated_at: str
   digest: str
+  partial_bytes: int
+  source: str
 const RAISE_EXTENSIONS
 const REFUSAL_RULES
 const RESOURCE_ACTIONS
 class Refusal(ValueError)
   __init__(word, offset)
+enum RestartOutcome
+  RESTARTED = 'restarted'
+  UNFINISHED = 'unfinished'
+  COMPLETE = 'complete'
+  UNSUPPORTED = 'unsupported'
+  INVALID = 'invalid'
+  UNKNOWN = 'unknown'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  APP_REMOVED = 'app_removed'
+  NOT_PERMITTED = 'not_permitted'
+dataclass RestartResult
+  outcome: RestartOutcome | str
+  operation: str
+  kept_bytes: int
+  reason: str
+const SOURCE_WORDS
 class ServiceError(Exception)
   __init__(code, message)
 enum ServiceErrorCode
@@ -62,11 +99,15 @@ enum ServiceErrorCode
   INTERNAL = 'internal'
 def call_context()
 def decode(data)
+def decode_delete_partial_result(data)
 def decode_download_page(data)
 def decode_download_row(data)
+def decode_restart_result(data)
 def encode(v)
+def encode_delete_partial_result(v)
 def encode_download_page(v)
 def encode_download_row(v)
+def encode_restart_result(v)
 def from_json(kind, data)
 def serve_endpoint(frame, program, version, *services, closed)
 def to_json(value)

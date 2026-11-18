@@ -41,7 +41,9 @@
 //                  (testdata/panel_lint.allowlist) until its slice removes
 //                  them.
 //   raw-value also takes a visible number of seven or more digits (shape
-//                  number): a size or duration reads in human units.
+//                  number): a size or duration reads in human units; and
+//                  "undefined", "NaN" or "[object Object]" (shape
+//                  missing): a missing answer reads as a plain sentence.
 //   raw-name       a row label, an h2 or h3, or one " · " part of a row
 //                  caption that is a single lowercase token, the shape of a
 //                  registered name or resource ("image-server",
@@ -89,6 +91,7 @@
     action: /\babstraction\.[a-z][a-z0-9_-]*\/[a-z](?:[A-Za-z0-9_.@-]*[A-Za-z0-9_@-])?/g,
     program: /\b[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:exe|app|dll)\b/gi,
     number: /\b\d{7,}\b/g,
+    missing: /\bundefined\b|\bNaN\b|\[object Object\]/g,
   };
   // The naming rules judge a page once it adopts them (options.naming, or
   // naming in options.rules): Apps, Permissions and Settings since the

@@ -1,7 +1,7 @@
 {"version":"applications@3","name":"opencode","title":"OpenCode","description":"OpenCode, the coding agent, connected to OpenAbstractions: its models, its messages with other agents and its sandbox.","offers":{"version":"appmodel@1","commands":[]},"host":{"arguments":["owned-host"],"readiness_deadline_ms":15000},"script_host":false,"requests":[
     {"action":"abstraction.facade/application.receive","resource":"app:opencode","purpose":"Let OpenCode receive the messages other apps send it."},
     {"action":"abstraction.resource/hold","resource":"card:0","purpose":"Let OpenCode hold the graphics card while its host app loads models."},
-    {"action":"abstraction.resource/hold","resource":"memory","purpose":"Let OpenCode hold system memory while its host app loads models."},
+    {"action":"abstraction.resource/hold","resource":"memory","purpose":"Let OpenCode hold system memory while its host app loads models."},{"action":"abstraction.resource/hold","resource":"awake","purpose":"Keep this computer awake while a model answers OpenCode."},
   {"action":"abstraction.asks/question.ask","resource":"account","purpose":"Ask you to confirm choices while working in OpenCode."},
   {"action":"abstraction.facade/application.announce","resource":"app:opencode","purpose":"Show when OpenCode is running."},
   {"action":"abstraction.asks/notification.post","resource":"account","purpose":"Notify you when OpenCode needs your attention."},

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstraction-resource/go/instrument"
 	"net/http"
 	"strings"
 
@@ -32,6 +33,24 @@ const cardEvidenceClaimed = resourcewire.EvidenceClaimed
 type cardTableView struct {
 	Resources []string          `json:"resources"`
 	Titles    map[string]string `json:"titles,omitempty"`
+	Memory    *cardMemory       `json:"memory,omitempty"`
+}
+
+// cardMemory is this computer's memory as the system reads it: installed and
+// available now. It is absent where the system does not say both.
+type cardMemory struct {
+	Total     int64 `json:"total"`
+	Available int64 `json:"available"`
+}
+
+// readCardMemory reads the system's memory figures through the resource
+// instrument, the one place OpenAbstractions reads them.
+var readCardMemory = func() *cardMemory {
+	total, available := instrument.MachineMemory(), instrument.MachineMemoryAvailable()
+	if total <= 0 || available <= 0 || available > total {
+		return nil
+	}
+	return &cardMemory{Total: total, Available: available}
 }
 
 // cardTable reads every resource the table reports: Resources() names them,
@@ -50,7 +69,7 @@ func (p *servicePanel) cardTable(w http.ResponseWriter, r *http.Request) {
 		panelError(w, err)
 		return
 	}
-	view := cardTableView{Resources: []string{}, Titles: p.titleCardHolders(ctx, resources)}
+	view := cardTableView{Resources: []string{}, Titles: p.titleCardHolders(ctx, resources), Memory: readCardMemory()}
 	logForeignNamedByFile(resources, view.Titles)
 	for i := range resources {
 		view.Resources = append(view.Resources, string(resourcewire.EncodeResourceState(&resources[i])))

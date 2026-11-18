@@ -221,7 +221,7 @@ func TestReadLentLinksPages(t *testing.T) {
 // inventory's refresh noted a composition, and the providers' view then
 // answers it.
 func TestRuntimePackingSetupReadsTheInventoryView(t *testing.T) {
-	s := runtimePackingSetup(runtimeFlags{}, nil, nil, nil)
+	s := runtimePackingSetup(runtimeFlags{}, nil, nil, nil, nil)
 	if _, err := s.readers.view(); err == nil {
 		t.Fatal("a runtime with no inventory answered a view")
 	}

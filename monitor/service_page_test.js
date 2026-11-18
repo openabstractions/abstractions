@@ -427,7 +427,7 @@ function withoutRegistrationSources(context) {
   assert.equal(revisionDetails.hidden,false,'the section\'s Technical details show once the list is read');
   assert(element('rights-revision-body').textContent.includes('sha256:e3b0c44298fc1c149afbf4c8996fb924'),'the full revision also sits behind a Technical details disclosure');
   const sectionMarkup=fs.readFileSync(__dirname+'/rights_page.go','utf8').split('<script>')[0];
-  assert(/id="rights-advanced"[\s\S]*oaExpander\("Filter by capability"[\s\S]*id="rights-revision"/.test(sectionMarkup),'it sits under Advanced, after the editor and the capability filter');
+  assert(/id="rights-advanced"[\s\S]*oaExpander\("Show one kind of permission"[\s\S]*id="rights-revision"/.test(sectionMarkup),'it sits under Advanced, after the editor and the capability filter');
   assert(!status.children.some(c=>c.tag==='details'),'no Technical details above the rows');
   assert(!status.textContent.includes('More rules remain') && !status.textContent.includes('End of rules'), 'the inert remain/end sentence is dropped; the rights-next button already carries that state');
   assert.equal(element('rights-next').hidden,true,'the list is complete, so Show more is hidden');

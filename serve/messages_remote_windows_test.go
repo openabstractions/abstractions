@@ -116,7 +116,7 @@ func pairedMessagesFixture(t *testing.T, configure ...func(int, *runtimePairingS
 			}
 			return err
 		}
-		config.ClientRoots = state.clientRoots
+		config.KeyPinned = true
 		for _, apply := range configure {
 			apply(i, state, config)
 		}
@@ -181,27 +181,28 @@ func TestNativeCallerDeadlineCoversRemoteRouterAndMessages(t *testing.T) {
 	var enabled atomic.Bool
 	var rootsOnce, dialOnce sync.Once
 	rootsRead, dialRead := make(chan error, 1), make(chan error, 1)
-	// Hold the real native state lock at the TLS roots stage. The operation
+	// Hold the real native state lock at the TLS admission stage. The operation
 	// owns the wait and continues through the production receiving handler.
 	f := pairedMessagesFixture(t, func(side int, state *runtimePairingState, config *runtimeRemoteConfig) {
 		if side != 1 {
 			return
 		}
-		config.ClientRoots = func(ctx context.Context) (*x509.CertPool, error) {
+		admit := config.AdmitContext
+		config.AdmitContext = func(ctx context.Context, peer remote.Peer) error {
 			if enabled.Load() {
 				rootsOnce.Do(func() {
 					state.mu.Lock()
 					go func() { time.Sleep(1100 * time.Millisecond); state.mu.Unlock() }()
 				})
 			}
-			roots, err := state.clientRoots(ctx)
+			err := admit(ctx, peer)
 			if enabled.Load() {
 				select {
 				case rootsRead <- err:
 				default:
 				}
 			}
-			return roots, err
+			return err
 		}
 	})
 	for _, action := range []string{routerservice.ActionInventory} {
@@ -219,7 +220,7 @@ func TestNativeCallerDeadlineCoversRemoteRouterAndMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := router.NewRemoteWithDialer("paired", address, "", remote.Dialer{TLS: config, AdmitContext: func(ctx context.Context, peer remote.Peer) error {
+	host, err := router.NewRemoteWithDialer("paired", address, "", remote.Dialer{TLS: config, KeyPinned: true, AdmitContext: func(ctx context.Context, peer remote.Peer) error {
 		dialOnce.Do(func() {
 			f.states[0].mu.Lock()
 			go func() { time.Sleep(1100 * time.Millisecond); f.states[0].mu.Unlock() }()

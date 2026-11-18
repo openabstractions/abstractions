@@ -280,3 +280,111 @@ func TestTwoOpenChatsWakeChainStops(t *testing.T) {
 		t.Fatal("Q3 from a person's turn did not wake B", next, wakeB)
 	}
 }
+
+// TestOpenChatFailedWakeReadsNotWatching: an open chat's owner states
+// through TurnWake that its program could not start a turn; a send to that
+// chat answers receiver_watching false with wake_failed. A nonempty TurnWake
+// restores receiver_watching true.
+func TestOpenChatFailedWakeReadsNotWatching(t *testing.T) {
+	f := messagesObserveFixture(t)
+	instanceA, chatA := messagesTypedChatAt(t, f, f.reader, "native-agent", "chat-a", "Chat A", fmt.Sprintf("source-a-%d", time.Now().UnixNano()))
+	instanceB, chatB := messagesTypedChatAt(t, f, f.other, "other-agent", "chat-b", "Chat B", fmt.Sprintf("source-b-%d", time.Now().UnixNano()))
+	note := func(key string) msg.SendResult {
+		t.Helper()
+		sent, err := f.reader.Send(instanceA, chatA, msg.SendRequest{To: "app:other-agent", Context: chatB, Kind: msg.KindNote, Subject: key, Body: key, IdempotencyKey: key, ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli()})
+		if err != nil || sent.Outcome != msg.OutcomeSent {
+			t.Fatal(sent, err)
+		}
+		return sent
+	}
+	if sent := note("before"); !sent.ReceiverWatching || sent.WakeBlocked != nil {
+		t.Fatal("open chat before the statement", sent)
+	}
+	failed := msg.WakeBlockedWakeFailed
+	if got, err := f.other.TurnWakeWithBlocked(instanceB, chatB, "", &failed); err != nil || got.Outcome != msg.OutcomePage {
+		t.Fatal(got, err)
+	}
+	blocked := note("blocked")
+	if blocked.ReceiverWatching || blocked.WakeBlocked == nil || *blocked.WakeBlocked != msg.WakeBlockedWakeFailed {
+		t.Fatal("a chat whose program could not start a turn reads as watching", blocked)
+	}
+	wake := f.other.headersWait(chatB, "", 0).Wake
+	if wake == "" {
+		t.Fatal("no wake offered to the open chat")
+	}
+	if got, err := f.other.TurnWake(instanceB, chatB, wake); err != nil || got.Outcome != msg.OutcomePage {
+		t.Fatal(got, err)
+	}
+	if sent := note("after"); !sent.ReceiverWatching || sent.WakeBlocked != nil {
+		t.Fatal("a started turn did not clear the statement", sent)
+	}
+}
+
+// TestBlockedWakeKeepsRunningTurnChain: a woken turn is running when the
+// chat's next wake fails to start. The owner's blocked statement leaves the
+// running turn's chain in place, so its reply still carries the chain.
+func TestBlockedWakeKeepsRunningTurnChain(t *testing.T) {
+	f := messagesObserveFixture(t)
+	instanceA, chatA := messagesTypedChatAt(t, f, f.reader, "native-agent", "chat-a", "Chat A", fmt.Sprintf("source-a-%d", time.Now().UnixNano()))
+	instanceB, chatB := messagesTypedChatAt(t, f, f.other, "other-agent", "chat-b", "Chat B", fmt.Sprintf("source-b-%d", time.Now().UnixNano()))
+	sent, err := f.reader.Send(instanceA, chatA, msg.SendRequest{To: "app:other-agent", Context: chatB, Kind: msg.KindQuestion, Subject: "q1", Body: "q1", IdempotencyKey: "q1", ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli(), AnswerByUnixMs: f.now.Add(time.Minute).UnixMilli()})
+	if err != nil || sent.Outcome != msg.OutcomeSent {
+		t.Fatal(sent, err)
+	}
+	q1, _, err := f.store.readByID(f.run.ctx, sent.MessageID)
+	if err != nil || q1 == nil {
+		t.Fatal(q1, err)
+	}
+	wakeB := f.other.headersWait(chatB, "", 0).Wake
+	if wakeB == "" {
+		t.Fatal("Q1 did not wake B")
+	}
+	if got, err := f.other.TurnWake(instanceB, chatB, wakeB); err != nil || got.Outcome != msg.OutcomePage {
+		t.Fatal(got, err)
+	}
+	failed := msg.WakeBlockedWakeFailed
+	if got, err := f.other.TurnWakeWithBlocked(instanceB, chatB, "", &failed); err != nil || got.Outcome != msg.OutcomePage {
+		t.Fatal(got, err)
+	}
+	replied, err := f.other.Reply(instanceB, chatB, q1.ID, "r1")
+	if err != nil || replied.Outcome != msg.OutcomeSent {
+		t.Fatal(replied, err)
+	}
+	r1, _, err := f.store.readByID(f.run.ctx, replied.MessageID)
+	if err != nil || r1 == nil || !slices.Equal(r1.Origin, []string{q1.ID}) {
+		t.Fatal("a blocked statement ended the running turn's chain", r1, err)
+	}
+}
+
+// TestReplacedOwnerCannotBlockTheChat: a second receiver for one chat takes
+// over its inbox and starts a turn. A failure the first receiver reports
+// later leaves the chat watching.
+func TestReplacedOwnerCannotBlockTheChat(t *testing.T) {
+	f := messagesObserveFixture(t)
+	instanceA, chatA := messagesTypedChatAt(t, f, f.reader, "native-agent", "chat-a", "Chat A", fmt.Sprintf("source-a-%d", time.Now().UnixNano()))
+	oldB, chatB := messagesTypedChatAt(t, f, f.other, "other-agent", "chat-b", "Chat B", fmt.Sprintf("source-b-%d", time.Now().UnixNano()))
+	newB, again := messagesTypedChatAt(t, f, f.other, "other-agent", "chat-b", "Chat B", fmt.Sprintf("source-b2-%d", time.Now().UnixNano()))
+	if again != chatB || newB == oldB {
+		t.Fatalf("the second receiver did not take over the chat: %s %s, %s %s", oldB, chatB, newB, again)
+	}
+	note := func(key string) msg.SendResult {
+		sent, err := f.reader.Send(instanceA, chatA, msg.SendRequest{To: "app:other-agent", Context: chatB, Kind: msg.KindNote, Subject: key, Body: key, IdempotencyKey: key, ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli()})
+		if err != nil || sent.Outcome != msg.OutcomeSent {
+			t.Fatal(sent, err)
+		}
+		return sent
+	}
+	note("n1")
+	wake := f.other.headersWait(chatB, "", 0).Wake
+	if wake == "" {
+		t.Fatal("the note did not wake the chat")
+	}
+	if got, err := f.other.TurnWake(newB, chatB, wake); err != nil || got.Outcome != msg.OutcomePage {
+		t.Fatal(got, err)
+	}
+	failed := msg.WakeBlockedWakeFailed
+	_, _ = f.other.TurnWakeWithBlocked(oldB, chatB, "", &failed)
+	if sent := note("n2"); !sent.ReceiverWatching || sent.WakeBlocked != nil {
+		t.Fatal("the replaced receiver's failure overwrote the new receiver's turn", sent)
+	}
+}

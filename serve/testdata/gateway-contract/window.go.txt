@@ -132,10 +132,11 @@ type Config struct {
 	// Account is the runtime's account; a peer of another account is refused.
 	Account string
 	// Models lists the names the window reports for subject. It also supplies
-	// /v1/models when OpenAIModels is nil.
-	Models func(ctx context.Context, subject inference.Subject) []string
+	// /v1/models when OpenAIModels is nil. An error says the list is not
+	// ready; the window answers it as such and lists nothing.
+	Models func(ctx context.Context, subject inference.Subject) ([]string, error)
 	// OpenAIModels supplies the names for /v1/models in either response envelope.
-	OpenAIModels func(ctx context.Context, subject inference.Subject) []string
+	OpenAIModels func(ctx context.Context, subject inference.Subject) ([]string, error)
 	// Families reads the router's latest model reading. The /api routes
 	// report each name Models lists with its family, capabilities and
 	// context length from it; nil reports the names alone.
@@ -847,7 +848,11 @@ func (w *Window) models(rw http.ResponseWriter, r *http.Request, b Bound, _ Gran
 		list = w.cfg.Models
 	}
 	if list != nil {
-		names = list(r.Context(), b.Subject())
+		var err error
+		if names, err = list(r.Context(), b.Subject()); err != nil {
+			writeError(rw, http.StatusServiceUnavailable, modelListNotReady, modelListNotReadyMessage(err))
+			return
+		}
 	}
 	rw.Header().Set("Content-Type", "application/json")
 	if r.Header.Get("Anthropic-Version") != "" {
@@ -1143,6 +1148,14 @@ func errorType(status int) string {
 // OpenAI reads error.message and error.code.
 func errorBody(status int, code, message string) map[string]any {
 	return map[string]any{"type": "error", "error": map[string]any{"type": errorType(status), "message": message, "code": code}}
+}
+
+// modelListNotReady is the code of a model list that is not ready yet; the
+// client asks again.
+const modelListNotReady = "model_list_not_ready"
+
+func modelListNotReadyMessage(err error) string {
+	return "the model list isn't ready yet; ask again: " + err.Error()
 }
 
 func writeError(rw http.ResponseWriter, status int, code, message string) {

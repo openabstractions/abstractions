@@ -543,6 +543,7 @@ struct Messages
   virtual TurnWakeResult person_turn(const std::string& instance, const std::string& source_context)
   virtual LoopPage loops_for_person_with_cursor(const std::optional<std::string>&)
   virtual ChatInboxChange inbox_open_chat_with_predecessor(const std::string& instance, const std::string& source_context, const std::string& status, const ChatBinding& binding, const std::optional<std::string>&)
+  virtual TurnWakeResult turn_wake_with_blocked(const std::string& instance, const std::string& source_context, const std::string& wake, const std::optional<std::string>&)
 template<class Transport>struct MessagesClient : Messages
   Transport& transport_
   MessagesClient with_description(const EndpointDescription& description) const
@@ -565,6 +566,7 @@ template<class Transport>struct MessagesClient : Messages
   StopResult stop_for_person(const std::string& message_id) override
   FullToolsResult request_full_tools(const std::string& instance, const std::string& source_context, const FullToolsRequest& request) override
   TurnWakeResult turn_wake(const std::string& instance, const std::string& source_context, const std::string& wake) override
+  TurnWakeResult turn_wake_with_blocked(const std::string& instance, const std::string& source_context, const std::string& wake, const std::optional<std::string>& blocked) override
   TurnWakeResult person_turn(const std::string& instance, const std::string& source_context) override
 struct MessagesService
   inline static constexpr std::string_view kWireName

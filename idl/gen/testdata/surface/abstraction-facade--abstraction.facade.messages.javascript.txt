@@ -103,6 +103,7 @@ class MessagesClient
   stopForPerson(messageId)
   requestFullTools(instance, sourceContext, request)
   turnWake(instance, sourceContext, wake)
+  turnWakeWithBlocked(instance, sourceContext, wake, blocked)
   personTurn(instance, sourceContext)
 object MessagesService {wireName, Client}
 enum Outcome

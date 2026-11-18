@@ -840,35 +840,22 @@ allows more, in the words of the architect ruling
   to end its turn and tell the person when asking cannot change it; three
   refused calls in a row write one warning to the log.
   (`messages_reply_only.go`, `gateway/reply_only.go`)
-- The person's rule `abstraction.facade/application.message_full_tools`
-  on `app:<sender>`, held by the receiving agent's own program, lifts the
-  mark. The gateway decides it as that program; `oa_messages_watch` reports
-  the live answer as `peer_full_tools` while a mark stands. Only the
-  Panel's Permissions page sets it; it is never asked at first use. Full
-  use needs the rule for every sender the turn read; a sender on a paired
-  computer is marked `remote:<from>`, which no local rule names, so its turn
-  never gets full use.
-- The ruling's 0.9.0 promotion (decisions/RULING-2026-11-28-s5-promotion.md):
-  a refused agent calls `oa_messages_request_full_tools`, which a reply-only
-  turn keeps. It asks about one sender chat per call: the first chat the turn
-  read whose sender the pair rule does not allow and the person has not
-  allowed. The gateway calls the runtime's `Messages.RequestFullTools` with
-  `ask`. The runtime raises its person-only question `messages.full_tools`:
-  "Let <sender>'s messages (chat '<title>') use all of <receiver>'s tools in
-  this conversation (chat '<title>')?" with "Allow for this conversation"
-  and   "Not now". One question is open per chat pair; each caller gets only its
-  own question's id, and another chat pair gets its own question. Questions
-  appear one popup at a time, at most four open per receiving program and 16
-  per account; at a limit the result is `pending` without a question id.
-  After Not now (including closing the popup) that chat pair asks again in
-  10 minutes; an unanswered question starts no pause and the next need asks
-  again. The tool answers `allowed`, `pending` with the question id (absent
-  at a limit), `not_allowed`, `unavailable` (a paired sender, or no runtime)
-  or `not_reply_only`. With a live mark but no sender the result is
-  `unavailable` and no question is asked. Missing or expired marks confer
-  no permission. Full use also holds when the person allowed every chat of
-  a sender that the turn read. `peer_full_tools` reports it, and the host
-  hooks lift their limits the same way. Another thread of the same sender
+- The receiving program's rule `abstraction.facade/application.message_full_tools`
+  on the sender chat `app:<sender>/chat/<chat>`, or on `app:<sender>` for
+  every chat, lifts the mark. The gateway decides it as that program;
+  `oa_messages_watch` reports the live answer as `peer_full_tools` while a
+  mark stands. Full use needs a rule for every sender chat the turn read; a
+  sender on a paired computer is marked `remote:<from>`, which no local rule
+  names, so its turn never gets full use.
+- A refused agent calls `oa_messages_request_full_tools`, which a reply-only
+  turn keeps. It asks about one sender chat per call. The gateway calls the
+  runtime's `Messages.RequestFullTools` with `ask`, which raises the
+  receiving program's ordinary first-use question on that sender chat. The
+  tool answers `allowed`, `pending` with the question id, `not_allowed`,
+  `unavailable` (a paired sender, or no runtime) or `not_reply_only`. With a
+  live mark but no sender the result is `unavailable` and no question is
+  asked. Missing or expired marks confer no permission. The host hooks lift
+  their limits the same way. Another chat of the same sender
   stays reply-only. A keyed wake reservation starts a new mark. Older
   keyless Claude and OpenCode adapters can add senders to a live mark.
   Codex reserves through its wake ledger. Its `oa_messages_watch` refuses
@@ -914,7 +901,7 @@ Held by: `mcp-gateway/gateway/internal/agentconn/messages_reply_only_test.go`,
 Claude and OpenCode through the production server),
 `mcp-gateway/gateway/internal/agentconn/messages_reply_only_promotion_test.go`
 (`TestReplyOnlyPromotionAllowsOneThreadFor24Hours`),
-`serve/messages_full_tools_test.go`, `serve/messages_full_tools_windows_test.go`,
+`serve/messages_full_tools_windows_test.go`,
 `mcp-gateway/gateway/connector/claude-plugin/hooks/register.test.mjs` (S5 tests),
 `adopters/opencode/test/reply-only.test.mjs`,
 `monitor/rights_message_tools_test.go`,

@@ -7,6 +7,8 @@ inline constexpr std::string_view kReasoningEffortNone
 inline constexpr std::string_view kReasoningEffortLow
 inline constexpr std::string_view kReasoningEffortMedium
 inline constexpr std::string_view kReasoningEffortHigh
+inline constexpr std::string_view kReasoningEffortMax
+inline constexpr std::string_view kReasoningEffortOn
 inline const std::vector<std::string> kEngineCauseNames
 inline constexpr std::string_view kEngineCauseBound
 inline constexpr std::string_view kEngineCauseSourceOnly
@@ -59,6 +61,19 @@ inline constexpr bool operator!=(HostsObservationOutcome value, std::string_view
 inline constexpr bool operator==(std::string_view name, HostsObservationOutcome value)
 inline constexpr bool operator!=(std::string_view name, HostsObservationOutcome value)
 inline const std::vector<std::string> kHostsObservationOutcomeNames
+inline const std::vector<std::string> kResidentOutcomeNames
+inline constexpr std::string_view kResidentOutcomeLoaded
+inline constexpr std::string_view kResidentOutcomeLoading
+inline constexpr std::string_view kResidentOutcomeUnloaded
+inline constexpr std::string_view kResidentOutcomeUnloading
+inline constexpr std::string_view kResidentOutcomeNotLoaded
+inline constexpr std::string_view kResidentOutcomeInsufficient
+inline constexpr std::string_view kResidentOutcomeKept
+inline constexpr std::string_view kResidentOutcomeUnsupported
+inline constexpr std::string_view kResidentOutcomeUnknown
+inline constexpr std::string_view kResidentOutcomeInvalid
+inline constexpr std::string_view kResidentOutcomeForbidden
+inline constexpr std::string_view kResidentOutcomeUnavailable
 inline const std::vector<std::string> kServiceErrorCodeNames
 inline constexpr std::string_view kServiceErrorCodeHandlerError
 inline constexpr std::string_view kServiceErrorCodeInvalidResult
@@ -220,6 +235,7 @@ struct ResidentModel
   std::string unload_at
   std::string loaded_by
   std::string load_reason
+  bool unloadable
 struct HostState
   std::string host
   std::string base
@@ -318,6 +334,12 @@ struct ModalityPage
 struct HostsObservation
   HostsObservationOutcome outcome
   std::string next
+struct ResidentChange
+  std::string outcome
+  std::string host
+  std::string model
+  std::int64_t freed
+  std::string reason
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision
@@ -410,6 +432,8 @@ inline std::string to_json(const ModalityPage& v)
 inline ModalityPage from_json<ModalityPage>(std::string_view data)
 inline std::string to_json(const HostsObservation& v)
 inline HostsObservation from_json<HostsObservation>(std::string_view data)
+inline std::string to_json(const ResidentChange& v)
+inline ResidentChange from_json<ResidentChange>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
 inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
 inline std::string to_json(const EndpointProducerCheck& v)
@@ -423,6 +447,7 @@ inline EndpointDescriptionResult from_json<EndpointDescriptionResult>(std::strin
 struct FrameWriter
   virtual void write_frame(std::string_view frame)
 struct DispatchError : std::runtime_error
+inline std::string service_name(std::string_view frame)
 struct FrameExchanger
   virtual std::string exchange_frame(std::string_view frame)
 struct ServiceError : std::runtime_error
@@ -464,6 +489,24 @@ struct RouterService
   inline static constexpr std::string_view kCapability
 struct RouterDispatcher : FrameWriter, FrameExchanger
   Router& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
+struct Residents
+  virtual ResidentChange load(const std::string& host, const std::string& model)
+  virtual ResidentChange unload(const std::string& host, const std::string& model)
+template<class Transport>struct ResidentsClient : Residents
+  Transport& transport_
+  ResidentChange load(const std::string& host, const std::string& model) override
+  ResidentChange unload(const std::string& host, const std::string& model) override
+struct ResidentsService
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct ResidentsDispatcher : FrameWriter, FrameExchanger
+  Residents& handler
   DescribedService describe_service() const
   std::string describe_service_definition_hash() const
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const

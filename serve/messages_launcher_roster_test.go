@@ -146,11 +146,11 @@ func TestBoxedLauncherRosterSeparatesExactCustody(t *testing.T) {
 		if !errors.Is(err, errMessageRosterConflict) {
 			t.Fatalf("unproved scope %q wrote a roster: %v", box, err)
 		}
-		if _, err := s.contextForChatScope(ctx, account, program, chat.VendorChat, box, claim); !errors.Is(err, errMessageRosterConflict) {
+		if _, err := s.contextForAdmittedChatScope(ctx, account, program, chat.VendorChat, box, "", claim); !errors.Is(err, errMessageRosterConflict) {
 			t.Fatalf("unproved scope %q bound an ordinary row: %v", box, err)
 		}
 	}
-	if _, err := s.contextForChatScope(ctx, account, program, chat.VendorChat, boxA, claim); !errors.Is(err, errMessageChatRetired) {
+	if _, err := s.contextForAdmittedChatScope(ctx, account, program, chat.VendorChat, boxA, "", claim); !errors.Is(err, errMessageChatRetired) {
 		t.Fatalf("box without a roster could bind: %v", err)
 	}
 	if kept, retired, err := s.reconcileLauncherRoster(ctx, account, program, boxA, []messageRetainedChat{chat}, true); err != nil || kept != 1 || retired != 0 {
@@ -180,20 +180,20 @@ func TestBoxedLauncherRosterSeparatesExactCustody(t *testing.T) {
 	if _, err := s.contextForChat(ctx, account, program, chat.VendorChat, claim); !errors.Is(err, errMessageRosterConflict) {
 		t.Fatalf("ordinary path claimed a boxed key: %v", err)
 	}
-	if _, err := s.contextForChatScope(ctx, account, program, chat.VendorChat, boxB, claim); !errors.Is(err, errMessageRosterConflict) {
+	if _, err := s.contextForAdmittedChatScope(ctx, account, program, chat.VendorChat, boxB, "", claim); !errors.Is(err, errMessageRosterConflict) {
 		t.Fatalf("wrong box claimed the scoped key: %v", err)
 	}
-	if bound, err := s.contextForChatScope(ctx, account, program, chat.VendorChat, boxA, claim); err != nil || bound != name {
+	if bound, err := s.contextForAdmittedChatScope(ctx, account, program, chat.VendorChat, boxA, "", claim); err != nil || bound != name {
 		t.Fatal(bound, err)
 	}
 	if _, ok := s.rememberedChatContext(account, program, chat.VendorChat, claim); ok {
 		t.Fatal("ordinary path reused a boxed memo")
 	}
-	if _, ok := s.rememberedChatContextScope(account, program, chat.VendorChat, boxB, claim); ok {
+	if _, ok := s.rememberChatContext(account, program, chat.VendorChat, boxB, "", claim); ok {
 		t.Fatal("wrong box reused a boxed memo")
 	}
 	now = now.Add(messageChatSeenCheckpoint + time.Second)
-	if bound, ok := s.rememberedChatContextScope(account, program, chat.VendorChat, boxA, claim); !ok || bound != name {
+	if bound, ok := s.rememberChatContext(account, program, chat.VendorChat, boxA, "", claim); !ok || bound != name {
 		t.Fatal(bound, ok)
 	}
 	if err := s.checkpointChatSeen(ctx, account, program, chat.VendorChat); err != nil {
@@ -242,13 +242,13 @@ func TestBoxedLauncherRosterSeparatesExactCustody(t *testing.T) {
 	if err := s.checkLauncherBinding(ctx, account, program, name, boxA); err != nil {
 		t.Fatalf("second box changed first custody: %v", err)
 	}
-	if _, err := s.contextForChatScope(ctx, account, program, chat.VendorChat, boxA, claim); err != nil {
+	if _, err := s.contextForAdmittedChatScope(ctx, account, program, chat.VendorChat, boxA, "", claim); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.reconcileLauncherRoster(ctx, account, program, boxA, nil, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.rememberedChatContextScope(account, program, chat.VendorChat, boxA, claim); ok {
+	if _, ok := s.rememberChatContext(account, program, chat.VendorChat, boxA, "", claim); ok {
 		t.Fatal("archive retained the native memo")
 	}
 	if err := s.checkpointChatSeen(ctx, account, program, chat.VendorChat); err != nil {
@@ -268,7 +268,7 @@ func TestBoxedLauncherRosterSeparatesExactCustody(t *testing.T) {
 	if _, err := s.launcherDeliveryTarget(ctx, account, program, name); !errors.Is(err, errMessageChatRetired) {
 		t.Fatalf("archived delivery lookup fell back to earlier data: %v", err)
 	}
-	if _, err := s.contextForChatScope(ctx, account, program, chat.VendorChat, boxA, claim); !errors.Is(err, errMessageChatRetired) {
+	if _, err := s.contextForAdmittedChatScope(ctx, account, program, chat.VendorChat, boxA, "", claim); !errors.Is(err, errMessageChatRetired) {
 		t.Fatalf("archived scoped binding fell back to earlier data: %v", err)
 	}
 	if _, err := s.contextForChat(ctx, account, program, chat.VendorChat, claim); !errors.Is(err, errMessageChatRetired) {

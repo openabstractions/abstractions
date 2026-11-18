@@ -81,6 +81,14 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	directory.registeredSelf = policy.permitOperatorsOnRegistration(ctx, report)
 	directory.receiveGrant = policy.receiveGrant
 	directory.receiveReleased = policy.releaseReceiveName
+	policy.fullToolsSenderRegistered = directory.registeredName
+	// A lost removals record is made good once every registration is read:
+	// before that, a registered app would look unregistered.
+	directory.v3Attached = func() {
+		if policy.fullTools.recordLost() {
+			policy.sweepUnregisteredFullTools()
+		}
+	}
 	directory.receiveAwait = policy.awaitReceiveName
 	directory.receiveGrantAsked = policy.receiveGrantAsked
 	directory.takeOverName = policy.takeOverName
@@ -105,6 +113,7 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 			return nil, "", err
 		}
 		listener.messages.loopLimit = listener.messages.configuredMessageLoopLimit
+		listener.messages.chatRetired = policy.forgetFullToolsChat
 		followBoxRemovals(listener.ctx, listener.messages)
 		listener.stopMessageRecheck = listener.followMessageChanges(listener.ctx)
 		composeMessageDiscovery(listener.ctx, directory, listener.messages, func(ctx context.Context, application string) bool {

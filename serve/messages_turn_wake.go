@@ -203,6 +203,14 @@ func messageWakeLimitChain(wake string) []string {
 // native owner of instance and source_context. A key must carry the caller's
 // own wake binding, so a peer can neither set nor clear another inbox's chain.
 func (r *messagesReceiver) TurnWake(instance, sourceContext, wake string) (msg.TurnWakeResult, error) {
+	return r.TurnWakeWithBlocked(instance, sourceContext, wake, nil)
+}
+
+// TurnWakeWithBlocked is TurnWake with the owner's statement that its
+// program could not start a turn. The runtime records blocked for the
+// caller's own inbox as it records its own wake verb's answer; a nonempty
+// wake clears it, because a turn started.
+func (r *messagesReceiver) TurnWakeWithBlocked(instance, sourceContext, wake string, blocked *msg.WakeBlocked) (msg.TurnWakeResult, error) {
 	result := func(outcome msg.Outcome) (msg.TurnWakeResult, error) {
 		return msg.TurnWakeResult{Outcome: outcome}, nil
 	}
@@ -225,6 +233,16 @@ func (r *messagesReceiver) TurnWake(instance, sourceContext, wake string) (msg.T
 		return result(msg.OutcomeForbidden)
 	}
 	d := r.host.directory
+	if blocked != nil && *blocked != "" {
+		if err := r.host.messages.recordChatWakeBlockedReason(r.ctx, actor.Account, actor.Program, actor.Context, *blocked); err != nil {
+			r.reportMessageError("turn wake blocked", err)
+			return result(msg.OutcomeUnavailable)
+		}
+		if wake == "" {
+			// A wake that started no turn leaves the running turn's chain.
+			return result(msg.OutcomePage)
+		}
+	}
 	if wake == "" {
 		d.messageWakes.endTurn(actor.Application, actor.Context)
 		return result(msg.OutcomePage)
@@ -241,6 +259,9 @@ func (r *messagesReceiver) TurnWake(instance, sourceContext, wake string) (msg.T
 		return result(msg.OutcomeUnavailable)
 	}
 	d.messageWakes.turn(actor.Application, actor.Context, chain, d.now())
+	if err := r.host.messages.recordChatWakeBlocked(r.ctx, actor.Account, actor.Program, actor.Context, false); err != nil {
+		r.reportMessageError("turn wake blocked clear", err)
+	}
 	// The chat's record covers this wake: its headers offer no wake again
 	// until a newer message.
 	if err := r.host.messages.recordChatWake(r.ctx, actor.Account, actor.Program, actor.Context, wake); err != nil {
@@ -264,6 +285,12 @@ func (r *messagesReceiver) PersonTurn(instance, sourceContext string) (msg.TurnW
 	if err := r.host.messages.resetMessageLoopsForChat(r.ctx, actor.Account, actor.Program, actor.Context); err != nil {
 		r.reportMessageError("person turn", err)
 		return msg.TurnWakeResult{Outcome: msg.OutcomeUnavailable}, nil
+	}
+	// A person's turn shows the program runs turns again.
+	if blocked := r.host.messages.chatWakeBlocked(r.ctx, actor.Account, actor.Program, actor.Context); blocked != nil && *blocked == msg.WakeBlockedWakeFailed || blocked != nil && *blocked == msg.WakeBlockedWakeUnsupported {
+		if err := r.host.messages.recordChatWakeBlocked(r.ctx, actor.Account, actor.Program, actor.Context, false); err != nil {
+			r.reportMessageError("person turn blocked clear", err)
+		}
 	}
 	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
 }

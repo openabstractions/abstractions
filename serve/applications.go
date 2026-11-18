@@ -235,6 +235,15 @@ type applicationDirectory struct {
 	// v3Changed closes mediation ownership for an obsolete revision, outside
 	// storage callbacks and the directory lock. It never owns GUI/job lifetime.
 	v3Changed func(name, revision string)
+	// integrationUpdateWaits holds, per integration name, the end of a
+	// running Windows Installer transaction that keeps the registration.
+	// integrationRecheck asks discovery for another pass when it ends.
+	integrationUpdateWaitsMu sync.Mutex
+	// imageContinues replaces the Rights check of a changed enrolled image in
+	// tests, whose folders are never administrator-only.
+	imageContinues         func(ctx context.Context, subject rights.Subject, name, key, digest string) (bool, error)
+	integrationUpdateWaits map[string]<-chan error
+	integrationRecheck     func()
 	// unconfirmed holds the entries their own program registered under the
 	// registration default and the person has not kept, each with the
 	// question asked for that registration and the publisher bound from it,
@@ -295,6 +304,8 @@ type applicationDirectory struct {
 	// its application.receive permit goes and the app's other rules stay.
 	// It runs after the directory lock is released; nil frees nothing.
 	receiveReleased func(ctx context.Context, name, program string)
+	// v3Attached runs once the registrations are read, outside the lock.
+	v3Attached func()
 	// releasedNames are the names removed under the current lock, each
 	// with the program its registration named.
 	releasedNames []releasedReceiver
@@ -1346,6 +1357,19 @@ func (d *applicationDirectory) selfEntry(name string) (wire.ApplicationDescripto
 	return v, mark, (ok || mark.Removing) && unconfirmed && mark.genericPending()
 }
 
+// registeredName reports whether an application of name is registered now.
+func (d *applicationDirectory) registeredName(name string) bool {
+	d.mu.Lock()
+	defer d.unlock()
+	if d.v3 != nil {
+		if _, ok := d.v3.entries[name]; ok {
+			return true
+		}
+	}
+	_, ok := d.descriptors[name]
+	return ok
+}
+
 // applicationTitle is the registered title of the application name, empty
 // when none is registered.
 func (d *applicationDirectory) applicationTitle(name string) string {
@@ -1354,30 +1378,47 @@ func (d *applicationDirectory) applicationTitle(name string) string {
 	return d.descriptors[name].Title
 }
 
+// applicationDisplayTitleForProgram is the name a person reads for the app
+// whose program is program (appservice.DisplayTitle), or the empty string
+// when none is registered.
+func (d *applicationDirectory) applicationDisplayTitleForProgram(program string) string {
+	name := d.applicationNameForProgram(program, false)
+	if name == "" {
+		return ""
+	}
+	d.mu.Lock()
+	defer d.unlock()
+	return appservice.DisplayTitle(d.descriptors[name])
+}
+
 // applicationTitleForProgram is the registered title of an app whose program
 // is program, or the empty string when none is registered.
 func (d *applicationDirectory) applicationTitleForProgram(program string) string {
-	d.mu.Lock()
-	name := ""
-	for candidate, v := range d.descriptors {
-		if samePrograms(v.Program, program) && v.Title != "" {
-			name = candidate
-			break
-		}
-	}
-	if name == "" && d.v3 != nil {
-		for candidate, e := range d.v3.entries {
-			if e.servesApplication(candidate) && samePrograms(d.v3.files[candidate].Source.Program, program) {
-				name = candidate
-				break
-			}
-		}
-	}
-	d.unlock()
+	name := d.applicationNameForProgram(program, true)
 	if name == "" {
 		return ""
 	}
 	return d.applicationTitle(name)
+}
+
+// applicationNameForProgram is the registered name of the app whose program
+// is program; titled limits it to entries with a title.
+func (d *applicationDirectory) applicationNameForProgram(program string, titled bool) string {
+	d.mu.Lock()
+	defer d.unlock()
+	for candidate, v := range d.descriptors {
+		if samePrograms(v.Program, program) && (!titled || v.Title != "") {
+			return candidate
+		}
+	}
+	if d.v3 != nil {
+		for candidate, e := range d.v3.entries {
+			if e.servesApplication(candidate) && samePrograms(d.v3.files[candidate].Source.Program, program) {
+				return candidate
+			}
+		}
+	}
+	return ""
 }
 
 // selfEntries lists the unconfirmed entries with their marks.

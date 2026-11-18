@@ -149,11 +149,6 @@ func messageInboxesPage(rows []msg.Inbox, digest, cursor string, needs ...msg.Ag
 	return page
 }
 
-func (o *messageObserver) inboxSnapshot() ([]msg.Inbox, string, error) {
-	rows, _, digest, err := o.inboxDiscoverySnapshot()
-	return rows, digest, err
-}
-
 func (o *messageObserver) inboxDiscoverySnapshot() ([]msg.Inbox, []msg.AgentApplication, string, error) {
 	rows, needs, _, digest, err := o.inboxNamedSnapshot()
 	return rows, needs, digest, err

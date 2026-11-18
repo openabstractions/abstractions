@@ -32,6 +32,8 @@ class AuthorizationOperatorClient
   requestChange(change, waitMs)
   observeChangeRequest(id, waitMs)
   listChangeRequests()
+  requestSetRules(change, waitMs)
+  listSetRulesRequests()
   setDefault(expectedRevision, name, on)
 object AuthorizationOperatorService {wireName, Client}
 object AuthorizationService {wireName, Client}
@@ -202,6 +204,9 @@ function decodeSelectorRuleRead(data)
 function decodeSelectorRuleRecord(data)
 function decodeSelectorRulesEdit(data)
 function decodeSelectorRulesResult(data)
+function decodeSetRulesChange(data)
+function decodeSetRulesRequest(data)
+function decodeSetRulesRequestPage(data)
 function decodeSubject(data)
 function encode(v)
 function encodeAccountDefault(v)
@@ -255,6 +260,9 @@ function encodeSelectorRuleRead(v)
 function encodeSelectorRuleRecord(v)
 function encodeSelectorRulesEdit(v)
 function encodeSelectorRulesResult(v)
+function encodeSetRulesChange(v)
+function encodeSetRulesRequest(v)
+function encodeSetRulesRequestPage(v)
 function encodeSubject(v)
 function fromJson(kind, data)
 const knownRights
@@ -534,6 +542,17 @@ function newSelectorRulesResult()
   removed
   kept
   origin
+function newSetRulesChange()
+  expectedRevision
+  rules
+  ttlMs
+  why
+function newSetRulesRequest()
+  state
+  change
+function newSetRulesRequestPage()
+  outcome
+  requests
 function newSubject()
   account
   program

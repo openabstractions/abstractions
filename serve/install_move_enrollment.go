@@ -102,6 +102,92 @@ func (d *applicationDirectory) followMovedEnrollmentLocked(ctx context.Context, 
 	log.Printf("applications: OA moved %s; its enrollment follows %s from %s", name, after.Program, before.descriptor.Program)
 }
 
+// acceptedUpdate asks Rights whether f, the image name's own program registers
+// now, continues the app that entry holds, and returns the image's SHA-256 when
+// it does. Rights reads files, so the caller holds no directory lock.
+func (d *applicationDirectory) acceptedUpdate(ctx context.Context, name string, f applicationV3ManifestFile, held *heldApplicationManifest) string {
+	if !d.lock(ctx) {
+		return ""
+	}
+	var old applicationV3ManifestFile
+	exists := false
+	if d.v3 != nil {
+		if e, ok := d.v3.entries[name]; ok && e.State == "enabled" && e.Source == "self" {
+			old, exists = d.v3.files[name], true
+		}
+	}
+	d.unlock()
+	if !exists || !old.Source.sameProgram(f.Source) || sameApplicationV3Candidate(old, f) {
+		return ""
+	}
+	hash, _, err := d.heldPin(ctx, held)
+	if err != nil {
+		log.Printf("applications: the updated image of %s was not read; its Connect waits: %v", name, err)
+		return ""
+	}
+	accepted, err := d.appImageContinues(ctx, name, f.Source.Program, f.Source.FileKey, hash)
+	if err != nil {
+		log.Printf("applications: Rights did not decide on the updated image of %s; its Connect waits: %v", name, err)
+		return ""
+	}
+	if !accepted {
+		log.Printf("applications: Rights does not accept the updated image of %s as the same app; its Connect waits for the person", name)
+		return ""
+	}
+	return hash
+}
+
+// followUpdatedEnrollmentLocked keeps the person's Connect when name's program
+// registers its updated image at the same place: a new registration revision of
+// a continuing app removes nothing.
+// accepted is the SHA-256 of the image Rights accepted, and the mark takes that
+// image. Without it only the binding follows: the mark keeps the file key the
+// person connected, so it stays off until Rights accepts the new image. The
+// caller holds the descriptor CAS and has projected the entry.
+func (d *applicationDirectory) followUpdatedEnrollmentLocked(ctx context.Context, legacy map[string]wire.ApplicationDescriptor, name string, before movedAgentEntry, key, accepted string) error {
+	after, binding, ok := d.agentEntryLocked(legacy, name)
+	if !ok {
+		return nil
+	}
+	marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
+	if err != nil {
+		return fmt.Errorf("applications: %s was updated; its enrollment was not read: %w", name, err)
+	}
+	mark, found := marks[name]
+	if !found || !enrolledMark(mark) || mark.Agent.Binding != before.binding || mark.Program != before.descriptor.Program {
+		return nil
+	}
+	if after.Program != before.descriptor.Program || after.Title != before.descriptor.Title {
+		log.Printf("applications: %s was updated with another title or program; its enrollment waits for the person", name)
+		return nil
+	}
+	if accepted == "" && key == mark.ProgramKey {
+		// The file was rewritten in place: its key cannot tell the images
+		// apart, so the mark keeps the old binding and reads answer none.
+		log.Printf("applications: %s was rewritten in place and Rights did not accept it; its enrollment waits for the person", name)
+		return nil
+	}
+	agent := *mark.Agent
+	agent.Binding = binding
+	if accepted != "" {
+		if key != mark.ProgramKey {
+			agent.MovedKey, mark.ProgramKey = mark.ProgramKey, key
+		}
+		if applicationAgentBytesChecked {
+			agent.ImageHash = accepted
+		}
+	}
+	mark.Agent = &agent
+	next := maps.Clone(marks)
+	next[name] = mark
+	d.selfBase = base
+	if err := d.persistUnconfirmedAtDescriptorLocked(ctx, next, legacy); err != nil {
+		return fmt.Errorf("applications: %s was updated; its enrollment did not follow: %w", name, err)
+	}
+	log.Printf("applications: %s was updated at %s; its enrollment follows, accepted=%t", name, after.Program, accepted != "")
+	return nil
+}
+
 func enrolledMark(m selfMark) bool {
 	return m.Kind == "agent" && m.Agent != nil && m.Agent.State == "enrolled" && !m.Removing && m.Agent.Activation == nil &&
 		(m.Agent.Update == nil || m.Agent.Update.Committed)

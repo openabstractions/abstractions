@@ -1,9 +1,32 @@
+enum DeletePartialOutcome
+  Deleted
+  NothingKept
+  Unfinished
+  InUse
+  Unsupported
+  Invalid
+  Unknown
+  Forbidden
+  Unavailable
 class DispatchError
 class DownloadOperatorClient
   listDownloads(cursor, limit)
   raiseOperation(operationId)
+  restartOperation(operationId)
+  deletePartial(operationId)
 object DownloadOperatorService {wireName, Client}
 class Refusal
+enum RestartOutcome
+  Restarted
+  Unfinished
+  Complete
+  Unsupported
+  Invalid
+  Unknown
+  Forbidden
+  Unavailable
+  AppRemoved
+  NotPermitted
 class ServiceError
 enum ServiceErrorCode
   HandlerError
@@ -14,13 +37,21 @@ enum ServiceErrorCode
   WrongMode
   Internal
 function decode(data)
+function decodeDeletePartialResult(data)
 function decodeDownloadPage(data)
 function decodeDownloadRow(data)
+function decodeRestartResult(data)
 string downloadOperatorContract
 function encode(v)
+function encodeDeletePartialResult(v)
 function encodeDownloadPage(v)
 function encodeDownloadRow(v)
+function encodeRestartResult(v)
 function fromJson(kind, data)
+function newDeletePartialResult()
+  outcome
+  freed
+  reason
 function newDownloadPage()
   outcome
   rows
@@ -47,8 +78,16 @@ function newDownloadRow()
   refusal
   updatedAt
   digest
+  partialBytes
+  source
+function newRestartResult()
+  outcome
+  operation
+  keptBytes
+  reason
 const raiseExtensions
 const refusalRules
 function resolveDownloadOperator(machine, options)
 const resourceActions
+const sourceWords
 function toJson(kind, value)

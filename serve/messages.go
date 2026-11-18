@@ -49,7 +49,7 @@ func (r *messagesReceiver) InboxOpen(instance, contextName, status string) (msg.
 
 // DescribeMetadata names the optional trailing arguments this runtime reads.
 func (*messagesReceiver) DescribeMetadata() ([]string, map[string]string) {
-	return nil, map[string]string{"LoopsForPerson.cursor": "true", "InboxOpenChat.predecessor": "true"}
+	return nil, map[string]string{"LoopsForPerson.cursor": "true", "InboxOpenChat.predecessor": "true", "TurnWake.blocked": "true"}
 }
 
 func (r *messagesReceiver) InboxOpenChat(instance, sourceContext, status string, binding msg.ChatBinding) (msg.ChatInboxChange, error) {

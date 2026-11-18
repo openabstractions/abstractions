@@ -253,7 +253,7 @@ func composeChat3FixtureWithLog(t *testing.T, legacy bool, productHome string, s
 		}
 	})
 	if hostBindingsReady != nil {
-		eventually(t, checkedHostPublicationObservationBudget, "checked first-use host binding publication", func() bool {
+		eventuallyInTest(t, "checked first-use host binding publication", func() bool {
 			select {
 			case <-hostBindingsReady:
 				return true

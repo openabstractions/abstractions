@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,7 @@ func maxEncodedHead() string {
 
 func TestMaxEncodedValidationAndParentProof(t *testing.T) {
 	base := maxEncodedHead() + maxEncodedFixture
-	for _, text := range []string{"0", "-1", "01", "+1", "1048577", "9223372036854775808", "1.0"} {
+	for _, text := range []string{"0", "-1", "01", "+1", strconv.Itoa(requestCeiling + 1), "9223372036854775808", "1.0"} {
 		if _, err := parse(strings.Replace(base, `max_encoded="32"`, `max_encoded="`+text+`"`, 1)); err == nil {
 			t.Errorf("invalid ceiling %s accepted", text)
 		}

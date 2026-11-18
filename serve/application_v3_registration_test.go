@@ -596,7 +596,7 @@ func TestApplicationV3RegistrationCommandAndObserveReadOwners(t *testing.T) {
 	if out != wire.ApplicationOutcomePage || len(observed) != 0 {
 		t.Fatal("Observe bypassed application.read")
 	}
-	commands, _, _, out := d.applicationV3CommandSnapshot(ctx, subject, "")
+	commands, _, _, out := d.applicationV3SnapshotForAction(ctx, subject, "", "abstraction.facade/command.read")
 	if out != wire.ApplicationOutcomePage || len(commands) != 1 {
 		t.Fatal("command.read-only caller lost declarations")
 	}

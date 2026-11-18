@@ -230,6 +230,16 @@ func (ChatReasoningEffort) UnmarshalJSON(data []byte) error
 func ChatReasoningEffortValues() []ChatReasoningEffort
 func (ChatReasoningEffort) IsKnown() bool
 func (ChatReasoningEffort) Known() bool
+type ChatReasoningLevel string
+const ChatReasoningLevelNone
+const ChatReasoningLevelLow
+const ChatReasoningLevelMedium
+const ChatReasoningLevelHigh
+const ChatReasoningLevelMax
+const ChatReasoningLevelOn
+func ChatReasoningLevelValues() []ChatReasoningLevel
+func (ChatReasoningLevel) IsKnown() bool
+func (ChatReasoningLevel) Known() bool
 type SealOmission string
 const SealOmissionEncodedSize
 const SealOmissionIncompatibleOrigin
@@ -966,6 +976,7 @@ type ChatReasoningApplied struct
   Budget *int64
   Support ChatReasoningSupport
   BudgetSupport *ChatReasoningSupport
+  Level *ChatReasoningLevel
 type ChatResult struct
   Outcome ChatResultOutcome
   Cause string

@@ -75,7 +75,7 @@ func TestAdapterPresenceReadsTheProgramBesideThePanel(t *testing.T) {
 	}
 	panel := filepath.Join(tools, "Abstraction Panel.exe")
 	missing := adapterPresence(panel, "pytorchd.exe", "PyTorch Image")
-	if missing.Installed || missing.Available || missing.Reason != "Install PyTorch Image for OpenAbstractions from its own installer." {
+	if missing.Installed || missing.Available || missing.Reason != "Install OpenAbstractions for PyTorch Image from its own installer." {
 		t.Fatalf("missing adapter = %+v", missing)
 	}
 	if err := os.Mkdir(filepath.Join(tools, "pytorchd.exe"), 0o755); err != nil {
@@ -112,7 +112,7 @@ func TestAddEngineFeatureOnlyReadsAnAdapter(t *testing.T) {
 			return FeatureStatus{Reason: adapterRestoreSentence(engineFeatureTitle(engine))}, nil
 		}
 		status, err := runner.AddEngineFeature(ctx, engine)
-		want := "Install " + engineFeatureTitle(engine) + " for OpenAbstractions from its own installer."
+		want := "Install OpenAbstractions for " + engineFeatureTitle(engine) + " from its own installer."
 		if err == nil || err.Error() != want || status.Installed {
 			t.Fatalf("%s missing adapter = %+v, %v", engine, status, err)
 		}

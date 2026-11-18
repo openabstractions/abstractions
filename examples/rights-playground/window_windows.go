@@ -420,7 +420,8 @@ func dispatchAppWindow(h uintptr, message uint32, wparam, lparam uintptr) uintpt
 		case appWMGetMinMaxInfo:
 			r := appRect{Right: int32(w.px(560)), Bottom: int32(w.px(440))}
 			appAdjustWindowRect.Call(uintptr(unsafe.Pointer(&r)), appWSOverlappedWindow, 0, appWSExControlParent)
-			limits := (*appMinMaxInfo)(unsafe.Pointer(lparam))
+			// lparam carries the address of the system's MINMAXINFO; read it as a pointer for go vet.
+			limits := (*appMinMaxInfo)(*(*unsafe.Pointer)(unsafe.Pointer(&lparam)))
 			limits.MinTrack = appPoint{r.Right - r.Left, r.Bottom - r.Top}
 			return 0
 		case appWMCtlColorStatic, appWMCtlColorEdit:

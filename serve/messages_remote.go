@@ -390,7 +390,7 @@ func (r *messagesReceiver) pairedTransport(key string) (*msg.MessagesClient, str
 	if err != nil {
 		return nil, "", err
 	}
-	transport, err := (remote.Dialer{TLS: config, Timeout: 30 * time.Second, MaxFrame: remoteRequestBytes, AdmitContext: func(dialCtx context.Context, peer remote.Peer) error {
+	transport, err := (remote.Dialer{TLS: config, KeyPinned: true, Timeout: 30 * time.Second, MaxFrame: remoteRequestBytes, AdmitContext: func(dialCtx context.Context, peer remote.Peer) error {
 		if hex.EncodeToString(peer.Key[:]) != key {
 			return remote.ErrTrust
 		}

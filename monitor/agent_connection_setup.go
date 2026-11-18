@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -98,7 +97,7 @@ func agentConnectionSetup(ctx context.Context, image claudePanelImage, client cl
 	case applications.AgentEnrollmentStatePending:
 		if await {
 			observeAgentEnrollment(ctx, "waiting", map[string]string{"application": application})
-			err := waitClaudeEnrollment(ctx, image, client, *requested.Enrollment, 2*time.Minute)
+			err := waitClaudeEnrollment(ctx, image, client, *requested.Enrollment)
 			waited := map[string]string{"application": application}
 			if err != nil {
 				waited["error"] = err.Error()
@@ -125,10 +124,10 @@ func agentEnrollmentMatchesImage(ctx context.Context, program string, image clau
 	return err == nil && registered.Key() == image.FileKey()
 }
 
-func waitClaudeEnrollment(ctx context.Context, image claudePanelImage, client claudeEnrollmentClient, pending applications.AgentEnrollment, limit time.Duration) error {
-	wait, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	return waitCodexEnrollment(wait, pending, func(poll context.Context) (applications.AgentEnrollmentResult, error) {
+// The enrollment wait ends when the person answers the Keep question, the
+// question ends, or the caller ends the Connect.
+func waitClaudeEnrollment(ctx context.Context, image claudePanelImage, client claudeEnrollmentClient, pending applications.AgentEnrollment) error {
+	return waitCodexEnrollment(ctx, pending, func(poll context.Context) (applications.AgentEnrollmentResult, error) {
 		if err := image.Check(poll); err != nil {
 			return applications.AgentEnrollmentResult{}, err
 		}

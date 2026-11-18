@@ -106,6 +106,8 @@ transport_excluded	abstraction.credentials/wrap@1	UnwrapKey	secret: the result k
 transport_excluded	abstraction.credentials/wrap@1	WrapKey	secret: key is a prompt-cache data key; only the model host program the runtime designates wraps one (credentials CRED-W1); an agent and every other program are forbidden
 projected	abstraction.download/operator@1	ListDownloads	oa_api_read
 not_built	abstraction.download/operator@1	RaiseOperation	backlog/MCP-API-EMITTER.md
+not_built	abstraction.download/operator@1	RestartOperation	backlog/MCP-API-EMITTER.md
+not_built	abstraction.download/operator@1	DeletePartial	backlog/MCP-API-EMITTER.md
 transport_excluded	abstraction.facade/box-chats@1	CallTool	local_adapter: the runtime serves it to the proven root process of a kept box alone, which relays its own chats' messaging tools to their helpers
 transport_excluded	abstraction.facade/box-chats@1	Close	local_adapter: the runtime serves it to the proven root process of a kept box alone, which relays its own chats' messaging tools to their helpers
 transport_excluded	abstraction.facade/box-chats@1	Open	local_adapter: the runtime serves it to the proven root process of a kept box alone, which relays its own chats' messaging tools to their helpers
@@ -336,12 +338,14 @@ projected	abstraction.rights/operator@1	ListChangeRequests	oa_api_read
 projected	abstraction.rights/operator@1	ListCompiledDefaults	oa_api_read
 projected	abstraction.rights/operator@1	ListDefaults	oa_api_read
 projected	abstraction.rights/operator@1	ListPolicy	oa_api_read
+projected	abstraction.rights/operator@1	ListSetRulesRequests	oa_api_read
 projected	abstraction.rights/operator@1	ObserveChangeRequest	oa_api_read
 projected	abstraction.rights/operator@1	ObservePolicy	oa_api_read
 projected	abstraction.rights/operator@1	ReadRule	oa_api_read
 not_built	abstraction.rights/operator@1	RegisterAction	backlog/MCP-API-EMITTER.md
 not_built	abstraction.rights/operator@1	RegisterDescribedAction	backlog/MCP-API-EMITTER.md
 transport_excluded	abstraction.rights/operator@1	RequestChange	person_only: an agent asks for its own rights through request_access and Asks; an operator-level change request from an agent could name other apps' rights and turn the person's popup into a channel an injected agent controls
+transport_excluded	abstraction.rights/operator@1	RequestSetRules	person_only: an agent asks for its own rights through request_access and Asks; a set request from an agent could name other apps' rights and turn the person's popup into a channel an injected agent controls
 not_built	abstraction.rights/operator@1	RetireAction	backlog/MCP-API-EMITTER.md
 not_built	abstraction.rights/operator@1	RevokeAnswerPermits	backlog/MCP-API-EMITTER.md
 not_built	abstraction.rights/operator@1	RevokeRule	backlog/MCP-API-EMITTER.md
@@ -359,6 +363,8 @@ not_built	abstraction.rights/operator@2	RemoveBundle	backlog/MCP-API-EMITTER.md
 not_built	abstraction.rights/operator@2	RemoveSelectorRule	backlog/MCP-API-EMITTER.md
 not_built	abstraction.rights/operator@2	SetSelectorRule	backlog/MCP-API-EMITTER.md
 not_built	abstraction.rights/operator@2	UndoPermissionEffect	backlog/MCP-API-EMITTER.md
+not_built	abstraction.router/residents@1	Load	backlog/MCP-API-EMITTER.md
+not_built	abstraction.router/residents@1	Unload	backlog/MCP-API-EMITTER.md
 projected	abstraction.router/router@1	Hosts	oa_api_read
 projected	abstraction.router/router@1	Models	oa_api_read
 projected	abstraction.router/router@1	ObserveHosts	oa_api_read

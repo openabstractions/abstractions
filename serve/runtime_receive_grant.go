@@ -179,20 +179,31 @@ func (r *runtimeRights) releaseReceiveName(ctx context.Context, name, program st
 	if r == nil || r.policy == nil {
 		return
 	}
+	// The removed app's own full-tools permissions end with it. An update
+	// keeps its registration and never reaches here.
+	r.forgetFullToolsOf(program)
 	ctx, cancel := context.WithTimeout(ctx, rights.DecisionReadBudget)
 	defer cancel()
 	resource := "app:" + name
 	holder, held, err := r.policy.ExclusiveHolder(ctx, r.owner, grants.ApplicationReceiveAction, resource)
-	if err != nil || !held {
+	if err != nil {
+		r.forgetFullToolsFrom(name)
+		return
+	}
+	if !held {
+		r.forgetFullToolsFrom(name)
 		return
 	}
 	if filepath.IsAbs(holder.Program) && !identity.SameSubjectProgram(holder.Program, program) {
 		slog.Info("applications: receiver name kept by its holder; the removed registration named another program", "app", name, "holder", holder.Program, "program", program)
+		r.forgetFullToolsFrom(name)
 		return
 	}
 	if err := r.policy.Revoke(holder, grants.ApplicationReceiveAction, resource); err != nil {
 		slog.Warn("applications: the removed app's receiver name could not be freed", "app", name, "error", err)
+		r.forgetFullToolsFrom(name)
 		return
 	}
 	slog.Info("applications: receiver name freed with its registration", "app", name, "holder", holder.Program)
+	r.forgetFullToolsFrom(name)
 }

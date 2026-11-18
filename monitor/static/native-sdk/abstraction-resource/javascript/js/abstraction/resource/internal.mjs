@@ -181,6 +181,8 @@ export const knownResources = ["card:0", "memory", "awake"];
 
 export const resourceErrorCodes = ["internal", "invalid_request", "caller_refused", "unknown_resource", "policy_unavailable", "forbidden"];
 
+export const yieldCauses = ["unload:person", "unload:app"];
+
 function writeHolder(out, v, depth) {
     if (typeof v.evidence !== "string") throw new Refusal("wrong_type",0);
     if (v.evidence !== "verified" && v.evidence !== "claimed") { throw new Refusal("bad_enum",0); }
@@ -1767,7 +1769,12 @@ export function newAcquireFreeResult() {
 }
 
 // A request that this holder give back the named lease of amount bytes of
-// resource. reason names the program that asked, as rights names it.
+// resource. reason names the program that asked, as rights names it. An
+// explicit unload's reason is a word of yield_causes, one space, then that
+// program: unload:person holds back new admissions until the stop, and
+// unload:app stops at the first moment no request runs or waits. A second
+// request for the same lease with unload:person raises an open unload:app, and
+// the holder applies the strongest open cause (ROUTE-R2).
 export function newYieldRequest() {
   return { id: "", resource: "", amount: 0n, reason: "", at: "", lease: "" };
 }

@@ -307,6 +307,8 @@ details.oa-expander > summary > .oa-row-text > progress { margin-top: 6px; }
    unit's Cancel in its expander header. */
 .oa-row > .oa-row-text > progress { margin-top: 6px; }
 details.oa-expander > summary > .oa-row-control { flex: 0 0 auto; margin: 0 8px; }
+/* A header with buttons keeps the space a plain row keeps around them. */
+html details.oa-expander.oa-expander > summary:has(> .oa-row-control) { padding-block: 12px; }
 .oa-content h1 {
   font-size: var(--oa-title-size);
   font-weight: var(--oa-title-weight);
@@ -794,4 +796,40 @@ html[data-platform="linux"] .oa-help-float {
 @media (max-width: 560px) {
   .oa-row:has(> .oa-row-control) { grid-template-columns: minmax(0, 1fr); }
   .oa-row:has(> .oa-row-control) > .oa-row-control { justify-content: flex-start; }
+  /* An expander header's buttons go under its text. */
+  details.oa-expander > summary:has(> .oa-row-control) { flex-wrap: wrap; }
+  details.oa-expander > summary > .oa-row-text { flex-basis: calc(100% - 40px); }
+  details.oa-expander > summary > .oa-row-control { order: 3; flex-basis: 100%; justify-content: flex-start; margin: 8px 0 0; }
 }
+
+/* oaMeter: a used-of-total bar with its legend. */
+.oa-meter { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 8px; }
+.oa-meter-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--oa-sep); }
+.oa-meter-part { display: block; height: 100%; }
+.oa-meter-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--oa-text-secondary); font-size: 12px; }
+.oa-meter-key::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; background: currentColor; }
+.oa-meter-part[data-part="0"], .oa-meter-key[data-part="0"]::before { background: var(--oa-accent); }
+.oa-meter-part[data-part="1"], .oa-meter-key[data-part="1"]::before { background: #8e6bd8; }
+.oa-meter-part[data-part="2"], .oa-meter-key[data-part="2"]::before { background: #2d9d78; }
+.oa-meter-part[data-part="3"], .oa-meter-key[data-part="3"]::before { background: #c27c2c; }
+.oa-meter-part[data-part="free"], .oa-meter-key[data-part="free"]::before { background: transparent; }
+.oa-meter-key[data-part="free"]::before { border: 1px solid var(--oa-text-secondary); }
+
+/* A stacked table: in a narrow window its .oa-wide-only cells fold into
+   the .oa-narrow-only line under each row's main cell. */
+html .oa-table-stack .oa-narrow-only.oa-narrow-only { display: none; }
+@media (max-width: 640px) {
+  html .oa-table-stack .oa-wide-only.oa-wide-only { display: none; }
+  html .oa-table-stack .oa-narrow-only.oa-narrow-only { display: block; }
+  html .oa-table-stack td { white-space: normal; overflow-wrap: break-word; }
+}
+
+/* A status line under a table keeps the gap rows keep. */
+html .oa-content .oa-table + p.oa-status { margin: 12px 0 16px; }
+
+/* Every progress bar shows what remains in the light tone the memory bars
+   use, on every platform. */
+progress { -webkit-appearance: none; appearance: none; border: none; background: var(--oa-sep); }
+progress::-webkit-progress-bar { background: var(--oa-sep); }
+progress::-webkit-progress-value { background: var(--oa-accent); }
+progress::-moz-progress-bar { background: var(--oa-accent); }

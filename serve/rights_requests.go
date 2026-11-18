@@ -20,8 +20,9 @@ import (
 // command running elevated is exempt while the elevated-callers default is
 // on, and its change applies at once.
 
-// defaultChangeWait is how long a change command waits for the person.
-const defaultChangeWait = 60 * time.Second
+// untilSettled is the wait of a change command whose caller named no
+// --wait: it follows its request until the request settles.
+const untilSettled time.Duration = -1
 
 // maxChangeCall is the longest single wait the runtime serves.
 const maxChangeCall = 30 * time.Second
@@ -36,11 +37,18 @@ type changeOperator interface {
 // following the request in calls of at most maxChangeCall. timeout is each
 // call's own budget beside its wait. A lost reply is uncertain.
 func requestChange(operator changeOperator, change rightswire.PolicyChange, wait, timeout time.Duration) (rightswire.ChangeRequestState, error) {
-	deadline := time.Now().Add(wait)
-	slice := func() time.Duration { return min(max(time.Until(deadline), 0), maxChangeCall) }
+	return followChange(operator.ObserveChangeRequestContext, func(ctx context.Context, waitMs int64) (rightswire.ChangeRequestState, error) {
+		return operator.RequestChangeContext(ctx, change, waitMs)
+	}, wait, timeout)
+}
+
+// followChange sends one change request and observes it until it settles or
+// wait ends, as requestChange describes.
+func followChange(observe func(context.Context, string, int64) (rightswire.ChangeRequestState, error), send func(context.Context, int64) (rightswire.ChangeRequestState, error), wait, timeout time.Duration) (rightswire.ChangeRequestState, error) {
+	slice := changeSlices(wait)
 	first := slice()
 	ctx, cancel := context.WithTimeout(context.Background(), first+timeout)
-	state, err := operator.RequestChangeContext(ctx, change, first.Milliseconds())
+	state, err := send(ctx, first.Milliseconds())
 	cancel()
 	for err == nil && state.Outcome == rightswire.ChangeRequestOutcomePending {
 		next := slice()
@@ -48,10 +56,20 @@ func requestChange(operator changeOperator, change rightswire.PolicyChange, wait
 			break
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), next+timeout)
-		state, err = operator.ObserveChangeRequestContext(ctx, state.ID, next.Milliseconds())
+		state, err = observe(ctx, state.ID, next.Milliseconds())
 		cancel()
 	}
 	return state, err
+}
+
+// changeSlices gives the wait of each next call within wait: at most
+// maxChangeCall, and none once wait has ended. untilSettled never ends.
+func changeSlices(wait time.Duration) func() time.Duration {
+	if wait == untilSettled {
+		return func() time.Duration { return maxChangeCall }
+	}
+	deadline := time.Now().Add(wait)
+	return func() time.Duration { return min(max(time.Until(deadline), 0), maxChangeCall) }
 }
 
 // changeFailure is the error a settled request ends a change command with,
@@ -142,6 +160,18 @@ func requestOf(state rightswire.ChangeRequestState) requestJSON {
 	return out
 }
 
+// setRequestOf is one set request as rights requests prints it.
+func setRequestOf(set rightswire.SetRulesRequest) requestJSON {
+	out := requestOf(set.State)
+	out.Kind = "set_rules"
+	if set.Change != nil {
+		for _, rule := range set.Change.Rules {
+			out.Rules = append(out.Rules, ruleOf(rule))
+		}
+	}
+	return out
+}
+
 type requestsReply struct {
 	Command  string        `json:"command"`
 	Outcome  string        `json:"outcome"`
@@ -158,13 +188,13 @@ func rightsRequests(machine *client.Machine, source endpointSource, call func() 
 	reply := requestsReply{Command: command}
 	if follow != "" {
 		var state rightswire.ChangeRequestState
-		deadline := time.Now().Add(wait)
+		slice := changeSlices(wait)
 		for {
-			next := min(max(time.Until(deadline), 0), maxChangeCall)
+			next := slice()
 			ctx, cancel := context.WithTimeout(context.Background(), next+timeoutOf(call))
 			state, err = operator.ObserveChangeRequestContext(ctx, follow, next.Milliseconds())
 			cancel()
-			if err != nil || state.Outcome != rightswire.ChangeRequestOutcomePending || time.Until(deadline) <= 0 {
+			if err != nil || state.Outcome != rightswire.ChangeRequestOutcomePending || slice() <= 0 {
 				break
 			}
 		}
@@ -191,6 +221,16 @@ func rightsRequests(machine *client.Machine, source endpointSource, call func() 
 		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
 	}
 	reply.Outcome = page.Outcome.String()
+	ctx, cancel = call()
+	sets, err := operator.ListSetRulesRequestsContext(ctx)
+	cancel()
+	if err != nil && !unknownChangeMethod(err) {
+		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+	}
+	// A runtime before RequestSetRules holds no set requests.
+	for _, set := range sets.Requests {
+		reply.Requests = append(reply.Requests, setRequestOf(set))
+	}
 	for _, state := range page.Requests {
 		reply.Requests = append(reply.Requests, requestOf(state))
 	}
@@ -222,6 +262,8 @@ func printRequests(output io.Writer, asJSON bool, reply requestsReply, failure e
 		switch {
 		case r.Rule != nil:
 			what += " " + r.Rule.Action + " on " + r.Rule.Resource + " for " + shortProgramName(r.Rule.Subject.Program)
+		case r.Kind == "set_rules" && len(r.Rules) > 0:
+			what += fmt.Sprintf(" %d permits for %s", len(r.Rules), shortProgramName(r.Rules[0].Subject.Program))
 		case r.Name != "" && r.Kind == "declaration":
 			what += fmt.Sprintf(" %s (%d rules)", r.Name, len(r.Rules))
 		case r.Name != "":

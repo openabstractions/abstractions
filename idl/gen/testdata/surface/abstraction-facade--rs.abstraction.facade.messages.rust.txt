@@ -469,6 +469,7 @@ pub trait Messages
   fn stop_for_person(&self, message_id: ::std::string::String) -> ::std::result::Result<StopResult, Self::Error>
   fn request_full_tools(&self, instance: ::std::string::String, source_context: ::std::string::String, request: FullToolsRequest) -> ::std::result::Result<FullToolsResult, Self::Error>
   fn turn_wake(&self, instance: ::std::string::String, source_context: ::std::string::String, wake: ::std::string::String) -> ::std::result::Result<TurnWakeResult, Self::Error>
+  fn turn_wake_with_blocked(&self, instance: ::std::string::String, source_context: ::std::string::String, wake: ::std::string::String, _: ::std::option::Option<::std::string::String>) -> ::std::result::Result<TurnWakeResult, Self::Error>
   fn person_turn(&self, instance: ::std::string::String, source_context: ::std::string::String) -> ::std::result::Result<TurnWakeResult, Self::Error>
 pub struct MessagesClient<T>
   pub fn new(transport: T) -> Self

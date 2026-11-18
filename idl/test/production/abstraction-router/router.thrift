@@ -69,12 +69,14 @@ enum ReasoningEffort {
  2: low
  3: medium
  4: high
+ 5: max
+ 6: on
 }(unknown="grant",reader="display",doc="abstraction.inference/chat@3 ChatReasoningEffort's words, as a model advertises them.")
 struct ReasoningSupport {
  1: required list<ReasoningEffort> efforts(length="0..8")
  2: optional bool budget(omit="zero")
  3: optional ReasoningEffort default_effort(omit="absent")
-}(unknown_fields="grant",doc="The reasoning controls a model takes. efforts are the chat@3 effort words it answers to, approximated ones included; budget is true when it also takes a reasoning token budget; default_effort is what it reasons at when the caller names none.")
+}(unknown_fields="grant",doc="The reasoning controls a model takes. efforts are the levels the model has as its own; a level the host reads as another one is left out; budget is true when it also takes a reasoning token budget; default_effort is what it reasons at when the caller names none.")
 struct Voice {
  1: required string id(length="1..256")
  2: optional string name(omit="zero",length="0..128")
@@ -181,7 +183,8 @@ struct ResidentModel {
  5: optional timestamp unload_at(omit="zero")
  6: optional string loaded_by(omit="zero",length="0..16")
  7: optional string load_reason(omit="zero",length="0..256")
-}(unknown_fields="grant",doc="One model a host holds loaded now, as its host reports it. model is a name in the host's resident list. cards are the abstraction.resource/table@1 resources the model occupies, card:<n>, one per card. bytes is the memory the host reports the model holds. last_used is when a request last used it. unload_at is when the host unloads it if nothing uses it: last_used plus the holder's idle time for OA's model host, and the host's own expiry for any other host; it is omitted for a pinned model. loaded_by is oa when OA loaded the model and lent it to the engine, and engine when the engine read the model file itself; load_reason is then the one-line reason the loan was not made. Each host adapter fills what its host reports and omits the rest. Display data; abstraction.resource/table@1 stays the authority for holds and accounting.")
+ 8: optional bool unloadable(omit="zero")
+}(unknown_fields="grant",doc="One model a host holds loaded now, as its host reports it. model is a name in the host's resident list. cards are the abstraction.resource/table@1 resources the model occupies, card:<n>, one per card. bytes is the memory the host reports the model holds. last_used is when a request last used it. unload_at is when the host unloads it if nothing uses it: last_used plus the holder's idle time for OA's model host, and the host's own expiry for any other host; it is omitted for a pinned model. loaded_by is oa when OA loaded the model and lent it to the engine, and engine when the engine read the model file itself; load_reason is then the one-line reason the loan was not made. unloadable is true when residents@1 Unload can free this model: OA's model host, or a wire with an unload. Each host adapter fills what its host reports and omits the rest. Display data; abstraction.resource/table@1 stays the authority for holds and accounting.")
 struct HostState {
  1: required string host
  2: required string base
@@ -374,3 +377,32 @@ service Router {
  OfferObservation ObserveOffer(1:OfferRequest request, 2:string cursor(length="0..256"), 3:i64 wait_ms)(remote="see", readonly="true", doc="Wait up to wait_ms milliseconds for the request's Offer answer to differ from cursor, then answer it with its cursor. An empty cursor answers at once; fresh surveys the servers before the first reading only. The router's own survey clock and registration changes renew what a wait reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is (ROUTE-A2); rules in ROUTE-D11.")
  HostsObservation ObserveHosts(1:string after(length="0..256",pattern="no_control"), 2:i64 wait_ms(range="0..30000"))(remote="see", readonly="true", observe="after", doc="Wait up to wait_ms milliseconds for anything Hosts would answer differently: the router's survey results and registration and pairing changes, the inputs ObserveOffer follows, and each routing decision, which Hosts answers in its asked audit (ROUTE-D17). It never starts a survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after every read and wake. Runtime restart or a foreign caller cursor gives gap. An earlier router@1 answers unknown_method.")
 }(wire_name="abstraction.router/router@1",error_codes="router_error_codes",doc="Read existing model hosts and choose where a caller may ask. Decisions do not enforce access to hosts outside the router.")
+
+// What a person or agent asked of a loaded model, and what happened.
+enum ResidentOutcome {
+ 1: loaded
+ 2: loading
+ 3: unloaded
+ 4: unloading
+ 5: not_loaded
+ 6: insufficient
+ 7: kept
+ 8: unsupported
+ 9: unknown
+ 10: invalid
+ 11: forbidden
+ 12: unavailable
+}(unknown="grant",reader="display")
+
+struct ResidentChange {
+ 1: required ResidentOutcome outcome
+ 2: required string host(length="0..256")
+ 3: required string model(length="0..256")
+ 4: optional i64 freed(omit="zero",range="0..9223372036854775807")
+ 5: optional string reason(omit="zero",length="..200",pattern="no_control")
+}(unknown_fields="grant",doc="The answer to Load or Unload. loaded and unloaded mean done. loading and unloading mean the change goes on after the caller's time ended, and Hosts shows its end. not_loaded answers Unload for a model the host does not hold. insufficient means the memory a load needs is held by programs that are never asked (RES-L3), and reason names the program holding most of it. kept means the person keeps the memory of the app the change would ask (RES-L3's switch). unsupported means the host's wire has no load or unload. freed is the bytes the resource's total fell by on unloaded. reason is display-grade text, never a path.")
+
+service Residents {
+ ResidentChange Load(1:string host(length="1..256",pattern="no_control"),2:string model(length="1..256",pattern="no_control"))(remote="call",idempotent="true",doc="Load model on host as a request for it would, and keep it loaded until its memory is needed (MODELHOST-H8). Holders of the memory it needs are asked to yield at the end of their running calls. The call waits for the load to finish within the caller's time; past it the load goes on and the answer is loading. A model already loaded answers loaded. A host named <remote>/<host> is asked on that runtime. Gated by abstraction.router/resident.load on resource abstraction.router/residents@1.")
+ ResidentChange Unload(1:string host(length="1..256",pattern="no_control"),2:string model(length="1..256",pattern="no_control"))(remote="call",idempotent="true",doc="Free the memory model holds on host. OA's model host waits until no call uses the model, saves each conversation, then stops it; calls that arrive meanwhile wait and load it again afterwards. A stock server is sent its wire's unload after the router's own calls to that model end. The call waits within the caller's time; past it the stop goes on and the answer is unloading. A host named <remote>/<host> is asked on that runtime. Gated by abstraction.router/resident.unload on resource abstraction.router/residents@1.")
+}(wire_name="abstraction.router/residents@1",error_codes="router_error_codes",doc="Load and free the models hosts hold, for the Panel's Models page and any caller its rights allow. Every call asks the configured rights decision with no cached permit; with none every call is forbidden.")

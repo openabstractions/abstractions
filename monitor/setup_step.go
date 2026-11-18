@@ -1160,7 +1160,10 @@ var setupStepSection = `<section id="setup-step" class="oa-group"><h2>Models for
 // setupStepRead reads /setup/step into the row's label and caption; it
 // needs the page's call and el.
 const setupStepRead = `
-async function setupStepLoad(){try{const v=await call('/setup/step');el('setup-step-label').textContent=v.label;el('setup-step-caption').textContent=String(v.model).replace(/[.]$/,'');if(el('setup-step-action'))el('setup-step-action').textContent=v.action;oaSetStatus('setup-step-status','idle','')}catch(e){oaShowError('setup-step-status',e)}}
+async function setupStepLoad(){try{const v=await call('/setup/step');if(!v||!v.action)console.warn('Setup: the step answer names no action');el('setup-step-label').textContent=v&&v.label||'Coding model and pictures for apps';el('setup-step-caption').textContent=String(v&&v.model||'No model chosen yet').replace(/[.]$/,'');if(el('setup-step-action'))el('setup-step-action').textContent=v&&v.action||'Set up';
+// On Models the row shows only until the first setup ran; after it, the
+// default choosers below say the same.
+if(el('setup-step-wrap'))el('setup-step-wrap').hidden=!!(v&&v.action&&v.action!=='Set up');oaSetStatus('setup-step-status','idle','')}catch(e){oaShowError('setup-step-status',e)}}
 var setupStepReady=setupStepLoad();
 `
 

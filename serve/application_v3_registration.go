@@ -92,6 +92,9 @@ type applicationV3ManifestFile struct {
 	// image the person kept. A signed program carries neither.
 	Image     string `json:"image_sha256,omitempty"`
 	ImageSize int64  `json:"image_size,omitempty"`
+	// continues is the SHA-256 of this image when Rights accepted it as an
+	// update of the app the entry names. It is never stored.
+	continues string
 }
 
 // decode is a private composition seam for the strict manifest owner. It must
@@ -980,6 +983,12 @@ func (d *applicationDirectory) attachApplicationV3(ctx context.Context, decode a
 	if decode == nil {
 		return errors.New("applications@3: manifest owner unavailable")
 	}
+	attached := false
+	defer func() {
+		if attached && d.v3Attached != nil {
+			d.v3Attached()
+		}
+	}()
 	if !d.lock(ctx) {
 		return ctx.Err()
 	}
@@ -1014,6 +1023,7 @@ func (d *applicationDirectory) attachApplicationV3(ctx context.Context, decode a
 	if err != nil {
 		d.v3 = nil
 	}
+	attached = err == nil
 	return err
 }
 
@@ -1189,6 +1199,9 @@ func (d *applicationDirectory) registerApplicationV3Checked(ctx context.Context,
 			return applicationV3Change(wire.ApplicationOutcomeForbidden, refusal), nil
 		}
 	}
+	if source == "self" {
+		f.continues = d.acceptedUpdate(ctx, v.Name, f, held)
+	}
 	out := d.publishApplicationV3WithJoin(ctx, v, f, source, expected, d.panelForConnect(ctx, live, subject.Program), nil)
 	if out.Outcome != wire.ApplicationOutcomeApplied {
 		return out, nil
@@ -1258,6 +1271,10 @@ func (d *applicationDirectory) publishApplicationV3WithJoin(ctx context.Context,
 			entry.KeepIdentity = pending.Identity
 			entry.KeepReceipt = newInstallerKeepReceipt(expectation, now)
 			entry.KeepPending = installerKeepPending{}
+		}
+		if entry.Source == "self" && entry.KeepIdentity == "" {
+			// A registered entry starts its own lineage.
+			entry.KeepIdentity = entry.FileRevision
 		}
 		entry.State, entry.Question = "enabled", ""
 		revision, err := applicationToken()
@@ -1539,7 +1556,7 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 			state, question = "removing", messageRemovalQuestion+expected
 		}
 		var before movedAgentEntry
-		if moved && silent {
+		if silent && (moved || old.State == "enabled") {
 			before = d.movedAgentEntryLocked(legacy, v.Name)
 		}
 		next := maps.Clone(d.v3.entries)
@@ -1547,23 +1564,42 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 		if silent && sameApplicationV3Candidate(d.v3.files[v.Name], f) {
 			entry.KeepIdentity = old.KeepIdentity
 			entry.KeepReceipt = old.KeepReceipt
+		} else if silent && f.continues != "" && d.descriptors[v.Name].Title == v.Title {
+			// Rights accepts this image as the app the person kept.
+			entry.KeepIdentity = old.KeepIdentity
 		}
 		if source == "self" && state == "enabled" && entry.KeepIdentity == "" {
 			// A registered entry starts its own lineage.
 			entry.KeepIdentity = revision
 		}
 		next[v.Name] = entry
+		previous, previousFile := d.v3.entries, d.v3.files[v.Name]
 		if err := d.v3.persistLocked(ctx, next); err != nil {
 			return err
 		}
-		published = true
+		accepted := f.continues
+		f.continues = ""
 		d.v3.files[v.Name] = f
 		if err := d.projectApplicationV3Locked(legacy); err != nil {
+			published = true
 			return err
 		}
-		if before.ok {
+		if before.ok && moved {
 			d.followMovedEnrollmentLocked(ctx, legacy, v.Name, before)
+		} else if before.ok {
+			if err := d.followUpdatedEnrollmentLocked(ctx, legacy, v.Name, before, f.Source.FileKey, accepted); err != nil {
+				// The old entry returns, so the program's next registration
+				// makes the whole change again.
+				if back := d.v3.persistLocked(ctx, previous); back != nil {
+					published = true
+					return errors.Join(err, back)
+				}
+				d.v3.files[v.Name] = previousFile
+				_ = os.Remove(d.v3.filePath(revision))
+				return errors.Join(err, d.projectApplicationV3Locked(legacy))
+			}
 		}
+		published = true
 		if exists && entry.KeepPending.FileRevision == "" {
 			// Publication is durable. A failed cleanup leaves inert unindexed
 			// provenance; it cannot restore the old revision's authority.
@@ -2241,10 +2277,6 @@ type applicationV3RegistrationView struct {
 // encoding belong to the @3 receiver. No parsed-manifest cache is introduced.
 func (d *applicationDirectory) applicationV3Snapshot(ctx context.Context, subject rights.Subject, application string) ([]applicationV3RegistrationView, <-chan struct{}, time.Time, wire.ApplicationOutcome) {
 	return d.applicationV3SnapshotForAction(ctx, subject, application, ActionApplicationRead)
-}
-
-func (d *applicationDirectory) applicationV3CommandSnapshot(ctx context.Context, subject rights.Subject, application string) ([]applicationV3RegistrationView, <-chan struct{}, time.Time, wire.ApplicationOutcome) {
-	return d.applicationV3SnapshotForAction(ctx, subject, application, "abstraction.facade/command.read")
 }
 
 // applicationV3Declarations lists every kept declaration with its live

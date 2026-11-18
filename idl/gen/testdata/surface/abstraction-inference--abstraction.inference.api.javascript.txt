@@ -63,6 +63,13 @@ enum ChatReasoningEffort
   Low
   Medium
   High
+enum ChatReasoningLevel
+  None
+  Low
+  Medium
+  High
+  Max
+  On
 enum ChatReasoningSupport
   Applied
   Approximated
@@ -722,6 +729,7 @@ function newChatReasoningApplied()
   budget
   support
   budgetSupport
+  level
 function newChatReplay()
   block
   seal

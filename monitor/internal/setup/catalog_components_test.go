@@ -160,7 +160,7 @@ func TestPreviewCoreNamesTheMissingEngineWithoutADownload(t *testing.T) {
 	runner := NewRunner(Journal{Path: filepath.Join(t.TempDir(), "plan.json")}, nil)
 	runner.featureCheck = func() (FeatureStatus, error) { return FeatureStatus{}, nil }
 	status, err := runner.AddEngineFeature(context.Background(), Lemonade)
-	if err == nil || status.Reason != "Install Lemonade Image for OpenAbstractions from its own installer." || status.Download != "" {
+	if err == nil || status.Reason != "Install OpenAbstractions for Lemonade Image from its own installer." || status.Download != "" {
 		t.Fatalf("AddEngineFeature for a missing preview Lemonade = %+v, %v", status, err)
 	}
 }

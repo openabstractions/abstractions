@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	"io/fs"
 	"maps"
 	"os"
@@ -254,7 +255,10 @@ type pathReaders struct {
 	// jobs is the runtime's job store. A file that lies outside it and
 	// outside Setup's own stores counts as read: an engine OA's loaders do
 	// not serve may read it where OA's program placed it.
-	jobs   string
+	jobs string
+	// queued lists the files the download archive's write-back queue
+	// still copies; each counts as read until its copy is written.
+	queued func() ([]string, error)
 	view   func() (pathReaderView, error)
 	served func() ([]hostedModel, error)
 	// published answers the folders live applications publish as the App
@@ -301,6 +305,17 @@ func (r pathReaders) reads(path string) bool {
 	file, err := finalPath(path)
 	if err != nil {
 		return read("its final path: %v", err)
+	}
+	if r.queued != nil {
+		queued, err := r.queued()
+		if err != nil {
+			return read("the download archive's queue could not be read: %v", err)
+		}
+		for _, q := range queued {
+			if q, err := finalPath(q); err == nil && fileid.SamePathName(q, file) {
+				return read("the download archive's queue still copies it to the archive folder")
+			}
+		}
 	}
 	if _, mine, err := underAny(file, own); err != nil {
 		return read("%v", err)

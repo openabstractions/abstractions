@@ -389,7 +389,11 @@ func pyClientMethod(b *strings.Builder, s *Definition, svc Service, m Method) {
 		transport = local("_session_transport")
 		fmt.Fprintf(b, "        return self.%s(%s)\n\n", send, appendServiceArgument(arguments, "None, self._transport"))
 		name := pyMethodName(Method{Name: extendedServiceName(m, optional)})
-		sig := appendServiceArgument(strings.Join(params, ", "), parameter+": "+pyServiceType(s, optional)+" | None")
+		optionalType := pyServiceType(s, optional)
+		if !strings.HasSuffix(optionalType, " | None") {
+			optionalType += " | None"
+		}
+		sig := strings.Join(append(params, parameter+": "+optionalType), ", ")
 		fmt.Fprintf(b, "    def %s(self, %s) -> %s:\n        if self._transport is not self._described_transport or %q not in self._described_arguments:\n            raise DispatchError(\"unknown_field\")\n        return self.%s(%s)\n\n", name, sig, pyServiceType(s, m.Result), serviceArgumentCapability(m, optional), send, appendServiceArgument(arguments, parameter+", self._described_transport"))
 		fmt.Fprintf(b, "    def %s(self, %s):\n", send, appendServiceArgument(arguments, parameter+", "+transport))
 	}

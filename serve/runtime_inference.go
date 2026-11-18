@@ -31,6 +31,7 @@ import (
 	resourcewake "github.com/openabstractions/abstraction-resource/go/wake"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
+	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
 // inferenceHostsFile is the runtime's inference settings inside its state
@@ -380,7 +381,7 @@ func inferenceRecordContract(rec inference.Record) string {
 }
 
 // inferenceLogRecord is the runtime log's record of one inference call or
-// refusal (inference INF-C3): names and counts, never content. A call a named
+// refusal: names and counts, never content. A call a named
 // selection policy routed also names the preferred model and host and the
 // selection reason, so a fallback is never read as the preferred route.
 func inferenceLogRecord(rec inference.Record, at time.Time) logstore.Record {
@@ -494,11 +495,11 @@ func inferenceLogRecord(rec inference.Record, at time.Time) logstore.Record {
 }
 
 // writeInferenceLog writes the record with its local proven caller as the
-// private subject (LOG-P9), so ReadAboutCaller returns it to that caller. A
+// private subject, so ReadAboutCaller returns it to that caller. A
 // claim relayed by a paired runtime is not a proven local caller and leaves
 // the record unstamped. served names the program of the local host that
 // served the call, which links that program's records to the caller's error
-// context (LOG-S16); "" names none.
+// context; "" names none.
 func writeInferenceLog(sink logstore.Sink, rec inference.Record, at time.Time, served func(host string) string) error {
 	owned, hasCallerAttribution := sink.(runtimeCallerLogWriter)
 	if hasCallerAttribution {
@@ -596,8 +597,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	}
 	if providers != nil && c.runtimeRights != nil {
 		// A declaration's recorded declarer resolves to the Panel or the
-		// Presenter only while it is that image this runtime admits (A-SEC6,
-		// FAC-R9, RULING-2026-12-06-presenter-declarer item 2).
+		// Presenter only while it is that image this runtime admits.
 		rights := c.runtimeRights
 		providers.admittedOperator = func(component, program string) bool {
 			switch component {
@@ -610,6 +610,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		}
 	}
 	r := router.NewWithHTTPClient(runtimeEngineHTTPClient(providers, 2*time.Second))
+	r.SetLifetime(ctx)
 	r.ReadingEvery = options.routerReadingEvery
 	if providers != nil && providers.hostBindings != nil {
 		providers.hostBindings.router = r
@@ -669,7 +670,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	r.UseHostedStanding(c.hostedStanding)
 	// The router reads hosted listings as the runtime's own program. Its
 	// survey asks nobody: OpenAbstractions reading the models of a key the
-	// person just entered is no question for them (architect ruling C).
+	// person just entered is no question for them.
 	r.UseCredentials(func(ctx context.Context, consumer, name, target string) (map[string]string, error) {
 		result := c.applyInferenceCredential(asServing(ctx), cwire.Use{Subject: cwire.Subject{Account: c.owner, Program: runtimeProgram}, Consumer: consumer, Name: name, Target: target}, true)
 		if result.Outcome != cwire.ApplyOutcomeApplied {
@@ -737,7 +738,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		DeclaredChooser: providers.declaredChooser,
 		LiveDialer:      realtime.Dial,
 		// Admit waits for an on-demand declared native provider's readiness
-		// (FAC-R8) once the router has picked it; nil providers admits every
+		// once the router has picked it; nil providers admits every
 		// host unconditionally.
 		Admit: providers.registrationAdmit,
 		Decide: func(ctx context.Context, subject inference.Subject, action, resource string) (string, error) {
@@ -746,20 +747,20 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		},
 		// A running operation or job is decided again, asking nobody, on
 		// each live input, each job poll, each committed rights change and
-		// the provider's clock (INF-A6).
+		// the provider's clock.
 		Standing: func(ctx context.Context, subject inference.Subject, host, credential string) (string, error) {
 			return rightsRecovery.standing(ctx, c, subject, host, credential)
 		},
 		// A refused job's cancel reuses its plan's headers once; the
-		// credential audit records it (credentials CRED-A7).
+		// credential audit records it.
 		CancelledWith: func(_ context.Context, s inference.Subject, consumer, name, target string) {
 			c.holder.RecordCancel(cwire.Use{Subject: cwire.Subject{Account: s.Account, Program: s.Program}, Consumer: consumer, Name: name, Target: target})
 		},
 		// A consuming request refused for want of its input profile admits the
-		// paired first-use question (INF-V4). A call or job refused for want of
+		// paired first-use question. A call or job refused for want of
 		// its output profile is asked about by content.prepareWrite, which
 		// every generated output passes, so AskOutput stays nil here and the
-		// question has one owner (INF-S7).
+		// question has one owner.
 		AskInput: c.runtimeRights.askInput,
 		Apply: func(ctx context.Context, s inference.Subject, consumer, name, target string) (map[string]string, string) {
 			result := c.applyInferenceCredential(ctx, cwire.Use{Subject: cwire.Subject{Account: s.Account, Program: s.Program}, Consumer: consumer, Name: name, Target: target}, false)
@@ -805,9 +806,9 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 			report(err)
 		}
 	}
-	// A live request holds the request input it names (INF-V4, STO-T7).
+	// A live request holds the request input it names.
 	content.sink, content.report = sink, report
-	// Generated output is tmp (INF-V5): held for its operation's result
+	// Generated output is tmp: held for its operation's result
 	// retention, then for the person's tmp_max_retention, read on every pass.
 	content.outputRetention = cfg.Retention
 	content.readTmp = func(ctx context.Context) (time.Duration, string, error) {
@@ -838,7 +839,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		return nil, err
 	}
 	// Local chat applications resolve chat@3 for visible loading,
-	// thinking and per-session conversation labels (owner 2026-11-02).
+	// thinking and per-session conversation labels.
 	h.ApplicationChatV3 = true
 	h.OnError = report
 	h.AwaitQuestions = c.runtimeRights.awaitNativeQuestions
@@ -899,8 +900,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	}
 	composed.unhookStanding = recheckInferenceOnChange(c.runtimeRights, provider)
 	// Engine check's own runtime opens no gateway window, on the standard
-	// port or any other: its operator methods read unavailable (architect
-	// ruling 48a.1), and the check opens no TCP (48.3).
+	// port or any other: its operator methods read unavailable, and the check opens no TCP (48.3).
 	if !options.engineCheck {
 		composeGatewayWindows(ctx, composed, operator, dir, cfg.Record, report)
 		composed.unhookWindows = recheckWindowsOnChange(c.runtimeRights, c.holder, composed.gateway.recheck)
@@ -920,6 +920,11 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		c.host.OnStored = operator.credentialStored
 		composed.provenance = newInventoryProvenance(providers, r, report)
 		if composed.provenance != nil {
+			provenance, bindings := composed.provenance, providers.hostBindings
+			r.SetListGate(func(ctx context.Context) error {
+				provenance.awaitRunning(ctx)
+				return bindings.awaitSettled(ctx)
+			})
 			composed.provenance.rights = rightsRecovery
 			if resources != nil && resources.table != nil {
 				composed.provenance.busy = resources.holds
@@ -991,7 +996,7 @@ func inferenceWake(client *resclient.Client, report func(error)) func(context.Co
 // gateway window from flag or its setting. The runtime calls it once the
 // asks book is composed: a window captures the first-use wait and the
 // pending-question names at its open, and a call refused for its first-use
-// answer is held on that wait (INF-W10, INF-W11).
+// answer is held on that wait.
 func (r *runtimeInference) openWindows(flag string) error {
 	if r == nil {
 		if flag != "" {
@@ -1051,7 +1056,7 @@ func (r *runtimeInference) runRouterObserver(stop <-chan struct{}, done chan<- s
 // table@1, and registers the inference rights actions. No rule is granted: an
 // application calls complete only under an explicit rule, and reads or routes
 // only under one. A program with no table.read rule still reads its own rows,
-// which is the rule and not an omission (CONTRACT.md RES-T4).
+// which is the rule and not an omission.
 func (r *runtimeInference) configure(o *host.Options, routerEndpoint, resourceEndpoint string) {
 	if r == nil {
 		return
@@ -1070,16 +1075,19 @@ func (r *runtimeInference) configure(o *host.Options, routerEndpoint, resourceEn
 	o.RightsActions = append(o.RightsActions, host.ResourceTableReadAction,
 		resourceservice.ActionHold, resourceservice.ActionYield, resourceservice.LendAction)
 	if r.providers != nil {
+		// residents@1 frees what OA's model host holds.
+		o.RouterResidents = newRuntimeResidents(r.resources.book, r.providers, r.content.rights)
+		o.RightsActions = append(o.RightsActions, routerservice.ActionResidentLoad, routerservice.ActionResidentUnload)
 		o.Providers = r.providers
 		o.Registry, o.RegistryEndpoint = r.registry, r.registryEndpoint
-		o.RightsActions = append(o.RightsActions, ActionInventoryProvide, ActionProviderManage, ActionInventoryRead, ActionLend)
+		o.RightsActions = append(o.RightsActions, ActionInventoryProvide, ActionProviderManage, inventoryReadAction, ActionLend)
 		if r.lending != nil {
 			o.Lending, o.LendingEndpoint = r.lending, r.lendingEndpoint
 		}
 		// What the machine holds, composed from every accepted declared source
 		// and read by applications under one rule of its own.
-		o.StorageInventoryPolicy = host.ContentPolicyFromRights(r.content.rights.decider(), ActionInventoryRead)
-		// The served inventory also lists the download archive (ruling B3).
+		o.StorageInventoryPolicy = host.ContentPolicyFromRights(r.content.rights.decider(), inventoryReadAction)
+		// The served inventory also lists the download archive.
 		o.StorageInventorySources = withArchiveSource(r.providers.inventorySources, newArchiveInventory())
 		o.ModelRecipes = recipeCatalogue(o.StorageInventorySources)
 	}
@@ -1099,7 +1107,7 @@ func (r *runtimeInference) close() {
 }
 
 // serveInputRetention removes request input whose lifetime rule has ended
-// (STO-T7) until ctx ends; the returned function waits for the sweep to stop.
+// until ctx ends; the returned function waits for the sweep to stop.
 func (r *runtimeInference) serveInputRetention(ctx context.Context, configInvalidated func() <-chan struct{}) func() {
 	if r == nil {
 		return func() {}
@@ -1108,7 +1116,7 @@ func (r *runtimeInference) serveInputRetention(ctx context.Context, configInvali
 }
 
 // serveContentScrub rehashes the content store on the collector's daily
-// cadence (STO-T9) until ctx ends; the returned function waits for a pass.
+// cadence until ctx ends; the returned function waits for a pass.
 func (r *runtimeInference) serveContentScrub(ctx context.Context) func() {
 	if r == nil {
 		return func() {}
@@ -1128,7 +1136,7 @@ func composeGatewayWindows(ctx context.Context, composed *runtimeInference, oper
 			return openGateway(address, composed, record, report, false)
 		}}
 	operator.gateway = composed.gateway
-	// The standard port (inference ruling 39): the standard-port window
+	// The standard port: the standard-port window
 	// answers the /api routes alone, and while OA holds the port the router
 	// reads its built-in host at that address as this runtime's own window.
 	composed.standardPort = &standardPortControl{path: filepath.Join(dir, inferenceStandardPortFile), report: report,

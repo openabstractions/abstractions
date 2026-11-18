@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -309,13 +311,15 @@ func (h *wakingHost) count() int {
 	return len(h.turns)
 }
 
-func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
-	shortenAgentTiming(t)
+// openHostChat binds host's open chat through oa_chat_start and returns
+// the chat's state folder, a delivery and a wait for the receiver to finish it.
+func openHostChat(t *testing.T, host *wakingHost) (*chaosRuntime, string, func(), func()) {
+	t.Helper()
 	runtime := newChaosRuntime()
 	const application, source = "example-integration", "source-1"
 	_, diagnosticContext, stateDir := mainDiagnosticFixture(t)
 	ctx, cancel := context.WithCancel(diagnosticContext)
-	defer cancel()
+	t.Cleanup(cancel)
 	presence, err := runtime.Announce(ctx, facade.ApplicationPresence{Application: application, LeaseMs: 60000, Contexts: []facade.ApplicationContext{{Name: source}}})
 	if err != nil {
 		t.Fatal(err)
@@ -329,7 +333,6 @@ func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
 	}
 	b := bound.(*messagesBackend)
 	configureInertChatPresence(b, runtime)
-	host := &wakingHost{}
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 	go func() {
@@ -339,7 +342,7 @@ func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { session.Close(); cancel(); <-done }()
+	t.Cleanup(func() { session.Close(); cancel(); <-done })
 	params := &mcp.CallToolParams{Name: ToolChatStart, Arguments: map[string]any{}}
 	params.SetMeta(map[string]any{"example/chat": "chat-1"})
 	for {
@@ -354,7 +357,6 @@ func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
 			t.Fatal("start timed out")
 		}
 	}
-	runtime.deliver()
 	// The next long poll carries the revision the receiver finished.
 	// Wait for it before checking suppression or editing the ticket.
 	waitObserved := func() {
@@ -374,11 +376,19 @@ func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+	return runtime, stateDir, runtime.deliver, waitObserved
+}
+
+func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
+	shortenAgentTiming(t)
+	host := &wakingHost{}
+	_, stateDir, deliver, waitObserved := openHostChat(t, host)
+	deliver()
 	waitObserved()
 	if host.count() != 1 {
 		t.Fatalf("turns started = %d, want 1", host.count())
 	}
-	runtime.deliver()
+	deliver()
 	waitObserved()
 	if host.count() != 1 {
 		t.Fatalf("a second message while the first is unread started %d turns", host.count())
@@ -405,9 +415,47 @@ func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
 	if err := os.WriteFile(tickets, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runtime.deliver()
+	deliver()
 	waitObserved()
 	if host.count() != 2 {
 		t.Fatalf("turns started = %d, want 2", host.count())
 	}
+}
+
+// TestOpenChatWakeFailureReachesTheRuntime: an open chat's wake that starts
+// no turn writes one log line and states wake_unsupported to the runtime
+// through TurnWake.
+func TestOpenChatWakeFailureReachesTheRuntime(t *testing.T) {
+	shortenAgentTiming(t)
+	var logged strings.Builder
+	var mu sync.Mutex
+	log.SetOutput(lockedWriter{&mu, &logged})
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	host := &wakingHost{decline: true}
+	runtime, _, deliver, waitObserved := openHostChat(t, host)
+	deliver()
+	waitObserved()
+	mu.Lock()
+	text := logged.String()
+	mu.Unlock()
+	if host.count() != 0 || !strings.Contains(text, "open chat wake did not start") {
+		t.Fatalf("turns %d, log %q", host.count(), text)
+	}
+	runtime.mu.Lock()
+	stated := slices.Clone(runtime.wakeBlocked)
+	runtime.mu.Unlock()
+	if len(stated) != 1 || stated[0] != wire.WakeBlockedWakeUnsupported {
+		t.Fatalf("blocked statements %v, want one wake_unsupported", stated)
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	b  *strings.Builder
+}
+
+func (w lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
 }

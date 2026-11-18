@@ -160,6 +160,7 @@ func TestMessagesAccessConfirmationRequiresCurrentRuleAndAuthorizedLiveInbox(t *
 
 type messagesProbe struct {
 	calls                                  int
+	fullToolsErr                           error
 	instance, contextName, after, revision string
 	view                                   wire.View
 	request                                wire.SendRequest
@@ -181,6 +182,8 @@ type messagesProbe struct {
 	// the Allow's end in Unix milliseconds.
 	fullTools      map[string]int64
 	askedFullTools []string
+	// fullToolsQuestion is the question id a pending request names.
+	fullToolsQuestion string
 }
 
 func (p *messagesProbe) SendChat(string, string, wire.ChatSendRequest) (wire.SendResult, error) {
@@ -221,6 +224,9 @@ func (p *messagesProbe) StopForPerson(string) (wire.StopResult, error) {
 // FullTools answers the person's S5 promotion per sender chat from
 // fullTools; ask records the asked chats.
 func (p *messagesProbe) RequestFullTools(i, c string, request wire.FullToolsRequest) (wire.FullToolsResult, error) {
+	if p.fullToolsErr != nil {
+		return wire.FullToolsResult{}, p.fullToolsErr
+	}
 	key := request.Sender + " " + request.SenderContext
 	if request.Ask {
 		p.askedFullTools = append(p.askedFullTools, key)
@@ -229,7 +235,7 @@ func (p *messagesProbe) RequestFullTools(i, c string, request wire.FullToolsRequ
 		return wire.FullToolsResult{Outcome: wire.FullToolsOutcomeAllowed, UntilUnixMs: until}, nil
 	}
 	if request.Ask {
-		return wire.FullToolsResult{Outcome: wire.FullToolsOutcomePending}, nil
+		return wire.FullToolsResult{Outcome: wire.FullToolsOutcomePending, Question: p.fullToolsQuestion}, nil
 	}
 	return wire.FullToolsResult{Outcome: wire.FullToolsOutcomeNotAllowed}, nil
 }

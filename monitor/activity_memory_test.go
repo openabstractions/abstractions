@@ -482,3 +482,30 @@ func TestMemoryLabelCannotNameAnotherApp(t *testing.T) {
 		t.Fatalf("a nameless program's label app = %q", got)
 	}
 }
+
+// A person's Free memory, Try again and Delete partial file read as one
+// line each in the owner's words: who, what, and on which item.
+func TestActivityLinesForPanelActs(t *testing.T) {
+	opencode := `C:\Tools\opencode.exe`
+	reader := &memoryReader{records: []logwire.Record{
+		memoryTestRecord("2026-11-12T09:00:00Z", "resource.unloaded", map[string]string{"asker": opencode, "holder": `C:\oa\engine.exe`, "label": "OpenCode: Qwen4 35B Heretic", "amount": "24266928947"}),
+		memoryTestRecord("2026-11-12T09:01:00Z", "download.restarted", map[string]string{"asker": opencode, "label": "Flux Dev", "amount": "0"}),
+		memoryTestRecord("2026-11-12T09:02:00Z", "download.partial_deleted", map[string]string{"asker": "", "label": "Whisper Large", "amount": "1610612736"}),
+	}}
+	replaceMemoryHistory(t, `C:\oa2\openabstractions.exe`, reader, nil)
+	signed := signedDescription
+	t.Cleanup(func() { signedDescription = signed })
+	signedDescription = func(program string) string { return map[string]string{opencode: "OpenCode"}[program] }
+
+	r := panelRequest(t, (&servicePanel{}).handler("test-key"), "/activity/memory", nil)
+	page := decodePanel[activityPage](t, r.Code, r.Body.Bytes())
+	want := []string{"OpenCode freed 22.6 GB: Qwen4 35B Heretic", "OpenCode started again: Flux Dev", "The Panel deleted 1.5 GB: Whisper Large"}
+	if len(page.Events) != len(want) {
+		t.Fatalf("%+v", page)
+	}
+	for i, e := range page.Events {
+		if e.What != want[i] {
+			t.Errorf("line %d = %q, want %q", i, e.What, want[i])
+		}
+	}
+}

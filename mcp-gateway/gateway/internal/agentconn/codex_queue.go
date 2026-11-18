@@ -16,7 +16,7 @@ func codexQueueArguments(thread, pointer string) []string {
 
 // Probe the held image before any queue effect. Do not infer capabilities from
 // a version or retry without --resume when the installed CLI lacks it.
-func checkCodexQueueResume(ctx context.Context, cli codexReceiverCLI, directory string, run codexSetupRunner) error {
+func checkCodexQueueResume(ctx context.Context, cli codexReceiverCLI, directory string, run setupRunner) error {
 	if err := cli.Check(ctx); err != nil {
 		return err
 	}

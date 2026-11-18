@@ -34,12 +34,19 @@ func TestRuntimeShippedPackPolicyKeepsLooseModelAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A model packed before: the runtime that settles it runs the shipped
+	// policy.
+	b.stop()
+	shipped := newRuntimePacking(b.logs.logf)
+	if _, _, err := shipped.open(packingSetup{state: b.state}); err != nil {
+		t.Fatal(err)
+	}
 	loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
 	if err != nil {
 		t.Fatal(err)
 	}
 	fillAndProve(t, loader, digest, int64(len(body)))
-	store := b.packing.store.Load()
+	store := shipped.store.Load()
 	if store == nil {
 		t.Fatal("the packer did not open its store")
 	}
@@ -51,7 +58,6 @@ func TestRuntimeShippedPackPolicyKeepsLooseModelAfterRestart(t *testing.T) {
 		t.Fatalf("loose model after settlement differs from the download: %v", err)
 	}
 
-	b.stop()
 	restarted := newRuntimePacking(b.logs.logf)
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := restarted.serve(ctx, packingSetup{state: b.state})
@@ -135,9 +141,10 @@ func TestRuntimeFreesAPackedBF16ModelAndKeepsItListed(t *testing.T) {
 		}
 	}
 
-	// No loader filled the package yet: the router is told nothing of it.
-	if held := b.packing.packagesHeld(); len(held) != 0 {
-		t.Fatalf("an unproven package is held: %+v", held)
+	// No loader filled the package yet: the router holds the model once,
+	// from its plain file.
+	if held := b.packing.packagesHeld(); len(held) != 1 || held[0].Digest != digest {
+		t.Fatalf("held before a proven fill: %+v", held)
 	}
 
 	// A provider host fills the package and proves it (INF-MP17).

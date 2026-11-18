@@ -65,6 +65,9 @@ type Host interface {
 	// your running program or in a new one. With t.Resume nil the chat is
 	// open in your running program, and the command hands it the turn
 	// through your program's own command line or queue.
+	// When the command hands the turn to your running program, set
+	// `HandsOver`; the turn counts as started only when that program exits
+	// with status 0.
 	// Build the command in your own code. Use t.Resume.Chat.Launch for the
 	// folder the turn runs in, and nothing else in it for the program, its
 	// arguments or its permissions.
@@ -145,6 +148,12 @@ type Command struct {
 	Args    []string
 	Env     []string // NAME=value entries added to the plug's environment
 	Dir     string   // working folder; empty is the plug's own
+	// HandsOver is true when the program passes the turn to your running
+	// program and exits. The plug then waits for it to exit, within the time
+	// of the call that asked for the turn, and a nonzero exit status means
+	// the turn did not start. Leave it false when the program runs the turn
+	// itself.
+	HandsOver bool
 }
 
 // Connection is the state of your plug's pieces in your program.

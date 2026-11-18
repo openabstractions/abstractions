@@ -139,7 +139,11 @@ func TestPanelRightsWatchSecondOperatorExpiryAndAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The service expires the rule on its own schedule; follow until it does.
 	got, err := followRightsRevision(ctx, second, beforeExpiry.Next, time.Second)
+	for err == nil && got.Outcome == "unchanged" {
+		got, err = followRightsRevision(ctx, second, got.Cursor, time.Second)
+	}
 	if err != nil || got.Outcome != "changed" || got.Revision != expiring.Revision {
 		t.Fatal("expiry changed content revision or failed invalidation", got, err)
 	}

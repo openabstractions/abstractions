@@ -5,8 +5,17 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 )
+
+// starterContext is the context of a setup command. The command has no clock of
+// its own: it runs until its starter ends it, by an interrupt or by stopping
+// its process tree.
+func starterContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
 
 // setupHelper names the agent helper a setup command writes into the agent's
 // settings. The helper is opened for its identity and never started.

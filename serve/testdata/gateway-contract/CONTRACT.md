@@ -64,7 +64,7 @@ The existing reasoning ticket (`../../done/reasoning-handling-defect-candidate.m
 retains their complete accepted bundle and qualification limits.
 
 An application names a model family and the behavior it needs. The runtime
-chooses an allowed local engine such as Ollama or Lemonade, or a hosted
+chooses an allowed local engine on this computer, or a hosted
 server such as OpenRouter, then applies the named credential inside the
 service. README.md (`README.md`) holds the walkthrough: setup, a worked chat
 call, and the gateway.
@@ -743,7 +743,7 @@ unreachable server remains `upstream:unreachable`.
 A running call holds the machine awake in its caller's name while that
 program may hold `awake` (abstraction-resource RES-A1); without that rule the
 call runs unheld. When the computer resumes from sleep during a call, a call
-to a hosted provider ends `unavailable` with `sleep:interrupted`. A call to a
+to a hosted server ends `unavailable` with `sleep:interrupted`. A call to a
 host on this machine goes on, and ends with that reason only when it ends
 `unavailable`. The caller may repeat such a call. Windows reports the resume;
 other systems report none, and the call ends as its host leaves it.
@@ -763,22 +763,21 @@ unknown window lets the request through.
 **[INF-Q8] Reasoning is never answer text.** A model server's reasoning
 trace (`reasoning_content` or `reasoning` on the OpenAI-compatible wire,
 `thinking` on the Anthropic wire) is never delivered as a text part and
-never sent upstream as message `content`. A reply whose only output was
-reasoning, with no text and no tool call, ends `refused` with reason
-`upstream:reasoning_only`, keeping its usage. `chat@1` has no reasoning
-part; clients drop reasoning they hold rather than send it as text.
-Before it ends so, the service asks a model server on this machine once
-more, on the same conversation with the same output limit and
-`reasoning_effort` `none`, when the caller named no reasoning effort. That
-reply's parts follow the first attempt's under new block numbers, the
-reply's usage and cost add both attempts, and its outcome and reason are
-the reply's: only a second failure ends it failed, under its own reason. A
-hosted server is asked once, with no reasoning parameter of the service's
-own. Modelhost reads `reasoning_effort` `none`, and an output limit below
-twice the family's answer reserve, as thinking off
-(`chat_template_kwargs.enable_thinking` false); every other request to a
-thinking family gets a bounded reasoning budget, the family's default
-effort when it names none.
+never sent upstream as message `content`. A reply that reached the
+caller's output limit while it reasoned completes with `finish_reason`
+`length`, its reasoning parts and its usage, and no text. A reply that
+ended by itself with reasoning only, no text and no tool call, ends
+`refused` with reason `upstream:reasoning_only`, keeping its usage.
+`chat@1` has no reasoning part; clients drop reasoning they hold rather
+than send it as text. Before a reply ends `upstream:reasoning_only`, the
+service asks a model server on this machine once more, on the same
+conversation with the same output limit and `reasoning_effort` `none`,
+when the caller named no reasoning effort. That reply's parts follow the
+first attempt's under new block numbers, the reply's usage and cost add
+both attempts, and its outcome and reason are the reply's: only a second
+failure ends it failed, under its own reason. A hosted server is asked
+once, with no reasoning parameter of the service's own. The service and
+modelhost reserve no share of the caller's output limit for the answer.
 
 **[INF-Q9] Reasoning echo.** When an OpenAI-compatible model server
 answers a tool call with a reasoning trace, the service keeps that trace
@@ -798,15 +797,17 @@ sent.
 `ChatOptions.reasoning` names an effort (`none`, `low`, `medium`, `high`;
 `none` turns thinking off) and an optional `budget`, a token cap on
 reasoning that wins over the effort where the model takes one. The service
-maps it onto the chosen model's own control, read from the model server's
-declaration or the hosted catalogue's entry for the model, and never
-refuses a call for it:
+reads the effort as the `ChatReasoningLevel` of the same word, maps it onto
+the chosen model's own control, read from the model server's declaration or
+the hosted catalogue's entry for the model, and never refuses a call for
+it. A model with a switch and no levels thinks at its own depth for every
+effort but `none`, `approximated`. A budget the caller names is passed as
+named where the model takes one:
 
-- a llama.cpp model behind modelhost gets `reasoning_effort` and, for a
-  named budget, `reasoning_budget_tokens`; modelhost turns `none` into
-  `chat_template_kwargs.enable_thinking` false and bounds every other effort
-  with the family's engine-profile budget, ending the thinking with its
-  `reasoning_budget_message`;
+- a llama.cpp model behind modelhost gets `chat_template_kwargs.enable_thinking`
+  false for `none`, true for any other effort, and, for a named budget,
+  `reasoning_budget_tokens`; modelhost sends no budget and no text of its
+  own;
 - a hosted model whose catalogue entry names `reasoning_effort` gets the
   provider's own word for the effort, and an effort read as another word is
   `approximated`. DeepSeek takes `none`, `low`,
@@ -818,11 +819,13 @@ refuses a call for it:
 - every other model gets no reasoning parameter, and the answer says
   `not_supported`.
 
-`ChatResult.reasoning_applied` reports the effort and budget the answer ran
-with and `support` (`applied`, `approximated`, `not_supported`,
+`ChatResult.reasoning_applied` reports the `level` and budget the answer
+ran with, and repeats the level as `effort` when it is `none`, `low`,
+`medium` or `high`; for `max` and `on` `effort` is absent. It reports
+`support` (`applied`, `approximated`, `not_supported`,
 `overridden`); `budget_support` reports a named budget. A request naming
-nothing reasons at the model's catalogue default: bounded on this machine,
-and a hosted server's own default with no parameter sent. A reply that
+no effort and no budget gets no reasoning parameter, on this machine and
+at a hosted server, and the model reasons as it does by itself. A reply that
 would end `upstream:reasoning_only` gets the one further attempt of INF-Q8
 unless the caller chose reasoning itself.
 
@@ -1167,7 +1170,9 @@ model, and the message names the client's field and the model. `tool_choice`
 `none` withholds the request's tools from the model. `response_format`
 `json_object` is the JSON schema `{"type":"object"}`. `reasoning_effort`
 `none`, `low`, `medium` and `high` is chat@3's reasoning option (INF-Q10);
-another word is the required extension `openai/reasoning_effort`.
+another word, `max` among them, is the required extension
+`openai/reasoning_effort`. Anthropic `thinking` enabled and Ollama `think`
+true are effort `medium`.
 `prompt_cache_key` is the request's conversation label. A signed
 Anthropic thinking block in an assistant turn is that turn's chat@3
 replay. Anthropic `cache_control` on the request, tools, system blocks and

@@ -32,7 +32,11 @@ function element(id) { if (!fields.has(id)) fields.set(id, new FakeNode('div'));
 const budget = element('storage-budget');
 for (const v of ['', '1073741824', '4294967296', '17179869184']) { const o = new FakeNode('option'); o.value = v; budget.append(o); }
 
-const calls = [], bodies = [];
+const calls = [], bodies = [], timers = [];
+// due answers the timer the page has pending and its time.
+const due = () => timers.filter(x => x.fn);
+// fire runs the pending timer as its time comes.
+const fire = () => { const [x] = due(); const fn = x.fn; x.fn = null; fn(); };
 const usage = { outcome: 'available', free: 120e9, floor: 1073741824, unattributed: 0, apps: [
  { program: 'C:\\Program Files\\ComfyUI\\ComfyUI.exe', bytes: 3e9, objects: 12 },
  { program: 'C:\\Users\\p\\AppData\\Local\\Programs\\opencode\\opencode.exe', bytes: 2e6, objects: 1 }] };
@@ -54,6 +58,9 @@ const context = {
  document: { getElementById: element, createElement: t => new FakeNode(t), createTextNode: t => ({ textContent: t }), visibilityState: 'visible', documentElement: { dataset: {} },
   addEventListener: () => {} },
  location: { search: '?k=test' },
+ // The test clock: a page timer runs only when the test says its time came.
+ setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+ clearTimeout: id => { if (id && timers[id - 1]) timers[id - 1].fn = null; },
  fetch: async (path, opts) => {
   assert.strictEqual(opts.headers['X-Panel-Key'], 'test');
   calls.push(path); if (opts.body) bodies.push(JSON.parse(opts.body));
@@ -141,5 +148,54 @@ const settle = () => new Promise(r => setTimeout(r, 0));
  assert.deepStrictEqual(bodies.slice(-3), [{ action: 'remove', target: ticket }, { action: 'read', digest: model.digest, seen: '' }, { action: 'read', digest: model.digest, seen: 'verifying:50' }],
   'only the ticket is sent to remove, then the row waits on the check');
  assert.strictEqual(text('storage-models-status'), 'Removed Qwen3-8B-Q4_K_M.gguf from this PC. ' + context.oaBytes(model.bytes) + ' is free again. Your download archive keeps a copy.');
+ // Recheck: on first open a row still checking becomes removable without a
+ // second visit, at the time the runtime named.
+ timers.length = 0;
+ const checking = { name: 'Stored file', kind: 'file', bytes: 2e6, ready: false };
+ const ready = { ...checking, ready: true, target: ticket };
+ replies['/storage/candidates'] = [{ rows: [checking], recheck_ms: 31000 }];
+ await context.storageCandidates(); await settle();
+ row = element('storage-models-rows').children[0];
+ assert.strictEqual(row.caption.textContent, 'Checking whether an app uses it');
+ assert.deepStrictEqual(due().map(x => x.ms), [31000], 'one list again, at the due time');
+ replies['/storage/candidates'] = [{ rows: [ready], recheck_ms: 60000 }];
+ fire(); await settle(); await settle();
+ row = element('storage-models-rows').children[0];
+ assert.strictEqual(row.caption.textContent, 'No app uses it');
+ assert.strictEqual(row.control.children[1].textContent, 'Remove', 'removable without a second visit');
+ assert.deepStrictEqual(due().map(x => x.ms), [60000], 'a ready row keeps its check fresh');
+ // A click ten minutes later is carried out: the row reads Checking while
+ // the runtime makes its fresh pair, then says what was freed.
+ for (let i = 0; i < 10; i++) {
+  replies['/storage/candidates'] = [{ rows: [ready], recheck_ms: 60000 }];
+  fire(); await settle(); await settle();
+ }
+ row = element('storage-models-rows').children[0];
+ await row.control.children[1].dispatch('click');
+ let answer;
+ replies['/storage/remove'] = [new Promise(r => { answer = r; })];
+ replies['/storage/candidates'] = [{ rows: [], recheck_ms: 60000 }];
+ replies['/storage/usage'] = [usage];
+ replies['/storage/inventory'] = [inventory];
+ const confirming = row.control.children[0].dispatch('click'); await settle();
+ assert.strictEqual(row.caption.textContent, 'Checking whether an app uses it', 'the click waits under the checking words');
+ answer({ outcome: 'removed' }); await confirming; await settle(); await settle();
+ assert.strictEqual(text('storage-models-status'), 'Removed Stored file. ' + context.oaBytes(2e6) + ' is free again.');
+ // An app that opens the file during the wait keeps it, in the existing words.
+ replies['/storage/candidates'] = [{ rows: [ready], recheck_ms: 60000 }];
+ await context.storageCandidates(); await settle();
+ row = element('storage-models-rows').children[0];
+ await row.control.children[1].dispatch('click');
+ replies['/storage/remove'] = [{ outcome: 'held', holders: ['C:\\Program Files\\ComfyUI\\ComfyUI.exe'] }];
+ replies['/storage/candidates'] = [{ rows: [ready], recheck_ms: 60000 }];
+ replies['/storage/usage'] = [usage];
+ replies['/storage/inventory'] = [inventory];
+ await row.control.children[0].dispatch('click'); await settle(); await settle();
+ assert.match(text('storage-models-status'), /^Used by .*, so it stays\.$/);
+ // A page out of view lists nothing more.
+ context.document.visibilityState = 'hidden';
+ replies['/storage/candidates'] = [{ rows: [checking], recheck_ms: 31000 }];
+ await context.storageCandidates(); await settle();
+ assert.strictEqual(due().length, 0, 'no check while nobody looks');
  console.log('PASS storage page');
 })().catch(e => { console.error(e); process.exit(1); });

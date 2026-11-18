@@ -155,9 +155,9 @@ func nativeHostToolMetadata(t *testing.T, application string) ([]*mcp.Tool, stri
 	done := make(chan error, 1)
 	go func() {
 		done <- runNativeMCPServerTransport(ctx, gateway.NewServer(b), b, t.TempDir(),
-			func(context.Context, string, string, []string) (codexCLIResult, error) {
+			func(context.Context, string, string, []string) (cliResult, error) {
 				t.Error("tool inventory attempted a vendor CLI effect")
-				return codexCLIResult{}, errors.New("inert roster")
+				return cliResult{}, errors.New("inert roster")
 			},
 			func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
 				t.Error("tool inventory attempted vendor CLI selection")

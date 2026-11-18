@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	"golang.org/x/sys/windows"
@@ -38,7 +39,7 @@ Remove-Item ('Cert:\CurrentUser\CA\' + $c.Thumbprint) -ErrorAction SilentlyConti
 [Convert]::ToBase64String($c.RawData)`
 
 func (windowsDevStore) create(publisher, _ string) ([]byte, bool, error) {
-	cmd := exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-Command", devStoreScript)
+	cmd := childproc.Hidden(exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-Command", devStoreScript))
 	cmd.Env = append(os.Environ(), "OA_DEV_PUBLISHER="+publisher)
 	out, err := cmd.Output()
 	if err != nil {
@@ -88,8 +89,8 @@ func (s windowsDevStore) remove(public []byte) error {
 	if !ok {
 		return nil
 	}
-	cmd := exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-Command",
-		`$ErrorActionPreference = 'Stop'; Remove-Item ('Cert:\CurrentUser\My\' + $env:OA_DEV_THUMBPRINT) -DeleteKey`)
+	cmd := childproc.Hidden(exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-Command",
+		`$ErrorActionPreference = 'Stop'; Remove-Item ('Cert:\CurrentUser\My\' + $env:OA_DEV_THUMBPRINT) -DeleteKey`))
 	cmd.Env = append(os.Environ(), "OA_DEV_THUMBPRINT="+thumb)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))

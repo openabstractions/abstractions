@@ -605,11 +605,10 @@ func TestPairingStateBusyReadsAndInvalidStateRemainDistinct(t *testing.T) {
 	admission, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	admitErr := s.admitContext(admission, pairingStateAdmission(cert))
-	_, rootsErr := s.clientRoots(admission)
 	_, _, outgoingErr := s.outgoingTLS(admission, pairingKey(cert))
 	_, minimumErr := s.minimum(admission, pairingStateAdmission(cert))
 	s.mu.Unlock()
-	for _, err := range []error{identityErr, snapshotErr, changeErr, admitErr, rootsErr, outgoingErr, minimumErr} {
+	for _, err := range []error{identityErr, snapshotErr, changeErr, admitErr, outgoingErr, minimumErr} {
 		if !errors.Is(err, errPairingBusy) {
 			t.Fatalf("actual lock contention: %v", err)
 		}

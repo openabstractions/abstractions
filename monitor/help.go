@@ -57,6 +57,8 @@ var helpAnchors = []helpEntry{
 	{"work", "account-work", helpSite + "reference.html#panel-work-account-work"},
 	// Downloads lists the download rows of the same units of work.
 	{"downloads", "downloads", helpSite + "reference.html#panel-work-account-work"},
+	{"downloads", "downloads-stopped", helpSite + "reference.html#panel-work-account-work"},
+	{"downloads", "downloads-finished", helpSite + "reference.html#panel-work-account-work"},
 	{"work", "work", helpSite + "reference.html#panel-work-work"},
 	{"work", "notifications", helpSite + "reference.html#panel-work-notifications"},
 	{"work", "messages", helpSite + "reference.html#panel-work-messages"},
@@ -64,16 +66,15 @@ var helpAnchors = []helpEntry{
 	{"work", "agent-exits", helpSite + "reference.html#panel-work-agent-exits"},
 	{"work", "timeline", helpSite + "reference.html#panel-work-account-work"},
 	{"work", "model-requests", helpSite + "reference.html#panel-work-model-requests"},
+	{"work", "week-by-app", helpSite + "reference.html#panel-work-model-requests"},
+	{"work", "activity-more", helpSite + "reference.html#panel-work-account-work"},
 	{"work", "logging", helpSite + "reference.html#panel-logging-logging"},
 	// Logs reads the same records, with this computer's system logs.
 	{"logs", "logs-records", helpSite + "reference.html#panel-logging-logging"},
 	{"rights", "questions", helpSite + "reference.html#panel-rights-questions"},
-	{"rights", "app-questions", helpSite + "reference.html#panel-rights-questions"},
-	{"rights", "assistant", helpSite + "reference.html#panel-rights-answer-delegation"},
-	{"rights", "rights-advanced", helpSite + "reference.html#panel-rights-permissions"},
 	{"rights", "rights-section", helpSite + "reference.html#panel-rights-permissions"},
-	{"rights", "defaults", helpSite + "reference.html#panel-rights-permissions"},
-	{"rights", "agent-messages", helpSite + "reference.html#panel-rights-agent-messages"},
+	{"rights", "agent-tools", helpSite + "reference.html#panel-rights-permissions"},
+	{"rights", "rights-more", helpSite + "reference.html#panel-rights-permissions"},
 	{"settings", "settings", helpSite + "reference.html#panel-settings-settings"},
 	{"settings", "setup-step", helpSite + "reference.html#panel-settings-settings"},
 	{"settings", "typed-advanced", helpSite + "reference.html#panel-settings-settings"},
@@ -90,6 +91,8 @@ var helpAnchors = []helpEntry{
 
 	{"inference", "models-local", helpSite + "reference.html#api-router"},
 	{"inference", "models-running", helpSite + "reference.html#api-router"},
+	{"inference", "models-memory", helpSite + "reference.html#panel-card-holders"},
+	{"inference", "models-offers", helpSite + "reference.html#api-router"},
 	{"inference", "selection-section", helpSite + "reference.html#panel-providers-selection"},
 	{"inference", "add-model", helpSite + "reference.html#panel-providers-registered"},
 	{"inference", "program-review-section", helpSite + "reference.html#panel-providers-registered"},
@@ -189,27 +192,30 @@ func sectionBlock(fragment, id string) (start, end int, ok bool) {
 	return m[0], len(fragment), true
 }
 
-// injectSectionHelp rewrites one page's fragment to carry every section's
-// help mark (inside its heading) and Learn-more link (after its first
-// paragraph, or after its heading when the section has none). It leaves a
+// injectSectionHelp rewrites one page's fragment so its first section with
+// a help entry carries the page's help mark and Learn-more link, inside
+// that section's heading. It leaves a
 // section untouched when the map has no entry, and leaves the fragment
 // untouched when a listed section id cannot be found in it — help_test.go
 // catches drift between the map and the page templates instead of this
 // silently producing a half-linked page.
 func injectSectionHelp(page, fragment string) string {
+	// One Learn more per page: the first section with an entry carries it.
+	first, firstStart := helpEntry{}, -1
 	for _, e := range helpAnchors {
 		if e.Page != page {
 			continue
 		}
-		start, end, ok := sectionBlock(fragment, e.ID)
-		if !ok {
-			continue
+		if start, _, ok := sectionBlock(fragment, e.ID); ok && (firstStart < 0 || start < firstStart) {
+			first, firstStart = e, start
 		}
-		block := fragment[start:end]
-		block = injectIntoBlock(block, helpMark(e.URL), helpLearnMore(e.URL))
-		fragment = fragment[:start] + block + fragment[end:]
 	}
-	return fragment
+	if firstStart < 0 {
+		return fragment
+	}
+	start, end, _ := sectionBlock(fragment, first.ID)
+	block := injectIntoBlock(fragment[start:end], helpMark(first.URL), helpLearnMore(first.URL))
+	return fragment[:start] + block + fragment[end:]
 }
 
 // injectIntoBlock places mark and learn inside the block's first heading, so

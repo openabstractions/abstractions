@@ -178,7 +178,7 @@ func registeredConnectorTitle(entry fwire.ApplicationEntry) (string, bool) {
 		return "", false
 	}
 	application, title, ok := agentConnectorImage(entry.Descriptor.Program)
-	if !ok || application != entry.Descriptor.Name {
+	if !ok || application != entry.Descriptor.Name || !connectorImageVouched(entry.Descriptor.Program, nativecli.AgentApplicationBase(application)) {
 		return "", false
 	}
 	return title, true
@@ -223,7 +223,7 @@ func agentConnectorImage(program string) (application, title string, ok bool) {
 // (registeredConnectorTitle).
 func agentConnectorProgramTitle(program string) (string, bool) {
 	application, title, ok := agentConnectorImage(program)
-	if !ok || nativecli.AgentApplicationBase(application) != application || !oaSameSigner(program) {
+	if !ok || nativecli.AgentApplicationBase(application) != application || !connectorImageVouched(program, application) {
 		return "", false
 	}
 	return title, true
@@ -256,6 +256,20 @@ func (t *programTitler) oaOwnProgram(program string) bool {
 		}
 	}
 	return false
+}
+
+// connectorTitle is the agent title of program when Setup registered it as
+// an agent connector under its exact name.
+func (t *programTitler) connectorTitle(program string) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	for _, entry := range t.registered {
+		if title, ok := registeredConnectorTitle(entry); ok && product.SameProgram(entry.Descriptor.Program, program) {
+			return title, true
+		}
+	}
+	return "", false
 }
 
 // programFileName is the last element of a program path recorded by either

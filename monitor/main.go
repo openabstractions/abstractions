@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"runtime"
 	"strings"
 	"time"
@@ -210,7 +211,10 @@ func main() {
 			os.Exit(2)
 		}
 		panel := new(servicePanel)
-		os.Exit(reportCodexConnectionAvailability(context.Background(), os.Stdout, panel.codexConnectionsForPanel().read))
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		code := reportCodexConnectionAvailability(ctx, os.Stdout, panel.codexConnectionsForPanel().read)
+		stop()
+		os.Exit(code)
 	}
 	if *finish {
 		open, err := runSetupStepNative(nil, true, *update)

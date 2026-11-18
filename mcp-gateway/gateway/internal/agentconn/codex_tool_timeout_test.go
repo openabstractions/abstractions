@@ -24,7 +24,7 @@ type codexConfigVendor struct {
 
 func (v *codexConfigVendor) config() string { return filepath.Join(v.home, "config.toml") }
 
-func (v *codexConfigVendor) run(ctx context.Context, program, directory string, args []string) (codexCLIResult, error) {
+func (v *codexConfigVendor) run(ctx context.Context, program, directory string, args []string) (cliResult, error) {
 	result, err := v.codexVendorFixture.run(ctx, program, directory, args)
 	if err != nil || len(args) < 3 || args[0] != "mcp" {
 		return result, err

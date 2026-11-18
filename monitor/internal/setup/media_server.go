@@ -17,6 +17,7 @@ import (
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	router "github.com/openabstractions/abstraction-router/go"
 	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 // mediaStage is the folder of OA's picture store the model host's picture
@@ -163,7 +164,7 @@ func adoptPlaced(from, dest string, f modelhost.VideoModelFile) error {
 		return err
 	}
 	if err := matchesPin(dest, f); err != nil {
-		return errors.Join(err, os.Remove(dest))
+		return errors.Join(err, layout.Unlink(dest))
 	}
 	return nil
 }

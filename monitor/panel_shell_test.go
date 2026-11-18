@@ -503,7 +503,7 @@ func TestSearchIndexHoldsPageAndSectionTitles(t *testing.T) {
 		}
 		return out
 	}
-	if !slices.Contains(titles("rights"), "Saved permissions") || !slices.Contains(titles("card"), "Keeping this device awake") || !slices.Contains(titles("settings"), "About") {
+	if !slices.Contains(titles("rights"), "Apps") || !slices.Contains(titles("card"), "Keeping this device awake") || !slices.Contains(titles("settings"), "About") {
 		t.Fatalf("sections %v", sections)
 	}
 	if slices.Contains(titles("setup"), "Installing") {

@@ -22,7 +22,10 @@ type settingsArchiveReply struct {
 	Folder    string `json:"folder"`
 	Network   bool   `json:"network"`
 	Reachable *bool  `json:"reachable,omitempty"`
-	Keep      bool   `json:"keep"`
+	// Free is the folder's free space in bytes, read with the probe when
+	// the folder answers; 0 when unknown.
+	Free int64 `json:"free,omitempty"`
+	Keep bool  `json:"keep"`
 	// Found and Other are the listing's models Setup can use and model
 	// files it cannot; WalkedAt is empty before the first listing.
 	Found      int    `json:"found"`
@@ -58,6 +61,11 @@ func settingsArchiveState(ctx context.Context, probe bool) settingsArchiveReply 
 	if probe {
 		reachable := archive.Reachable(folder)
 		reply.Reachable = &reachable
+		if reachable {
+			if free, ok := archive.FreeSpace(folder); ok {
+				reply.Free = free
+			}
+		}
 	}
 	return reply
 }

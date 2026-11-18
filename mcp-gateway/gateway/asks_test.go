@@ -237,6 +237,14 @@ func TestAsksNativeProjectionPreservesPartialAndUncertainServiceResult(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields["oa_notice"]) == 0 {
+		t.Fatal("the question's text reached the model without OA's notice", string(raw), err)
+	}
+	delete(fields, "oa_notice")
+	if raw, err = json.Marshal(fields); err != nil {
+		t.Fatal(err)
+	}
 	decision, err := asks.DecodeResponderDecision(raw)
 	if err != nil || decision.Outcome != asks.OperatorDecisionOutcomeAnswered || decision.Effect != asks.ResponderEffectOutcomeConflict || decision.TargetOutcome != "not_granted" || b.calls != 1 {
 		t.Fatal(decision, err, b.calls)

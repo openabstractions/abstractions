@@ -101,7 +101,7 @@ func TestMessageToolsSwitchPerPairWritesReceiverRuleAndActivity(t *testing.T) {
 		t.Fatal(code, view)
 	}
 	pair := find(view, "Codex", "Claude")
-	if pair.On || pair.Label != "Allow full tool use when Codex messages Claude" {
+	if pair.On || pair.Label != "Claude can change files and run commands for Codex" {
 		t.Fatal("the pair is not off by default with the ruling's words", pair)
 	}
 

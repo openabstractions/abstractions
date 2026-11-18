@@ -7,10 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
-	"runtime"
 	"sync"
-	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -23,7 +22,6 @@ const (
 	integrationPreparationDiagnosticsFailed = 71
 	integrationPreparationImageFailed       = 72
 	integrationPreparationReceiptFailed     = 73
-	integrationPreparationDeadlineExceeded  = 74
 )
 
 type integrationPreparationFailure struct {
@@ -85,7 +83,8 @@ func runInstalledAgentConnection(readOnly bool) (err error) {
 			return err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	// The connection runs until its starter ends it.
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	owner, err := installedAgentConnectionOwnerFor(ctx, false, &servicePanel{})
 	if err != nil {
@@ -211,13 +210,15 @@ func runInstalledIntegrationPreparation(receipt string) error {
 	defer output.Close()
 	bounded := &cappedPreparationDiagnostics{writer: output.File(), remaining: 2 << 20}
 	diagnostics := io.MultiWriter(bounded, os.Stderr)
-	return preparationWatchdog(90*time.Second, diagnostics, os.Exit, func(ctx context.Context) error {
-		err := prepareInstalledIntegration(ctx, receipt)
-		if err != nil {
-			fmt.Fprintln(diagnostics, "OA integration preparation failed:", err)
-		}
-		return err
-	})
+	// Preparation runs until the installer ends it: the person's Cancel stops
+	// this process.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	err = prepareInstalledIntegration(ctx, receipt)
+	if err != nil {
+		fmt.Fprintln(diagnostics, "OA integration preparation failed:", err)
+	}
+	return err
 }
 
 func preparationDiagnosticFile(receipt string) (fileid.Handle, error) {
@@ -255,20 +256,4 @@ func (w *cappedPreparationDiagnostics) Write(body []byte) (int, error) {
 		return n, err
 	}
 	return size, nil
-}
-
-// Native installed-package discovery can block inside an uncancellable Windows
-// call. Retain bounded goroutine evidence before the installer kills its child.
-func preparationWatchdog(limit time.Duration, diagnostics io.Writer, exit func(int), prepare func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	defer cancel()
-	watchdog := time.AfterFunc(limit, func() {
-		stack := make([]byte, 1<<20)
-		n := runtime.Stack(stack, true)
-		fmt.Fprintln(diagnostics, "OA integration preparation deadline exceeded; goroutine stacks (maximum 1048576 bytes):")
-		diagnostics.Write(stack[:n])
-		exit(integrationPreparationDeadlineExceeded)
-	})
-	defer watchdog.Stop()
-	return prepare(ctx)
 }

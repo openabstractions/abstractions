@@ -60,26 +60,44 @@ func (b *messagesBackend) turnBackend() *messagesBackend {
 // for every chat of that sender the turn read (the S5 promotion, kept per
 // thread by OA). Any failure is reply-only.
 func (b *messagesBackend) fullTools(ctx context.Context, senders []string) bool {
+	allowed, _ := b.checkFullTools(ctx, senders)
+	return allowed
+}
+
+// checkFullTools is fullTools with a second result: false when no sender is
+// known to lack the person's Allow and a lookup for some sender failed, so
+// the answer is unknown rather than withdrawn.
+func (b *messagesBackend) checkFullTools(ctx context.Context, senders []string) (allowed, checked bool) {
 	if len(senders) == 0 {
-		return false
+		return false, true
 	}
 	call, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	checked = true
 	for _, sender := range senders {
 		// A paired computer's sender has no local rule: never full use.
 		if strings.HasPrefix(sender, gateway.ReplyOnlyRemote) {
-			return false
+			return false, true
 		}
+		ruleKnown := true
 		if b.decideFullTools != nil {
-			if decision, err := b.decideFullTools(call, "app:"+sender); err == nil && decision.Outcome == rightswire.DecisionOutcomePermitted {
+			decision, err := b.decideFullTools(call, "app:"+sender)
+			if err == nil && decision.Outcome == rightswire.DecisionOutcomePermitted {
 				continue
 			}
+			ruleKnown = err == nil
 		}
-		if !b.conversationFullTools(call, sender) {
-			return false
+		full, known := b.conversationFullTools(call, sender)
+		if full {
+			continue
 		}
+		// This sender has neither the rule nor the conversation's Allow.
+		if known && ruleKnown {
+			return false, true
+		}
+		checked = false
 	}
-	return true
+	return checked, checked
 }
 
 // nativeFullTools is the runtime's Messages.RequestFullTools.
@@ -88,27 +106,34 @@ type nativeFullTools interface {
 }
 
 // conversationFullTools reports the person's Allow for every chat of sender
-// the turn read; a sender with no chat read has none.
-func (b *messagesBackend) conversationFullTools(ctx context.Context, sender string) bool {
+// the turn read; a sender with no chat read has none. known is false when
+// the runtime could not be asked.
+func (b *messagesBackend) conversationFullTools(ctx context.Context, sender string) (full, known bool) {
 	chats := b.replyOnly.SenderChats(sender)
-	if len(chats) == 0 || b.native == nil {
-		return false
+	if len(chats) == 0 {
+		return false, true
+	}
+	if b.native == nil {
+		return false, false
 	}
 	c, err := b.native(ctx)
 	if err != nil {
-		return false
+		return false, false
 	}
 	native, ok := c.(nativeFullTools)
 	if !ok {
-		return false
+		return false, true
 	}
 	for _, chat := range chats {
 		out, err := native.RequestFullTools(b.inboxInstance(), b.contextName, wire.FullToolsRequest{Sender: "app:" + sender, SenderContext: chat})
-		if err != nil || out.Outcome != wire.FullToolsOutcomeAllowed {
-			return false
+		if err != nil {
+			return false, false
+		}
+		if out.Outcome != wire.FullToolsOutcomeAllowed {
+			return false, true
 		}
 	}
-	return true
+	return true, true
 }
 
 // MessagesRequestFullTools asks the person, through OA's person-only popup,
@@ -229,7 +254,12 @@ func (b *messagesBackend) promptLimit(ctx context.Context, promptID string) (*bo
 		return &allowed, "", "OpenAbstractions no longer has this wake prompt's record, so this turn stays limited. End your turn and tell the person."
 	}
 	title := t.senderTitle(ctx, senders)
-	allowed = t.fullTools(ctx, senders) && t.replyOnly.Current(version)
+	full, checked := t.checkFullTools(ctx, senders)
+	if !checked && t.replyOnly.Current(version) {
+		// Could not check: no answer, which the plugin treats like an outage.
+		return nil, title, ""
+	}
+	allowed = full && t.replyOnly.Current(version)
 	if allowed {
 		return &allowed, title, ""
 	}
@@ -295,6 +325,20 @@ func (b *messagesBackend) ReplyOnlyRefusal(ctx context.Context, name string, arg
 	return reason
 }
 
+// askFullTools raises the person's question for the refused call, as any
+// first-use refusal does, and waits for the answer within the call's own
+// deadline. It reports whether the call may go on.
+func (b *messagesBackend) askFullTools(ctx context.Context, senders []string, version uint64) bool {
+	asked, err := b.MessagesRequestFullTools(ctx)
+	if err != nil || asked.Outcome != "pending" || asked.Question == "" {
+		return asked.Outcome == "allowed"
+	}
+	if _, err := b.AwaitPermissionQuestions(ctx, []string{asked.Question}); err != nil {
+		return false
+	}
+	return b.fullTools(ctx, senders) && b.replyOnly.Current(version)
+}
+
 func (b *messagesBackend) replyOnlyRefusal(ctx context.Context, name string, arguments json.RawMessage) string {
 	t := b.turnBackend()
 	senders, version, ok := t.replyOnly.VersionedState()
@@ -332,6 +376,9 @@ func (b *messagesBackend) replyOnlyRefusal(ctx context.Context, name string, arg
 	}
 	if replyID != "" && !t.replyOnly.KnowsReply(replyID) {
 		return replyOnlyEarlierMessage
+	}
+	if t.askFullTools(ctx, senders, version) {
+		return ""
 	}
 	return gateway.ReplyOnlyReason(t.senderTitle(ctx, senders), !t.codexMessages())
 }

@@ -185,10 +185,10 @@ func openCodeStandInFolders(ctx context.Context, app *askclient.Client, orders o
 	}
 }
 
-// openCodeBoxOpen starts OpenCode in its box as the OpenCode installer's
-// launcher does: official-install.js writes the guest data from the plugin
-// and config, and `box open opencode` runs the program in the workspace.
-func openCodeBoxOpen(t *testing.T, options runtimeFlags, runtimeProgram, ws, program, plugin, config string, stdout, diag io.Writer) error {
+// openCodeGuestData is the guest data the OpenCode installer's launcher
+// writes with official-install.js from the plugin and config. It runs on the
+// test's own goroutine, where a skip or a failure ends the test.
+func openCodeGuestData(t *testing.T, plugin, config string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -205,7 +205,13 @@ process.stdout.write(writeGuest(out, guestData({plugin, config})));`
 	if err != nil {
 		t.Fatalf("official-install.js guest data: %v", err)
 	}
-	return boxOpenCommand([]string{"opencode", "--workspace", ws, "--program", program, "--read-execute", plugin, "--guest", string(out),
+	return string(out)
+}
+
+// openCodeBoxOpen runs `box open opencode` in the workspace with the guest
+// data, as the OpenCode installer's launcher does.
+func openCodeBoxOpen(options runtimeFlags, runtimeProgram, ws, program, plugin, guest string, stdout, diag io.Writer) error {
+	return boxOpenCommand([]string{"opencode", "--workspace", ws, "--program", program, "--read-execute", plugin, "--guest", guest,
 		"--state-dir", options.stateDir, "--endpoint", options.endpoint, "--runtime-program", runtimeProgram, "--", ws}, stdout, diag)
 }
 
@@ -362,9 +368,10 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 		os.Remove(filepath.Join(ws, openCodeStandInResult))
 		stdout.Reset()
 		diag.Reset()
+		guest := openCodeGuestData(t, plugin, config)
 		done := make(chan error, 1)
 		go func() {
-			done <- openCodeBoxOpen(t, options, runtimeProgram, ws, program, plugin, config, &stdout, &diag)
+			done <- openCodeBoxOpen(options, runtimeProgram, ws, program, plugin, guest, &stdout, &diag)
 		}()
 		return done
 	}

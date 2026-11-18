@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -97,9 +97,9 @@ func (p *runtimeProviders) failedHostRead(err error) {
 		} else {
 			next.held = true
 		}
-		if b.current.CompareAndSwap(prior, &next) {
+		if b.swapCurrent(prior, &next) {
 			if changed {
-				log.Print("providers: registry source changed, binding view withdrawn")
+				runtimeWarning("providers: registry source changed, binding view withdrawn")
 			}
 			return
 		}
@@ -132,9 +132,9 @@ func (b *runtimeHostBindings) setReadRetry(active bool, err error) {
 		if errors.Is(err, errRegistryLock) {
 			step = "directory lock"
 		}
-		log.Printf("providers: registry read incomplete step=%s held=%t error=%v", step, current != nil && current.held && current.view != nil, err)
+		runtimeWarning(fmt.Sprintf("providers: registry read incomplete step=%s held=%t error=%v", step, current != nil && current.held && current.view != nil, err))
 	} else {
-		log.Printf("providers: registry recovered duration=%s attempts=%d", time.Since(b.retryStart), b.attempts)
+		runtimeWarning(fmt.Sprintf("providers: registry recovered duration=%s attempts=%d", time.Since(b.retryStart), b.attempts))
 	}
 	select {
 	case b.retryChannelLocked() <- struct{}{}:

@@ -68,6 +68,8 @@ type catalogueSettleSources struct {
 	wake       <-chan struct{}
 	readers    func() catalogueReaderEvents
 	retryAfter time.Duration
+	// afterPass runs after each settle pass; nil runs nothing.
+	afterPass func()
 }
 
 // settleCatalogue takes one initial pass with the owners armed. A directory
@@ -101,6 +103,9 @@ func settleCatalogue(ctx context.Context, c *modelpack.Catalogue, sources catalo
 		release()
 		if err != nil {
 			logf("runtime: model packing: the catalogue was not settled: %v", err)
+		}
+		if sources.afterPass != nil {
+			sources.afterPass()
 		}
 		if !canSettle {
 			return

@@ -6,6 +6,27 @@ using OaImported0 =::abstraction::job::acceptance::WorkState
 inline auto parse_oa_imported0(std::string_view word)
 using OaImported3 =::abstraction::job::acceptance::InventoryOutcome
 inline auto parse_oa_imported3(std::string_view word)
+inline const std::vector<std::string> kRestartOutcomeNames
+inline constexpr std::string_view kRestartOutcomeRestarted
+inline constexpr std::string_view kRestartOutcomeUnfinished
+inline constexpr std::string_view kRestartOutcomeComplete
+inline constexpr std::string_view kRestartOutcomeUnsupported
+inline constexpr std::string_view kRestartOutcomeInvalid
+inline constexpr std::string_view kRestartOutcomeUnknown
+inline constexpr std::string_view kRestartOutcomeForbidden
+inline constexpr std::string_view kRestartOutcomeUnavailable
+inline constexpr std::string_view kRestartOutcomeAppRemoved
+inline constexpr std::string_view kRestartOutcomeNotPermitted
+inline const std::vector<std::string> kDeletePartialOutcomeNames
+inline constexpr std::string_view kDeletePartialOutcomeDeleted
+inline constexpr std::string_view kDeletePartialOutcomeNothingKept
+inline constexpr std::string_view kDeletePartialOutcomeUnfinished
+inline constexpr std::string_view kDeletePartialOutcomeInUse
+inline constexpr std::string_view kDeletePartialOutcomeUnsupported
+inline constexpr std::string_view kDeletePartialOutcomeInvalid
+inline constexpr std::string_view kDeletePartialOutcomeUnknown
+inline constexpr std::string_view kDeletePartialOutcomeForbidden
+inline constexpr std::string_view kDeletePartialOutcomeUnavailable
 inline const std::vector<std::string> kServiceErrorCodeNames
 inline constexpr std::string_view kServiceErrorCodeHandlerError
 inline constexpr std::string_view kServiceErrorCodeInvalidResult
@@ -63,6 +84,7 @@ inline constexpr bool operator!=(std::string_view name, EndpointDescriptionOutco
 inline const std::vector<std::string> kEndpointDescriptionOutcomeNames
 inline const std::vector<std::string> kResourceActions
 inline const std::vector<std::string> kRaiseExtensions
+inline const std::vector<std::string> kSourceWords
 inline const std::vector<std::string> kRefusalRules
 struct DownloadRow
   std::string head
@@ -85,11 +107,22 @@ struct DownloadRow
   std::string refusal
   std::string updated_at
   std::string digest
+  std::int64_t partial_bytes
+  std::string source
 struct DownloadPage
   OaImported3 outcome
   std::vector<DownloadRow> rows
   std::string next
   bool complete
+struct RestartResult
+  std::string outcome
+  std::string operation
+  std::int64_t kept_bytes
+  std::string reason
+struct DeletePartialResult
+  std::string outcome
+  std::int64_t freed
+  std::string reason
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision
@@ -127,6 +160,10 @@ inline std::string to_json(const DownloadRow& v)
 inline DownloadRow from_json<DownloadRow>(std::string_view data)
 inline std::string to_json(const DownloadPage& v)
 inline DownloadPage from_json<DownloadPage>(std::string_view data)
+inline std::string to_json(const RestartResult& v)
+inline RestartResult from_json<RestartResult>(std::string_view data)
+inline std::string to_json(const DeletePartialResult& v)
+inline DeletePartialResult from_json<DeletePartialResult>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
 inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
 inline std::string to_json(const EndpointProducerCheck& v)
@@ -161,10 +198,14 @@ std::string describe_endpoint(std::string_view frame, const std::string& program
 struct DownloadOperator
   virtual DownloadPage list_downloads(const std::string& cursor, const std::int64_t& limit)
   virtual::abstraction::job::acceptance::OperatorIntent raise_operation(const std::string& operation_id)
+  virtual RestartResult restart_operation(const std::string& operation_id)
+  virtual DeletePartialResult delete_partial(const std::string& operation_id)
 template<class Transport>struct DownloadOperatorClient : DownloadOperator
   Transport& transport_
   DownloadPage list_downloads(const std::string& cursor, const std::int64_t& limit) override
   ::abstraction::job::acceptance::OperatorIntent raise_operation(const std::string& operation_id) override
+  RestartResult restart_operation(const std::string& operation_id) override
+  DeletePartialResult delete_partial(const std::string& operation_id) override
 struct DownloadOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -180,4 +221,8 @@ inline std::string encode_download_row(const DownloadRow& v)
 inline DownloadRow decode_download_row(std::string_view in)
 inline std::string encode_download_page(const DownloadPage& v)
 inline DownloadPage decode_download_page(std::string_view in)
+inline std::string encode_restart_result(const RestartResult& v)
+inline RestartResult decode_restart_result(std::string_view in)
+inline std::string encode_delete_partial_result(const DeletePartialResult& v)
+inline DeletePartialResult decode_delete_partial_result(std::string_view in)
 inline std::string encode(const DownloadPage& v)

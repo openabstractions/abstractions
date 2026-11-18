@@ -167,7 +167,7 @@ func TestMessagesPermissionQuestionsShowsOnlyAfterClickHandoff(t *testing.T) {
 			details.Effect, details.Display, details.EffectDigest = &permission.Effect, &permission.Display, permission.Digest
 			details.Origin, details.Purpose = permission.Origin, permission.Purpose
 			view := trayTypedPermissionView(*record, *details, nil)
-			if view.Instruction != "Allow Codex to send tasks to Claude and OpenCode?" || view.Content != "They can act on them while you're away." || !strings.Contains(view.Details, "You can remove each one in Permissions.") {
+			if view.Instruction != "Allow Codex to send tasks to Claude's and OpenCode's chats?" || view.Content != "They can read and answer them. Each asks you before it works on them with all its tools." || !strings.Contains(view.Details, "You can remove each one in Permissions.") {
 				t.Fatalf("message question words: %q / %q", view.Instruction, view.Content)
 			}
 			if len(view.Choices) != 2 || view.Choices[0].Label != "Allow" || view.Choices[1].Label != "Not now" || view.Permission.Publisher != "" || view.Default != "refuse" || view.Dismiss != "refuse" {

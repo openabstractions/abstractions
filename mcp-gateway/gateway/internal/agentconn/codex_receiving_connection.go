@@ -411,8 +411,8 @@ func chatReceivingPresence(ctx context.Context, b *messagesBackend) error {
 	return nil
 }
 
-func codexReceivingQueue(ctx context.Context, b *messagesBackend, cli codexReceiverCLI, thread string, driver codexSetupRunner, states ...*wakeTicketState) codexSetupRunner {
-	return func(request context.Context, program, directory string, args []string) (codexCLIResult, error) {
+func codexReceivingQueue(ctx context.Context, b *messagesBackend, cli codexReceiverCLI, thread string, driver setupRunner, states ...*wakeTicketState) setupRunner {
+	return func(request context.Context, program, directory string, args []string) (cliResult, error) {
 		call, done, admitted := b.BeginNativeTool(request, "oa_messages_watch")
 		defer done()
 		if !admitted {
@@ -420,32 +420,42 @@ func codexReceivingQueue(ctx context.Context, b *messagesBackend, cli codexRecei
 			if err == nil || errors.Is(err, errCodexReceivingSuspended) {
 				err = errCodexReceivingSuspended
 			}
-			return codexCLIResult{}, &codexQueueNotStarted{cause: err}
+			return cliResult{}, &queueNotStarted{cause: err}
 		}
 		if err := cli.Check(call); err != nil {
-			return codexCLIResult{}, &codexQueueNotStarted{cause: err}
+			return cliResult{}, &queueNotStarted{cause: err}
 		}
 		var wake string
 		if len(states) != 0 {
 			page, err := b.MessagesWatch(call, gateway.MessagesWatchInput{WaitMs: 0})
 			if err != nil || page.Outcome.String() != "page" {
-				return codexCLIResult{}, &codexQueueNotStarted{cause: errors.Join(err, errors.New("Codex wake recheck unavailable"))}
+				return cliResult{}, &queueNotStarted{cause: errors.Join(err, errors.New("Codex wake recheck unavailable"))}
 			}
 			if states[0] == nil || states[0].Pointer == nil || states[0].Reserve == nil {
-				return codexCLIResult{}, &codexQueueNotStarted{cause: errors.New("Codex wake state unavailable")}
+				return cliResult{}, &queueNotStarted{cause: errors.New("Codex wake state unavailable")}
 			}
 			// The runtime offers this wake once; with none offered now there
 			// is nothing to queue.
 			if wake = page.Wake; wake == "" {
-				return codexCLIResult{}, &codexQueueNotStarted{cause: errors.New("Codex wake no longer offered")}
+				return cliResult{}, &queueNotStarted{cause: errors.New("Codex wake no longer offered")}
 			}
 			ticket, err := states[0].Reserve(call, wake)
+			if errors.Is(err, errWakeAlreadyIssued) {
+				// An earlier attempt queued this wake and the runtime did not
+				// record it, for example because it restarted. Record it now
+				// instead of queueing the wake a second time.
+				fmt.Fprintf(messagesCauseLog, "OA_CODEX_RECEIVING wake_already_queued thread=%s\n", thread)
+				if c, nativeErr := b.native(call); nativeErr == nil {
+					b.turnWake(c, wake)
+				}
+				return cliResult{}, nil
+			}
 			if err != nil {
-				return codexCLIResult{}, &codexQueueNotStarted{cause: err}
+				return cliResult{}, &queueNotStarted{cause: err}
 			}
 			text, promptErr := states[0].Pointer(call, ticket, page.WakeSender)
 			if promptErr != nil || text == "" {
-				return codexCLIResult{}, &codexQueueNotStarted{cause: errors.Join(promptErr, errors.New("Codex wake pointer unavailable"))}
+				return cliResult{}, &queueNotStarted{cause: errors.Join(promptErr, errors.New("Codex wake pointer unavailable"))}
 			}
 			// The new wake replaces every OA wake still queued in the thread.
 			b.chatMu.Lock()
@@ -457,7 +467,12 @@ func codexReceivingQueue(ctx context.Context, b *messagesBackend, cli codexRecei
 		diagnostic.ObserveReceiving(ctx, "queue_attempt", thread, b.contextName)
 		result, err := driver(call, program, directory, args)
 		if result.NotStarted {
-			return result, &codexQueueNotStarted{cause: errors.Join(err, errors.New("Codex queue process did not start"))}
+			// The pointer never reached the queue: a later attempt carries
+			// this wake again.
+			if wake != "" && states[0].Withdraw != nil {
+				_ = states[0].Withdraw(call, wake)
+			}
+			return result, &queueNotStarted{cause: errors.Join(err, errors.New("Codex queue process did not start"))}
 		}
 		if err != nil || result.Code != 0 || len(result.Diagnostic) != 0 && !codexQueueWarningOnly(result) {
 			diagnostic.ObserveReceiving(ctx, "queue_unknown", thread, b.contextName)
@@ -485,7 +500,7 @@ func runNativeMCPServer(ctx context.Context, server *mcp.Server, backend gateway
 
 // The driver seam permits the actual listener composition to be qualified with
 // an inert queue sink. Production always supplies the ordinary bounded runner.
-func runNativeMCPServerWithCodexDriver(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string, driver codexSetupRunner) error {
+func runNativeMCPServerWithCodexDriver(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string, driver setupRunner) error {
 	return runNativeMCPServerTransport(ctx, server, backend, directory, driver, nativeCodexReceiverCLI, guardedStdioTransport())
 }
 
@@ -499,12 +514,12 @@ func guardAgentServer(server *mcp.Server) {
 }
 
 // The pause before a stopped receiver starts again grows from one second to
-// thirty. codexReceiverPauseDivisor is 1 in production; the chaos tests
+// thirty. receiverPauseDivisor is 1 in production; the chaos tests
 // shorten every receiver pause with it.
 var (
-	codexReceiverResumeFirst  = time.Second
-	codexReceiverResumeMax    = 30 * time.Second
-	codexReceiverPauseDivisor = time.Duration(1)
+	codexReceiverResumeFirst = time.Second
+	codexReceiverResumeMax   = 30 * time.Second
+	receiverPauseDivisor     = time.Duration(1)
 )
 
 // codexReceiverCLISelection selects the CLI the receiver queues through and
@@ -639,7 +654,7 @@ func codexReceivingRetired(b *messagesBackend) bool {
 // the receiver reads. Tests point it away from the person's own Codex.
 var codexReceivingHome = setupio.CodexHome
 
-func runNativeMCPServerTransport(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string, driver codexSetupRunner, selectCLI codexReceiverCLISelection, transport mcp.Transport) error {
+func runNativeMCPServerTransport(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string, driver setupRunner, selectCLI codexReceiverCLISelection, transport mcp.Transport) error {
 	return chatlifetime.Run(ctx, func(ctx context.Context) error {
 		return serveNativeMCPConnection(ctx, server, backend, directory, driver, selectCLI, transport)
 	})
@@ -649,14 +664,14 @@ func runNativeMCPServerTransport(ctx context.Context, server *mcp.Server, backen
 // driver and host program selection, and the MCP transport.
 type agentServe struct {
 	directory string
-	driver    codexSetupRunner
+	driver    setupRunner
 	selectCLI codexReceiverCLISelection
 	transport mcp.Transport
 }
 
 // serveNativeMCPConnection serves one MCP connection: through the connection's
 // agent when the backend has one, and as a plain app connection otherwise.
-func serveNativeMCPConnection(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string, driver codexSetupRunner, selectCLI codexReceiverCLISelection, transport mcp.Transport) error {
+func serveNativeMCPConnection(ctx context.Context, server *mcp.Server, backend gateway.Backend, directory string, driver setupRunner, selectCLI codexReceiverCLISelection, transport mcp.Transport) error {
 	if b, ok := backend.(*messagesBackend); ok {
 		if agent := agentFor(b.application); agent != nil {
 			return agent.Serve(ctx, server, b, agentServe{directory: directory, driver: driver, selectCLI: selectCLI, transport: transport})
@@ -674,7 +689,7 @@ func runNativeMCPConnection(ctx context.Context, server *mcp.Server, b *messages
 		fmt.Fprintln(os.Stderr, "OA_CODEX_RECEIVING "+reason)
 	}
 	pause := func(ctx context.Context, d time.Duration) error {
-		timer := time.NewTimer(d / codexReceiverPauseDivisor)
+		timer := time.NewTimer(d / receiverPauseDivisor)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
@@ -708,7 +723,7 @@ func runNativeMCPConnection(ctx context.Context, server *mcp.Server, b *messages
 						candidate.status.setChatTitle(codexThreadTitle(home, thread))
 					}
 					var err error
-					wakeState, err = codexWakeReceipt(receiving, b.application, candidate.contextName, thread)
+					wakeState, err = openTurnWakeReceipt(receiving, b.application, candidate.contextName, thread)
 					if err != nil {
 						return err
 					}
@@ -752,7 +767,7 @@ func runNativeMCPConnection(ctx context.Context, server *mcp.Server, b *messages
 			if homeErr == nil {
 				routeWorkers.Go(func() { followCodexThreadTitle(receiving, chat.status, home, thread, time.After) })
 			}
-			progress := &codexReceiverProgress{}
+			progress := &receiverProgress{}
 			headers := &codexInboxHeaders{owner: receiving, chat: chat}
 			defer headers.close()
 			once := func(receiving context.Context, observed func()) error {
@@ -772,7 +787,7 @@ func runNativeMCPConnection(ctx context.Context, server *mcp.Server, b *messages
 				}
 				defer release()
 				defer chat.hostQueue.use(cli.Program(), directory)()
-				binding := codexReceiverBinding{context: chat.contextName, thread: thread, directory: directory, cli: cli, current: func(ctx context.Context) error { return codexReceivingPresence(ctx, chat) }, observe: func(event string) {
+				binding := receiverBinding{context: chat.contextName, thread: thread, directory: directory, cli: cli, current: func(ctx context.Context) error { return codexReceivingPresence(ctx, chat) }, observe: func(event string) {
 					switch event {
 					case "observed":
 						observed()
@@ -788,7 +803,7 @@ func runNativeMCPConnection(ctx context.Context, server *mcp.Server, b *messages
 				// Only our bounded routing labels are recorded; never dump request
 				// metadata, tool arguments, vendor output, or conversation contents.
 				fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING binding thread=%s context=%s\n", thread, chat.contextName)
-				return runCodexInboxReceiverProgress(receiving, binding, headers, run, time.Now, pause, progress)
+				return runInboxReceiverProgress(receiving, binding, headers, run, time.Now, pause, progress)
 			}
 			err = superviseCodexReceiver(receiving, chat, once, func(event string) {
 				diagnostic.ObserveReceiving(ctx, event, thread, chat.contextName)

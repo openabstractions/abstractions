@@ -145,8 +145,14 @@ func TestFailedInstallationKeepsPolicyFileRequired(t *testing.T) {
 	r := testRights(t, t.TempDir())
 	r.configure(&host.Options{OnError: func(err error) { t.Error(err) }}, nil)
 	valid := installationRule{host.ConfigEditAction, host.ConfigEditResource}
-	if err := r.install(nil, []installationRule{valid, {"invalid action", "account"}}); err == nil {
-		t.Fatal("invalid later installation rule succeeded")
+	// A refused rule leaves the others standing (ruling 2026-12-22 §1.5 item 1).
+	if err := r.install(nil, []installationRule{valid, {"invalid action", "account"}}); err != nil {
+		t.Fatalf("a refused later rule stopped the installation: %v", err)
+	}
+	for _, rule := range installedRules(t, r) {
+		if rule.Action == "invalid action" {
+			t.Fatalf("the refused rule was written: %+v", rule)
+		}
 	}
 	subject := rwire.Subject{Account: r.owner, Program: r.operators[0]}
 	if decision := r.policy.Decide(subject, valid.Action, valid.Resource); decision.Outcome != rwire.DecisionOutcomePermitted {
@@ -274,22 +280,24 @@ func TestInstallationKeepsItsRulesWhenActionCatalogueIsFull(t *testing.T) {
 
 	upgraded := testRights(t, state)
 	const installationAction = "abstraction.storage/borrow"
-	const refusedAction = "x14-fixture/unregistered"
+	const laterAction = "x14-fixture/later-installation"
 	model := "model:sha256:" + strings.Repeat("a", 64)
 	opts := host.Options{OnError: func(err error) { t.Error(err) }}
 	if err := upgraded.configure(&opts, []string{installationAction}); err != nil {
 		t.Fatal(err)
 	}
-	actions := append(slices.Clone(opts.RightsActions), refusedAction)
-	rules := []installationRule{{installationAction, model}, {refusedAction, "account"}}
+	actions := append(slices.Clone(opts.RightsActions), laterAction)
+	rules := []installationRule{{installationAction, model}, {laterAction, "account"}}
 	if err := upgraded.installContext(t.Context(), actions, rules); err != nil {
 		t.Fatal(err)
 	}
 	if got := upgraded.policy.Decide(subject, installationAction, model); got.Outcome != rwire.DecisionOutcomePermitted {
 		t.Fatalf("the reserved action did not get its installation rule: %+v", got)
 	}
-	if got := upgraded.policy.Decide(subject, refusedAction, "account"); got.Outcome != rwire.DecisionOutcomeUnknownAction {
-		t.Fatalf("the unregistered action got a rule: %+v", got)
+	// No count of actions bounds the catalogue: an installation action
+	// beyond a full page of app actions still gets its rule.
+	if got := upgraded.policy.Decide(subject, laterAction, "account"); got.Outcome != rwire.DecisionOutcomePermitted {
+		t.Fatalf("the later installation action did not get its rule: %+v", got)
 	}
 	reopened, err := rights.LoadDecisionPolicy(upgraded.path, append(slices.Clone(rwire.ResourceActions), installationAction))
 	if err != nil {
@@ -298,10 +306,13 @@ func TestInstallationKeepsItsRulesWhenActionCatalogueIsFull(t *testing.T) {
 	if got := reopened.Decide(subject, blocked, "account"); got.Outcome != rwire.DecisionOutcomeDenied {
 		t.Fatalf("loading after seed growth lost the stored Block: %+v", got)
 	}
-	page, err := reopened.OperatorPageSnapshot()
-	if err != nil || len(page.Catalog) != rights.MaxDecisionActions ||
-		!slices.Contains(page.Catalog, installationAction) || slices.Contains(page.Catalog, blocked) {
-		t.Fatalf("page did not preserve the seed and its bound: %v, %v", page.Catalog, err)
+	snapshot, err := reopened.OperatorSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := reopened.OperatorPageCatalogue(snapshot.Catalog, snapshot.Rules)
+	if len(page) != rights.MaxDecisionActions || !slices.Contains(page, installationAction) || !slices.Contains(page, blocked) {
+		t.Fatalf("page did not name its rules' actions and the installation's within its bound: %v", page)
 	}
 }
 

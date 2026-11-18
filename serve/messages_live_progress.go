@@ -264,12 +264,35 @@ type messageProgressRetry struct {
 	attempt int
 }
 
-// Retry only the exact unresolved occurrence. A persistent failure parks
-// after these one-shot attempts and waits for a new owner event or expiry.
+// Retry only the exact unresolved occurrence. Settings, loop and forward
+// work park after these attempts and wait for a new owner event; a message
+// record is tried until it succeeds or expires.
 const messageProgressRecoveryAttempts = 3
 
 func messageProgressRetryAt(now int64, attempt int) int64 {
-	return now + (messageExpiryRetry << (attempt - 1)).Milliseconds()
+	return now + (messageExpiryRetry << min(attempt-1, messageProgressRetryDoublings)).Milliseconds()
+}
+
+// messageProgressRetryDoublings caps a failing record's retry distance at
+// messageExpiryRetry doubled this many times.
+const messageProgressRetryDoublings = 8
+
+// messageProgressDeliverable reports a record that has not expired.
+func messageProgressDeliverable(ref messagePointer, row messageProgressRecord, now int64) bool {
+	if ref.ExpiresUnixMs != 0 && now >= ref.ExpiresUnixMs {
+		return false
+	}
+	return row.record == nil || row.record.ExpiresUnixMs == 0 || now < row.record.ExpiresUnixMs
+}
+
+func messageProgressCause(err error, auditPending bool) string {
+	if err != nil {
+		return err.Error()
+	}
+	if auditPending {
+		return "audit record pending"
+	}
+	return "unknown"
 }
 
 func (w *messageProgressDeadlines) update(id messageExpiryIdentity, row messageProgressRecord, now int64) {
@@ -581,9 +604,18 @@ func (h *applicationsHost) reconcileMessageChanges(ctx context.Context, refs []m
 			due.update(id, row, now)
 		}
 		if err != nil || row.auditPending {
-			if attempt <= messageProgressRecoveryAttempts && ctx.Err() == nil {
+			// A record that can still be delivered is tried again, further
+			// apart each time, until it succeeds or expires; an expired one
+			// gets the recovery attempts. Nothing is scheduled once it
+			// succeeds.
+			if ctx.Err() == nil && (attempt <= messageProgressRecoveryAttempts || messageProgressDeliverable(ref, row, now)) {
 				due.retry[id] = messageProgressRetry{at: messageProgressRetryAt(now, attempt), attempt: attempt}
 			}
+			if attempt == 1 {
+				log.Printf("messages: progress of message %s failed; trying again until it succeeds or expires: %v", id.key, messageProgressCause(err, row.auditPending))
+			}
+		} else if attempt > 1 {
+			log.Printf("messages: progress of message %s recovered after %d attempts", id.key, attempt)
 		}
 		result = errors.Join(result, err)
 	}

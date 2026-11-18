@@ -63,7 +63,10 @@ async function storageBudgetSave(){const sel=el('storage-budget');if(storageBudg
  finally{storageBudgetBusy=false;await storageBudgetRead();await storageUsage()}}
 // Models and files: one row each, largest first, with Remove once the
 // runtime's own check found nothing holding it.
-const storageCursors=[''];let storageConfirm='',storagePending=false,storageLastLine='';
+const storageCursors=[''];let storageConfirm='',storagePending=false,storageLastLine='',storageRecheck=0;
+// storageSchedule lists again once at the runtime's due time, while the page
+// is in view: a row still checking then gets its second check.
+function storageSchedule(ms){clearTimeout(storageRecheck);storageRecheck=0;if(!(ms>0)||document.visibilityState!=='visible')return;storageRecheck=setTimeout(()=>{storageRecheck=0;storageCandidates()},ms)}
 const storageOutcome={removed:'Removed.',held:'An app uses it, so it stays.',busy:'It\'s open in a running program. Close the program, then try again.',
  unavailable:'Still checking. Try again in a minute.',not_found:'It\'s already gone.',unsupported:'This can\'t be removed here.',
  forbidden:"It wasn't removed. If OpenAbstractions asked whether the Panel may remove models and files, choose Allow, then select Remove again."};
@@ -81,6 +84,7 @@ function storageCandidateRow(item){
   row.control.replaceChildren(confirm,cancel);
   cancel.addEventListener('click',()=>{if(storagePending)return;storageConfirm='';storageCandidates()});
   confirm.addEventListener('click',async()=>{if(storagePending||storageConfirm!==item.target)return;storagePending=true;confirm.disabled=cancel.disabled=true;
+   row.caption.textContent=(item.kind==='model'?caption+' · ':'')+'Checking whether an app uses it';
    let line='';try{const r=await call('/storage/remove',{target:item.target});line=r.outcome==='held'&&(r.holders||[]).length?'Used by '+r.holders.map(storageAppName).join(', ')+', so it stays.':storageOutcome[r.outcome]||'It was not removed.';
     if(r.outcome==='removed')line='Removed '+item.name+'. '+oaBytes(item.bytes)+' is free again.'}catch(e){line=oaPlain(e.message||String(e)).line}
    finally{storagePending=false;storageConfirm='';storageLastLine=line;await Promise.all([storageCandidates(),storageUsage(),storage()])}});
@@ -146,6 +150,7 @@ async function storageCandidates(){if(storageConfirm||storagePending)return;cons
   next.onclick=()=>{if(v.next&&!storageConfirm){storageCursors.push(v.next);return storageCandidates()}};
   const line=storageLastLine;storageLastLine='';
   oaSetStatus('storage-models-status',line&&!/^Removed/.test(line)?'error':'ok',line||(rows.length||storageCursors.length>1?'':'No model files or unused files to remove.'));
+  storageSchedule(v.recheck_ms);
  }catch(e){oaShowError('storage-models-status',e.message)}}
 async function storage(){try{const v=await call('/storage/inventory');for(const row of v.classes||[])show('storage-size-'+row.class,oaBytes(row.bytes));storageItems('storage-large',v.large,'No large items reported.');storageItems('storage-matches',v.matches,'No verified matches reported.');el('storage-items').hidden=false;const disk=v.disk;show('storage-volume',disk?'On '+disk.volume:'');oaSetStatus('storage-status','ok',v.unclassified?oaBytes(v.unclassified)+" isn't sorted into a type yet.":'')}catch(e){el('storage-items').hidden=true;for(const name of ['data','tmp','cache'])show('storage-size-'+name,'Size unavailable');oaShowError('storage-status',e.message)}}
 function storageItems(id,items,empty){
@@ -155,7 +160,7 @@ function storageItems(id,items,empty){
  el(id).replaceChildren(...rows)}
 async function storageLogs(){try{const v=await call('/storage/logs');if(v.outcome!=='available'||!v.usage)throw Error('Log size and limits are unavailable.');const u=v.usage;show('storage-size-logs',oaBytes(u.retained_bytes));show('storage-keep-logs',(u.max_use!==undefined?'Up to '+oaBytes(u.max_use):'No size limit')+(u.max_retention_ms!==undefined?'; kept up to '+(u.max_retention_ms/86400000).toLocaleString(undefined,{maximumSignificantDigits:4})+' days.':'; no age limit.')+(u.oldest?' Oldest log: '+oaLocalTime(u.oldest)+'.':' No logs.'))}catch(e){show('storage-size-logs','Size unavailable');show('storage-keep-logs','Kept within the configured size and age limits.')}}
 el('storage-budget').addEventListener('change',storageBudgetSave);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')Promise.all([storageUsage(),storageCandidates(),storage(),storageLogs()])});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')Promise.all([storageUsage(),storageCandidates(),storage(),storageLogs()]);else storageSchedule(0)});
 var storageReady=Promise.all([storageUsage(),storageBudgetRead(),storageCandidates(),storage(),storageLogs()]);
 </script>`
 

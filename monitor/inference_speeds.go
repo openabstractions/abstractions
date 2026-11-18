@@ -30,10 +30,12 @@ const (
 )
 
 // librarySpeedLine is one setup's speed on a model row. Text is the
-// measure in words; Engine, Machine and Battery name the setup, and the
-// page writes them only when the model has more than one setup.
+// measure in words; Tokens is the same speed in tokens, for the row's
+// details. Engine, Machine and Battery name the setup, and the page writes
+// them only when the model has more than one setup.
 type librarySpeedLine struct {
 	Text    string `json:"text"`
+	Tokens  string `json:"tokens,omitempty"`
 	Engine  string `json:"engine,omitempty"`
 	Machine string `json:"device,omitempty"`
 	Battery bool   `json:"battery,omitempty"`
@@ -130,21 +132,51 @@ func realTime(verb string, audioMS, ms int64) string {
 	return verb + " " + speedNumber(factor) + "× faster than real time"
 }
 
+// wordsPerToken turns a token rate into the words a person reads: about
+// three words for every four tokens of English text. Every line that uses it
+// says "about".
+const wordsPerToken = 0.75
+
+// tokenRate is a speed's tokens a second for unit, and whether it has one.
+func tokenRate(s speeds.Speed, unit speeds.RateUnit) (float64, bool) {
+	n, ms := rateOf(s, unit)
+	if ms <= 0 || n <= 0 {
+		return 0, false
+	}
+	return float64(n) * 1000 / float64(ms), true
+}
+
+// speedTokens is a chat or search speed in tokens, for the row's details.
+func speedTokens(s speeds.Speed) string {
+	var parts []string
+	if read, ok := tokenRate(s, speeds.RateUnitInputTokens); ok {
+		parts = append(parts, "Reads "+speedNumber(read)+" tokens a second")
+	}
+	if write, ok := tokenRate(s, speeds.RateUnitOutputTokens); ok && s.Modality == "chat" {
+		parts = append(parts, "Writes "+speedNumber(write)+" tokens a second")
+	}
+	return strings.Join(parts, " · ")
+}
+
 // speedText is the Models page's words for one speed, per modality. It is
 // empty when the speed has no measure the page shows.
 func speedText(s speeds.Speed) string {
 	var parts []string
 	switch s.Modality {
 	case "chat":
-		if n, ms := rateOf(s, speeds.RateUnitOutputTokens); ms > 0 {
-			parts = append(parts, "Answers at "+speedNumber(float64(n)*1000/float64(ms))+" tokens/s")
-		}
-		if n, ms := rateOf(s, speeds.RateUnitInputTokens); ms > 0 {
-			parts = append(parts, "Reads prompts at "+speedNumber(float64(n)*1000/float64(ms))+" tokens/s")
+		read, readOK := tokenRate(s, speeds.RateUnitInputTokens)
+		write, writeOK := tokenRate(s, speeds.RateUnitOutputTokens)
+		switch {
+		case readOK && writeOK:
+			parts = append(parts, "Reads about "+speedNumber(read*wordsPerToken)+" words a second, writes about "+speedNumber(write*wordsPerToken))
+		case readOK:
+			parts = append(parts, "Reads about "+speedNumber(read*wordsPerToken)+" words a second")
+		case writeOK:
+			parts = append(parts, "Writes about "+speedNumber(write*wordsPerToken)+" words a second")
 		}
 	case "embed":
-		if n, ms := rateOf(s, speeds.RateUnitInputTokens); ms > 0 {
-			parts = append(parts, "Reads "+speedNumber(float64(n)*1000/float64(ms))+" tokens/s")
+		if read, ok := tokenRate(s, speeds.RateUnitInputTokens); ok {
+			parts = append(parts, "Reads about "+speedNumber(read*wordsPerToken)+" words a second")
 		}
 	case "image":
 		if n, ms := rateOf(s, speeds.RateUnitImages); n > 0 && s.Shape != nil && s.Shape.Width > 0 {
@@ -184,7 +216,7 @@ func speedLines(list []speeds.Speed) map[string][]librarySpeedLine {
 		if text == "" || len(lines) >= speedLinesPerModel {
 			continue
 		}
-		out[s.Model] = append(lines, librarySpeedLine{Text: text, Engine: s.ServedBy.Engine, Machine: s.ServedBy.Machine,
+		out[s.Model] = append(lines, librarySpeedLine{Text: text, Tokens: speedTokens(s), Engine: s.ServedBy.Engine, Machine: s.ServedBy.Machine,
 			Battery: s.Power != nil && *s.Power == speeds.PowerBattery})
 	}
 	return out

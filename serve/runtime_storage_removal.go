@@ -80,7 +80,7 @@ func (r *runtimeInference) configureStorageRemoval(o *host.Options, questions *r
 		},
 		Records:    casapi.BoundedFileStore{MaxBytes: storageservice.MaxRecordFileBytes},
 		RecordPath: filepath.Join(r.content.store.Root(), "declared-holds.json"),
-		Grace:      30 * time.Second,
+		Grace:      storageservice.PanelRemovalGrace,
 		Removed: func(digest string, size int64) {
 			slog.Info(fmt.Sprintf("Removed %s (%d bytes)", digest, size))
 		},

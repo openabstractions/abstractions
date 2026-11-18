@@ -34,16 +34,20 @@ func addToolsCall(s *mcp.Server) {
 		})
 }
 
-// listedForEveryClient reports a tool every session lists from its first
-// tools/list: the core, the host's own tools, the picture and video tools
-// and the session tools.
-func (d *disclosure) listedForEveryClient(name string) bool {
-	if name != ToolJobSubmit && disclosedGroup(name) == "" || d.hostTool(name) {
+// shownToSession reports a tool the session's last tools/list answer held,
+// or one DirectOnly keeps for direct calls. The host asks the person about
+// each such tool by its own name, so oa_tools_call sends the model there.
+func (d *disclosure) shownToSession(session mcp.Session, name string) bool {
+	d.hostMu.Lock()
+	direct := d.direct[name]
+	d.hostMu.Unlock()
+	if direct {
 		return true
 	}
-	d.hostMu.Lock()
-	defer d.hostMu.Unlock()
-	return d.direct[name]
+	state := d.session(session)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.shown[name]
 }
 
 // DirectOnly keeps tools of s out of oa_tools_call: a host whose own
@@ -69,8 +73,8 @@ func DirectOnly(s *mcp.Server, names ...string) {
 
 // unwrapToolsCall turns a call to oa_tools_call into the inner tool's own
 // call: every handler and middleware after it sees the inner name and
-// arguments, exactly as for a direct call. It reaches only tools a client
-// may not list, and adds no authority.
+// arguments, exactly as for a direct call. It reaches only tools this
+// session's last tool list did not show, and adds no authority.
 func (d *disclosure) unwrapToolsCall(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
 		call, ok := request.(*mcp.CallToolRequest)
@@ -92,7 +96,7 @@ func (d *disclosure) unwrapToolsCall(next mcp.MethodHandler) mcp.MethodHandler {
 			return toolsCallRefusal("oa_tools_call needs tool: an OpenAbstractions tool's name."), nil
 		case in.Tool == ToolToolsCall:
 			return toolsCallRefusal("oa_tools_call cannot call itself."), nil
-		case d.listedForEveryClient(in.Tool):
+		case d.shownToSession(call.Session, in.Tool):
 			if !d.serverHolds(ctx, next, call.Session, in.Tool) {
 				return toolsCallUnknown(ctx, next, call, in.Tool), nil
 			}

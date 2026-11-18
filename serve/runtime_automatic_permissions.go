@@ -51,7 +51,7 @@ func (h *installationReceiptHold) blocks(program string) bool {
 
 func automaticPermissionAction(action string) bool {
 	switch action {
-	case ActionInventoryProvide, ActionInventoryRead, contentReadAction,
+	case ActionInventoryProvide, inventoryReadAction, contentReadAction,
 		ActionProviderManage, ActionApplicationRead, ActionApplicationActivate, ActionApplicationManage,
 		resourceservice.ActionHold, resourceservice.LendAction,
 		credentials.ActionApply, credentials.ActionManage, credentials.ActionRead,
@@ -59,7 +59,7 @@ func automaticPermissionAction(action string) bool {
 		inference.ActionSelectionManage, inference.ActionSelectionManageFor,
 		host.ConfigEditAction, host.ConfigKeyReadAction, host.LogHistoryAction,
 		host.JobSubmitAction, host.JobCancelAction, host.JobInventoryAction,
-		host.DownloadOperatorReadAction, host.DownloadScheduleRaiseAction,
+		host.DownloadOperatorReadAction, host.DownloadScheduleRaiseAction, host.DownloadRestartAction, host.DownloadPartialDeleteAction,
 		host.ModelLookupAction, host.ResourceTableReadAction, routerservice.ActionInventory, routerservice.ActionRoute:
 		return true
 	default:

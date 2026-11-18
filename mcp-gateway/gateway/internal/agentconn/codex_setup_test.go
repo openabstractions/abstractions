@@ -19,23 +19,23 @@ type codexVendorFixture struct {
 	hooks  *codexHookVendorFixture
 }
 
-func (f *codexVendorFixture) run(_ context.Context, _ string, _ string, args []string) (codexCLIResult, error) {
+func (f *codexVendorFixture) run(_ context.Context, _ string, _ string, args []string) (cliResult, error) {
 	if args[0] == "plugin" {
 		if f.hooks == nil {
-			return codexCLIResult{}, errors.New("plugin fixture not configured")
+			return cliResult{}, errors.New("plugin fixture not configured")
 		}
 		return f.hooks.run(args)
 	}
 	if len(args) == 1 && args[0] == "--version" {
-		return codexCLIResult{Output: []byte("codex-cli 0.164.0-alpha.11.1\n")}, nil
+		return cliResult{Output: []byte("codex-cli 0.164.0-alpha.11.1\n")}, nil
 	}
 	switch args[1] {
 	case "get":
 		if f.entry == nil {
-			return codexCLIResult{Code: 1, Diagnostic: []byte("Error: No MCP server named '" + args[2] + "' found.\n")}, nil
+			return cliResult{Code: 1, Diagnostic: []byte("Error: No MCP server named '" + args[2] + "' found.\n")}, nil
 		}
 		raw, _ := json.Marshal(f.entry)
-		return codexCLIResult{Output: raw}, nil
+		return cliResult{Output: raw}, nil
 	case "add":
 		f.writes++
 		f.entry = &codexEntry{Name: args[2], Enabled: true, Transport: codexTransport{Type: "stdio", Command: args[4], Args: args[5:], EnvVars: []string{}}}
@@ -43,12 +43,12 @@ func (f *codexVendorFixture) run(_ context.Context, _ string, _ string, args []s
 		f.writes++
 		f.entry = nil
 	default:
-		return codexCLIResult{}, errors.New("unexpected command")
+		return cliResult{}, errors.New("unexpected command")
 	}
 	if f.lost {
-		return codexCLIResult{}, errors.New("lost reply")
+		return cliResult{}, errors.New("lost reply")
 	}
-	return codexCLIResult{}, nil
+	return cliResult{}, nil
 }
 func codexFixture(t *testing.T) (codexSetupOptions, string, string, *codexVendorFixture) {
 	t.Helper()
@@ -150,7 +150,7 @@ func TestCodexSetupSelectedHomeAndBrandPreserveOldAlias(t *testing.T) {
 		t.Fatal(selected, err)
 	}
 	seen := map[string]bool{}
-	run := func(ctx context.Context, exe, directory string, args []string) (codexCLIResult, error) {
+	run := func(ctx context.Context, exe, directory string, args []string) (cliResult, error) {
 		if actual, _ := codexConfigurationHome(); actual != home {
 			t.Fatal("scope changed")
 		}
@@ -192,7 +192,7 @@ func TestCodexSetupEveryInvocationRechecksImageAndMarker(t *testing.T) {
 			}
 			hash := sha256.Sum256([]byte(scope.Key() + "\x00" + options.name))
 			marker := filepath.Join(options.state, "codex-setup-"+hex.EncodeToString(hash[:])+".json")
-			run := func(ctx context.Context, program, directory string, args []string) (codexCLIResult, error) {
+			run := func(ctx context.Context, program, directory string, args []string) (cliResult, error) {
 				result, err := vendor.run(ctx, program, directory, args)
 				if len(args) == 1 && args[0] == "--version" && which == "version-self" {
 					replaceClaudeFixtureImage(t, self)

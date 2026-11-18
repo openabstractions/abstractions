@@ -82,7 +82,7 @@ func toolText(out *mcp.CallToolResult) string {
 	return strings.Join(text, "\n")
 }
 
-const replyOnlyRefusal = "This turn was started by a message from Peer. Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask. If that cannot change this, end your turn and tell the person."
+const replyOnlyRefusal = "This turn was started by a message from Peer. Ask the person to allow more for tasks from that chat. Call oa_messages_request_full_tools to ask. If that cannot change this, end your turn and tell the person."
 const codexReplyOnlyRefusal = "OpenAbstractions is limiting this chat after a message from Peer. To do more, call oa_messages_request_full_tools to ask the person. If that cannot change this, end your turn and tell the person."
 
 func TestReplyOnlyThreeRefusalsInARowLogOneWarning(t *testing.T) {
@@ -119,7 +119,7 @@ func TestReplyOnlyCodexWakeStartedTurnRefusesCommitCommand(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
 	binding := codexReceiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("5", 48)
-	state, err := codexWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread)
+	state, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestReplyOnlyCodexLateTurnAfterTheSlotWasReplaced(t *testing.T) {
 	binding := codexReceiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("7", 48)
 	at := time.Now()
-	state, err := codexWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread, func() time.Time { return at })
+	state, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread, func() time.Time { return at })
 	if err != nil {
 		t.Fatal(err)
 	}

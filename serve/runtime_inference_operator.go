@@ -433,15 +433,31 @@ func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool
 			}
 		}()
 	}
-	o.mu.Lock()
-	if err := ctx.Err(); err != nil {
+	var finish func()
+	for {
+		// An edit that meets the startup adoption waits for it to publish.
+		var changed <-chan struct{}
+		if o.providers != nil && o.providers.hostBindings != nil {
+			changed = o.providers.hostBindings.stateChanged()
+		}
+		o.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			o.mu.Unlock()
+			return err
+		}
+		finish = o.providers.beginHostBindingEdit(ctx, why)
+		if finish != nil {
+			break
+		}
 		o.mu.Unlock()
-		return err
-	}
-	finish := o.providers.beginHostBindingEdit(ctx, why)
-	if finish == nil {
-		o.mu.Unlock()
-		return errHostAdoptionActive
+		if changed == nil {
+			return errHostAdoptionActive
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", errHostAdoptionActive, ctx.Err())
+		}
 	}
 	var bindings *runtimeHostBindings
 	if o.providers != nil {

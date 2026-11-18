@@ -264,7 +264,13 @@ func rsServiceClientArguments(b *strings.Builder, svc Service, m Method, value s
 		names = append(names, f.Ident("rust"))
 	}
 	if f, ok := serviceOptionalTail(m); ok {
-		names = append(names, f.Ident("rust")+": "+value)
+		if value == f.Ident("rust") {
+			// A field set from the parameter of its own name uses Rust's
+			// shorthand, which clippy requires.
+			names = append(names, value)
+		} else {
+			names = append(names, f.Ident("rust")+": "+value)
+		}
 	}
 	if len(names) == 0 {
 		fmt.Fprintf(b, "        let args = %s {};\n", argsName(svc, m))

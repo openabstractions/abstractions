@@ -1,7 +1,7 @@
 package main
 
-var messageLoopControls = `<div id="message-loop-controls" hidden>` + oaRow("Stop reply loops", "",
-	`<select id="message-loop-global" aria-label="Stop reply loops" disabled></select>`, "message-loop-status") +
+var messageLoopControls = `<div id="message-loop-controls" hidden>` + oaRow("Stop agents that keep answering each other", "When two agents keep replying to each other, OpenAbstractions stops them after this many replies.",
+	`<select id="message-loop-global" aria-label="Stop agents that keep answering each other" disabled></select>`, "message-loop-status") +
 	`<div id="message-loop-pairs"></div></div>`
 
 const messageLoopScript = `
@@ -26,7 +26,7 @@ function renderMessageLoopControls(){
   const title=pair.first+' and '+pair.second;
   const row=workRow(title,pair.stops.length?'':'Working');
   const select=document.createElement('select');
-  select.setAttribute('aria-label','Stop reply loops for '+title);
+  select.setAttribute('aria-label','Stop agents that keep answering each other, for '+title);
   messageLoopOptions(select,true);
   select.value=pair.replies==null?'':String(pair.replies);
   select.disabled=messageLoopSaving;

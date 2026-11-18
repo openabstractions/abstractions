@@ -16,8 +16,8 @@ import (
 )
 
 // The Permissions page's "Messages between agents" group lists each pair of
-// the person's agents with "Allow full tool use when <sender> messages
-// <receiver>" (S5 architect ruling, 2026-11-22). Off by default, a turn
+// the person's agents with "<receiver> can change files and run commands for
+// <sender>". Off by default, a turn
 // another agent's message started in the receiver is reply-only. The switch
 // writes the receiving agent's own rule, application.message_full_tools on
 // app:<sender>, through this Panel's rights operator: only the person sets
@@ -74,6 +74,7 @@ type messageToolsPair struct {
 	SenderApp   string `json:"senderApp"`
 	ReceiverApp string `json:"receiverApp"`
 	Label       string `json:"label"`
+	Caption     string `json:"caption"`
 	On          bool   `json:"on"`
 }
 
@@ -91,9 +92,17 @@ type messageToolsEdit struct {
 	On       bool   `json:"on"`
 }
 
-// messageToolsLabel is the ruling's row text.
+// messageToolsLabel is a switch's row text: what the receiver may do when
+// the sender gives it work.
 func messageToolsLabel(sender, receiver string) string {
-	return "Allow full tool use when " + sender + " messages " + receiver
+	return receiver + " can change files and run commands for " + sender
+}
+
+// messageToolsCaption says what the switch covers: the rule names the
+// sender as its resource, so it decides only the tasks the sender gives,
+// and the receiver's own permissions stay as they are.
+func messageToolsCaption(sender, receiver string) string {
+	return "When " + sender + " gives " + receiver + " a task, " + receiver + " may change files and run commands. " + receiver + "'s own work isn't affected."
 }
 
 // messageToolsPolicyPages bounds one read of the saved rules.
@@ -133,7 +142,7 @@ func readMessageTools(ctx context.Context, rules messageToolsRules, account stri
 	for _, sender := range agents {
 		for _, receiver := range agents {
 			view.Pairs = append(view.Pairs, messageToolsPair{Sender: sender.Title, Receiver: receiver.Title, SenderApp: sender.Name, ReceiverApp: receiver.Name,
-				Label: messageToolsLabel(sender.Title, receiver.Title), On: on[[2]string{applicationResource(sender.Name), receiver.Name}]})
+				Label: messageToolsLabel(sender.Title, receiver.Title), Caption: messageToolsCaption(sender.Title, receiver.Title), On: on[[2]string{applicationResource(sender.Name), receiver.Name}]})
 		}
 	}
 	return view, nil

@@ -14,7 +14,7 @@ copy it and replace its Host.
 |---|---|
 | `Program` | where your program's executable is installed |
 | `Running` | whether your program is open now |
-| `TurnCommand` | the command that runs one turn in a chat |
+| `TurnCommand` | the command that runs one turn in a chat, or hands it to your running program (`HandsOver`) |
 | `ChatOf` | which chat a tool call came from, read from its MCP `_meta` |
 | `Connection` | whether your program's settings start the plug |
 | `UpdateConnection` | put the plug in your program's settings |

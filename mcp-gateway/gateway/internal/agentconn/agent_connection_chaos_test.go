@@ -48,6 +48,8 @@ var errChaosPipe = errors.New("io: read/write on closed pipe")
 // chaosRuntime is the fake Applications and Messages services.
 type chaosRuntime struct {
 	onAnnounce func(facade.ApplicationPresence, string)
+	// wakeBlocked is each TurnWake blocked statement, in order.
+	wakeBlocked []msg.WakeBlocked
 	nativeMessages
 	mu                   sync.Mutex
 	down                 bool
@@ -261,6 +263,15 @@ func (r *chaosRuntime) PersonTurn(string, string) (msg.TurnWakeResult, error) {
 	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
 }
 
+func (r *chaosRuntime) TurnWakeWithBlocked(instance, contextName, wake string, blocked *msg.WakeBlocked) (msg.TurnWakeResult, error) {
+	if blocked != nil {
+		r.mu.Lock()
+		r.wakeBlocked = append(r.wakeBlocked, *blocked)
+		r.mu.Unlock()
+	}
+	return r.TurnWake(instance, contextName, wake)
+}
+
 func (r *chaosRuntime) TurnWake(_, contextName, wake string) (msg.TurnWakeResult, error) {
 	r.mu.Lock()
 	r.turnWakes = append(r.turnWakes, wake)
@@ -368,10 +379,10 @@ type chaosQueue struct {
 	attempts  int
 }
 
-func (q *chaosQueue) driver(runtime *chaosRuntime) codexSetupRunner {
-	return func(_ context.Context, _ string, _ string, args []string) (codexCLIResult, error) {
+func (q *chaosQueue) driver(runtime *chaosRuntime) setupRunner {
+	return func(_ context.Context, _ string, _ string, args []string) (cliResult, error) {
 		if len(args) == 0 || args[0] != "queue" {
-			return codexCLIResult{}, nil
+			return cliResult{}, nil
 		}
 		q.mu.Lock()
 		defer q.mu.Unlock()
@@ -386,7 +397,7 @@ func (q *chaosQueue) driver(runtime *chaosRuntime) codexSetupRunner {
 		}
 		if q.fail > 0 {
 			q.fail--
-			return codexCLIResult{}, errors.New("codex queue failed")
+			return cliResult{}, errors.New("codex queue failed")
 		}
 		if q.threads == nil {
 			q.threads = map[string]int{}
@@ -395,7 +406,7 @@ func (q *chaosQueue) driver(runtime *chaosRuntime) codexSetupRunner {
 		runtime.mu.Lock()
 		q.revisions = append(q.revisions, strconv.Itoa(runtime.revision))
 		runtime.mu.Unlock()
-		return codexCLIResult{}, nil
+		return cliResult{}, nil
 	}
 }
 
@@ -460,19 +471,19 @@ type chaosHelper struct {
 // shortenAgentTiming runs the production cadences on a short clock.
 func shortenAgentTiming(t *testing.T) {
 	t.Helper()
-	saved := []time.Duration{agentToolAdmissionWait, agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay, agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry, codexObservationRecovery, codexReceiverResumeFirst, codexReceiverResumeMax, codexReceiverPauseDivisor, agentRuntimeAbsentMaxDelay}
+	saved := []time.Duration{agentToolAdmissionWait, agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay, agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry, codexObservationRecovery, codexReceiverResumeFirst, codexReceiverResumeMax, receiverPauseDivisor, agentRuntimeAbsentMaxDelay}
 	agentRuntimeAbsentMaxDelay = 600 * time.Millisecond
 	agentToolAdmissionWait = 300 * time.Millisecond
 	agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay = 600*time.Millisecond, 150*time.Millisecond, 150*time.Millisecond
 	agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry = 20*time.Millisecond, 300*time.Millisecond, 600*time.Millisecond
 	codexObservationRecovery = 2 * time.Second
-	codexReceiverResumeFirst, codexReceiverResumeMax, codexReceiverPauseDivisor = 20*time.Millisecond, 300*time.Millisecond, 20
+	codexReceiverResumeFirst, codexReceiverResumeMax, receiverPauseDivisor = 20*time.Millisecond, 300*time.Millisecond, 20
 	t.Cleanup(func() {
 		agentToolAdmissionWait, saved = saved[0], saved[1:]
 		agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay = saved[0], saved[1], saved[2]
 		agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry = saved[3], saved[4], saved[5]
 		codexObservationRecovery = saved[6]
-		codexReceiverResumeFirst, codexReceiverResumeMax, codexReceiverPauseDivisor = saved[7], saved[8], saved[9]
+		codexReceiverResumeFirst, codexReceiverResumeMax, receiverPauseDivisor = saved[7], saved[8], saved[9]
 		agentRuntimeAbsentMaxDelay = saved[10]
 	})
 }

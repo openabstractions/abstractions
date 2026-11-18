@@ -27,7 +27,7 @@ func ReplyOnlyReason(sender string, limitsHostTools bool) string {
 	if !limitsHostTools {
 		return "OpenAbstractions is limiting this chat after a message from " + sender + ". To do more, call oa_messages_request_full_tools to ask the person. If that cannot change this, end your turn and tell the person."
 	}
-	return "This turn was started by a message from " + sender + ". Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask. If that cannot change this, end your turn and tell the person."
+	return "This turn was started by a message from " + sender + ". Ask the person to allow more for tasks from that chat. Call oa_messages_request_full_tools to ask. If that cannot change this, end your turn and tell the person."
 }
 
 // replyOnlyKept are OA's tools a reply-only turn keeps: reading and replying

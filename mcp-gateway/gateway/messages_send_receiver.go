@@ -228,7 +228,7 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 			if err != nil {
 				return nil, err
 			}
-			return messageEncodedContent(raw), nil
+			return othersTextContent(othersTextNotice, "", raw)
 		}
 		args = *prepared.SendArguments
 		args.NotifyDelivered = in.NotifyDelivered

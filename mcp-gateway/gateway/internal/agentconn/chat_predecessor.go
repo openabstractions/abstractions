@@ -171,7 +171,7 @@ func (c nativeMessagesClient) InboxOpenChatWithPredecessor(instance, sourceConte
 	if predecessor == nil {
 		return c.InboxOpenChat(instance, sourceContext, status, binding)
 	}
-	session, err := c.transport.OpenSession(c.ctx)
+	client, done, err := c.describedClient()
 	if errors.Is(err, listen.ErrNoSession) {
 		log.Printf("messages: the runtime keeps no session; chat %s opens without its predecessor", binding.ChatID)
 		return c.InboxOpenChat(instance, sourceContext, status, binding)
@@ -179,11 +179,27 @@ func (c nativeMessagesClient) InboxOpenChatWithPredecessor(instance, sourceConte
 	if err != nil {
 		return wire.ChatInboxChange{}, err
 	}
-	defer session.Close()
+	defer done()
+	opened, err := client.InboxOpenChatWithPredecessor(instance, sourceContext, status, binding, predecessor)
+	if err == wire.DispatchError("unknown_field") {
+		log.Printf("messages: the runtime reads no chat predecessor; chat %s opens at its own address", binding.ChatID)
+		return client.InboxOpenChat(instance, sourceContext, status, binding)
+	}
+	return opened, err
+}
+
+// describedClient is a Messages client on a dedicated session whose Describe
+// result names the runtime's optional arguments. done closes the session.
+func (c nativeMessagesClient) describedClient() (*wire.MessagesClient, func(), error) {
+	session, err := c.transport.OpenSession(c.ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	frames := sessionFrames{session: session, ctx: c.ctx}
 	described, err := registration.NewEndpointV2Client(frames).Describe()
 	if err != nil {
-		return wire.ChatInboxChange{}, err
+		session.Close()
+		return nil, nil, err
 	}
 	description := wire.EndpointDescription{Outcome: wire.EndpointDescriptionOutcome(described.Outcome)}
 	for _, service := range described.Services {
@@ -193,11 +209,18 @@ func (c nativeMessagesClient) InboxOpenChatWithPredecessor(instance, sourceConte
 			Capabilities: service.Capabilities,
 		})
 	}
-	client := wire.NewMessagesClient(frames).WithDescription(description)
-	opened, err := client.InboxOpenChatWithPredecessor(instance, sourceContext, status, binding, predecessor)
-	if err == wire.DispatchError("unknown_field") {
-		log.Printf("messages: the runtime reads no chat predecessor; chat %s opens at its own address", binding.ChatID)
-		return client.InboxOpenChat(instance, sourceContext, status, binding)
+	return wire.NewMessagesClient(frames).WithDescription(description), func() { session.Close() }, nil
+}
+
+// TurnWakeWithBlocked states that this inbox's program could not start a
+// turn, on a dedicated session whose Describe result names the argument. A
+// runtime without it answers unknown_field, and the statement stays a log
+// line.
+func (c nativeMessagesClient) TurnWakeWithBlocked(instance, sourceContext, wake string, blocked *wire.WakeBlocked) (wire.TurnWakeResult, error) {
+	client, done, err := c.describedClient()
+	if err != nil {
+		return wire.TurnWakeResult{}, err
 	}
-	return opened, err
+	defer done()
+	return client.TurnWakeWithBlocked(instance, sourceContext, wake, blocked)
 }

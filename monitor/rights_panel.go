@@ -79,7 +79,7 @@ var rightsActionPlain = map[string]string{
 	// in serve, a main package the monitor package cannot import
 	// (credentials.go's setApplyRule, provider_inventory.go's
 	// ActionInventoryProvide, applications.go's ActionApplication*,
-	// runtime_inventory.go's ActionInventoryRead, runtime_lending.go's
+	// runtime_inventory.go's inventoryReadAction, runtime_lending.go's
 	// ActionLend). rights_catalogue_test.go's servePackageActions repeats
 	// this same list, in sync by hand for the same reason.
 	"abstraction.credentials/apply":         "use saved credentials",

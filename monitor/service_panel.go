@@ -311,8 +311,10 @@ func (p *servicePanel) settings(w http.ResponseWriter, r *http.Request) {
 	panelJSON(w, result)
 }
 
-// panelHTMLPage serves a keyed GET document at its own path.
+// panelHTMLPage serves a keyed GET document at its own path and registers
+// its page script.
 func panelHTMLPage(key, active, title, fragment string) http.HandlerFunc {
+	registerPanelPage(active, fragment)
 	return panelDocumentGuard(key, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		//unchecked: a failed write means the client is already gone; there is no response left to recover
@@ -374,6 +376,7 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/work", panelHTMLPage(key, "work", "OpenAbstractions activity", workPage))
 	mux.HandleFunc("/downloads", panelHTMLPage(key, "downloads", "OpenAbstractions downloads", downloadsPage))
 	mux.HandleFunc("/downloads/rows", guard(key, p.downloadsHandler))
+	mux.HandleFunc("/models/free", guard(key, p.freeMemoryHandler))
 	mux.HandleFunc("/setup", panelHTMLPage(key, "setup", "OpenAbstractions Setup", setupPage))
 	p.claudeConnectionRoutes(mux, key)
 	p.codexConnectionRoutes(mux, key)

@@ -133,6 +133,7 @@ func (d *applicationDirectory) discoverIntegrations(ctx context.Context) {
 	// Uninstalled integrations lose their registrations first; then each
 	// installed folder registers.
 	registered := d.registeredPrograms(ctx)
+	revisions := d.registeredRevisions(ctx)
 	for name, program := range registered {
 		folder, ok := underIntegrationRoot(program)
 		if !ok {
@@ -141,13 +142,88 @@ func (d *applicationDirectory) discoverIntegrations(ctx context.Context) {
 		if _, err := os.Lstat(folder); !errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := d.removeUninstalledIntegration(ctx, name, program); err != nil {
+		if !d.integrationFolderRemoved(ctx, name, folder) {
+			continue
+		}
+		if err := d.removeUninstalledIntegration(ctx, name, program, revisions[name]); err != nil {
 			slog.Warn("applications: uninstalled integration still registered", "app", name, "error", err)
 		}
 	}
 	for _, found := range installedIntegrations() {
 		d.registerIntegration(ctx, registered, found)
 	}
+}
+
+// integrationRemovalDecision is what the platform says about a missing
+// integration folder: remove the registration, keep it until a transaction
+// ends, or keep it because the state is unknown.
+type integrationRemovalDecision struct {
+	remove bool
+	// wait delivers one value when the transaction ends: nil for a clean end,
+	// else why the end is not known. It closes without a value on cancel.
+	wait  <-chan error
+	cause error
+}
+
+// integrationFolderRemoved reports whether a missing integration folder means
+// the integration was uninstalled. While a Windows Installer transaction runs,
+// the folder is between the old product's removal and the new product's files:
+// the registration stays and the next pass runs when the transaction ends.
+func (d *applicationDirectory) integrationFolderRemoved(ctx context.Context, name, folder string) bool {
+	if d.integrationUpdateWaiting(name) {
+		return false
+	}
+	decision := integrationRemovalCheck(ctx)
+	if decision.wait != nil {
+		d.holdDuringInstallerTransaction(ctx, name, folder, decision.wait)
+		return false
+	}
+	if decision.cause != nil {
+		slog.Warn("applications: integration folder missing; its state is unknown and the registration stays", "app", name, "folder", folder, "error", decision.cause)
+		return false
+	}
+	return decision.remove
+}
+
+func (d *applicationDirectory) integrationUpdateWaiting(name string) bool {
+	d.integrationUpdateWaitsMu.Lock()
+	defer d.integrationUpdateWaitsMu.Unlock()
+	_, waiting := d.integrationUpdateWaits[name]
+	return waiting
+}
+
+// holdDuringInstallerTransaction keeps the registration while wait is open,
+// logs one line, and asks for another discovery pass when the transaction ends.
+func (d *applicationDirectory) holdDuringInstallerTransaction(ctx context.Context, name, folder string, wait <-chan error) {
+	d.integrationUpdateWaitsMu.Lock()
+	if d.integrationUpdateWaits == nil {
+		d.integrationUpdateWaits = map[string]<-chan error{}
+	}
+	if _, waiting := d.integrationUpdateWaits[name]; waiting {
+		d.integrationUpdateWaitsMu.Unlock()
+		return
+	}
+	d.integrationUpdateWaits[name] = wait
+	d.integrationUpdateWaitsMu.Unlock()
+	slog.Info("applications: integration folder missing during a Windows Installer transaction; the registration stays until the transaction ends", "app", name, "folder", folder)
+	go func() {
+		cause, ended := <-wait
+		d.integrationUpdateWaitsMu.Lock()
+		if d.integrationUpdateWaits[name] == wait {
+			delete(d.integrationUpdateWaits, name)
+		}
+		d.integrationUpdateWaitsMu.Unlock()
+		if !ended || ctx.Err() != nil {
+			return
+		}
+		if cause != nil {
+			slog.Warn("applications: the end of a Windows Installer transaction is not known; the registration stays until the integration folders change or OpenAbstractions starts again", "app", name, "folder", folder, "error", cause)
+			return
+		}
+		if d.integrationRecheck != nil {
+			d.integrationRecheck()
+		}
+	}()
 }
 
 // registerIntegration registers the image in found whose manifest names the
@@ -317,6 +393,19 @@ func (d *applicationDirectory) registeredPrograms(ctx context.Context) map[strin
 	return out
 }
 
+// registeredRevisions names each entry's current revision.
+func (d *applicationDirectory) registeredRevisions(ctx context.Context) map[string]string {
+	if !d.lock(ctx) {
+		return nil
+	}
+	defer d.unlock()
+	out := map[string]string{}
+	for name, e := range d.v3.entries {
+		out[name] = e.Revision
+	}
+	return out
+}
+
 func programRegistered(registered map[string]string, program string) bool {
 	for _, p := range registered {
 		if samePrograms(p, program) {
@@ -326,10 +415,11 @@ func programRegistered(registered map[string]string, program string) bool {
 	return false
 }
 
-// removeUninstalledIntegration removes the entry name while it still names
-// program. The app's rights rows and image pins stay; a reinstall that stands
-// again gets them back.
-func (d *applicationDirectory) removeUninstalledIntegration(ctx context.Context, name, program string) error {
+// removeUninstalledIntegration removes the entry name while it is still the
+// entry of revision, names program, and its folder is still missing: an update
+// can put the folder back after discovery saw it gone. The app's rights rows
+// and image pins stay; a reinstall that stands again gets them back.
+func (d *applicationDirectory) removeUninstalledIntegration(ctx context.Context, name, program, revision string) error {
 	defer d.settleAgentAdmissionChange(ctx)()
 	if !d.lock(ctx) {
 		return ctx.Err()
@@ -338,7 +428,10 @@ func (d *applicationDirectory) removeUninstalledIntegration(ctx context.Context,
 	changed := false
 	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]facade.ApplicationDescriptor) error {
 		e, ok := d.v3.entries[name]
-		if !ok || !samePrograms(d.v3.files[name].Source.Program, program) || e.LegacyJoin.Commit != "" {
+		if !ok || e.Revision != revision || !samePrograms(d.v3.files[name].Source.Program, program) || e.LegacyJoin.Commit != "" {
+			return nil
+		}
+		if _, err := os.Lstat(filepath.Dir(program)); !errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		if e.servesApplication(name) {
@@ -372,6 +465,7 @@ func (d *applicationDirectory) removeUninstalledIntegration(ctx context.Context,
 // watched for the root's arrival. Nothing polls.
 func (d *applicationDirectory) followIntegrationDiscovery(ctx context.Context) {
 	worker := watch.NewRecheck(ctx, 0, d.discoverIntegrations)
+	d.integrationRecheck = worker.Request
 	slog.Info("applications: integration discovery follows", "machine", integrationMachineRoot(), "account", integrationAccountRoot())
 	worker.Request()
 	for _, root := range []string{integrationMachineRoot(), integrationAccountRoot()} {

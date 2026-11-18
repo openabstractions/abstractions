@@ -9,7 +9,7 @@
     "oa-pagehead", "oa-pagehead-tile", "oa-pagehead-text", "oa-pagehead-title", "oa-pagehead-action", "oa-caption",
     "oa-group", "oa-row", "oa-row-nav", "oa-row-text", "oa-row-label", "oa-row-caption", "oa-row-control",
     "oa-row-chevron", "oa-expander", "oa-expander-body", "oa-status", "oa-empty", "oa-table", "oa-primary", "switch",
-    "oa-footer", "oa-check-space"
+    "oa-footer", "oa-check-space", "oa-meter", "oa-meter-bar", "oa-meter-part", "oa-meter-legend", "oa-meter-key", "oa-table-stack", "oa-wide-only", "oa-narrow-only"
   ],
   "prefixes": ["oa-icon-"]
 }

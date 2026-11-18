@@ -103,3 +103,28 @@ func TestToolsCallIsTheInnerToolsCall(t *testing.T) {
 		t.Fatalf("unknown tool: %q", text)
 	}
 }
+
+func TestToolsCallRefusesOnlyWhatThisSessionsListShowed(t *testing.T) {
+	b := &replyOnlyRecorder{fixtureBackend: &fixtureBackend{}}
+	_, cs := connected(t, b, "fixture", "2026-07-28")
+	ctx := t.Context()
+	// Before any tools/list nothing is shown, so a core tool is reachable.
+	before, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: ToolToolsCall, Arguments: map[string]any{"tool": ToolModels}})
+	if text := toolText(t, before, err); strings.Contains(text, "directly") {
+		t.Fatalf("a tool no list showed was refused: %q", text)
+	}
+	list, err := cs.ListTools(ctx, nil)
+	if err != nil || !toolListed(list, ToolModels) || toolListed(list, ToolJobSubmit) {
+		t.Fatalf("listed: %v %v", list, err)
+	}
+	listed, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: ToolToolsCall, Arguments: map[string]any{"tool": ToolModels}})
+	if text := toolText(t, listed, err); !listed.IsError || !strings.Contains(text, "Call "+ToolModels+" directly") {
+		t.Fatalf("listed tool through oa_tools_call: %q", text)
+	}
+	b.seen = nil
+	submit := map[string]any{"request_key": "k", "profile": "video", "model": "m", "prompt": "p"}
+	hidden, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: ToolToolsCall, Arguments: map[string]any{"tool": ToolJobSubmit, "arguments": submit}})
+	if text := toolText(t, hidden, err); strings.Contains(text, "directly") || len(b.seen) == 0 || b.seen[len(b.seen)-1] != ToolJobSubmit {
+		t.Fatalf("an unlisted tool did not reach the inner checks: %q %v", text, b.seen)
+	}
+}

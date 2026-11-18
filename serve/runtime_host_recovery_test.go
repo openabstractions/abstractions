@@ -5,12 +5,13 @@ import (
 	"context"
 	"errors"
 	inference "github.com/openabstractions/abstraction-inference/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -156,11 +157,17 @@ func TestFailedRegistryAuthorityEditFailureKeepsViewWithdrawn(t *testing.T) {
 func TestFailedRegistryLogLinesOnce(t *testing.T) {
 	f := newRealWithdrawFixture(t)
 	b := f.p.hostBindings
+	// The lines are runtime diagnostics: read them where the runtime admits them.
 	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
-	buf.Reset()
+	var mu sync.Mutex
+	sink := &runtimeDiagnostics{admit: func(r logstore.Record, _ logstore.Emitter) error {
+		mu.Lock()
+		defer mu.Unlock()
+		buf.WriteString(r.Msg + "\n")
+		return nil
+	}}
+	old := runtimeDiag.Swap(sink)
+	defer runtimeDiag.Store(old)
 	b.setReadRetry(true, errRegistryLock)
 	b.setReadRetry(true, errRegistryLock)
 	lines := strings.Count(buf.String(), "registry read incomplete")

@@ -372,7 +372,7 @@ func TestStandardPortStopJoinsWindowAndChangeRefresh(t *testing.T) {
 			Keys: func(context.Context, inference.Subject, string) (gateway.Grant, string) {
 				return gateway.Grant{}, gateway.KeyWrongProgram
 			},
-			Models: func(req context.Context, _ inference.Subject) []string {
+			Models: func(req context.Context, _ inference.Subject) ([]string, error) {
 				close(entered)
 				<-req.Done()
 				close(canceled)
@@ -380,7 +380,7 @@ func TestStandardPortStopJoinsWindowAndChangeRefresh(t *testing.T) {
 				case <-releaseRequest:
 				case <-ctx.Done():
 				}
-				return nil
+				return nil, nil
 			},
 		})
 	}

@@ -73,8 +73,11 @@ const (
 	// wakeTicketsPerThread and wakeTicketThreads bound the book.
 	wakeTicketsPerThread = 4
 	wakeTicketThreads    = 64
-	codexWakeLease       = 30 * time.Minute
 )
+
+// codexWakeLease is how long a wake's ticket lives; within it no second
+// wake is issued, and it bounds the queue command that delivers a wake.
+var codexWakeLease = 30 * time.Minute
 
 // errWakeAlreadyIssued refuses a second ticket for a wake key: the chat
 // already has that wake's pointer.
@@ -148,9 +151,12 @@ func validMessageWake(value string) bool {
 	return true
 }
 
-func codexWakeReceipt(ctx context.Context, application, nativeContext, thread string, clocks ...func() time.Time) (*wakeTicketState, error) {
+// openTurnWakeReceipt opens the wake tickets of a host that runs turns for
+// open chats: the host queues the short pointer and a read needs its exact
+// ticket.
+func openTurnWakeReceipt(ctx context.Context, application, nativeContext, thread string, clocks ...func() time.Time) (*wakeTicketState, error) {
 	if !codexQueueThread.MatchString(thread) {
-		return nil, errors.New("Codex durable wake binding unavailable")
+		return nil, errors.New("open-turn wake binding unavailable")
 	}
 	return newChatWakeReceipt(ctx, application, nativeContext, thread, rand.Reader, true, clocks...)
 }
@@ -278,13 +284,24 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		ticket, repeated := "", false
 		err := change(call, func(rows []wakeTicket) []wakeTicket {
 			retained := make([]string, 0, len(rows))
-			for _, t := range rows {
+			for i, t := range rows {
 				retained = append(retained, t.Ticket)
+				if t.Wake != wake || t.Binding != binding {
+					continue
+				}
 				// One wake key gets one ticket, also while the runtime's
-				// record of it is still being written.
-				repeated = repeated || t.Wake == wake && t.Binding == binding
+				// record of it is still being written. A ticket never
+				// handed to the queue was reserved by an attempt that did
+				// not start, here or before a restart: it carries the wake.
+				if t.Pointed {
+					repeated = true
+				} else if ticket == "" {
+					// The reused ticket's lease starts now, so the turn its
+					// pointer starts can read it.
+					ticket, rows[i].Issued = t.Ticket, max(0, now().UnixMilli())
+				}
 			}
-			if repeated {
+			if repeated || ticket != "" {
 				return rows
 			}
 			var e error
@@ -295,7 +312,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 			return append(rows, wakeTicket{Ticket: ticket, Wake: wake, Binding: binding, Mailbox: mailbox, Issued: max(0, now().UnixMilli())})
 		})
 		if repeated && err == nil {
-			err = errWakeAlreadyIssued
+			ticket, err = "", errWakeAlreadyIssued
 		}
 		if ticket == "" && err == nil {
 			err = errors.New("Codex wake ticket unavailable")
@@ -303,17 +320,23 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		return ticket, err
 	}
 	pointer := func(call context.Context, ticket, sender string) (string, error) {
-		found, repeat := false, false
+		found, repeat, claimed := false, false, false
 		err := change(call, func(rows []wakeTicket) []wakeTicket {
 			for i, t := range rows {
 				if t.Ticket == ticket && t.Binding == binding && validCodexWakeTicket(ticket) {
-					rows[i].Pointed, found = true, true
+					// A ticket goes to the queue once: a second process that
+					// reserved the same ticket gets no pointer.
+					claimed = t.Pointed
+					rows[i].Pointed, found = true, !t.Pointed
 					break
 				}
 				repeat = repeat || t.Binding == binding
 			}
 			return rows
 		})
+		if err == nil && claimed {
+			err = errWakeAlreadyIssued
+		}
 		if err != nil || !found {
 			return "", err
 		}
@@ -371,7 +394,9 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		return false, err
 	}
 	withdraw := func(call context.Context, wake string) error {
-		return change(call, func(rows []wakeTicket) []wakeTicket {
+		// A queue that did not start within the caller's limit still gives
+		// its ticket back: the book edit is local and short.
+		return change(context.WithoutCancel(call), func(rows []wakeTicket) []wakeTicket {
 			return slices.DeleteFunc(rows, func(t wakeTicket) bool { return t.Wake == wake && t.Binding == binding && !t.Read })
 		})
 	}

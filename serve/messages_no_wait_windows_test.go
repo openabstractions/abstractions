@@ -439,12 +439,17 @@ func messageQueueLoad090(raw []byte) (int, error) {
 // TestMessagesFullQueueWithHeldLoadsIn090: a chat holding 50 queued
 // messages and 5 held for the person's permission keeps a queue the 0.9.0
 // runtime loads. Allowing the held ones leaves them held while the queue
-// is full.
+// is full. The sender renews its lease as its helper does: 55 sends on a
+// busy machine outlast one 60-second lease.
 func TestMessagesFullQueueWithHeldLoadsIn090(t *testing.T) {
 	f := messagesObserveFixture(t, true)
+	// The one-minute presence leases outlast the sends however slowly they run.
+	f.run.d.now = func() time.Time { return *f.now }
 	instance, sender := messagesStateOpen(t, f, f.reader, "native-agent", "source")
+	renew := messagesStateRenewing(t, f, f.reader, "native-agent", "source", instance)
 	var first msg.SendResult
 	for i := range messageHeldPairLimit {
+		renew()
 		held, err := sender.Send(instance, "source", messagesStateRequest(f, fmt.Sprintf("full-held-%d", i), msg.KindNote))
 		if err != nil || held.Outcome != msg.OutcomeSent || !held.AwaitingPermission {
 			t.Fatal(i, held, err)
@@ -459,6 +464,7 @@ func TestMessagesFullQueueWithHeldLoadsIn090(t *testing.T) {
 		if i > 60 {
 			t.Fatal("the queue never filled", sent)
 		}
+		renew()
 		out, err := sender.Send(instance, "source", messagesStateRequest(f, fmt.Sprintf("full-queued-%d", i), msg.KindNote))
 		if err != nil {
 			t.Fatal(i, err)

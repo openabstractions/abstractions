@@ -25,7 +25,7 @@ const script = goConst('activity_messages_page.go', 'messageActivityScript') +
  goConst('work_page.go', 'requestSelectionScript') + goConst('work_page.go', 'workScript');
 
 assert(!/Refresh|Next page/.test(markup), 'Activity updates live: no Refresh or Next page button');
-assert(markup.includes('"What happened, and who allowed it."'), 'the page caption');
+assert(markup.includes('"What ran, how fast, and who allowed it."'), 'the page caption');
 assert(markup.includes('oaExpander("Detailed log", loggingSection)'), 'the detailed log sits behind an expander');
 assert(markup.indexOf('"timeline"') < markup.indexOf('"account-work"'), 'the timeline comes first');
 assert(!/Download a file|id="submit"/.test(workGo), 'no download form on Activity');
@@ -190,7 +190,7 @@ context.window = context;
 vm.runInNewContext(plain, context);
 vm.runInNewContext(goConst('service_page.go', 'serviceCommonScript') + script + goConst('logging_page.go', 'loggingScript'), context);
 
-const rows = () => element('timeline-table').tbody.children.map(tr => tr.children.map(td => td.textContent));
+const rows = () => element('timeline-table').tbody.children.map(tr => tr.children.map(td => td.children.length && td.children[0].tagName === 'DIV' ? td.children[0].textContent : td.textContent));
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
 // changed answers the page's open follow with sections and lets it read them.
 const changed = async (sections) => {
@@ -228,33 +228,36 @@ const changed = async (sections) => {
  assert(calls.includes('/activity/answers?cursor=n1'), 'the answer audit is read page by page');
  assert(calls.includes('/activity/starts?cursor='), 'the start log is read');
  assert(!calls.some(p => p.startsWith('/rights/answered')), 'Activity reads the answer audit, not the assistant-only list');
- // Last hour on arrival: the app start, the assistant's answer and the model
- // call, newest first, each naming its app.
+ // Today on arrival: the app start and the assistant's answer, newest
+ // first, each naming its app. Model calls are listed under Model requests.
  let r = rows();
- assert.strictEqual(r.length, 3, JSON.stringify(r));
+ const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
+ const painterToday = now - 2 * 3600e3 >= midnight.getTime();
+ assert.strictEqual(r.length, painterToday ? 3 : 2, JSON.stringify(r));
+ if (painterToday) assert.deepStrictEqual(r[2].slice(1), ['Painter', 'Asked: “Which size?”', 'Large, chosen'], 'Today reaches back to midnight');
  assert.deepStrictEqual(r[0].slice(1), ['Coder', 'Became available', '']);
  assert.deepStrictEqual(r[1].slice(1), ['Coder', 'Coder wants to look up models in the model registry.', 'Allowed by Helper']);
- assert.deepStrictEqual(r[2].slice(1), ['Coder', 'Model call to Qwen3 coder', 'Answered']);
  assert.strictEqual(element('timeline-empty').hidden, true);
  assert.deepStrictEqual(element('app-filter').children.map(o => o.textContent), ['All apps', 'Coder', 'Painter']);
 
  // 7 days brings the older call and the person's own answers in; the button
  // writes one sentence.
- assert.deepStrictEqual(element('range').children.map(b => b.textContent), ['Last hour', 'Today', '7 days']);
- element('range').children[2].onclick();
- assert.strictEqual(rows().length, 6);
- assert.strictEqual(element('range-status').textContent, 'Showing the last 7 days: 6 events.');
+ assert.deepStrictEqual(element('range').children.map(b => b.textContent), ['Today', 'This week', 'All']);
+ element('range').children[1].onclick();
+ assert.strictEqual(rows().length, 4);
+ assert(!rows().some(x => x[2].startsWith('Model call')), 'model calls are listed once, under Model requests');
+ assert.strictEqual(element('range-status').textContent, 'Showing this week: 4 events.');
  assert(rows().some(x => x[3] === 'Large, chosen') && rows().some(x => x[3] === 'Kept'), 'the person\'s own answers are listed');
  // Painter: its own answer and its call, and its quiet last hour reads one
  // sentence.
  element('app-filter').value = painter; element('app-filter').onchange();
- assert.deepStrictEqual(rows().map(x => x[2]), ['Asked: “Which size?”', 'Model call to SDXL']);
- assert.strictEqual(element('range-status').textContent, 'Showing Painter: 2 events.');
+ assert.deepStrictEqual(rows().map(x => x[2]), ['Asked: “Which size?”']);
+ assert.strictEqual(element('range-status').textContent, 'Showing Painter: 1 event.');
  element('range').children[0].onclick();
- assert.strictEqual(element('timeline-empty').hidden, false);
- assert.strictEqual(element('timeline-empty').textContent, 'Nothing happened with Painter in the last hour.');
+ assert.strictEqual(element('timeline-empty').hidden, painterToday);
+ if (!painterToday) assert.strictEqual(element('timeline-empty').textContent, 'Nothing happened with Painter today.');
  element('app-filter').value = coder; element('app-filter').onchange();
- assert.deepStrictEqual(rows().map(x => x[2]), ['Became available', 'Coder wants to look up models in the model registry.', 'Model call to Qwen3 coder'], 'answers and starts match Coder by program');
+ assert.deepStrictEqual(rows().map(x => x[2]), ['Became available', 'Coder wants to look up models in the model registry.'], 'answers and starts match Coder by program');
  const keptRow = element('timeline-table').tbody.children[0];
 
  // This Panel's work: labels, (derived), waiting, ids on titles only.
@@ -387,7 +390,7 @@ const changed = async (sections) => {
  const RealDate = Date;
  context.Date = class extends RealDate { static now() { return RealDate.now() + 31e3; } };
  await changed(['grants']);
- const grantRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === setupWhat);
+ const grantRow = element('timeline-table').tbody.children.find(tr => tr.children[2].children[0].textContent === setupWhat);
  assert(grantRow, 'the Setup permission is a timeline row');
  const cell = grantRow.children[3];
  assert.strictEqual(cell.undoText.textContent, 'Allowed ');
@@ -395,13 +398,13 @@ const changed = async (sections) => {
  await cell.undoButton.onclick(); await settle();
  assert.deepStrictEqual(undoCalls, [undo], 'Undo names exactly that rule');
  assert.strictEqual(element('timeline-status').textContent, 'Undone: the app asks before its next chat.');
- assert(!element('timeline-table').tbody.children.some(tr => tr.children[2].textContent === setupWhat), 'the row goes with the rule');
+ assert(!element('timeline-table').tbody.children.some(tr => tr.children[2].children[0].textContent === setupWhat), 'the row goes with the rule');
  // A program run as administrator is one line: it ran as administrator and
  // OpenAbstractions didn't ask (rights RIGHTS-R27).
  elevatedPage.events = [{ at: now - 20e3, app: 'Tool', program: coder, what: 'Ran as administrator', outcome: "OpenAbstractions didn't ask" }];
  context.Date = class extends RealDate { static now() { return RealDate.now() + 124e3; } };
  await changed(['elevated']);
- const adminRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === 'Ran as administrator');
+ const adminRow = element('timeline-table').tbody.children.find(tr => tr.children[2].children[0].textContent === 'Ran as administrator');
  assert(adminRow, 'the administrator line is a timeline row');
  assert.strictEqual(adminRow.children[3].textContent, "OpenAbstractions didn't ask");
  // A Memory line is one sentence under the source title Memory; the app
@@ -410,7 +413,7 @@ const changed = async (sections) => {
  memoryPage.events = [{ at: now - 10e3, app: 'Memory', program: coder, also: painter, what: freed, outcome: '' }];
  context.Date = class extends RealDate { static now() { return RealDate.now() + 186e3; } };
  await changed(['memory']);
- const memoryRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === freed);
+ const memoryRow = element('timeline-table').tbody.children.find(tr => tr.children[2].children[0].textContent === freed);
  assert(memoryRow, 'the Memory line is a timeline row');
  assert.strictEqual(memoryRow.children[1].textContent, 'Memory');
  assert.strictEqual(memoryRow.children[3].textContent, '');
@@ -440,19 +443,28 @@ const changed = async (sections) => {
   {Sequence:103,UnixMs:now-700,Route:'native',Program:coder,Host:'online-provider',Model:'C:\\private\\0123456789abcdef0123456789abcdef.gguf',Outcome:'unavailable',Reason:'upstream:stream'},
   {Entry:{Sequence:104,UnixMs:now-600,Route:'native',Program:coder,Host:'local',Model:'local-model',Outcome:'completed'},PreferredModel:'cloud-model',UnavailableHosts:['cloud'],Selection:'preferred_route_unavailable',Placement:'local'},
   {Entry:{Sequence:105,UnixMs:now-500,Route:'native',Program:coder,Host:'cloud',Model:'hosted-model',Outcome:'completed'},Placement:'hosted'},
+  {Entry:{Sequence:106,UnixMs:now-400,Route:'native',Program:coder,Host:'local',Model:'fast-model',Outcome:'completed',TokensIn:2300,TokensOut:410,WallMs:10000},Placement:'local'},
+  {Entry:{Sequence:107,UnixMs:now-300,Route:'native',Program:coder,Host:'local',Model:'picture-model',Outcome:'completed',Images:4,WallMs:24000},Placement:'local'},
+  {Entry:{Sequence:108,Route:'native',Outcome:'completed'}},
  ],Next:12,AtEnd:true};
  element('app-filter').value='';element('app-filter').onchange();
  await context.timeline();
- const requests=()=>element('request-table').tbody.children.map(tr=>tr.children.map(td=>td.textContent));
+ const requests=()=>element('request-table').tbody.children.map(tr=>[tr.children[0].textContent,tr.parts.head.textContent,tr.parts.did.textContent,tr.children[2].textContent,tr.children[3].textContent]);
  const actual=requests();
- assert(actual.some(row=>row[2]==='Lab workstation'&&row[4]==='Qwen3'&&row[7]==='Answered'),'outbound recorded destination is visible');
- assert(actual.some(row=>row[1]==='Remote app'&&row[2]==='This computer'),'incoming caller domain is never labeled the execution computer');
- assert(actual.some(row=>row[2]==='Not recorded'&&row[4]==='Not recorded'&&row[7]==='Not permitted'),'pre-admission refusal stays visible without invented destination/model');
- assert(actual.some(row=>row[2]==='Not recorded'&&row[4]==='Unnamed model'&&row[7]==='Unavailable'),'unknown placement and hash-only model stay honest');
- assert(actual.some(row=>row[2]==='This computer'&&row[4]==='Local model'&&row[5]==='Cloud model'&&row[6]==='Preferred route unavailable (Cloud)'),'fallback and placement use recorded request metadata');
- assert(actual.some(row=>row[2]==='Hosted'&&row[4]==='Hosted model'),'hosted placement');
- assert(actual.some(row=>row[3]==='llama.cpp'),'a model server reads by its upstream name');
+ assert(actual.some(row=>row[1].endsWith('Qwen3')&&row[4]==='Answered'),'the request names the app and model');
+ assert(actual.some(row=>row[1].startsWith('Remote app')),'an incoming caller reads as a remote app');
+ assert(actual.some(row=>row[4]==='Not permitted'&&!row[1].includes('·')),'a refusal stays visible without an invented model');
+ assert(actual.some(row=>row[1].includes('Unnamed model')&&row[4]==='Unavailable'),'a hash-only model stays honest');
+ assert(actual.some(row=>row[1].endsWith('Hosted model, online')),'a hosted model reads as online');
+ assert(actual.some(row=>row[1].endsWith('Fast model')&&row[2]==='Read about 1,725 words, wrote about 308'&&row[3]==='About 31 words a second'),'what it read and wrote, and how fast');
+ assert(actual.some(row=>row[2]==='4 pictures'&&row[3]==='6 seconds each'),'pictures read as pictures and seconds each');
  assert(!actual.flat().some(text=>text.includes('0123456789abcdef')||text.includes('claim.exe')||text==='Caller computer'),'raw identities stay out of ordinary labels');
+ // A torn record (no time, no app) is left out with one plain line; the
+ // rest of the page still draws.
+ assert.strictEqual(element('request-damaged').hidden,false);
+ assert.strictEqual(element('request-damaged').textContent,'One record could not be read and is left out.');
+ assert(actual.length>=7,'the readable records all show');
+ assert.strictEqual(element('week-group').hidden,false,'This week by app shows');
  assert(element('request-details').textContent.includes('policy:declined'),'exact refusal reason remains inspectable');
  assert(!calls.some(path=>path.startsWith('/inference/hosts')||path.startsWith('/registry/view')),'current configuration is never used to guess past execution placement');
  element('request-outcome').value='not_permitted';element('request-outcome').onchange();
@@ -485,13 +497,13 @@ const changed = async (sections) => {
  await context.timeline();
  const storageRows=element('timeline-table').tbody.children.filter(tr=>tr.children[1].textContent==='Storage');
  assert.strictEqual(storageRows.length,2);
- const firstStorage=storageRows.find(tr=>tr.children[2].textContent==='Removed one').children[3];
- const otherStorage=storageRows.find(tr=>tr.children[2].textContent==='Removed another').children[3];
+ const firstStorage=storageRows.find(tr=>tr.children[2].children[0].textContent==='Removed one').children[3];
+ const otherStorage=storageRows.find(tr=>tr.children[2].children[0].textContent==='Removed another').children[3];
  assert.strictEqual(otherStorage.undoButton,null,'a removal without an archive proof has no action');
  assert.strictEqual(firstStorage.undoButton.textContent,'Restore');
  await firstStorage.undoButton.onclick();
  assert.deepStrictEqual(restoreCalls,[{occurrence:selection}],'only the opaque selection reaches the restore action');
- const restoreResult=()=>element('timeline-table').tbody.children.find(tr=>tr.children[2].textContent==='Removed one').children[3];
+ const restoreResult=()=>element('timeline-table').tbody.children.find(tr=>tr.children[2].children[0].textContent==='Removed one').children[3];
  assert.strictEqual(restoreResult().undoButton,null,'the queued restore no longer offers its action');
  assert.strictEqual(restoreResult().textContent,'Restoring from the download archive');
  storagePage.events[0].outcome='Restored from the download archive';

@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
@@ -101,10 +100,10 @@ func decodeCodexSetupMarker(raw []byte) (codexSetupMarker, error) {
 	return marker, nil
 }
 
-type codexCLIResult = setupio.CLIResult
-type codexSetupRunner func(context.Context, string, string, []string) (codexCLIResult, error)
+type cliResult = setupio.CLIResult
+type setupRunner func(context.Context, string, string, []string) (cliResult, error)
 
-func runCodexSetupCLI(ctx context.Context, program, directory string, args []string) (codexCLIResult, error) {
+func runCodexSetupCLI(ctx context.Context, program, directory string, args []string) (cliResult, error) {
 	return setupio.RunCodex(ctx, program, directory, args)
 }
 
@@ -119,7 +118,7 @@ func codexSetupCommand(args []string, output, diagnostics io.Writer) int {
 		checkLine(diagnostics, "Codex setup: invalid command; use connect codex --help")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := starterContext()
 	defer cancel()
 	home, err := codexConfigurationHome()
 	if err != nil {
@@ -194,7 +193,7 @@ type codexSetupPage struct {
 	SessionStart    string              `json:"session_start,omitempty"`
 }
 
-func readCodexEntry(ctx context.Context, run codexSetupRunner, cli, directory, name string) (*codexEntry, error) {
+func readCodexEntry(ctx context.Context, run setupRunner, cli, directory, name string) (*codexEntry, error) {
 	reply, err := run(ctx, cli, directory, []string{"mcp", "get", name, "--json"})
 	if err != nil {
 		return nil, err
@@ -216,7 +215,7 @@ func readCodexEntry(ctx context.Context, run codexSetupRunner, cli, directory, n
 
 // The vendor CLI is the sole Codex configuration writer. The private marker
 // owns only the exact entry OA created; it conveys no native enrollment/rights.
-func applyCodexSetup(ctx context.Context, options codexSetupOptions, self, home string, run codexSetupRunner) (codexSetupPage, error) {
+func applyCodexSetup(ctx context.Context, options codexSetupOptions, self, home string, run setupRunner) (codexSetupPage, error) {
 	if options.helperProgram == "" {
 		image, _, err := setupIdentity(ctx, self, false)
 		if err != nil {
@@ -240,7 +239,7 @@ func applyCodexSetup(ctx context.Context, options codexSetupOptions, self, home 
 	return page, nil
 }
 
-func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, home string, run codexSetupRunner) (codexSetupPage, error) {
+func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, home string, run setupRunner) (codexSetupPage, error) {
 	page := codexSetupPage{Outcome: "page", Scope: "user", Name: options.name, Registration: "absent"}
 	if err := privatedir.Ensure(options.state); err != nil {
 		return page, err
@@ -346,7 +345,7 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 		return page, e
 	}
 	nativeRun := run
-	run = func(call context.Context, program, directory string, args []string) (codexCLIResult, error) {
+	run = func(call context.Context, program, directory string, args []string) (cliResult, error) {
 		check := func() error {
 			if !setupIdentitiesCurrent(call, handles) {
 				return errors.New("selected identity changed before or during Codex command")
@@ -358,7 +357,7 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 			return nil
 		}
 		if err := check(); err != nil {
-			return codexCLIResult{}, err
+			return cliResult{}, err
 		}
 		result, err := nativeRun(call, program, directory, args)
 		if err != nil {
@@ -480,7 +479,7 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 // saveCodexToolTimeout adds the tool timeout to an owned entry saved before OA
 // set it, and records the entry Codex reads back. Any failure leaves the entry
 // working with Codex's default timeout and costs one log line.
-func saveCodexToolTimeout(ctx context.Context, run codexSetupRunner, cli, directory, home, markerPath string, base []byte, marker codexSetupMarker, current codexEntry, handles []setupIdentityRef) error {
+func saveCodexToolTimeout(ctx context.Context, run setupRunner, cli, directory, home, markerPath string, base []byte, marker codexSetupMarker, current codexEntry, handles []setupIdentityRef) error {
 	ensureCodexToolTimeout(home, marker.Name)
 	timed, err := readCodexEntry(ctx, run, cli, directory, marker.Name)
 	if err != nil || timed == nil || !codexEntriesMatch(*timed, current) {

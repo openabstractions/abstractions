@@ -2931,9 +2931,8 @@ def opencode_adopter_receiving(value, core, context, scope, *, installed=False):
     if json.loads(registration_request.read_text(encoding='utf-8')) != config_request:
         raise ValueError('source-owned registration observation request differs')
     registration = [row for row in value.get('commands', []) if row.get('operation') == 'opencode-registration']
-    registration_argv = [program, 'run', '--no-env-file', '--no-install', '--no-addons', '--no-macros',
-        '--config=' + str(Path(program).parent.parent / 'installer/empty-bunfig.toml'),
-        context['opencode']['config_tools']['lifecycle']['path'], '--observe-request', str(registration_request)]
+    registration_argv = [context['opencode']['config_tools']['settings']['path'], '--observe-request',
+        str(registration_request)]
     if (len(registration) != 1 or registration[0].get('argv') != registration_argv or
             registration[0].get('exit_code') != 0 or registration[0].get('exited') is not True or
             registration[0].get('log') != raw['files']['registration']):
@@ -3342,7 +3341,7 @@ class AdopterJourneyScene(NativeCore):
         raise ValueError('native question inventory exceeds page bound')
 
     def isolated_app_environment(self, config):
-        # Same operating-system allowlist as the app's config-lifecycle owner.
+        # Same operating-system allowlist as the installer's settings worker.
         allowed = {'systemroot', 'windir', 'comspec', 'pathext', 'processor_architecture'}
         env = {key: value for key, value in os.environ.items() if key.lower() in allowed}
         for key in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME', 'TEMP', 'TMP'):
@@ -3422,7 +3421,7 @@ class AdopterJourneyScene(NativeCore):
         try:
             program = checked({key: context['opencode']['program'][key] for key in ('path', 'sha256', 'bytes')})
             configure = Path(context['opencode']['config_tools']['configure']['path'])
-            lifecycle = Path(context['opencode']['config_tools']['lifecycle']['path'])
+            settings = checked({key: context['opencode']['config_tools']['settings'][key] for key in ('path', 'sha256', 'bytes')})
             # The native fixture observes the real profile, with no XDG override.
             profile = Path(self.request['observations']['profile'])
             config_directory = profile / '.config/opencode'
@@ -3431,11 +3430,8 @@ class AdopterJourneyScene(NativeCore):
                 'state': str(Path(context['fixture_owner']['local_app_data']) / 'OpenAbstractionsApps/opencode-installer'),
                 'plugin': str(configure.parent)})
             self.app_env = self.isolated_app_environment(config_directory / 'opencode.json')
-            self.app_env['BUN_BE_BUN'] = '1'
-            registration = self.command('opencode-registration', [program, 'run', '--no-env-file', '--no-install',
-                '--no-addons', '--no-macros', '--config=' + str(program.parent.parent / 'installer/empty-bunfig.toml'),
-                lifecycle, '--observe-request', config_request])
-            del self.app_env['BUN_BE_BUN']
+            # The package's own settings worker observes the registration.
+            registration = self.command('opencode-registration', [settings, '--observe-request', config_request])
             # Observe never rewrites the installed configuration. Its source-owned
             # descriptor identifies the chosen config (including JSONC precedence).
             registered = json.loads(registration.read_text(encoding='utf-8'))

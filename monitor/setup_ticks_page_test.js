@@ -245,11 +245,11 @@ const routes = (state, over, plan, catalog = h.catalog) => (path, body) => {
   // its release page. Once the program is in place the row shows its state.
   {
     const page = 'https://github.com/openabstractions/abstraction-provider-lemonade/releases/latest';
-    const missing = {available: false, installed: false, reason: 'Install Lemonade Image for OpenAbstractions from its own installer.', download: page};
+    const missing = {available: false, installed: false, reason: 'Install OpenAbstractions for Lemonade Image from its own installer.', download: page};
     const opened = [];
     const p = await h.page(routes(h.ownerState(), h.ownerOverview({engines: h.engines({ready: false}).map(e => e.id === 'lemonade' ? {...e, adapter: missing} : e)})),
       {open: (url, target) => opened.push([url, target])});
-    assert.strictEqual(p.parts('lemonade').line, 'Install Lemonade Image for OpenAbstractions from its own installer.');
+    assert.strictEqual(p.parts('lemonade').line, 'Install OpenAbstractions for Lemonade Image from its own installer.');
     const get = p.row('lemonade').children[0].children.find(c => c.tagName === 'BUTTON' && c.id === 'setup-get-engine-lemonade');
     assert.deepStrictEqual([get.textContent, get.hidden, get.disabled], ['Get engine', false, false]);
     await get.onclick({preventDefault() {}});

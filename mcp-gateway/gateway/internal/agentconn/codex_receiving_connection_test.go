@@ -115,9 +115,9 @@ func TestCodexSessionStartProductionCompositionInventory(t *testing.T) {
 	b := &messagesBackend{Backend: new(reconciliationBackend), application: "oa-codex-integration"}
 	done := make(chan error, 1)
 	go func() {
-		done <- runNativeMCPServerWithCodexDriver(ctx, gateway.NewServer(b), b, t.TempDir(), func(context.Context, string, string, []string) (codexCLIResult, error) {
+		done <- runNativeMCPServerWithCodexDriver(ctx, gateway.NewServer(b), b, t.TempDir(), func(context.Context, string, string, []string) (cliResult, error) {
 			t.Error("inventory selected a CLI")
-			return codexCLIResult{}, errors.New("no effects")
+			return cliResult{}, errors.New("no effects")
 		})
 	}()
 	reader := bufio.NewReader(read)
@@ -220,9 +220,9 @@ func TestCodexReceivingActualWatchCancellationRetainsInitiatingSuspension(t *tes
 			}}
 			binding := codexReceiverTestBinding(t)
 			binding.current = func(ctx context.Context) error { return codexReceivingPresence(ctx, b) }
-			run := codexReceivingQueue(ctx, b, binding.cli, binding.thread, func(context.Context, string, string, []string) (codexCLIResult, error) {
+			run := codexReceivingQueue(ctx, b, binding.cli, binding.thread, func(context.Context, string, string, []string) (cliResult, error) {
 				queues.Add(1)
-				return codexCLIResult{}, nil
+				return cliResult{}, nil
 			})
 			paused, resume := make(chan struct{}, 1), make(chan struct{})
 			done := make(chan error, 1)
@@ -625,11 +625,11 @@ func TestCodexReceivingSuspensionResumesOriginalConnectionWithoutQueueReplay(t *
 			}
 			return gateway.MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "same-pending", Wake: wake, PendingUntilUnixMs: time.Now().Add(time.Minute).UnixMilli()}, WatchMetadata: gateway.WatchMetadata{Context: b.contextName}}, nil
 		})
-		return runCodexInboxReceiver(ctx, binding, watch, func(context.Context, string, string, []string) (codexCLIResult, error) {
+		return runCodexInboxReceiver(ctx, binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
 			queues.Add(1)
 			// The queue was accepted before a concurrent uncertainty suspended admission.
 			a.SetReady(false)
-			return codexCLIResult{}, nil
+			return cliResult{}, nil
 		}, time.Now, func(ctx context.Context, _ time.Duration) error {
 			paused <- struct{}{}
 			select {

@@ -142,6 +142,7 @@ struct AcquireFreeResult {
  2: optional Lease lease(omit="absent")
  3: required list<YieldRecord> asked
 }(unknown_fields="refuse",doc="lease is present exactly for acquired. asked is always empty: AcquireFree asks nobody to yield. Its outcomes belong to this new method; Acquire retains its published closed vocabulary.")
+const list<string> yield_causes = ["unload:person", "unload:app"]
 struct YieldRequest {
  1: required string id
  2: required string resource
@@ -149,7 +150,7 @@ struct YieldRequest {
  4: required string reason
  5: required timestamp at
  6: required string lease
-}(unknown_fields="refuse",doc="A request that this holder give back the named lease of amount bytes of resource. reason names the program that asked, as rights names it.")
+}(unknown_fields="refuse",doc="A request that this holder give back the named lease of amount bytes of resource. reason names the program that asked, as rights names it. An explicit unload's reason is a word of yield_causes, one space, then that program: unload:person holds back new admissions until the stop, and unload:app stops at the first moment no request runs or waits. A second request for the same lease with unload:person raises an open unload:app, and the holder applies the strongest open cause (ROUTE-R2).")
 struct YieldPage {
  1: required list<YieldRequest> requests
  2: required string next

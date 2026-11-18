@@ -206,7 +206,7 @@ func (m *pairedResolution) handle(ctx context.Context, conn listen.Conn, route *
 		if err != nil {
 			return err
 		}
-		transport, err := (remote.Dialer{TLS: config, Timeout: 30 * time.Second, MaxFrame: remoteRouterReplyBytes, AdmitContext: func(dialCtx context.Context, peer remote.Peer) error {
+		transport, err := (remote.Dialer{TLS: config, KeyPinned: true, Timeout: 30 * time.Second, MaxFrame: remoteRouterReplyBytes, AdmitContext: func(dialCtx context.Context, peer remote.Peer) error {
 			if hex.EncodeToString(peer.Key[:]) != route.key {
 				return remote.ErrTrust
 			}

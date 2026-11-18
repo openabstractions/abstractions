@@ -35,7 +35,7 @@ func completeSchema() *jsonschema.Schema {
 			Else: &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{"include_reasoning": {Const: &reasoningDisabled}}}},
 		{Required: []string{"operation_id", "cursor"}, PropertyNames: &jsonschema.Schema{Enum: []any{"operation_id", "cursor", "include_reasoning", "wait_ms"}}},
 	}
-	schema.Properties["reasoning_effort"].Enum = []any{"none", "low", "medium", "high"}
+	schema.Properties["reasoning_effort"].Enum = []any{"none", "low", "medium", "high", "max", "on"}
 	return schema
 }
 

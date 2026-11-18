@@ -1,0 +1,8 @@
+{
+  "version": "applications@3",
+  "name": "example-app",
+  "requests": [
+    {"action": "abstraction.resource/hold", "resource": "card:0", "purpose": "Hold the graphics card while it loads models."},
+    {"action": "abstraction.resource/hold", "resource": "memory", "purpose": "Hold system memory while it loads models."}
+  ]
+}

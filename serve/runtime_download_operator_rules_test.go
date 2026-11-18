@@ -76,3 +76,44 @@ func TestInstallationRulesGiveOperatorsTheDownloadOperator(t *testing.T) {
 		}
 	}
 }
+
+// An account a 0.9.0 runtime set up holds the operator's read and raise.
+// The next start of this version adds Try again for every operator program
+// and Delete partial file for the Panel alone, keeping what was there.
+func TestUpdatedAccountGetsTryAgainAndDeletePartial(t *testing.T) {
+	o := host.Options{JobRoot: t.TempDir(), JobExecutor: composedDownloadExecutor(t)}
+	actions, rules := runtimeComposedActions(o), installationRules(o, nil)
+	old := func(action string) bool {
+		return action == host.DownloadRestartAction || action == host.DownloadPartialDeleteAction
+	}
+	state := t.TempDir()
+	before := testRights(t, state)
+	before.panels.imagePaths = []string{before.operators[1]}
+	if err := before.install(slices.DeleteFunc(slices.Clone(actions), old), slices.DeleteFunc(slices.Clone(rules), func(r installationRule) bool { return old(r.Action) })); err != nil {
+		t.Fatal(err)
+	}
+	after := testRights(t, state)
+	after.panels.imagePaths = []string{after.operators[1]}
+	if err := after.install(actions, rules); err != nil {
+		t.Fatal(err)
+	}
+	runtimeImage, panel := after.operators[0], after.operators[1]
+	holds := func(program, action string) bool {
+		read := after.policy.ReadRule(rwire.Subject{Account: after.owner, Program: program}, action, host.DownloadOperatorResource)
+		return read.Outcome == rwire.RuleReadOutcomeFound && read.Record.Rule.Permit
+	}
+	for _, c := range []struct {
+		program, action string
+		want            bool
+	}{
+		{panel, host.DownloadOperatorReadAction, true},
+		{panel, host.DownloadRestartAction, true},
+		{panel, host.DownloadPartialDeleteAction, true},
+		{runtimeImage, host.DownloadRestartAction, true},
+		{runtimeImage, host.DownloadPartialDeleteAction, false},
+	} {
+		if got := holds(c.program, c.action); got != c.want {
+			t.Errorf("after the update %s holds %s: %v, want %v", c.program, c.action, got, c.want)
+		}
+	}
+}

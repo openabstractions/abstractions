@@ -116,7 +116,7 @@ func TestLiveLocalStoresReachTheInventoryAndTheRouter(t *testing.T) {
 	}
 	subject := rights.Subject{Account: account.Uid, Program: filepath.Clean(self)}
 	for _, rule := range [][2]string{
-		{ActionInventoryRead, storageservice.InventoryResource},
+		{inventoryReadAction, storageservice.InventoryResource},
 		{contentReadAction, storageservice.InventoryResource},
 		{routerservice.ActionInventory, routerservice.ResourceInventory},
 	} {

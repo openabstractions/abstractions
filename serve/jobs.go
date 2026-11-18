@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstraction-storage/go/layout"
 	"io"
 	"os"
 	"os/signal"
@@ -823,7 +824,9 @@ func copyResult(w *waiting, command string, jobs *client.JobsClient, id api.Requ
 // needs a free name. Every outcome but linked, a call error included, leaves
 // the copy to the caller.
 func linkResult(w *waiting, jobs *client.JobsClient, id api.RequestIdentity, partial string) (int64, bool) {
-	if err := os.Remove(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// A leftover may be an earlier link: layout.Unlink keeps the result's
+	// read-only mark on its other names.
+	if err := layout.Unlink(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, false
 	}
 	call, done := w.call()
@@ -841,7 +844,7 @@ func finishResult(w *waiting, command, partial, sink string, verify func(string)
 	if verify != nil {
 		if err := verify(partial); err != nil {
 			//unchecked: best-effort temp-file cleanup on an error path that already returns a definite error
-			os.Remove(partial)
+			layout.Unlink(partial)
 			return err
 		}
 	}
@@ -852,7 +855,7 @@ func finishResult(w *waiting, command, partial, sink string, verify func(string)
 	done()
 	if err != nil {
 		//unchecked: best-effort temp-file cleanup on an error path that already returns a definite error
-		os.Remove(partial)
+		layout.Unlink(partial)
 		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
 	}
 	return nil

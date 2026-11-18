@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"html"
+	"strings"
+)
 
 const desktopQuestionDetailsSlot = "<!-- desktop question details -->"
 
@@ -18,14 +21,23 @@ const desktopQuestionDetailsSlot = "<!-- desktop question details -->"
 // existing handlers (rights_panel.go, questions_panel.go and
 // rights_assistant.go). Every list updates while the page is
 // visible; "Show more" appears only past a page.
+// rightsMoreGroup is one part of the page's More group: an expander row
+// named title whose caption and rows open beneath it.
+func rightsMoreGroup(id, title, caption string, rows ...string) string {
+	return `<details id="` + id + `" data-runtime-echo class="oa-expander"><summary><span class="oa-row-text"><span class="oa-row-label">` + html.EscapeString(title) + `</span><span class="oa-row-caption">Whether agents ask you before they message each other</span></span><span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><p class="oa-caption">` + html.EscapeString(caption) + `</p>` + strings.Join(rows, "") + `</div></details>`
+}
+
 var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your apps may do.")) +
-	`<section id="questions" data-runtime-echo class="oa-group"><h2>Questions waiting</h2><p class="oa-caption">Questions your apps are waiting on.</p>` +
+	`<section id="questions" data-runtime-echo class="oa-group"><h2>Questions waiting</h2>` +
 	`<p class="oa-status" id="questions-status" role="status" aria-live="polite" data-state="idle"></p><div id="questions-list"></div>` +
 	`<p class="oa-status" id="permissions-status" role="status" aria-live="polite" data-state="idle"></p><div id="permissions-list"></div>` +
 	`<p class="oa-status" id="choices-status" role="status" aria-live="polite" data-state="idle"></p><div id="choices-list"></div>` +
 	`<p class="oa-empty" id="questions-empty" hidden>No questions are waiting.</p>` +
 	`<button id="questions-next" data-status="questions-status" hidden>Show more</button>` + desktopQuestionDetailsSlot + `</section>` +
-	`<section id="rights-section" data-runtime-echo class="oa-group"><h2 id="rights-heading" tabindex="-1">Saved permissions</h2><p class="oa-caption">What each app may do.</p>` +
+	`<section id="agent-tools" data-runtime-echo class="oa-group"><h2>Can change files and run commands</h2><p class="oa-caption">Agents that do work for another agent with all their tools. Each lasts until you turn it off.</p>` +
+	`<div id="agent-tools-list"></div><p class="oa-status" id="agent-tools-status" role="status" aria-live="polite" data-state="idle"></p>` +
+	`</section>` +
+	`<section id="rights-section" data-runtime-echo class="oa-group"><h2 id="rights-heading" tabindex="-1">Apps</h2><p class="oa-caption">What each app may do.</p>` +
 	`<div id="rights-filter" hidden><p id="rights-filter-label"></p><a id="rights-show-all" href="#">Show all apps</a></div>` +
 	`<div id="rights"></div>` +
 	`<button id="rights-next" data-status="rights-status" hidden>Show more</button>` +
@@ -33,19 +45,16 @@ var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your ap
 	`</section>` +
 	`<div id="rights-box-own" data-runtime-echo class="oa-group" hidden>` +
 	strings.Replace(oaRow("", boxOwnCaption, "", ""), `<span class="oa-row-label">`, `<span class="oa-row-label" id="rights-box-own-label">`, 1) + `</div>` +
-	`<section id="defaults" data-runtime-echo class="oa-group"><h2>Defaults for all apps</h2><p class="oa-caption">Every app may do these unless you block it. Programs that run other people's scripts get none of them.</p>` +
-	`<p class="oa-status" id="defaults-status" role="status" aria-live="polite" data-state="idle"></p><div id="defaults-list"></div></section>` +
+	`<section id="rights-more" class="oa-group"><h2>More</h2>` + `<details id="defaults" data-runtime-echo class="oa-expander"><summary><span class="oa-row-text"><span class="oa-row-label">Defaults for all apps</span><span class="oa-row-caption">What every app may do unless you block it</span></span><span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><p class="oa-caption">Every app may do these unless you block it. Programs that run other people's scripts get none of them.</p>` +
+	`<p class="oa-status" id="defaults-status" role="status" aria-live="polite" data-state="idle"></p><div id="defaults-list"></div></div></details>` +
 	// The switch stays hidden, its status line loading, until the first
 	// defaults read shows its saved state (agentAskShow) or says why it cannot.
-	runtimeGroup(oaGroup("agent-messages", "Messages between agents", agentMessagesCaption, strings.Replace(oaRow(agentMessagesAskLabel, agentMessagesAskCaption, `<input type="checkbox" class="switch" id="agent-messages-ask" aria-label="`+agentMessagesAskName+`" disabled hidden>`, "agent-messages-status"), oaStatusLine("agent-messages-status", false), oaStatus("agent-messages-status"), 1),
-		// S5 (2026-11-22): one switch per agent pair, drawn by messageToolsList
-		// (rights_message_tools.go).
-		`<div id="agent-tools-list"></div><p class="oa-status" id="agent-tools-status" role="status" aria-live="polite" data-state="idle"></p>`)) +
-	`<section id="assistant" data-runtime-echo class="oa-group"><h2>Answering access</h2><p class="oa-caption">The app that answers routine questions for you.</p><span id="answer-delegation"></span>` +
+	rightsMoreGroup("agent-messages", "Messages between agents", agentMessagesCaption, strings.Replace(oaRow(agentMessagesAskLabel, agentMessagesAskCaption, `<input type="checkbox" class="switch" id="agent-messages-ask" aria-label="`+agentMessagesAskName+`" disabled hidden>`, "agent-messages-status"), oaStatusLine("agent-messages-status", false), oaStatus("agent-messages-status"), 1)) +
+	`<details id="assistant" data-runtime-echo class="oa-expander"><summary><span class="oa-row-text"><span class="oa-row-label">Answering access</span><span class="oa-row-caption">Who may answer questions for you</span></span><span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><p class="oa-caption">The app that answers routine questions for you.</p><span id="answer-delegation"></span>` +
 	`<div id="assistant-list"></div><p class="oa-status" id="assistant-status" role="status" aria-live="polite" data-state="idle"></p>` +
 	`<details class="oa-expander"><summary>Choose an app that answers<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="assistant-form"><label for="assistant-program-select">App that answers</label> <select id="assistant-program-select"></select><input id="assistant-program" hidden data-oa-other><div id="assistant-warning"></div><label><input id="assistant-confirm" type="checkbox"> I have read this.</label> <button id="assistant-save" data-status="assistant-status" disabled>Let it answer</button><p class="oa-caption" id="assistant-lapse">Stays on until you stop it.</p></form></div></details>` +
-	`<details class="oa-expander"><summary>Answered for you<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><div id="answered-list"></div></div></details><p class="oa-status" id="answered-status" role="status" aria-live="polite" data-state="idle"></p></section>` +
-	`<section id="rights-advanced" data-runtime-echo class="oa-group"><h2>Advanced</h2><p class="oa-caption">Exact permissions.</p>` +
+	`<details class="oa-expander"><summary>Answered for you<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><div id="answered-list"></div></div></details><p class="oa-status" id="answered-status" role="status" aria-live="polite" data-state="idle"></p></div></details>` +
+	`<details id="rights-advanced" data-runtime-echo class="oa-expander"><summary><span class="oa-row-text"><span class="oa-row-label">Advanced</span><span class="oa-row-caption">Add, block or remove one exact permission</span></span><span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><p class="oa-caption">Exact permissions.</p>` +
 	`<details id="rights-editor" class="oa-expander"><summary id="rights-editor-heading">Permission editor<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="rights-grant"><p class="oa-caption">Choose Other… to enter an account, app path or exact resource that is not listed. All three are required.</p>
 <label>Account <select id="rights-account-select" aria-label="Account"></select><input id="rights-account" required hidden data-oa-other></label>
 <label>App <select id="rights-program-select" aria-label="App"></select><input id="rights-program" required hidden data-oa-other></label>
@@ -57,12 +66,13 @@ var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your ap
 <input id="rights-why" type="hidden"><input id="rights-origin-id" type="hidden"><div id="rights-preview" aria-live="polite"></div>
 <label id="rights-broad-confirm-field" hidden><input id="rights-broad-confirm" type="checkbox"> I have reviewed the complete scope and effects above.</label>
 <div><button id="rights-submit" data-status="rights-status">Add permission</button> <button type="button" id="rights-review-grant" data-status="rights-status" hidden>Review refreshed permissions</button></div></form></div></details>` +
-	oaExpander("Filter by capability", `<label>Capability <select id="rights-capability-filter"><option value="">All capabilities</option></select></label>`) +
+	oaExpander("Show one kind of permission", `<label>Kind <select id="rights-capability-filter"><option value="">All kinds</option></select></label>`) +
 	`<details id="rights-revision" class="oa-expander" data-oa-technical hidden><summary>Technical details<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body" id="rights-revision-body"></div></details>` +
-	`<details id="rights-admin-access" class="oa-expander" hidden><summary>Panel administrative access<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><p>This Panel manages OpenAbstractions' permissions through its configuration, separately from saved app permissions. Removing a saved app permission leaves it in place.</p></div></details>` +
-	`<details class="oa-expander"><summary>Capabilities without a saved permission<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><div id="rights-unruled"></div></div></details></section>` +
-	`<section id="app-questions" data-runtime-echo class="oa-group"><h2>Past answers</h2><p class="oa-caption">Questions you answered or that closed.</p>` +
-	`<details class="oa-expander"><summary>Show past answers<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><div id="questions-history-list"></div><div id="choices-history-list"></div></div></details></section>` +
+	`<details id="rights-admin-access" class="oa-expander" hidden><summary>Why this Panel can change permissions<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><p>This Panel manages OpenAbstractions' permissions through its configuration, separately from saved app permissions. Removing a saved app permission leaves it in place.</p></div></details>` +
+	`<details class="oa-expander"><summary>What apps could be allowed to do<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><div id="rights-unruled"></div></div></details></div></details>` +
+	`<details id="app-questions" data-runtime-echo class="oa-expander"><summary><span class="oa-row-text"><span class="oa-row-label">Past answers</span><span class="oa-row-caption">What you allowed and turned down, and when</span></span><span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><p class="oa-caption">What you allowed and turned down, and when.</p>` +
+	`<div id="questions-history-list"></div><div id="choices-history-list"></div></div></details>` +
+	`</section>` +
 	`<script>` + serviceCommonScript + `
 
 // One empty sentence for the two waiting lists together, and one for any
@@ -112,7 +122,7 @@ function renderWaitingMore(){const b=el('questions-next');b.hidden=!(questionsMo
 // generic error translator must never reinterpret an app's title or labels.
 function choiceDisplay(text){return String(text??'').replace(/[\p{Cc}\p{Cf}]/gu,c=>c==='\n'||c==='\r'||c==='\t'?c:'\\u'+c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0'))}
 const choiceText={unsupported:'This version of OpenAbstractions does not support ordinary app questions. Permission requests remain available.',forbidden:'This Panel is not authorized to answer app questions.',unavailable:'App questions are unavailable. No decision is assumed.',gap:'The app questions changed. Refresh them to continue.',invalid:'The service rejected this app question action.',unknown:'This app request is no longer retained.',gone:'The app has acknowledged this request.',expired:'This app request has expired; no option was selected.',conflict:'This app request was already decided or changed.'};
-function choiceStatus(outcome){return choiceText[outcome]||'App question service outcome: '+outcome}
+function choiceStatus(outcome){return oaOutcome(choiceText,outcome,'App questions')}
 async function choiceAct(action,shown,option){try{const r=await call('/choices',{action,shown,option:option||''});if(r.Outcome==='answered'||r.Outcome==='dismissed'){await choicesList();show('choices-status',r.Outcome==='answered'?'Selection recorded for the app.':'Request closed without selecting an option.')}else show('choices-status',choiceStatus(r.Outcome))}catch(e){fail('choices-status',e)}}
 // The waiting lists are read again while the page is visible. Passes run
 // one at a time; a pass that reads what is already shown keeps the rows,
@@ -148,7 +158,7 @@ var choicesReady=choicesList();
 let permissionsChain=Promise.resolve(),permissionsShown='',permissionsFailed=false;
 function invalidatePermissions(){permissionsShown='';permissionsFailed=true;permissionsWaiting=null;renderQuestionsEmpty();el('permissions-list').replaceChildren();permissionsMore=false;renderWaitingMore()}
 const permissionText={unsupported:'This version of OpenAbstractions does not list permission requests here.',forbidden:'This Panel is not authorized to answer permission requests.',unavailable:'Permission requests are unavailable. No decision is assumed.',gap:'The permission requests changed. Refresh them to continue.',invalid:'The service rejected this permission request action.'};
-function permissionStatus(outcome){return permissionText[outcome]||'Permission request outcome: '+outcome}
+function permissionStatus(outcome){return oaOutcome(permissionText,outcome,'Permission requests')}
 function permissionsList(){const run=permissionsChain.then(permissionsPass);permissionsChain=run.catch(()=>{});return run}
 async function permissionAct(request,option){try{const r=await call('/rights/requests',{id:request.id,option,digest:request.digest});await permissionsList();show('permissions-status',r.message)}catch(e){fail('permissions-status',e)}}
 async function permissionsPass(){try{
@@ -166,7 +176,7 @@ async function permissionsPass(){try{
 }catch(e){invalidatePermissions();fail('permissions-status',e)}}
 var permissionsReady=permissionsList();
 const questionText={forbidden:'This Panel is not authorized as an operator of OpenAbstractions; nothing was changed.',unavailable:'The question service could not complete this; no decision is assumed. Retry or list again.',gap:'The question list changed; start the list again.',invalid:'The question service rejected this request as invalid.',unknown:'That question is no longer retained.',conflict:'A different answer is already recorded.'};
-function questionStatus(o){return questionText[o]||'Question service outcome: '+o}
+function questionStatus(o){return oaOutcome(questionText,o,'Questions')}
 function ruleExpiryText(value,expired){const at=new Date(value);if(!value||Number.isNaN(at.getTime()))return '';return ((expired===undefined?at.getTime()<=Date.now():expired)?' (expired ':' (expires ')+at.toLocaleString()+')'}
 const delegatedAnswerText="Answered through Answering access. Check Permissions to see what's allowed.";
 function keptRuleText(offered){return 'A newer setting was kept.'+(offered?' '+offered+' replaces it.':'')}
@@ -176,7 +186,7 @@ function questionRule(r){
  const what=(r.rule.Permit?'allow ':'block ')+rulePhrase(rightsActionPlainCache,r.rule.Action)+(r.paired?' and '+rulePhrase(rightsActionPlainCache,r.paired.Action):'')+' on '+rightsTargetLabel(r.rule.Resource)+' for '+rightsAppName(r.rule.Subject.Program);
  if(r.edit&&r.edit.Outcome==='applied'&&(!r.paired||(r.pairedEdit&&r.pairedEdit.Outcome==='applied')))return '\nPermission saved: '+what+' (asked at first use).';
  if(r.partialError)return '\nThe answer was recorded, but the permission may not have been saved: '+what+'. '+r.partialError+' List the questions and choose Retry saving permission.';
- if(r.ruleOutcome==='changed'){const provider=r.rule.Action==='abstraction.credentials/apply';return '\nThe permission was not saved: '+what+'. '+keptRuleText(provider?(r.rule.Permit?'Finish setup':''):'Retry')}
+ if(r.ruleOutcome==='changed'){const setupRule=r.rule.Action==='abstraction.credentials/apply';return '\nThe permission was not saved: '+what+'. '+keptRuleText(setupRule?(r.rule.Permit?'Finish setup':''):'Retry')}
  return '\nThe permission was not saved ('+(r.edit?r.edit.Outcome:r.ruleOutcome||'no decision')+'): '+what+'. List the questions and choose Retry saving permission.';
 }
 const ruleStateText={written:'Permission saved.',not_written:'Permission not saved.',delegated:delegatedAnswerText};
@@ -258,7 +268,7 @@ const rightsQuery=new URLSearchParams(location.search);
 let rightsAppFilter=rightsQuery.get('account')&&rightsQuery.get('program')?{account:rightsQuery.get('account'),program:rightsQuery.get('program')}:null;
 let rightsFilterApplied=false;
 if(rightsAppFilter){el('rights-filter').hidden=false;el('rights-filter-label').textContent='Permissions for '+rightsAppName(rightsAppFilter.program);el('rights-filter-label').title=rightsAppFilter.program+' — '+rightsAppFilter.account;el('rights-show-all').href='/rights?k='+encodeURIComponent(key)+'#rights-section'}
-function rightsStatus(o){return rightsText[o]||'Rules service outcome: '+o}
+function rightsStatus(o){return oaOutcome(rightsText,o,'Permissions')}
 let rightsListedRules=[];
 let rightsAvailable=false,rightsListGeneration=0,rightsWatchRun=null,rightsObserveAfter='',rightsClosed=false;
 const rightsDrafts={grant:{dirty:false,revision:'',stale:false}};
@@ -415,7 +425,7 @@ function chosenSelectorCapability(){const value=el('rights-action').value;return
 function selectorScopeLabel(scope,name){return scope==='all'?'All saved application secrets in this account':name||'one exact saved secret name'}
 function updateSelectorControls(){const capability=chosenSelectorCapability(),origin=!!el('rights-origin-id').value,typed=!!capability||origin,selectors=capability?.SupportedSelectors||[],retainedRemoval=capability&&!capability.Editable&&capability.CodecAvailable&&el('rights-permit').value==='remove';el('rights-scope').disabled=!!retainedRemoval;el('rights-name').readOnly=!!retainedRemoval;for(const option of Array.from(el('rights-scope').options||el('rights-scope').children||[]))option.disabled=typed&&!selectors.includes(option.value);if(typed&&!origin&&!retainedRemoval&&!selectors.includes(el('rights-scope').value))el('rights-scope').value=selectors[0]||'';const all=el('rights-scope').value==='all';el('rights-exact-target').hidden=typed;el('rights-resource').required=!typed;el('rights-scope-field').hidden=!typed||origin;el('rights-name-field').hidden=!typed||all||origin;el('rights-name').required=typed&&!all&&!origin;el('rights-broad-confirm-field').hidden=!typed||(!all&&!capability?.BundleRef&&!origin);el('rights-broad-confirm').required=!el('rights-broad-confirm-field').hidden;el('rights-permit').disabled=origin||!!capability?.BundleRef||!!retainedRemoval;if(capability?.BundleRef)el('rights-permit').value='permit';el('rights-why').disabled=origin||el('rights-permit').value==='remove'}
 function rebuildPermissionChooser(catalog){const select=el('rights-action');select.replaceChildren();for(const action of catalog){const option=document.createElement('option');option.value=action;option.textContent=rulePlain(rightsActionPlainCache,action)+' (exact resource)';option.title=action;select.append(option)}for(const d of rightsDefinitions){const option=document.createElement('option');option.value=selectorActionValue({Action:d.Definition.Action,ResourceProfile:d.Definition.ResourceProfile});option.textContent=permissionLabel(d.Label,d.Definition.Action)+' ('+profilePhrase(d.Definition.ResourceProfile)+(d.Editable?'':', view-only')+')';option.title=d.Definition.Action+' — '+d.Definition.ResourceProfile;option.disabled=!d.Editable;select.append(option)}for(const bundle of rightsBundles){const option=document.createElement('option');option.value='bundle:'+bundle.BundleRef;option.textContent=permissionLabel(bundle.Label,bundle.BundleRef)+' (a set of permissions'+(bundle.Editable?'':', view-only')+')';option.title=bundle.BundleRef;option.disabled=!bundle.Editable;select.append(option)}}
-function rebuildCapabilityFilter(){const select=el('rights-capability-filter'),value=select.value;select.replaceChildren();const all=document.createElement('option');all.value='';all.textContent='All capabilities';select.append(all);for(const source of Array.from(el('rights-action').options||el('rights-action').children||[])){if(source.value.startsWith('bundle:'))continue;const option=document.createElement('option');option.value=source.value;option.textContent=source.textContent;option.title=source.title||'';select.append(option)}select.value=Array.from(select.options||select.children||[]).some(o=>o.value===value)?value:''}
+function rebuildCapabilityFilter(){const select=el('rights-capability-filter'),value=select.value;select.replaceChildren();const all=document.createElement('option');all.value='';all.textContent='All kinds';select.append(all);for(const source of Array.from(el('rights-action').options||el('rights-action').children||[])){if(source.value.startsWith('bundle:'))continue;const option=document.createElement('option');option.value=source.value;option.textContent=source.textContent;option.title=source.title||'';select.append(option)}select.value=Array.from(select.options||select.children||[]).some(o=>o.value===value)?value:''}
 el('rights-capability-filter').onchange=()=>{rightsCursor='';return rightsList(undefined,true)};
 let rightsNamesPromise=null;
 async function loadRightsSecretNames(){if(rightsNamesPromise)return rightsNamesPromise;rightsNamesPromise=(async()=>{const names=new Set();let cursor='';try{for(let pages=0;pages<64;pages++){const page=await call('/rights?credential_names=1&cursor='+encodeURIComponent(cursor));if(page.Outcome!=='page'){show('rights-names-status','Saved names are unavailable. Enter the exact name.');return}for(const name of page.Names||[])names.add(name);if(page.Complete){show('rights-names-status','Suggestions list saved names in this Panel account. For another account, enter its exact name.');break}if(!page.Next||page.Next===cursor)throw Error('Credential metadata listing stopped.');cursor=page.Next;if(pages===63)show('rights-names-status','Suggestions are partial. You can enter another exact name.')}const list=el('rights-secret-names');list.replaceChildren();for(const name of [...names].sort()){const option=document.createElement('option');option.value=name;list.append(option)}}catch(e){show('rights-names-status','Saved names are unavailable. Enter the exact name.')}})();return rightsNamesPromise}
@@ -648,9 +658,9 @@ el('agent-messages-ask').onchange=()=>{agentAsk.wanted=!!el('agent-messages-ask'
 // reply-only. Read with the defaults; a switch writes one rule at the
 // revision it was read at, then the list reads again.
 let agentToolsRevision='',agentToolsShown='';const agentToolsRows={last:new Map(),next:new Map()};
-function agentToolsItem(){const s=document.createElement('input');s.type='checkbox';s.className='switch';const box=rightsItem({label:'',controls:[s]});box.toggle=s;s.onchange=()=>agentToolsSave(box,s.checked);return box}
+function agentToolsItem(){const s=document.createElement('input');s.type='checkbox';s.className='switch';const box=rightsItem({label:'',caption:' ',controls:[s]});box.toggle=s;s.onchange=()=>agentToolsSave(box,s.checked);return box}
 async function messageToolsList(){if(rightsClosed)return;try{const v=await call('/rights/message-tools');if(rightsClosed)return;const out=el('agent-tools-list');if(v.outcome!=='page'){agentToolsRevision='';out.replaceChildren();oaSetStatus('agent-tools-status','error',defaultStatus(v.outcome));return}agentToolsRevision=v.revision||'';const shown=JSON.stringify(v.pairs);if(shown===agentToolsShown)return;agentToolsShown=shown;out.replaceChildren();
- for(const pair of v.pairs){const box=rightsKeep(agentToolsRows,pair.senderApp+'|'+pair.receiverApp,agentToolsItem);box.pair=pair;box.row.querySelector('.oa-row-label').textContent=pair.label;box.toggle.setAttribute('aria-label',pair.label);if(!box.saving)box.toggle.checked=!!pair.on;out.append(box)}rightsKept(agentToolsRows)}catch(e){if(!rightsClosed)fail('agent-tools-status',e)}}
+ for(const pair of v.pairs){const box=rightsKeep(agentToolsRows,pair.senderApp+'|'+pair.receiverApp,agentToolsItem);box.pair=pair;box.row.querySelector('.oa-row-label').textContent=pair.label;box.row.querySelector('.oa-row-caption').textContent=pair.caption||'';box.toggle.setAttribute('aria-label',pair.label);if(!box.saving)box.toggle.checked=!!pair.on;out.append(box)}rightsKept(agentToolsRows)}catch(e){if(!rightsClosed)fail('agent-tools-status',e)}}
 async function agentToolsSave(box,on){if(box.saving)return;box.saving=true;box.toggle.disabled=true;try{const r=await call('/rights/message-tools',{revision:agentToolsRevision,sender:box.pair.senderApp,receiver:box.pair.receiverApp,on});if(r.outcome==='applied'){if(r.revision)agentToolsRevision=r.revision;oaSetStatus('agent-tools-status','ok',r.message||'')}else{box.toggle.checked=!on;oaSetStatus('agent-tools-status','error',r.message||defaultStatus(r.outcome))}}catch(e){box.toggle.checked=!on;fail('agent-tools-status',e)}finally{box.saving=false;box.toggle.disabled=false;agentToolsShown='';await messageToolsList()}}
 // Defaults for all apps (rights_defaults.go): one switch per account-wide
 // default, read after each complete permissions read, so a change made
@@ -693,6 +703,9 @@ el('rights-scope').value='one';
 // its first read failed and said so: the page is ready either way.
 let rightsFirstDrawn=()=>{};var rightsFirstPage=new Promise(resolve=>{rightsFirstDrawn=resolve});
 var rightsListReady=rightsList();
+// A link to a part under More (Activity's Past answers) opens it.
+function rightsOpenHash(){const id=(location.hash||'').slice(1),target=id&&document.getElementById(id);if(target&&'open' in target)target.open=true}
+rightsOpenHash();if(typeof window.addEventListener==='function')window.addEventListener('hashchange',rightsOpenHash);
 var questionsReady=questions();
 for(const[name,form]of[['grant','rights-grant']]){const edited=event=>{if(name==='grant'&&event?.target?.id&&event.target.id!=='rights-broad-confirm')el('rights-broad-confirm').checked=false;markRightsDraft(name)};el(form).addEventListener('input',edited);el(form).addEventListener('change',edited);el('rights-review-'+name).onclick=()=>reviewRightsDraft(name)}
 if(typeof window.addEventListener==='function')window.addEventListener('pagehide',()=>{rightsClosed=true;stopRightsWatch();invalidateRightsSnapshot()});

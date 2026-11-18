@@ -225,11 +225,19 @@ dataclass ChatReasoningApplied
   budget: int | None
   support: ChatReasoningSupport | str
   budget_support: ChatReasoningSupport | None
+  level: ChatReasoningLevel | None
 enum ChatReasoningEffort
   NONE = 'none'
   LOW = 'low'
   MEDIUM = 'medium'
   HIGH = 'high'
+enum ChatReasoningLevel
+  NONE = 'none'
+  LOW = 'low'
+  MEDIUM = 'medium'
+  HIGH = 'high'
+  MAX = 'max'
+  ON = 'on'
 enum ChatReasoningSupport
   APPLIED = 'applied'
   APPROXIMATED = 'approximated'

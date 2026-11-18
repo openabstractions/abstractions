@@ -12,7 +12,7 @@ assert(inference.includes('selectionPolicySection +') && /inferenceScript \+ .*l
 assert(!fs.readFileSync(__dirname + '/registry_page.go', 'utf8').includes('selection-section'), 'the Providers page does not carry it');
 assert(!/<textarea|<input/.test(markup), 'the choice group has no text field');
 assert(!/selection-program|selection-name|selection-candidates|This Panel/.test(go), 'no typed program path, policy name or candidate list');
-assert(/<div id="selection-fallback" hidden>` \+ oaExpander\("Fallback order"/.test(markup), 'the fallback order sits behind an expander, shown once an app is listed');
+assert(/<div id="selection-fallback" hidden>` \+ oaExpanderCaption\("If a model can.t run"/.test(markup), 'the fallback order sits behind an expander, shown once an app is listed');
 assert(markup.includes('id="models-profile" aria-label="Defaults for" disabled></select>'), 'uses arrive from the router catalogue');
 
 const shell = fs.readFileSync(__dirname + '/panel_shell.go', 'utf8');
@@ -77,7 +77,8 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r =>
  page=run(()=>({ok:true,json:async()=>({outcome:'page',entries})}));await settle();
  assert.deepStrictEqual(page.reads.map(r=>r.name),['first','second'],'two names use separate policy reads');
  assert.deepStrictEqual(page.defaultReads.map(r=>r.name),['first','oa-chat-default','second'],'account defaults keep the exact named-policy scopes');
- assert(page.element('selection-apps').children[0].parts.label.textContent.includes('first'));
+ assert.strictEqual(page.element('selection-apps').children[0].parts.label.textContent,'Editor','a declared name without a title stays out of the words');
+ assert.strictEqual(page.element('selection-apps').children[0].parts.label.title,'first','its name is on the label for the curious');
  for(const use of ['chat','image','embed','transcription','speech','live','video']){
   entries=[declared('editor',[[use+'-choice',use]])];page.element('models-profile').value=use;await page.refresh();await settle();
   assert.strictEqual(page.reads.at(-1).name,use+'-choice','all existing use filters use declared names');
@@ -103,7 +104,7 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r =>
   const hosted={settings:{offers:[{Family:'deepseek-chat',Names:['deepseek-chat'],Servers:['deepseek']}],hosts:[{Entry:{Name:'deepseek',Hosted:true,Credential:''}}]}};
   page=run(()=>({ok:true,json:async()=>({outcome:'page',entries:[declared('editor',[['oa-chat-default','chat']])]})}),null,null,hosted.settings);await settle();
   const row=page.element('selection-defaults').children[0];
-  assert.strictEqual(page.element('selection-apps').children[0].parts.label.textContent,'Chat model for Editor — chat');
+  assert.strictEqual(page.element('selection-apps').children[0].parts.label.textContent,'Editor');
   assert(!row.parts.caption.textContent.includes('oa-chat-default'),'policy names stay out of visible words');
   assert.strictEqual(row.parts.select.value,'','no account default is saved');
   row.parts.select.value='deepseek-chat';page.context.document.activeElement=row.parts.select;

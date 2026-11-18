@@ -8,7 +8,6 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 	"io"
 	"path/filepath"
-	"time"
 )
 
 type claudePluginOptions struct{ action, project, state, cli, registeredProgram, scope string }
@@ -77,7 +76,7 @@ func claudePluginCommand(args []string, output, diagnostics io.Writer) int {
 	if !helper.valid() || o.registeredProgram != "" && ((o.action != "remove" && o.action != "status") || !filepath.IsAbs(o.registeredProgram)) {
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := starterContext()
 	defer cancel()
 	self, err := helper.resolve(ctx)
 	if err != nil {

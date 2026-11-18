@@ -371,7 +371,7 @@ func thirdRound(ctx context.Context, work, helper string, facts integrationFacts
 		o.Error = err.Error()
 		return o
 	}
-	cmd.Env = append(append(os.Environ(), facts.env(chatID, home, "Install check")...))
+	cmd.Env = append(os.Environ(), facts.env(chatID, home, "Install check")...)
 	if f, err := os.Create(filepath.Join(work, facts.Slug+".stderr.log")); err == nil {
 		cmd.Stderr = f
 	}

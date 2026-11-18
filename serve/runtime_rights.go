@@ -40,8 +40,7 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
-// Installation provenance and the marker that records it
-// (research/rights-defaults/DECISION.md §2).
+// Installation provenance and the marker that records it.
 const (
 	installationWhy       = "installation"
 	defaultsMarkerFile    = "defaults-applied"
@@ -54,6 +53,15 @@ const (
 // the in-process decision point its resource services ask, the operator
 // programs that administer it, and the installation rules those programs hold.
 type runtimeRights struct {
+	// fullTools lists removed senders whose full-tools rules are still to go.
+	fullTools *fullToolsRemovals
+	// fullToolsSenderRegistered reports whether a sender app is registered;
+	// nil knows no registry and refuses nothing.
+	fullToolsSenderRegistered func(name string) bool
+	// fullToolsQuestions withdraws the open full-tools questions whose
+	// target match selects; nil withdraws nothing.
+	fullToolsQuestions func(match func(subject, resource string) bool)
+
 	// rolesRefreshFailed is the last logged outcome of the application
 	// roles refresh, under rolesRefreshMu.
 	rolesRefreshMu     sync.Mutex
@@ -66,24 +74,27 @@ type runtimeRights struct {
 	adoptionPrivateState bool
 	// fixtureRoaming is the roaming folder a private runtime's reset checks
 	// read (resetRoaming); empty outside fixtures.
-	fixtureRoaming           string
-	adoptionReadPolicy       bool
-	adoptionInitialize       bool
-	adoptionReadPredecessor  bool
-	adoptionResetHeld        bool
-	policyOutage             bool
-	policy                   *rights.DecisionPolicy
-	automaticReceipts        automaticPermissionReceipts
-	installedPredecessor     func(context.Context) (*predecessorProviderRoster, error)
-	path                     string
-	marker                   string
-	owner                    string
-	kind                     string
-	endpoint                 string
-	operators                []string
-	operatorsSettled         sync.Once
-	panels                   panelRoster
-	applications             *applicationDirectory
+	fixtureRoaming          string
+	adoptionReadPolicy      bool
+	adoptionInitialize      bool
+	adoptionReadPredecessor bool
+	adoptionResetHeld       bool
+	policyOutage            bool
+	policy                  *rights.DecisionPolicy
+	automaticReceipts       automaticPermissionReceipts
+	installedPredecessor    func(context.Context) (*predecessorProviderRoster, error)
+	path                    string
+	marker                  string
+	owner                   string
+	kind                    string
+	endpoint                string
+	operators               []string
+	operatorsSettled        sync.Once
+	panels                  panelRoster
+	applications            *applicationDirectory
+	// savedKeyNamed reports whether account holds a saved key of that name;
+	// the credentials composition sets it before the runtime serves.
+	savedKeyNamed            func(account, name string) bool
 	messagePairing           *runtimePairingState
 	applicationRolesRequired bool
 	// Current independent operator defaults are composed by the Config owner.
@@ -101,22 +112,22 @@ type runtimeRights struct {
 	// firstUseHost admits a complete question for the host selection in ctx.
 	firstUseHost func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, resource string, extension *asks.ExtensionDisplay) string
 	// firstUseExtension is firstUse for a call a browser extension made
-	// through the gateway window (inference ruling 39): the question targets
+	// through the gateway window: the question targets
 	// the browser program and names the extension beside it. Nil admits none.
 	// Assign before serving.
 	firstUseExtension func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string, extension asks.ExtensionDisplay, paired bool) string
-	// awaitQuestions waits for the first-use questions firstUse returned
-	// (runtime_asks.go, INF-W10). Nil waits for none. Assign before serving.
+	// awaitQuestions waits for the first-use questions firstUse returned.
+	// Nil waits for none. Assign before serving.
 	awaitQuestions func(ctx context.Context, subject rwire.Subject, ids []string) bool
 	// confirmAllowedQuestions reads the effect of this frame's settled Allow.
 	confirmAllowedQuestions func(context.Context, rwire.Subject, []string, string) (bool, error)
 	// pendingQuestions returns which of the first-use questions firstUse
-	// returned are still pending about subject (runtime_asks.go, INF-W11).
+	// returned are still pending about subject.
 	// Nil names none. Assign before serving.
 	pendingQuestions        func(subject rwire.Subject, ids []string) ([]string, error)
 	pendingQuestionsContext func(context.Context, rwire.Subject, []string) ([]string, error)
 	// pairedInput admits the paired input-profile question a consuming request
-	// raised (runtime_asks.go, INF-V4). Nil admits none. Assign before serving.
+	// raised. Nil admits none. Assign before serving.
 	pairedInput            func(subject rwire.Subject, publisher func() asks.Publisher, resource string) string
 	pairedInputWithContext func(context.Context, rwire.Subject, func() asks.Publisher, string) string
 	// typedFirstUse admits a canonical service effect after a quiet missing
@@ -133,8 +144,7 @@ type runtimeRights struct {
 	shellElevated func() bool
 	// elevated records what the elevated-callers default admitted.
 	elevated elevatedAdmissions
-	// changes is the operator change gate (runtime_rights_changes.go, rights
-	// RIGHTS-O17); nil until configureChanges.
+	// changes is the operator change gate; nil until configureChanges.
 	changes *rightsChanges
 	// operatorDirect admits a peer's operator edits and answers as the
 	// person's own. The shipped runtime leaves it nil, so only the Panel
@@ -146,7 +156,7 @@ type runtimeRights struct {
 	// zero value on every other runtime.
 	launcher identity.Process
 	// engineCheck is set on engine check's own runtime, whose launcher is
-	// its one editor (architect ruling 48a.1): no Panel window, presenter,
+	// its one editor: no Panel window, presenter,
 	// exempt caller or person's question edits or answers there.
 	engineCheck bool
 	// composedChanges lets a test adjust the change gate once it is composed;
@@ -309,7 +319,7 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 	r.policy.BeforeRemoval = r.recordAutomaticPermissionRemoval
 	r.stopDevTrust = followDevTrust(start)
 	r.serving = runtimeServingProcess(func(err error) { slog.Warn(err.Error()) })
-	// Account-wide defaults (rights RIGHTS-R22, VISION 2026-10-07): every
+	// Account-wide defaults: every
 	// program of this account may register itself, ask, announce, notify and
 	// download unless its own rule or the switch says otherwise. A script host
 	// never receives one; a remote peer's mapped namespace is another account.
@@ -339,14 +349,13 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 
 // ownProgramPeer admits, as the person's own operator, the process that
 // started this runtime when it runs the runtime's own program under this
-// account outside every box. Only engine check's runtime (--engine-check,
-// architect ruling 48.1) sets it: that isolated runtime is the check's,
+// account outside every box. Only engine check's runtime sets it: that isolated runtime is the check's,
 // started by the check from its own program, and the check writes its test
 // rules and its package's declaration there as its operator. Its policy
 // governs that runtime's state folder alone, which the check removes when it
 // ends; the person's runtime and every other isolated one keep RIGHTS-O17.
 // The launcher is named by its process instance, read when this runtime
-// starts and compared by identity.SameProcessInstance (ID-M8), so a later
+// starts and compared by identity.SameProcessInstance, so a later
 // process that reuses the id is not the launcher.
 func (r *runtimeRights) ownProgramPeer(peer *identity.Peer) bool {
 	if peer == nil || len(r.operators) == 0 || r.launcher.PID <= 1 || r.launcher.StartTime.IsZero() && r.launcher.Generation == 0 {
@@ -386,8 +395,7 @@ func defaultExcluded(s rwire.Subject) bool {
 // default: the person's one switch for messages between their kept agents,
 // off until they turn it on, covering only the current kept-agent class
 // (agentMessageCovered), and the elevated-callers default: on after a fresh
-// install, covering an elevated local native peer of this account
-// (runtime_elevated.go, rights RIGHTS-R27).
+// install, covering an elevated local native peer of this account.
 func (r *runtimeRights) accountDefaults() []rights.AccountDefault {
 	return append(grants.RuntimeAccountDefaults(),
 		rights.AccountDefault{Name: rights.DefaultAgentMessages, Action: ActionApplicationMessage, EveryResource: true, Off: true, Covers: r.agentMessageCovered},
@@ -456,8 +464,7 @@ func (r *runtimeRights) prepareAgentMessageClass(ctx context.Context) {
 }
 
 // refuseAnswerer refuses enrolling an operator program or a program that
-// runs foreign code as the answerer for every app (rights RIGHTS-R16, asks
-// ASK-R7): optional Stop cleanup takes permits the answerer set, and an
+// runs foreign code as the answerer for every app: optional Stop cleanup takes permits the answerer set, and an
 // operator sets the person's own rules; every script a script host runs, or
 // any code a Bun standalone executable that honours BUN_BE_BUN is handed,
 // would answer. The foreign-code part is the answerer rule's own
@@ -576,7 +583,7 @@ type panelRoster struct {
 	imagePaths []string
 	reserved   []string
 	// presenters are the installed Asks presenter's images: the program that
-	// draws the person-only popups for the Panel (rights RIGHTS-O17), and
+	// draws the person-only popups for the Panel, and
 	// presenterPaths the paths they were opened from.
 	presenters     []fileid.Handle
 	presenterPaths []string
@@ -588,8 +595,7 @@ type panelRoster struct {
 // folder; the moved original then fails closed, as does any image no longer at
 // its path. program, the path the caller's image was opened from, must be
 // that held path by name (product.SameProgram): a hard link to the image
-// under another name fails, and the installed name keeps working (security
-// review of RULING-2026-12-06-presenter-declarer).
+// under another name fails, and the installed name keeps working.
 func currentImage(ctx context.Context, image fileid.FileID, program string, held []fileid.Handle, paths []string) bool {
 	for i, h := range held {
 		if !image.Equal(h.FileID()) || i >= len(paths) || !product.SameProgram(program, paths[i]) {
@@ -659,6 +665,16 @@ func (p panelRoster) excludes(ctx context.Context, image fileid.FileID) bool {
 	return false
 }
 
+// presenterWithheld are the operator installation rules the question
+// presenter does not hold.
+var presenterWithheld = map[string]bool{routerservice.ActionResidentLoad: true, routerservice.ActionResidentUnload: true}
+
+// panelWindow reports whether a live peer is the Panel window by file
+// identity: the person's own route.
+func (r *runtimeRights) panelWindow(ctx context.Context, peer *identity.Peer) bool {
+	return r != nil && r.isPanelPeer(ctx, peer)
+}
+
 // isPanel matches a stored program subject against this runtime's admitted
 // native images. At live ingress, isPanelPeer also requires the peer view.
 func (r *runtimeRights) isPanel(program string) bool {
@@ -674,7 +690,7 @@ func (r *runtimeRights) isPanelPeer(ctx context.Context, peer *identity.Peer) bo
 }
 
 // boxedPeer reports a peer whose user runs in an operating-system container,
-// an OA box among them (identity ID-O1). A boxed process that starts the
+// an OA box among them. A boxed process that starts the
 // Panel's or the presenter's image is the box, never the person's window.
 func boxedPeer(peer *identity.Peer) bool {
 	if peer == nil {
@@ -711,10 +727,10 @@ func (r *runtimeRights) panelOnlyConfigKeys() configservice.KeyEditPolicy {
 var errNotPanelLogReader = errors.New("runtime: only the Panel reads every application's memory")
 
 // panelLogReads admits the person's Panel to read every application's records
-// in memory (logging LOG-P11, owner choice O3: the person reads always). The
+// in memory. The
 // caller must be an admitted Panel image by file identity, and its whole-history
-// read must be permitted, which a typed application-log block refuses
-// (LOG-P6). Other operator programs, the CLI among them, read only their own
+// read must be permitted, which a typed application-log block refuses.
+// Other operator programs, the CLI among them, read only their own
 // records or under an application-log rule: they print what they read, and
 // memory records exist in no file the caller could read itself.
 func (r *runtimeRights) panelLogReads(history func(context.Context, *identity.Peer) error) func(context.Context, *identity.Peer) error {
@@ -745,8 +761,7 @@ func (r *runtimeRights) isPresenterPeer(ctx context.Context, peer *identity.Peer
 
 // matchesPresenter reports whether program, opened for peer, is the
 // installed Asks presenter image this runtime holds, by file identity. It is
-// the one check behind isPresenterPeer and the Presenter's declarer standing
-// (RULING-2026-12-06-presenter-declarer item 2).
+// the one check behind isPresenterPeer and the Presenter's declarer standing.
 func (r *runtimeRights) matchesPresenter(ctx context.Context, peer fileid.Peer, program string, links fileid.Links) bool {
 	if len(r.panels.presenters) == 0 {
 		return false
@@ -764,8 +779,7 @@ func (r *runtimeRights) matchesPanel(ctx context.Context, peer fileid.Peer, prog
 }
 
 // authorizeOperator admits the operator programs of this account. A process
-// inside an OA box is never one, whatever its image (rights RIGHTS-B1, box
-// admission ruling §3 condition 2): the rights operator, the asks operator
+// inside an OA box is never one, whatever its image: the rights operator, the asks operator
 // doors, machines@1 and the configuration key-read proof refuse it here.
 func (r *runtimeRights) authorizeOperator(_ context.Context, peer *identity.Peer) error {
 	if _, boxed := identity.BoxSubjectOf(peer); boxed {
@@ -854,10 +868,36 @@ func (r *runtimeRights) installContext(ctx context.Context, actions []string, ru
 	r.settleOperatorImages(ctx)
 	var edits []rwire.PolicyRule
 	for _, program := range r.operators {
-		r.returnOperatorRules(ctx, program, rules)
-		edits = append(edits, r.permissionRules(program, rules)...)
+		held := rules
+		if r.matchesPresenter(ctx, fileid.Self, program, fileid.FollowLocalLinks) {
+			held = slices.DeleteFunc(slices.Clone(held), func(rule installationRule) bool { return presenterWithheld[rule.Action] })
+		}
+		if !slices.ContainsFunc(r.panels.imagePaths, func(panel string) bool { return identity.SameSubjectProgram(panel, program) }) {
+			// Deleting what a download kept cannot be undone: only the
+			// Panel window holds it by installation.
+			held = slices.DeleteFunc(slices.Clone(held), func(rule installationRule) bool { return rule.Action == host.DownloadPartialDeleteAction })
+		}
+		r.returnOperatorRules(ctx, program, held)
+		edits = append(edits, r.permissionRules(program, held)...)
 	}
-	return r.ensureAutomaticPermissions(ctx, edits, rights.RuleEdit{By: r.self(), Why: installationWhy})
+	edit := rights.RuleEdit{By: r.self(), Why: installationWhy}
+	batchErr := r.ensureAutomaticPermissions(ctx, edits, edit)
+	if batchErr == nil || ctx.Err() != nil || len(edits) < 2 {
+		return batchErr
+	}
+	// One edit writes the batch; when it is refused, each rule is written on
+	// its own, so a refused rule logs its cause and the others stand. The start fails only when no rule stands.
+	var errs []error
+	for _, rule := range edits {
+		if err := r.ensureAutomaticPermissions(ctx, []rwire.PolicyRule{rule}, edit); err != nil {
+			slog.Warn("rights: installation rule refused", "program", rule.Subject.Program, "action", rule.Action, "resource", rule.Resource, "error", err)
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == len(edits) {
+		return errors.Join(errs...)
+	}
+	return nil
 }
 
 // settleOperatorImages drops, once per start and before the first permit this
@@ -1176,7 +1216,7 @@ func markerBytes(applied map[appliedRule]bool) ([]byte, error) {
 }
 
 // gateByRights has each composed resource service decide its gated actions in
-// the runtime's own process (research/rights-defaults/DECISION.md §1): config
+// the runtime's own process: config
 // ReplaceUser, logging history reads and observation, model lookup per
 // registry, router inventory and routes, and job Submit. Config reads, log
 // writes and a caller's own work stay open. A nil decider makes each gated
@@ -1201,8 +1241,8 @@ func gateByRights(o *host.Options, decider host.Decider) {
 }
 
 // installationRules are the exact rules each operator program holds by
-// installation for the capabilities this composition serves
-// (research/rights-defaults/DECISION.md §2). Model lookup has one rule per
+// installation for the capabilities this composition serves.
+// Model lookup has one rule per
 // composed registry.
 func installationRules(o host.Options, registries []string) []installationRule {
 	rules := []installationRule{
@@ -1223,7 +1263,9 @@ func installationRules(o host.Options, registries []string) []installationRule {
 		// executor: its read and its raise [DL-O1].
 		if kind, ok := o.JobExecutor.(acceptanceprovider.KindOperatorServer); ok && kind.KindOperatorContract() == host.DownloadOperatorResource {
 			rules = append(rules, installationRule{host.DownloadOperatorReadAction, host.DownloadOperatorResource},
-				installationRule{host.DownloadScheduleRaiseAction, host.DownloadOperatorResource})
+				installationRule{host.DownloadScheduleRaiseAction, host.DownloadOperatorResource},
+				installationRule{host.DownloadRestartAction, host.DownloadOperatorResource},
+				installationRule{host.DownloadPartialDeleteAction, host.DownloadOperatorResource})
 		}
 	}
 	for _, registry := range registries {
@@ -1232,11 +1274,18 @@ func installationRules(o host.Options, registries []string) []installationRule {
 	if o.Router != nil {
 		rules = append(rules, installationRule{routerservice.ActionInventory, routerservice.ResourceInventory}, installationRule{routerservice.ActionRoute, host.RoutesResource})
 	}
+	if o.RouterResidents != nil {
+		// Free memory and Load, standing acts: every operator program but
+		// the question presenter (presenterWithheld), on the service itself,
+		// so the rule names no host and carries no host binding.
+		rules = append(rules, installationRule{routerservice.ActionResidentLoad, routerservice.ResourceResidents},
+			installationRule{routerservice.ActionResidentUnload, routerservice.ResourceResidents})
+	}
 	if o.StorageInventoryPolicy != nil {
 		// Setup in the Panel finds a model this machine already holds
 		// through the composed storage inventory, as the Models page reads
 		// the router's inventory.
-		rules = append(rules, installationRule{ActionInventoryRead, storageservice.InventoryResource})
+		rules = append(rules, installationRule{inventoryReadAction, storageservice.InventoryResource})
 		// The composed inventory hides a record that carries a digest from a
 		// reader without content.read on that exact digest. Setup looks for
 		// a copy of each release model file before it asks the person, so

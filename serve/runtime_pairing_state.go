@@ -312,29 +312,70 @@ func openPairingState(ctx context.Context, stateRoot string, create bool) (*runt
 	if err = s.capture(ctx, created); err != nil {
 		return nil, err
 	}
-	if _, _, err = s.read(ctx); err != nil {
+	d, _, err := s.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.renewExpiredIdentity(ctx, d); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
+// pairingClock is the time pairing compares its own certificate dates with.
+var pairingClock = time.Now
+
+// pairingNoExpiry is the RFC 5280 4.1.2.5 value for a certificate with no
+// expiry. Peers are admitted by their pinned public key.
+var pairingNoExpiry = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+
 func newPairingIdentity() ([]byte, []byte, error) {
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, nil, err
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, nil, err
-	}
-	now := time.Now()
-	cert := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "OA runtime"}, DNSNames: []string{"oa-runtime"}, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(365 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+	der, err := pairingCertificate(key, pairingClock().Add(-5*time.Minute))
 	if err != nil {
 		return nil, nil, err
 	}
 	private, err := x509.MarshalPKCS8PrivateKey(key)
 	return private, der, err
+}
+
+func pairingCertificate(key ed25519.PrivateKey, notBefore time.Time) ([]byte, error) {
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, err
+	}
+	cert := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "OA runtime"}, DNSNames: []string{"oa-runtime"}, NotBefore: notBefore, NotAfter: pairingNoExpiry, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
+	return x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
+}
+
+// renewExpiredIdentity replaces this computer's own certificate once its end
+// date has passed. The new certificate has the same key and start date and no
+// end date. A certificate still in its dates stays as it is, because a peer on
+// an earlier release admits only the exact certificate it stored.
+func (s *runtimePairingState) renewExpiredIdentity(ctx context.Context, d pairingDocument) error {
+	own, err := pairingIdentity(d)
+	if err != nil {
+		return err
+	}
+	if !pairingClock().After(own.Leaf.NotAfter) {
+		return nil
+	}
+	_, err = s.change(ctx, d.Revision, func(doc *pairingDocument) error {
+		current, err := pairingIdentity(*doc)
+		if err != nil {
+			return err
+		}
+		renewed, err := pairingCertificate(current.PrivateKey.(ed25519.PrivateKey), current.Leaf.NotBefore)
+		if err != nil {
+			return err
+		}
+		doc.Certificate = renewed
+		return nil
+	})
+	return err
 }
 
 func pairingFileIdentity(ctx context.Context, path string, directory bool) (fileid.StoredFileID, error) {
@@ -526,7 +567,7 @@ func pairingIdentity(d pairingDocument) (tls.Certificate, error) {
 		return tls.Certificate{}, errPairingState
 	}
 	public, ok := cert.PublicKey.(ed25519.PublicKey)
-	if !ok || !bytes.Equal(public, private.Public().(ed25519.PublicKey)) || cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) != nil || !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth) || !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || cert.VerifyHostname("oa-runtime") != nil || time.Now().Before(cert.NotBefore) || !time.Now().Before(cert.NotAfter) {
+	if !ok || !bytes.Equal(public, private.Public().(ed25519.PublicKey)) || cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) != nil || !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth) || !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || cert.VerifyHostname("oa-runtime") != nil {
 		return tls.Certificate{}, errPairingState
 	}
 	return tls.Certificate{Certificate: [][]byte{append([]byte{}, d.Certificate...)}, PrivateKey: private, Leaf: cert}, nil

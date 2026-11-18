@@ -174,7 +174,7 @@ func TestSetupEngineRowsCarryTheirInstaller(t *testing.T) {
 		if engine == setup.PyTorch {
 			return setup.FeatureStatus{}, errors.New("unreadable")
 		}
-		return setup.FeatureStatus{Reason: "Install " + installer.Title + " for OpenAbstractions from its own installer.", Download: installer.Download}, nil
+		return setup.FeatureStatus{Reason: "Install OpenAbstractions for " + installer.Title + " from its own installer.", Download: installer.Download}, nil
 	}
 	catalog := setup.NewCatalog()
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
@@ -184,7 +184,7 @@ func TestSetupEngineRowsCarryTheirInstaller(t *testing.T) {
 	}
 	lemonade := rows[setup.Lemonade].Adapter
 	if lemonade == nil || lemonade.Installed || lemonade.Download != "https://github.com/openabstractions/abstraction-provider-lemonade/releases/latest" ||
-		lemonade.Reason != "Install Lemonade Image for OpenAbstractions from its own installer." {
+		lemonade.Reason != "Install OpenAbstractions for Lemonade Image from its own installer." {
 		t.Fatalf("Lemonade row adapter = %+v", lemonade)
 	}
 	if rows[setup.PyTorch].Adapter != nil || rows[setup.TheNoise].Adapter != nil || read[setup.TheNoise] != 0 || read[setup.PyTorch] != 1 {

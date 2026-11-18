@@ -41,7 +41,8 @@ func completesOnChat3(in CompleteInput) bool {
 }
 
 // chat3Reasoning is the call's reasoning choice as chat@3 options: a budget
-// alone caps high effort.
+// alone caps high effort. chat@3 has four effort words; max travels as high
+// and on as medium.
 func chat3Reasoning(in CompleteInput) (*wire.ChatReasoning, error) {
 	if in.ReasoningEffort == "" && in.ReasoningBudget == 0 {
 		return nil, nil
@@ -51,9 +52,9 @@ func chat3Reasoning(in CompleteInput) (*wire.ChatReasoning, error) {
 	}
 	effort := wire.ChatReasoningEffortHigh
 	if in.ReasoningEffort != "" {
-		parsed, ok := wire.ParseChatReasoningEffort(in.ReasoningEffort)
+		parsed, ok := wire.ParseChatReasoningEffort(chat3Words[in.ReasoningEffort])
 		if !ok {
-			return nil, errors.New("gateway: reasoning_effort is none, low, medium or high")
+			return nil, errors.New("gateway: reasoning_effort is none, low, medium, high, max or on")
 		}
 		effort = parsed
 	}
@@ -65,13 +66,17 @@ func chat3Reasoning(in CompleteInput) (*wire.ChatReasoning, error) {
 	return r, nil
 }
 
+var chat3Words = map[string]string{"none": "none", "low": "low", "medium": "medium", "high": "high", "max": "high", "on": "medium"}
+
 // appliedReasoning is the terminal's reasoning_applied as the tool reports it.
 func appliedReasoning(a *wire.ChatReasoningApplied) *CompleteReasoningApplied {
 	if a == nil {
 		return nil
 	}
 	out := &CompleteReasoningApplied{Support: string(a.Support)}
-	if a.Effort != nil {
+	if a.Level != nil {
+		out.Effort = string(*a.Level)
+	} else if a.Effort != nil {
 		out.Effort = a.Effort.String()
 	}
 	if a.Budget != nil {

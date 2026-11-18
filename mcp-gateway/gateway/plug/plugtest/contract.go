@@ -45,6 +45,22 @@ type ContractCase struct {
 	// refuses the plug's first registration as name_pending, and then
 	// allows it. The register stage fails when no name question was asked.
 	NamePending bool
+	// OpenTurns, when set, names an agent program that starts a turn in an
+	// open chat for a message, and adds the stage open_chat_is_turned.
+	OpenTurns *OpenTurns
+}
+
+// OpenTurns is the agent program's side of the open_chat_is_turned stage.
+// The program starts closed. Its stand-in turn reads the woken message with
+// the pointer's ticket and replies to it.
+type OpenTurns struct {
+	// Turns is the number of turns the program was asked to start in the
+	// second chat.
+	Turns func() int
+	// Open opens the program.
+	Open func()
+	// Idle reports that the program runs no turn now.
+	Idle func() bool
 }
 
 // ContractChat is one chat of the agent program: the environment the
@@ -91,11 +107,16 @@ func RunContract(t *testing.T, c ContractCase) {
 		{"enroll", r.enroll},
 		{"chat_opens", r.openChats},
 		{"message_reaches_open_chat", r.messageReachesOpenChat},
+		{"open_chat_is_turned", r.openChatIsTurned},
 		{"closed_chat_is_woken", r.closedChatIsWoken},
 		{"remove", r.remove},
 	}
 	for _, s := range stages {
-		if !t.Run(s.name, s.run) {
+		began := time.Now()
+		t.Logf("%s stage %s begins", began.Format("15:04:05.000"), s.name)
+		passed := t.Run(s.name, s.run)
+		t.Logf("%s stage %s ends after %s", time.Now().Format("15:04:05.000"), s.name, time.Since(began).Round(time.Millisecond))
+		if !passed {
 			r.showLogs()
 			t.Fatalf("stage %s failed; later stages need it", s.name)
 		}
@@ -354,10 +375,17 @@ func (r *contractRun) register(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := sha256.Sum256(image)
-	operator, err := r.operator(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A runtime under load answers its first resolutions late; the stage
+	// waits for the operator service under the test's own limit.
+	var operator *applications.ApplicationsOperatorClient
+	waitFor(t, "the runtime's operator service", func(ctx context.Context) (bool, string) {
+		var err error
+		operator, err = r.operator(t.Context())
+		if err != nil {
+			return false, err.Error()
+		}
+		return true, ""
+	})
 	if change, err := operator.ExpectConnect(applications.ConnectExpectation{Application: ContractName, Program: mustAbs(t, r.c.Plug), SHA256: hex.EncodeToString(pin[:])}); err != nil || change.Outcome != fwire.ApplicationOutcomeApplied {
 		t.Fatalf("ExpectConnect %s: %+v %v", ContractName, change, err)
 	}
@@ -512,10 +540,21 @@ func (r *contractRun) send(t *testing.T, body string) map[string]any {
 	return out
 }
 
+// mustSend sends body to the open second chat and ends the stage at once
+// unless the send answered sent.
+func (r *contractRun) mustSend(t *testing.T, body string) {
+	t.Helper()
+	out := r.send(t, body)
+	t.Logf("send: %v", out)
+	if out["outcome"] != "sent" {
+		t.Fatalf("a send to the open chat answered %v, want sent", out)
+	}
+}
+
 // messageReachesOpenChat: the second chat reads a message the first sent.
 func (r *contractRun) messageReachesOpenChat(t *testing.T) {
 	body := "contract message " + fmt.Sprint(time.Now().UnixNano())
-	t.Logf("send: %v", r.send(t, body))
+	r.mustSend(t, body)
 	waitFor(t, "the message in the open chat", func(ctx context.Context) (bool, string) {
 		out, err := r.chats[1].call(ctx, gateway.ToolMessagesWait, map[string]any{"wait_ms": pollEvery(t, 0).Milliseconds()})
 		if err != nil {
@@ -524,6 +563,59 @@ func (r *contractRun) messageReachesOpenChat(t *testing.T) {
 		raw, _ := json.Marshal(out)
 		return strings.Contains(string(raw), body), string(raw)
 	})
+}
+
+// openChatIsTurned: with the program closed, a message to the idle open
+// chat starts no turn and the plug logs one line why. With the program
+// open, two messages sent together start one turn, whose reply reaches the
+// first chat. A case without OpenTurns skips the stage.
+func (r *contractRun) openChatIsTurned(t *testing.T) {
+	o := r.c.OpenTurns
+	if o == nil {
+		t.Skip("the agent program starts no turns in open chats")
+	}
+	before := o.Turns()
+	r.mustSend(t, "contract unstarted "+fmt.Sprint(time.Now().UnixNano()))
+	waitFor(t, "the plug's line for a wake that did not start", func(context.Context) (bool, string) {
+		return r.plugLogs(openWakeNotStarted) > 0, "no line"
+	})
+	if n := o.Turns() - before; n != 0 {
+		t.Fatalf("the closed program was asked for %d turns", n)
+	}
+	o.Open()
+	r.mustSend(t, "contract turn a "+fmt.Sprint(time.Now().UnixNano()))
+	r.mustSend(t, "contract turn b "+fmt.Sprint(time.Now().UnixNano()))
+	waitFor(t, "the open chat's turn reply", func(ctx context.Context) (bool, string) {
+		out, err := r.chats[0].call(ctx, gateway.ToolMessagesWait, map[string]any{"wait_ms": pollEvery(t, 0).Milliseconds()})
+		if err != nil {
+			return false, err.Error()
+		}
+		raw, _ := json.Marshal(out)
+		return strings.Contains(string(raw), "reply"), string(raw)
+	})
+	waitFor(t, "the program's turn to end", func(context.Context) (bool, string) {
+		return o.Idle(), "a turn runs"
+	})
+	if n := o.Turns() - before; n != 1 {
+		t.Fatalf("two messages sent together started %d turns, want 1", n)
+	}
+}
+
+// openWakeNotStarted begins the plug's log line for an open chat's wake
+// that started no turn.
+const openWakeNotStarted = "agent plug: open chat wake did not start"
+
+// plugLogs counts the plug log lines that contain text.
+func (r *contractRun) plugLogs(text string) int {
+	names, _ := filepath.Glob(filepath.Join(r.work, "plug-*.stderr.log"))
+	n := 0
+	for _, name := range names {
+		raw, err := readShared(name)
+		if err == nil {
+			n += strings.Count(string(raw), text)
+		}
+	}
+	return n
 }
 
 // closedChatAnswer reports whether a send to a chat with no live connection

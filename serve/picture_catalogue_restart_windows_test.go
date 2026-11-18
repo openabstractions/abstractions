@@ -62,7 +62,7 @@ func TestPictureCatalogueRepairRecoversOnRuntimeRestart(t *testing.T) {
 			strings.HasPrefix(refused.Why, "start_failed:exited:exit status 2: inventoryd serve: configuration:")
 	})
 
-	if grant, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", ActionInventoryRead,
+	if grant, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", inventoryReadAction,
 		"--resource", storageservice.InventoryResource, "--endpoint", options.endpoint); err != nil || grant.Outcome != "applied" {
 		t.Fatalf("grant fixture inventory read: %+v %v", grant, err)
 	}

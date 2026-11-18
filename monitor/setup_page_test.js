@@ -530,7 +530,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
   // A settled readiness status is neither a running preparation nor an
   // install failure. It leaves the approved model and engine on their rows.
   for (const [readiness_state, readiness_reason] of [
-    ['program_missing', 'Install Diffusers Image for OpenAbstractions from its own installer.'],
+    ['program_missing', 'Install OpenAbstractions for Diffusers Image from its own installer.'],
     ['turned_off', 'Turned off'],
     ['program_question', 'Waiting for your answer'],
     ['registration_missing', "Can't make pictures: a registration is missing."],

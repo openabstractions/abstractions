@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/supervision"
 	"github.com/openabstractions/abstraction-storage/go/layout"
@@ -51,19 +50,6 @@ func TestPanelPluginDiagnosticRefusesUntrustedOrAmbiguousValues(t *testing.T) {
 		operation, reason := panelPluginDiagnostic([]byte(tc.raw))
 		if operation != tc.operation || reason != tc.reason {
 			t.Fatalf("got %q/%q, want %q/%q", operation, reason, tc.operation, tc.reason)
-		}
-	}
-}
-
-func TestPanelConfigurationBudgetAllowsPluginOwnerToReport(t *testing.T) {
-	for _, action := range []string{"install", "update", "remove"} {
-		if got := panelConfigurationBudget([]string{"plugin", "claude", action}); got <= 30*time.Second {
-			t.Fatal("Panel preempts the thirty-second plugin owner", action, got)
-		}
-	}
-	for _, args := range [][]string{nil, {"--version"}, {"plugin", "claude", "status"}, {"watch-permission", "claude", "status"}, {"plugin", "other", "install"}} {
-		if got := panelConfigurationBudget(args); got != 25*time.Second {
-			t.Fatal("ordinary command budget changed", args, got)
 		}
 	}
 }

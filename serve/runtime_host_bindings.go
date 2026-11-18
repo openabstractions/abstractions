@@ -88,6 +88,9 @@ type runtimeHostBindings struct {
 	damageEpoch   atomic.Uint64
 	publicationMu sync.Mutex
 	published     chan struct{}
+	// stateMu guards state, closed at each change of current.
+	stateMu sync.Mutex
+	state   chan struct{}
 
 	mu             sync.Mutex
 	started        bool
@@ -265,6 +268,81 @@ func (p *hostBindingPublication) hostRightsReady() bool {
 	return p != nil && p.view != nil && !p.rightsPending
 }
 
+// swapCurrent replaces the publication and wakes every stateChanged waiter:
+// each start and end of an edit, adoption or refresh, good or bad.
+func (b *runtimeHostBindings) swapCurrent(prior, next *hostBindingPublication) bool {
+	if !b.current.CompareAndSwap(prior, next) {
+		return false
+	}
+	b.signalState()
+	return true
+}
+
+// signalState wakes every stateChanged waiter.
+func (b *runtimeHostBindings) signalState() {
+	b.stateMu.Lock()
+	if b.state != nil {
+		close(b.state)
+		b.state = nil
+	}
+	b.stateMu.Unlock()
+}
+
+// stateChanged closes at the next change of the publication. A waiter takes
+// it before reading the publication.
+func (b *runtimeHostBindings) stateChanged() <-chan struct{} {
+	b.stateMu.Lock()
+	defer b.stateMu.Unlock()
+	if b.state == nil {
+		b.state = make(chan struct{})
+	}
+	return b.state
+}
+
+// awaitSettled waits until a host view is published and no refresh, edit or
+// startup adoption of it is running, or ctx ends. A view held for a damaged
+// declaration counts as published: its healthy hosts serve. With no view and
+// nothing running it starts the recovery refresh itself; one that ends
+// without a view is the error.
+func (b *runtimeHostBindings) awaitSettled(ctx context.Context) error {
+	if b == nil {
+		return nil
+	}
+	requested := false
+	for {
+		changed := b.stateChanged()
+		current := b.current.Load()
+		if current != nil && current.view != nil && !current.adopting && current.pending == 0 {
+			return nil
+		}
+		b.recoveryMu.Lock()
+		recovering := b.healQueued || b.healing
+		b.recoveryMu.Unlock()
+		running := current != nil && (current.adopting || current.pending != 0)
+		if !running && !recovering {
+			why := "the host refresh published no view"
+			if current != nil && current.reason != "" {
+				why = current.reason
+			}
+			if requested || b.recovery == nil {
+				return fmt.Errorf("model list: %s", why)
+			}
+			b.requestRecovery()
+			requested = true
+			continue
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			why := "host view not published"
+			if current != nil && current.reason != "" {
+				why = current.reason
+			}
+			return fmt.Errorf("model list: host recovery did not finish (%s): %w", why, ctx.Err())
+		}
+	}
+}
+
 // hostBindingChanged gives a waiter the publication following its decision.
 // It must take this channel before reading Rights. A failed read or a fence
 // alone cannot wake a waiter into treating an unchecked view as current.
@@ -373,7 +451,7 @@ func (b *runtimeHostBindings) recover(ctx context.Context, refresh func(context.
 		b.recoveryMu.Unlock()
 		startup := b.startedRights
 		for ctx.Err() == nil {
-			changed := b.hostBindingChanged()
+			changed := b.stateChanged()
 			current := b.current.Load()
 			if current.hostRightsReady() && !current.held && !b.retrying.Load() {
 				break
@@ -402,6 +480,7 @@ func (b *runtimeHostBindings) recover(ctx context.Context, refresh func(context.
 		b.recoveryMu.Lock()
 		b.healing = false
 		b.recoveryMu.Unlock()
+		b.signalState()
 	}
 }
 
@@ -450,7 +529,7 @@ func (b *runtimeHostBindings) withdrawChangedHostBindings(files []providerFile) 
 		}
 		next := *prior
 		next.view = nextView
-		if b.current.CompareAndSwap(prior, &next) {
+		if b.swapCurrent(prior, &next) {
 			return
 		}
 	}
@@ -505,7 +584,7 @@ func (b *runtimeHostBindings) swapPending(prior, next *hostBindingPublication) b
 	} else {
 		next.pendingDone = nil
 	}
-	if !b.current.CompareAndSwap(prior, next) {
+	if !b.swapCurrent(prior, next) {
 		return false
 	}
 	if next.pending == 0 && drained != nil {
@@ -643,7 +722,7 @@ func (p *runtimeProviders) recordApplicationHostLoss() bool {
 		next.view = nil
 		next.write = hostBindingWrite{sequence: next.write.sequence + 1}
 		next.refreshAfterAdoption = next.adopting
-		if b.current.CompareAndSwap(prior, &next) {
+		if b.swapCurrent(prior, &next) {
 			return next.refreshAfterAdoption
 		}
 	}
@@ -682,7 +761,7 @@ func (p *runtimeProviders) recordHostReplacements(ctx context.Context, before ma
 		}
 		updated := *current
 		updated.write.replacements = replacements
-		if b.current.CompareAndSwap(current, &updated) {
+		if b.swapCurrent(current, &updated) {
 			return
 		}
 	}
@@ -818,7 +897,7 @@ func (p *runtimeProviders) joinStartupHostMutation(ctx context.Context, needsVie
 	// deadline: a person's Allow answered while the Presenter registers the
 	// model host saves once that registration publishes.
 	for needsView {
-		changed := b.hostBindingChanged()
+		changed := b.stateChanged()
 		if b.current.Load().hostRightsReady() {
 			break
 		}
@@ -877,7 +956,7 @@ func (b *runtimeHostBindings) finishAdoption(claim *hostBindingPublication) (*ho
 	for {
 		prior := b.current.Load()
 		next := &hostBindingPublication{pending: prior.pending, adopted: b.adopted, write: prior.write}
-		if b.current.CompareAndSwap(prior, next) {
+		if b.swapCurrent(prior, next) {
 			return next, prior == claim, prior.refreshAfterAdoption
 		}
 	}
@@ -1234,7 +1313,7 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 		// read. Once claimed, writers refuse before authority effects
 		// until the profile change and its receipts finish.
 		claim := &hostBindingPublication{adopting: true, write: fence.write}
-		if !b.current.CompareAndSwap(fence, claim) {
+		if !b.swapCurrent(fence, claim) {
 			return b.startupDisplaced(), nil
 		}
 		intact := false

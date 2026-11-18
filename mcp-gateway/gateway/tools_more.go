@@ -149,6 +149,8 @@ type toolSession struct {
 	mu     sync.Mutex
 	hidden map[string]bool
 	added  map[string]bool
+	// shown are the tools the session's last tools/list answer held.
+	shown map[string]bool
 }
 
 func newDisclosure(backend Backend) *disclosure {
@@ -298,6 +300,14 @@ func (d *disclosure) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 			}
 			copy.Tools = append(copy.Tools, tool)
 		}
+		state.mu.Lock()
+		if params, ok := request.GetParams().(*mcp.ListToolsParams); !ok || params == nil || params.Cursor == "" || state.shown == nil {
+			state.shown = map[string]bool{}
+		}
+		for _, tool := range copy.Tools {
+			state.shown[tool.Name] = true
+		}
+		state.mu.Unlock()
 		d.startMediaPolicyReads(ctx, state)
 		return &copy, nil
 	}

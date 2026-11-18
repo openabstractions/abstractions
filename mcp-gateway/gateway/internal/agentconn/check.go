@@ -28,9 +28,9 @@ type checkSession interface {
 }
 
 func connectionCheck(output io.Writer) int {
-	// Reserve three seconds for CommandTransport's bounded stdin/terminate/kill
-	// shutdown. The same work context covers selection, initialization and reads.
-	ctx, cancel := context.WithTimeout(context.Background(), 17*time.Second)
+	// The check runs until its starter ends it. The same work context covers
+	// selection, initialization and reads.
+	ctx, cancel := starterContext()
 	defer cancel()
 	return checkConnection(ctx, output, func(ctx context.Context) (string, error) {
 		selected, err := bootstrap.SelectInstalled(ctx)
@@ -76,7 +76,17 @@ func connectCheckCommand(ctx context.Context, cmd *exec.Cmd) (checkSession, erro
 	// resolver paths, application names, model names or service error text.
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = time.Second
-	return checkClient(ctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second})
+	return checkClient(ctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: checkExitGrace(ctx)})
+}
+
+// checkExitGrace is how long Close waits for the child to exit after its
+// input closes: the rest of the caller's time. Without a caller deadline the
+// wait lasts until the child exits or the caller's context ends it.
+func checkExitGrace(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return max(time.Until(deadline), time.Nanosecond)
+	}
+	return time.Duration(1<<63 - 1)
 }
 
 // checkClient connects the check's MCP client over transport. Its name

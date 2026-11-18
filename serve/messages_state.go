@@ -405,9 +405,6 @@ func (s *messageStore) checkScopedEvent(ctx context.Context, ref messageEventRef
 	return messageEventPending, nil
 }
 
-func (s *messageStore) observeEvent(ctx context.Context, ref messageEventRef) error {
-	return s.observeScopedEvent(ctx, ref, false)
-}
 func (s *messageStore) observeScopedEvent(ctx context.Context, ref messageEventRef, receiver bool) error {
 	return cas.ChangeLimitContext(ctx, s.statePath(ref.Key, ref.Token), messageStateLimit, func(raw []byte) ([]byte, error) {
 		r, err := s.readRecord(ctx, ref.Key)

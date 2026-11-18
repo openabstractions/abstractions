@@ -181,7 +181,7 @@ func TestLiveHostTheSmallestGGUFUnderALease(t *testing.T) {
 		t.Helper()
 		rule(who, action, resource, true)
 	}
-	permit(subject, ActionInventoryRead, storageservice.InventoryResource)
+	permit(subject, inventoryReadAction, storageservice.InventoryResource)
 	permit(subject, contentReadAction, storageservice.InventoryResource)
 	permit(subject, resourceservice.ActionTableRead, resourceservice.ResourceAccount)
 	permit(subject, resourceservice.ActionHold, instrument.Card0)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
@@ -43,8 +44,16 @@ func (p adopterExtensionPin) hasProductIdentity() bool {
 	return p.ProductCode != "" || p.PackageCode != "" || p.UpgradeCode != ""
 }
 
+// isPackageFile reports whether file is the package of app id at version:
+// OpenAbstractions-for-<App>-<version>.msi, with <App> the id in any letter
+// case, or the earlier <id>-<version>.msi.
+func isPackageFile(file, id, version string) bool {
+	return file == id+"-"+version+".msi" ||
+		(strings.HasPrefix(file, "OpenAbstractions-for-") && strings.EqualFold(file, "OpenAbstractions-for-"+id+"-"+version+".msi"))
+}
+
 func (p adopterExtensionPin) desktopPackage(schema int, tag string) (*DesktopIntegration, error) {
-	if schema != 2 || tag != "v"+p.Version || !fixupVersion.MatchString(p.Version) || p.File != p.ID+"-"+p.Version+".msi" ||
+	if schema != 2 || tag != "v"+p.Version || !fixupVersion.MatchString(p.Version) || !isPackageFile(p.File, p.ID, p.Version) ||
 		!assetSHA.MatchString(p.SHA256) || p.Bytes <= 0 || p.Bytes >= 128<<20 || !fixupUpgradeCode.MatchString(p.ProductCode) ||
 		(p.PackageCode != "" && !fixupUpgradeCode.MatchString(p.PackageCode)) ||
 		p.ConnectorSHA256 != "" || p.ConnectorBytes != 0 {

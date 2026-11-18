@@ -333,6 +333,8 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 	// refusal is therefore final only when a fresh attempt confirms it.
 	suspect := false
 	replacing, parkRetry := false, false
+	// lossTold is set once this outage's lost admission is in the log.
+	lossTold := false
 	// parkDelay spaces the retries that requests make while parked.
 	parkDelay, parkNotBefore := agentReadmitFirstDelay, time.Time{}
 	// registrationReadmit is set once a confirmed inbox refusal waited for
@@ -366,7 +368,7 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				if admitted {
 					diagnostic.Readmitted(ctx)
 				}
-				admitted = true
+				admitted, lossTold = true, false
 				log.Printf("agent presence: admitted instance=%s", instance)
 			}, true, nil)
 		})
@@ -437,7 +439,15 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 			}
 			observeAgentParkedRefusal(admission)
 			diagnostic.ObserveReceiving(ctx, "binding_unavailable", "", "")
+			step := chatpresence.Step(err)
+			if step == "" {
+				step = "admission"
+			}
 			if !replacing && !ambiguous {
+				if !lossTold {
+					lossTold = true
+					log.Printf("agent presence: lost its admission at %s: %s; admitting again until it holds", step, chatpresence.Verdict(err))
+				}
 				// A runtime that restarts in place keeps its generation
 				// source quiet. The ordinary backoff retries the full native
 				// admission; a verified generation still wakes it at once.
@@ -478,13 +488,14 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				}
 				continue
 			}
+			log.Printf("agent presence: parked after a lost admission at %s: %s; the next start of OpenAbstractions admits again", step, chatpresence.Verdict(err))
 			if !waitAgentRuntimeReplacement(ctx, recovery, generation) {
 				// A closed recovery source does not close host stdio or make
 				// a timer a substitute for verified generation evidence.
 				<-ctx.Done()
 				return
 			}
-			replacing, suspect = true, false
+			replacing, suspect, lossTold = true, false, false
 			continue
 		case final && ambiguous && !suspect:
 			// Confirm with one fresh resolve, Announce and InboxOpen one

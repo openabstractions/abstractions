@@ -19,7 +19,7 @@ func TestCodexQueueResumeCapabilityUsesHeldImage(t *testing.T) {
 				cli.err = errors.New("changed")
 			}
 			calls := 0
-			err := checkCodexQueueResume(context.Background(), cli, "owned-directory", func(ctx context.Context, program, directory string, args []string) (codexCLIResult, error) {
+			err := checkCodexQueueResume(context.Background(), cli, "owned-directory", func(ctx context.Context, program, directory string, args []string) (cliResult, error) {
 				calls++
 				if program != cli.Program() || directory != "owned-directory" || !reflect.DeepEqual(args, []string{"queue", "--help"}) {
 					t.Fatal(program, directory, args)
@@ -27,7 +27,7 @@ func TestCodexQueueResumeCapabilityUsesHeldImage(t *testing.T) {
 				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
 					t.Fatal("unbounded help")
 				}
-				out := codexCLIResult{Output: []byte("Options:\n  --resume\n")}
+				out := cliResult{Output: []byte("Options:\n  --resume\n")}
 				switch mode {
 				case "unsupported":
 					out.Output = []byte("Options:\n  --thread\n")
@@ -49,11 +49,11 @@ func TestCodexQueueResumeCapabilityUsesHeldImage(t *testing.T) {
 
 func TestCodexReceiverZeroExitWarningIsUnknownAndConsumed(t *testing.T) {
 	b := codexReceiverTestBinding(t)
-	p := new(codexReceiverProgress)
+	p := new(receiverProgress)
 	queues := 0
-	run := func(context.Context, string, string, []string) (codexCLIResult, error) {
+	run := func(context.Context, string, string, []string) (cliResult, error) {
 		queues++
-		return codexCLIResult{Diagnostic: []byte("resume failed")}, nil
+		return cliResult{Diagnostic: []byte("resume failed")}, nil
 	}
 	pendingUntil := time.Now().Add(min(time.Minute, testBound(t))).UnixMilli()
 	watch := codexReceiverTestWatch(func(context.Context, gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
@@ -61,7 +61,7 @@ func TestCodexReceiverZeroExitWarningIsUnknownAndConsumed(t *testing.T) {
 	})
 	stop := errors.New("done")
 	pause := func(context.Context, time.Duration) error { return stop }
-	err := runCodexInboxReceiverProgress(context.Background(), b, watch, run, time.Now, pause, p)
+	err := runInboxReceiverProgress(context.Background(), b, watch, run, time.Now, pause, p)
 	var uncertain *codexReceiverQueueError
 	if !errors.As(err, &uncertain) || queues != 1 {
 		t.Fatal(err, queues, p)
@@ -70,11 +70,11 @@ func TestCodexReceiverZeroExitWarningIsUnknownAndConsumed(t *testing.T) {
 
 func TestCodexReceiverZeroExitKnownWarningIsAccepted(t *testing.T) {
 	b := codexReceiverTestBinding(t)
-	p := new(codexReceiverProgress)
+	p := new(receiverProgress)
 	queues := 0
-	run := func(context.Context, string, string, []string) (codexCLIResult, error) {
+	run := func(context.Context, string, string, []string) (cliResult, error) {
 		queues++
-		return codexCLIResult{Diagnostic: []byte("could not resume thread abc: start a local daemon")}, nil
+		return cliResult{Diagnostic: []byte("could not resume thread abc: start a local daemon")}, nil
 	}
 	pendingUntil := time.Now().Add(min(time.Minute, testBound(t))).UnixMilli()
 	watch := codexReceiverTestWatch(func(context.Context, gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
@@ -82,7 +82,7 @@ func TestCodexReceiverZeroExitKnownWarningIsAccepted(t *testing.T) {
 	})
 	stop := errors.New("done")
 	pause := func(context.Context, time.Duration) error { return stop }
-	err := runCodexInboxReceiverProgress(context.Background(), b, watch, run, time.Now, pause, p)
+	err := runInboxReceiverProgress(context.Background(), b, watch, run, time.Now, pause, p)
 	if !errors.Is(err, stop) || queues != 1 {
 		t.Fatal(err, queues, p)
 	}

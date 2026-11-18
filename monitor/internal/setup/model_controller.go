@@ -17,6 +17,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 // ModelStager is the provider's private, verified BF16 staging and
@@ -1203,7 +1204,14 @@ func removeMismatchedModelStage(ctx context.Context, target string, failure erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return os.Remove(target)
+	// A linked result's name carries the read-only mark; layout.UnlinkSame
+	// removes this name only while it leads to the held file, and keeps the
+	// mark on the result's other names.
+	err := layout.UnlinkSame(target, held.File())
+	if errors.Is(err, layout.ErrChanged) {
+		return failure
+	}
+	return err
 }
 
 func checkModelStage(ctx context.Context, path string, pin PinnedDownload) error {

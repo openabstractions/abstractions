@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 func main() {
@@ -37,6 +38,9 @@ func main() {
 		}
 	}
 	servers := document[key]
+	if args[1] != "get" {
+		work(filepath.Dir(path))
+	}
 	switch {
 	case args[1] == "add-json": // add-json NAME JSON --scope user
 		var entry any
@@ -74,4 +78,25 @@ func main() {
 func fail(text string) {
 	fmt.Fprintln(os.Stderr, text)
 	os.Exit(1)
+}
+
+// work stands in for a slow computer. A file named fake-work in the settings
+// folder holds how long a change takes, or "hang" for a change that never
+// ends; the CLI writes fake-started before it waits.
+func work(dir string) {
+	raw, err := os.ReadFile(filepath.Join(dir, "fake-work"))
+	if err != nil {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fake-started"), nil, 0o600); err != nil {
+		fail(err.Error())
+	}
+	if strings.TrimSpace(string(raw)) == "hang" {
+		select {}
+	}
+	took, err := time.ParseDuration(strings.TrimSpace(string(raw)))
+	if err != nil {
+		fail(err.Error())
+	}
+	time.Sleep(took)
 }

@@ -46,31 +46,49 @@ var factoryResetUninstallPath = `Software\Microsoft\Windows\CurrentVersion\Unins
 // guard. The user follows the existing uninstall flow; reset never kills or
 // unregisters a foreign process. Ambiguous inspection fails closed. The
 // refusal names every product, service and program that is left and how to
-// remove or close it.
-func factoryResetOffline() error {
-	products, err := factoryResetProducts()
+// remove or close it. A Setup entry holds no program of its own: each
+// product its chain installed has its own entry, which still refuses. The
+// reset writes each Setup entry to out with the command that removes it.
+func factoryResetOffline(out io.Writer) error {
+	products, setups, err := factoryResetProducts()
 	if err != nil {
 		return err
 	}
-	service, err := factoryResetService()
+	running, err := factoryResetRunning()
 	if err != nil {
 		return err
 	}
-	programs, err := factoryResetPrograms()
-	if err != nil {
-		return err
-	}
-	left := slices.Concat(products, service, programs)
+	left := slices.Concat(products, running)
 	if len(left) == 0 {
+		for _, line := range setups {
+			if _, err := io.WriteString(out, line+"\n"); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
-	return errors.New("factory-reset: OpenAbstractions is still installed or running. Nothing was reset. Finish these first:\n  " + strings.Join(left, "\n  "))
+	return errors.New("factory-reset: OpenAbstractions is still installed or running. Nothing was reset. Finish these first:\n  " + strings.Join(slices.Concat(left, setups), "\n  "))
 }
 
+// factoryResetRunning is one line for the OA service and for each OA program
+// that runs; tests replace it.
+var factoryResetRunning = func() ([]string, error) {
+	service, err := factoryResetService()
+	if err != nil {
+		return nil, err
+	}
+	programs, err := factoryResetPrograms()
+	return slices.Concat(service, programs), err
+}
+
+// setupBundleUpgradeCode is the family of every "OpenAbstractions Setup"
+// bundle (installer/apps/bundle.wxs).
+const setupBundleUpgradeCode = "{5C2E44B1-6F0B-4D7E-9B1F-2E7A0C3D9A41}"
+
 // factoryResetProducts is one line for each installed OpenAbstractions
-// product, the Setup entries Windows hides from Settings included.
-func factoryResetProducts() ([]string, error) {
-	var lines []string
+// product, and apart from them one line for each Setup entry Windows hides
+// from Settings.
+func factoryResetProducts() (products, setups []string, err error) {
 	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
 		for _, view := range []uint32{registry.WOW64_64KEY, registry.WOW64_32KEY} {
 			k, err := registry.OpenKey(root, factoryResetUninstallPath, registry.READ|view)
@@ -78,57 +96,71 @@ func factoryResetProducts() ([]string, error) {
 				continue
 			}
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			names, err := k.ReadSubKeyNames(-1)
 			if err != nil {
 				k.Close()
-				return nil, err
+				return nil, nil, err
 			}
 			for _, name := range names {
-				line, err := factoryResetProduct(k, name, view)
+				line, setup, err := factoryResetProduct(k, name, view)
 				if err != nil {
 					k.Close()
-					return nil, err
+					return nil, nil, err
 				}
 				// Both views list one per-account entry.
-				if line != "" && !slices.Contains(lines, line) {
-					lines = append(lines, line)
+				if line == "" || slices.Contains(products, line) || slices.Contains(setups, line) {
+					continue
+				}
+				if setup {
+					setups = append(setups, line)
+				} else {
+					products = append(products, line)
 				}
 			}
 			k.Close()
 		}
 	}
-	return lines, nil
+	return products, setups, nil
 }
 
 // factoryResetProduct is the line of the uninstall entry name, empty for a
-// product that is not OpenAbstractions.
-func factoryResetProduct(list registry.Key, name string, view uint32) (string, error) {
+// product that is not OpenAbstractions. setup reports a hidden Setup bundle
+// entry.
+func factoryResetProduct(list registry.Key, name string, view uint32) (line string, setup bool, err error) {
 	entry, err := registry.OpenKey(list, name, registry.READ|view)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer entry.Close()
 	display, _, err := entry.GetStringValue("DisplayName")
 	if err != nil && !errors.Is(err, registry.ErrNotExist) {
-		return "", err
+		return "", false, err
 	}
 	publisher, _, _ := entry.GetStringValue("Publisher")
 	if !strings.Contains(strings.ToLower(display), "openabstractions") && !(display == "Abstraction" && publisher == "Open Abstractions") {
-		return "", nil
+		return "", false, nil
 	}
 	if version, _, err := entry.GetStringValue("DisplayVersion"); err == nil && !strings.Contains(display, version) {
 		display += " " + version
 	}
 	if hidden, _, err := entry.GetIntegerValue("SystemComponent"); err != nil || hidden != 1 {
-		return display + ": uninstall it in Settings > Apps > Installed apps.", nil
+		return display + ": uninstall it in Settings > Apps > Installed apps.", false, nil
 	}
+	families, _, _ := entry.GetStringsValue("BundleUpgradeCode")
+	setup = slices.ContainsFunc(families, func(code string) bool { return strings.EqualFold(code, setupBundleUpgradeCode) })
 	command, _, err := entry.GetStringValue("QuietUninstallString")
-	if err != nil || command == "" {
-		return display + ": Windows hides it in Settings. Its uninstall entry is " + name + ".", nil
+	if setup {
+		if err != nil || command == "" {
+			return display + " is left in Windows' list of installed programs and holds no program. Its entry is " + name + ".", true, nil
+		}
+		return display + " is left in Windows' list of installed programs and holds no program. To remove it, run in PowerShell: & " + command, true, nil
 	}
-	return display + ": Windows hides it in Settings. Run in PowerShell: & " + command, nil
+	if err != nil || command == "" {
+		return display + ": Windows hides it in Settings. Its uninstall entry is " + name + ".", false, nil
+	}
+	return display + ": Windows hides it in Settings. Run in PowerShell: & " + command, false, nil
 }
 
 func factoryResetService() ([]string, error) {

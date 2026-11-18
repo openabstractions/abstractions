@@ -490,6 +490,17 @@ type ChangeRequestState struct
 type ChangeRequestPage struct
   Outcome PolicyPageOutcome
   Requests []ChangeRequestState
+type SetRulesChange struct
+  ExpectedRevision string
+  Rules []PolicyRule
+  TTLMs int64
+  Why string
+type SetRulesRequest struct
+  State ChangeRequestState
+  Change *SetRulesChange
+type SetRulesRequestPage struct
+  Outcome PolicyPageOutcome
+  Requests []SetRulesRequest
 type PermissionKey struct
   Action string
   ResourceProfile string
@@ -712,6 +723,8 @@ type AuthorizationOperator interface
   RequestChange(change PolicyChange, waitMs int64) (ChangeRequestState, error)
   ObserveChangeRequest(id string, waitMs int64) (ChangeRequestState, error)
   ListChangeRequests() (ChangeRequestPage, error)
+  RequestSetRules(change SetRulesChange, waitMs int64) (SetRulesRequest, error)
+  ListSetRulesRequests() (SetRulesRequestPage, error)
   SetDefault(expectedRevision, name string, on bool) (DefaultEdit, error)
 type AuthorizationOperatorTransport interface
   FrameExchanger
@@ -742,6 +755,8 @@ func (AuthorizationOperatorClient) ListDefaults() (result DefaultPage, err error
 func (AuthorizationOperatorClient) RequestChange(change PolicyChange, waitMs int64) (result ChangeRequestState, err error)
 func (AuthorizationOperatorClient) ObserveChangeRequest(id string, waitMs int64) (result ChangeRequestState, err error)
 func (AuthorizationOperatorClient) ListChangeRequests() (result ChangeRequestPage, err error)
+func (AuthorizationOperatorClient) RequestSetRules(change SetRulesChange, waitMs int64) (result SetRulesRequest, err error)
+func (AuthorizationOperatorClient) ListSetRulesRequests() (result SetRulesRequestPage, err error)
 func (AuthorizationOperatorClient) SetDefault(expectedRevision, name string, on bool) (result DefaultEdit, err error)
 func (AuthorizationOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
 func (AuthorizationOperatorDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
@@ -932,6 +947,18 @@ func DecodeChangeRequestPageAt(in []byte, depth, limit int) (*ChangeRequestPage,
 func EncodeChangeRequestPageAt(v *ChangeRequestPage, depth int) []byte
 func EncodeChangeRequestPage(v *ChangeRequestPage) []byte
 func DecodeChangeRequestPage(in []byte) (*ChangeRequestPage, error)
+func DecodeSetRulesChangeAt(in []byte, depth, limit int) (*SetRulesChange, int, error)
+func EncodeSetRulesChangeAt(v *SetRulesChange, depth int) []byte
+func EncodeSetRulesChange(v *SetRulesChange) []byte
+func DecodeSetRulesChange(in []byte) (*SetRulesChange, error)
+func DecodeSetRulesRequestAt(in []byte, depth, limit int) (*SetRulesRequest, int, error)
+func EncodeSetRulesRequestAt(v *SetRulesRequest, depth int) []byte
+func EncodeSetRulesRequest(v *SetRulesRequest) []byte
+func DecodeSetRulesRequest(in []byte) (*SetRulesRequest, error)
+func DecodeSetRulesRequestPageAt(in []byte, depth, limit int) (*SetRulesRequestPage, int, error)
+func EncodeSetRulesRequestPageAt(v *SetRulesRequestPage, depth int) []byte
+func EncodeSetRulesRequestPage(v *SetRulesRequestPage) []byte
+func DecodeSetRulesRequestPage(in []byte) (*SetRulesRequestPage, error)
 func DecodePermissionKeyAt(in []byte, depth, limit int) (*PermissionKey, int, error)
 func EncodePermissionKeyAt(v *PermissionKey, depth int) []byte
 func EncodePermissionKey(v *PermissionKey) []byte

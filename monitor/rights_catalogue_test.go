@@ -19,7 +19,7 @@ import (
 //     ActionApplicationAnnounce, ActionApplicationActivate
 //   - registry.go: ActionProviderManage
 //   - provider_inventory.go: ActionInventoryProvide
-//   - runtime_inventory.go: ActionInventoryRead
+//   - runtime_inventory.go: inventoryReadAction
 //   - runtime_lending.go: ActionLend
 //
 // abstraction.credentials/apply is not listed here: abstraction-credentials's

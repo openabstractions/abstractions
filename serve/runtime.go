@@ -506,6 +506,11 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	if err := checkRuntimeTransport(options); err != nil {
 		return err
 	}
+	// The account's runtime repairs what the standalone services left: their
+	// plaintext admin secrets leave at the first start after an update.
+	if !options.privateState {
+		removeAccountLegacyAdminSecrets()
+	}
 	// Adoption reads the account before the policy load can canonicalize its
 	// file, the registry can attach, or a receiver can bind.
 	rightsState, err := composeRightsBeforeLoad(ctx, options)
@@ -712,6 +717,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		hostOptions.JobResultHeld = packing.resultHeld
 		if inference != nil && inference.provenance != nil {
 			inference.provenance.packing = packing
+			packing.held.Store(&inference.provenance.changedFunc)
 		}
 	}
 	routerEndpoint, err := runtimeRouterEndpoint(options)
@@ -781,16 +787,6 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	if applications != nil {
 		defer applications.Close()
 		applications.messageNotices = questions
-		if applications.messages != nil {
-			go func() {
-				if err := applications.withdrawLegacyMessagePauses(ctx); err != nil {
-					report(err)
-				}
-			}()
-		}
-		if questions != nil && rightsState != nil {
-			applications.messageFullTools = newMessageFullTools(ctx, questions, func() string { return rightsState.self().Program })
-		}
 		configureMessageAccessNotices(ctx, questions, applications, report)
 		if err := composeCollision("runtime native applications:", enableApplicationV3(ctx, applications, rightsState, questions, sink)); err != nil {
 			return err
@@ -857,7 +853,11 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		agentDirectory = applications.directory
 	}
 	hostOptions.LogApplicationHistoryPolicy.Runtime = runtimeLogReads(agentDirectory, host.RuntimeLogReadFromRights(rightsState.decider()))
-	hostOptions.LogKeepInfoMilestone = runtimeSetupMilestones(rightsState, signedSetupPanel)
+	var providers *runtimeProviders
+	if inference != nil {
+		providers = inference.providers
+	}
+	hostOptions.LogKeepInfoMilestone = runtimeKeptMilestones(runtimeSetupMilestones(rightsState, signedSetupPanel), providers)
 	if err := composeServingLog(&hostOptions, report); err != nil {
 		return err
 	}
@@ -1046,7 +1046,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		if applications != nil {
 			apps = applications.v3
 		}
-		waitPacking := packing.serve(retentionCtx, runtimePackingSetup(options, inference, credentials.runtimeRights, apps))
+		waitPacking := packing.serve(retentionCtx, runtimePackingSetup(options, inference, credentials.runtimeRights, apps, questions))
 		defer waitPacking()
 	}
 	defer stopRetention()

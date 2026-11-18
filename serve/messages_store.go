@@ -112,6 +112,10 @@ type messagePair struct {
 // and publication use the existing CAS owner. A callback never waits for a
 // message, invokes enrollment or calls policy while holding a CAS lock.
 type messageStore struct {
+	// chatRetired hears of each retired chat of an app, by the inbox name
+	// its full-tools rules name, before its queue is emptied.
+	chatRetired func(account, sender, chat string)
+
 	mu               sync.RWMutex
 	noteMu           sync.Mutex
 	noteOwners       map[string]bool

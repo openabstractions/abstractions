@@ -334,7 +334,7 @@ html[data-skin="windows"] .oa-row.oa-footer {
 }
 html[data-skin="windows"] .oa-footer .oa-row-label { font-weight: 600; }
 /* A subgroup heading inside a group (Setup's Chat and coding, Pictures). */
-html[data-skin="windows"] .oa-content section.oa-group > h3 { margin: 14px 0 6px; }
+html[data-skin="windows"] .oa-content section.oa-group h3 { margin: 24px 0 8px; }
 /* A group that opens with an expander card keeps the gap a heading gives. */
 html[data-skin="windows"] .oa-content section.oa-group:has(> details.oa-expander:first-child),
 html[data-skin="windows"] .oa-content section.oa-group:has(> div:first-child > details.oa-expander) { margin-top: 30px; }
@@ -416,7 +416,7 @@ html[data-skin="windows"] .oa-content section.oa-group {
   border: none;
   border-radius: 0;
 }
-html[data-skin="windows"] .oa-content > section.oa-group:first-of-type > h2:first-child,
+html[data-skin="windows"] .oa-content > section.oa-group:first-child > h2:first-child,
 html[data-skin="windows"] .oa-pagehead + section.oa-group > h2:first-child { margin-top: 0; }
 html[data-skin="windows"] .oa-content section.oa-group > .oa-caption {
   margin: -2px 0 8px;
@@ -786,10 +786,10 @@ html[data-skin="windows"] progress {
   height: 3px;
   border: none;
   border-radius: 1.5px;
-  background: var(--oa-control-strong-stroke);
+  background: var(--oa-sep);
   vertical-align: middle;
 }
-html[data-skin="windows"] progress::-webkit-progress-bar { background: var(--oa-control-strong-stroke); border-radius: 1.5px; }
+html[data-skin="windows"] progress::-webkit-progress-bar { background: var(--oa-sep); border-radius: 1.5px; }
 html[data-skin="windows"] progress::-webkit-progress-value { background: var(--oa-accent-fill); border-radius: 1.5px; }
 
 /* Plain disclosures on pages not yet on oa-expander. */

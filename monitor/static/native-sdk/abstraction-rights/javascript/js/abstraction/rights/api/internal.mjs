@@ -1481,6 +1481,87 @@ function writeChangeRequestPage(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeSetRulesChange(out, v, depth) {
+  { const n = ENC.encode(v.expectedRevision).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.expectedRevision)) throw new Refusal("bad_value",0);
+  { const n = v.rules.length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (v.ttlMs < 0n || v.ttlMs > 31536000000n) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.why).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.why)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "expected_revision");
+  out.ascii(": ");
+  esc(out, v.expectedRevision);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "rules");
+  out.ascii(": ");
+  writeList(out, v.rules, depth + 1, writePolicyRule);
+  if (v.ttlMs !== 0n) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "ttl_ms");
+    out.ascii(": ");
+    num(out, v.ttlMs);
+  }
+  if (v.why !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "why");
+    out.ascii(": ");
+    esc(out, v.why);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeSetRulesRequest(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "state");
+  out.ascii(": ");
+  writeChangeRequestState(out, v.state, depth + 1);
+  if (v.change !== undefined && v.change !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "change");
+    out.ascii(": ");
+    writeSetRulesChange(out, v.change, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeSetRulesRequestPage(out, v, depth) {
+  { const n = v.requests.length; if (n > 64) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "requests");
+  out.ascii(": ");
+  writeList(out, v.requests, depth + 1, writeSetRulesRequest);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writePermissionKey(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -2687,6 +2768,30 @@ function writeOAAuthorizationOperatorListChangeRequestsArguments(out, v, depth) 
   out.byte(0x7d);
 }
 
+function writeOAAuthorizationOperatorRequestSetRulesArguments(out, v, depth) {
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "change");
+  out.ascii(": ");
+  writeSetRulesChange(out, v.change, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAAuthorizationOperatorListSetRulesRequestsArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x7d);
+}
+
 function writeOAAuthorizationOperatorSetDefaultArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -3369,6 +3474,30 @@ function writeOAAuthorizationOperatorListChangeRequestsResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAAuthorizationOperatorRequestSetRulesResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeSetRulesRequest(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAAuthorizationOperatorListSetRulesRequestsResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeSetRulesRequestPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAAuthorizationOperatorSetDefaultResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -3949,16 +4078,18 @@ export function newPolicyRule() {
 }
 
 // Latest-policy enumeration: 1..64 requested rules and at most 256 KiB encoded
-// reply, including catalogue, cursor and indentation. Catalogue is the
-// configured seed plus registered actions, sorted, bounded to 64 actions of 128
-// bytes. Rules are every retained rule, including expired rules the next write
-// removes; ReadRule reports expiry and provenance. Page carries the exact
-// durable content revision. A noncomplete page has a nonempty next cursor.
-// Refusals have empty revision/catalog/rules/next and complete=false. Cursors
-// are at most 256 UTF-8 bytes, bind receiving account/program and host
-// epoch/revision, and return gap after change/restart/scope mismatch. Restart
-// from empty cursor. No immutable multipage snapshot or historical change
-// replay is promised.
+// reply, including catalogue, cursor and indentation. Catalog names the actions
+// of this page: every action its rules name, then the seed and installation
+// actions, then other registered actions by name, sorted, at most 64 names of
+// 128 bytes. Pages together carry every rule. Read the whole catalogue with
+// ListActionDescriptions. Rules are every retained rule, including expired
+// rules the next write removes; ReadRule reports expiry and provenance. Page
+// carries the exact durable content revision. A noncomplete page has a nonempty
+// next cursor. Refusals have empty revision/catalog/rules/next and
+// complete=false. Cursors are at most 256 UTF-8 bytes, bind receiving
+// account/program and host epoch/revision, and return gap after
+// change/restart/scope mismatch. Restart from empty cursor. No immutable
+// multipage snapshot or historical change replay is promised.
 export function newPolicyPage() {
   return { outcome: "", revision: "", catalog: [], rules: [], next: "", complete: false };
 }
@@ -4178,6 +4309,30 @@ export function newChangeRequestState() {
 // The requests this operator program made that the service still holds, newest
 // first, at most 64. Refusals carry none.
 export function newChangeRequestPage() {
+  return { outcome: "", requests: [] };
+}
+
+// Several permits for one app that the person allows with one answer
+// (RIGHTS-O17). rules holds 1..64 permits for one subject, each with its own
+// action and resource; ttl_ms and why apply to all of them with SetRuleFor's
+// bounds. An empty expected_revision applies at the revision current when the
+// change is applied; a nonempty one conflicts when the policy changed. Allow
+// writes all of them in one edit or none.
+export function newSetRulesChange() {
+  return { expectedRevision: "", rules: [], ttlMs: 0n, why: "" };
+}
+
+// One set request as the service holds it. state is the request's outcome, id,
+// revision, expiry and exemption, with state.change absent; change is the set
+// the person was asked about. unknown, invalid, forbidden and unavailable carry
+// no change.
+export function newSetRulesRequest() {
+  return { state: newChangeRequestState(), change: null };
+}
+
+// The set requests this operator program made that the service still holds,
+// newest first, at most 64. Refusals carry none.
+export function newSetRulesRequestPage() {
   return { outcome: "", requests: [] };
 }
 
@@ -4408,6 +4563,14 @@ function newOAAuthorizationOperatorListChangeRequestsArguments() {
   return { };
 }
 
+function newOAAuthorizationOperatorRequestSetRulesArguments() {
+  return { change: newSetRulesChange(), waitMs: 0n };
+}
+
+function newOAAuthorizationOperatorListSetRulesRequestsArguments() {
+  return { };
+}
+
 function newOAAuthorizationOperatorSetDefaultArguments() {
   return { expectedRevision: "", name: "", on: false };
 }
@@ -4570,6 +4733,14 @@ function newOAAuthorizationOperatorObserveChangeRequestResult() {
 
 function newOAAuthorizationOperatorListChangeRequestsResult() {
   return { value: newChangeRequestPage() };
+}
+
+function newOAAuthorizationOperatorRequestSetRulesResult() {
+  return { value: newSetRulesRequest() };
+}
+
+function newOAAuthorizationOperatorListSetRulesRequestsResult() {
+  return { value: newSetRulesRequestPage() };
 }
 
 function newOAAuthorizationOperatorSetDefaultResult() {
@@ -6173,6 +6344,139 @@ function readChangeRequestPage(r) {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
         v.requests = readList(r, readChangeRequestState);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = v.requests.length; if (n > 64) throw r.refuse("bad_value"); }
+    if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readSetRulesChange(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSetRulesChange();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "expected_revision") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.expectedRevision = r.string();
+      } else if (key === "rules") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.rules = readList(r, readPolicyRule);
+      } else if (key === "ttl_ms") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.ttlMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "why") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.why = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.expectedRevision).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.expectedRevision)) throw r.refuse("bad_value");
+  { const n = v.rules.length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (v.ttlMs < 0n || v.ttlMs > 31536000000n) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.why).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.why)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readSetRulesRequest(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSetRulesRequest();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "state") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.state = readChangeRequestState(r);
+      } else if (key === "change") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.change = readSetRulesChange(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readSetRulesRequestPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSetRulesRequestPage();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "requests") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.requests = readList(r, readSetRulesRequest);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -8211,6 +8515,77 @@ function readOAAuthorizationOperatorListChangeRequestsArguments(r) {
   return v;
 }
 
+function readOAAuthorizationOperatorRequestSetRulesArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAAuthorizationOperatorRequestSetRulesArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "change") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.change = readSetRulesChange(r);
+      } else if (key === "wait_ms") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAAuthorizationOperatorListSetRulesRequestsArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAAuthorizationOperatorListSetRulesRequestsArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (false) {
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  return v;
+}
+
 function readOAAuthorizationOperatorSetDefaultArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -9770,6 +10145,76 @@ function readOAAuthorizationOperatorListChangeRequestsResult(r) {
   return v;
 }
 
+function readOAAuthorizationOperatorRequestSetRulesResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAAuthorizationOperatorRequestSetRulesResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readSetRulesRequest(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAAuthorizationOperatorListSetRulesRequestsResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAAuthorizationOperatorListSetRulesRequestsResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readSetRulesRequestPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAAuthorizationOperatorSetDefaultResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -10335,6 +10780,9 @@ const JSON_RECORDS = Object.freeze({
   PolicyChange: [writePolicyChange, readPolicyChange],
   ChangeRequestState: [writeChangeRequestState, readChangeRequestState],
   ChangeRequestPage: [writeChangeRequestPage, readChangeRequestPage],
+  SetRulesChange: [writeSetRulesChange, readSetRulesChange],
+  SetRulesRequest: [writeSetRulesRequest, readSetRulesRequest],
+  SetRulesRequestPage: [writeSetRulesRequestPage, readSetRulesRequestPage],
   PermissionKey: [writePermissionKey, readPermissionKey],
   ResourceSelector: [writeResourceSelector, readResourceSelector],
   PermissionSelection: [writePermissionSelection, readPermissionSelection],
@@ -10472,6 +10920,9 @@ _serviceRecords["DecisionExplanation"] = [["outcome","string","never"],["policyR
 _serviceRecords["PolicyChange"] = [["kind","string","never"],["expectedRevision","string","never"],["rule","PolicyRule","absent"],["ttlMs","i64","zero"],["why","string","zero"],["name","string","zero"],["on","bool","zero"],["action","string","zero"],["program","string","zero"],["rules","list<PolicyRule>","zero"],["address","string","zero"],];
 _serviceRecords["ChangeRequestState"] = [["outcome","string","never"],["id","string","never"],["revision","string","never"],["change","PolicyChange","absent"],["expires","string","never"],["exempt","bool","never"],];
 _serviceRecords["ChangeRequestPage"] = [["outcome","string","never"],["requests","list<ChangeRequestState>","never"],];
+_serviceRecords["SetRulesChange"] = [["expectedRevision","string","never"],["rules","list<PolicyRule>","never"],["ttlMs","i64","zero"],["why","string","zero"],];
+_serviceRecords["SetRulesRequest"] = [["state","ChangeRequestState","never"],["change","SetRulesChange","absent"],];
+_serviceRecords["SetRulesRequestPage"] = [["outcome","string","never"],["requests","list<SetRulesRequest>","never"],];
 _serviceRecords["PermissionKey"] = [["action","string","never"],["resourceProfile","string","never"],];
 _serviceRecords["ResourceSelector"] = [["kind","string","never"],["target","binary","absent"],];
 _serviceRecords["PermissionSelection"] = [["permission","PermissionKey","never"],["selector","ResourceSelector","never"],];
@@ -10517,6 +10968,8 @@ _serviceRecords["OAAuthorizationOperatorListDefaultsArguments"] = [];
 _serviceRecords["OAAuthorizationOperatorRequestChangeArguments"] = [["change","PolicyChange","never"],["waitMs","i64","never"],];
 _serviceRecords["OAAuthorizationOperatorObserveChangeRequestArguments"] = [["id","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAAuthorizationOperatorListChangeRequestsArguments"] = [];
+_serviceRecords["OAAuthorizationOperatorRequestSetRulesArguments"] = [["change","SetRulesChange","never"],["waitMs","i64","never"],];
+_serviceRecords["OAAuthorizationOperatorListSetRulesRequestsArguments"] = [];
 _serviceRecords["OAAuthorizationOperatorSetDefaultArguments"] = [["expectedRevision","string","never"],["name","string","never"],["on","bool","never"],];
 _serviceRecords["OASelectorAuthorizationListPermissionDefinitionsArguments"] = [["cursor","string","never"],["limit","i64","never"],];
 _serviceRecords["OASelectorAuthorizationListPermissionBundlesArguments"] = [["cursor","string","never"],["limit","i64","never"],];
@@ -10558,6 +11011,8 @@ _serviceRecords["OAAuthorizationOperatorListDefaultsResult"] = [["value","Defaul
 _serviceRecords["OAAuthorizationOperatorRequestChangeResult"] = [["value","ChangeRequestState","never"],];
 _serviceRecords["OAAuthorizationOperatorObserveChangeRequestResult"] = [["value","ChangeRequestState","never"],];
 _serviceRecords["OAAuthorizationOperatorListChangeRequestsResult"] = [["value","ChangeRequestPage","never"],];
+_serviceRecords["OAAuthorizationOperatorRequestSetRulesResult"] = [["value","SetRulesRequest","never"],];
+_serviceRecords["OAAuthorizationOperatorListSetRulesRequestsResult"] = [["value","SetRulesRequestPage","never"],];
 _serviceRecords["OAAuthorizationOperatorSetDefaultResult"] = [["value","DefaultEdit","never"],];
 _serviceRecords["OASelectorAuthorizationListPermissionDefinitionsResult"] = [["value","PermissionDefinitionPage","never"],];
 _serviceRecords["OASelectorAuthorizationListPermissionBundlesResult"] = [["value","PermissionBundlePage","never"],];
@@ -10953,6 +11408,32 @@ export class AuthorizationOperatorClient {
     return _result.value;
   }
 
+  async requestSetRules(change, waitMs) {
+    const _args = newOAAuthorizationOperatorRequestSetRulesArguments();
+    _args.change = change;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAAuthorizationOperatorRequestSetRulesArguments", _args);
+    const _payload = _serviceEncode(writeOAAuthorizationOperatorRequestSetRulesArguments, _args, 1);
+    _serviceDecode(readOAAuthorizationOperatorRequestSetRulesArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.rights/operator@1", "RequestSetRules", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RequestSetRules", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RequestSetRules");
+    const _result = _serviceDecode(readOAAuthorizationOperatorRequestSetRulesResult, _reply, 1);
+    return _result.value;
+  }
+
+  async listSetRulesRequests() {
+    const _args = newOAAuthorizationOperatorListSetRulesRequestsArguments();
+    _serviceCheck("OAAuthorizationOperatorListSetRulesRequestsArguments", _args);
+    const _payload = _serviceEncode(writeOAAuthorizationOperatorListSetRulesRequestsArguments, _args, 1);
+    _serviceDecode(readOAAuthorizationOperatorListSetRulesRequestsArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.rights/operator@1", "ListSetRulesRequests", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListSetRulesRequests", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListSetRulesRequests");
+    const _result = _serviceDecode(readOAAuthorizationOperatorListSetRulesRequestsResult, _reply, 1);
+    return _result.value;
+  }
+
   async setDefault(expectedRevision, name, on) {
     const _args = newOAAuthorizationOperatorSetDefaultArguments();
     _args.expectedRevision = expectedRevision;
@@ -11249,6 +11730,9 @@ _namedRecords["DecisionExplanation"] = [["outcome","string","never"],["policyRev
 _namedRecords["PolicyChange"] = [["kind","string","never"],["expectedRevision","string","never"],["rule","PolicyRule","absent"],["ttlMs","i64","zero"],["why","string","zero"],["name","string","zero"],["on","bool","zero"],["action","string","zero"],["program","string","zero"],["rules","list<PolicyRule>","zero"],["address","string","zero"],];
 _namedRecords["ChangeRequestState"] = [["outcome","string","never"],["id","string","never"],["revision","string","never"],["change","PolicyChange","absent"],["expires","string","never"],["exempt","bool","never"],];
 _namedRecords["ChangeRequestPage"] = [["outcome","string","never"],["requests","list<ChangeRequestState>","never"],];
+_namedRecords["SetRulesChange"] = [["expectedRevision","string","never"],["rules","list<PolicyRule>","never"],["ttlMs","i64","zero"],["why","string","zero"],];
+_namedRecords["SetRulesRequest"] = [["state","ChangeRequestState","never"],["change","SetRulesChange","absent"],];
+_namedRecords["SetRulesRequestPage"] = [["outcome","string","never"],["requests","list<SetRulesRequest>","never"],];
 _namedRecords["PermissionKey"] = [["action","string","never"],["resourceProfile","string","never"],];
 _namedRecords["ResourceSelector"] = [["kind","string","never"],["target","binary","absent"],];
 _namedRecords["PermissionSelection"] = [["permission","PermissionKey","never"],["selector","ResourceSelector","never"],];
@@ -11426,6 +11910,18 @@ export function checkChangeRequestState(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkChangeRequestPage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ChangeRequestPage", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkSetRulesChange(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SetRulesChange", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkSetRulesRequest(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SetRulesRequest", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkSetRulesRequestPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SetRulesRequestPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkPermissionKey(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -12619,6 +13115,117 @@ export function encodeChangeRequestPage(v) {
 
 export function decodeChangeRequestPage(data) {
   const [v, n] = decodeChangeRequestPageAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSetRulesChangeAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSetRulesChange(r);
+  return [v, r.pos];
+}
+
+export function encodeSetRulesChangeAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSetRulesChange(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSetRulesChange(out, v, depth);
+  const bytes = out.bytes();
+  decodeSetRulesChangeAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSetRulesChange(v) {
+  const bytes = encodeSetRulesChangeAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSetRulesChange(data) {
+  const [v, n] = decodeSetRulesChangeAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSetRulesRequestAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSetRulesRequest(r);
+  return [v, r.pos];
+}
+
+export function encodeSetRulesRequestAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSetRulesRequest(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSetRulesRequest(out, v, depth);
+  const bytes = out.bytes();
+  decodeSetRulesRequestAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSetRulesRequest(v) {
+  const bytes = encodeSetRulesRequestAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSetRulesRequest(data) {
+  const [v, n] = decodeSetRulesRequestAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSetRulesRequestPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSetRulesRequestPage(r);
+  return [v, r.pos];
+}
+
+export function encodeSetRulesRequestPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSetRulesRequestPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSetRulesRequestPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeSetRulesRequestPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSetRulesRequestPage(v) {
+  const bytes = encodeSetRulesRequestPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSetRulesRequestPage(data) {
+  const [v, n] = decodeSetRulesRequestPageAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

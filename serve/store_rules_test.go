@@ -131,7 +131,7 @@ func TestStoreRulesSweepKeepsAPersonsDeny(t *testing.T) {
 func catalogRights(t *testing.T, before func(r *runtimeRights, panel rwire.Subject)) (*runtimeRights, rwire.Subject) {
 	t.Helper()
 	r := testRights(t, t.TempDir())
-	actions := []string{contentReadAction, ActionInventoryRead}
+	actions := []string{contentReadAction, inventoryReadAction}
 	if err := r.install(actions, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestInstallationKeepsAPersonsDenyOnACatalogDigest(t *testing.T) {
 // Panel finds a model this machine already holds through it. Without the
 // composed inventory there is no such rule.
 func TestOperatorsReadTheStorageInventoryByInstallation(t *testing.T) {
-	read := installationRule{ActionInventoryRead, storageservice.InventoryResource}
+	read := installationRule{inventoryReadAction, storageservice.InventoryResource}
 	permit := storageservice.Policy(func(context.Context, *identity.Peer, string) error { return nil })
 	with := installationRules(host.Options{StorageInventoryPolicy: permit}, nil)
 	if !slices.Contains(with, read) {

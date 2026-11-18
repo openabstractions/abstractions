@@ -418,15 +418,6 @@ func (s *messageStore) rememberedChatContext(account, program, chat string, clai
 	return s.rememberChatContext(account, program, chat, "", "", claim)
 }
 
-// The native caller checks the current roster before using this in-memory
-// observation. The memo by itself is no proof of live boxed custody.
-func (s *messageStore) rememberedChatContextScope(account, program, chat, box string, claim *msg.ChatBinding) (string, bool) {
-	if !identity.ValidOneBoxSubject(box) || claim == nil || claim.Launch != nil {
-		return "", false
-	}
-	return s.rememberChatContext(account, program, chat, box, "", claim)
-}
-
 func (s *messageStore) rememberChatContext(account, program, chat, box, enrollment string, claim *msg.ChatBinding) (string, bool) {
 	if claim == nil || claim.ChatID != chat {
 		return "", false

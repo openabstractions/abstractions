@@ -13,13 +13,12 @@ import (
 // engine's manifest and file record in its state folder.
 const theNoiseEngineFolder = "thenoise-0.9.1"
 
-// sourcePackageManifest is the package manifest of provider in this
-// checkout's sources.
+// sourcePackageManifest is provider's package manifest as this package's own
+// fixture: testdata/engine-packages/<provider>/oa-engine.json, a copy of the
+// provider's package manifest (scripts/core_fixture_copies_test.py keeps it equal).
 func sourcePackageManifest(provider string) (string, error) {
 	_, here, _, _ := runtime.Caller(0)
-	root := filepath.Join(filepath.Dir(here), "..", "..", "..", "openabstractions-flat")
-	sources := map[string]string{theNoiseProviderID: "abstraction-provider-thenoise"}
-	return filepath.Join(root, sources[provider], "package", "oa-engine.json"), nil
+	return filepath.Join(filepath.Dir(here), "testdata", "engine-packages", provider, "oa-engine.json"), nil
 }
 
 // TestTheNoiseFolderLimitAndExtensionsComeFromItsPackageManifest runs the

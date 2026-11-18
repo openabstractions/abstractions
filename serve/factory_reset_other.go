@@ -14,7 +14,7 @@ func factoryResetRoots() (resetRoots, error) {
 }
 
 func factoryResetAccountRoots() (resetRoots, error) { return factoryResetRoots() }
-func factoryResetOffline() error                    { return errors.New("factory-reset: Windows required") }
+func factoryResetOffline(io.Writer) error           { return errors.New("factory-reset: Windows required") }
 func runtimeSettingsGuard(ctx context.Context, options runtimeFlags) (func(), error) {
 	return runtimeStateGuardWithDefaults(ctx, options, func() (resetRoots, error) { return resetRoots{}, nil }, func(context.Context, resetRoots, bool) (func(), error) { return func() {}, nil }, func() ([]string, error) {
 		state, err := defaultRuntimeStateDir()

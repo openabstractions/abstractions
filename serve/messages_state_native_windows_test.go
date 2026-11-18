@@ -13,6 +13,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
 func messagesStateClient(r *messagesReceiver) *msg.MessagesClient {
@@ -72,12 +73,7 @@ func messagesStateKeep(t *testing.T, f *messagesObserveRun, r *messagesReceiver,
 				return
 			case <-renew.C:
 			}
-			presence := f.run.d.announceInSession(f.run.ctx, subject, session, wire.ApplicationPresence{Application: application, Instance: instance, LeaseMs: 60000, Interfaces: []wire.ApplicationInterface{}, Contexts: []wire.ApplicationContext{{Name: contextName}}})
-			if presence.Outcome != wire.ApplicationOutcomeApplied {
-				refused = "announce " + presence.Outcome.String()
-			} else if opened, err := client.InboxOpen(instance, contextName, ""); err != nil || opened.Outcome != msg.OutcomeOpened {
-				refused = fmt.Sprint("inbox open ", opened.Outcome, " ", err)
-			}
+			refused = messagesStateRenewal(f, subject, session, client, application, contextName, instance)
 		}
 	}()
 	var once sync.Once
@@ -92,6 +88,46 @@ func messagesStateKeep(t *testing.T, f *messagesObserveRun, r *messagesReceiver,
 	}
 	t.Cleanup(stop)
 	return stop
+}
+
+// messagesStateRenewal renews instance's lease and reopens its inbox as the
+// helper does, and returns what refused it, or "".
+func messagesStateRenewal(f *messagesObserveRun, subject rights.Subject, session string, client *msg.MessagesClient, application, contextName, instance string) string {
+	presence := f.run.d.announceInSession(f.run.ctx, subject, session, wire.ApplicationPresence{Application: application, Instance: instance, LeaseMs: 60000, Interfaces: []wire.ApplicationInterface{}, Contexts: []wire.ApplicationContext{{Name: contextName}}})
+	if presence.Outcome != wire.ApplicationOutcomeApplied {
+		return "announce " + presence.Outcome.String()
+	}
+	if opened, err := client.InboxOpen(instance, contextName, ""); err != nil || opened.Outcome != msg.OutcomeOpened {
+		return fmt.Sprint("inbox open ", opened.Outcome, " ", err)
+	}
+	return ""
+}
+
+// messagesStateRenewing returns a function a test calls between its own calls
+// over r's client: past the helper's renewal interval it renews the instance
+// messagesStateOpen opened, so a run slower than one lease keeps its inbox.
+func messagesStateRenewing(t *testing.T, f *messagesObserveRun, r *messagesReceiver, application, contextName, instance string) func() {
+	t.Helper()
+	pin, err := r.call.RetainProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, subject, session, _, err := nativeInboxPeer(pin, time.Now())
+	pin.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, renewed := messagesStateClient(r), time.Now()
+	return func() {
+		t.Helper()
+		if time.Since(renewed) < 20*time.Second { // product wait: the helper's renewal within a 60-second lease
+			return
+		}
+		if refused := messagesStateRenewal(f, subject, session, client, application, contextName, instance); refused != "" {
+			t.Fatal("fixture presence renewal refused:", refused)
+		}
+		renewed = time.Now()
+	}
 }
 
 func messagesStateRequest(f *messagesObserveRun, key string, kind msg.Kind) msg.SendRequest {

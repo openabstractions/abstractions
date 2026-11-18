@@ -215,7 +215,7 @@ func KeepStoreConfigKeys(ctx context.Context, program, facet string) {
 		err = EnsureStoreConfigKeys(ctx, registry, program, facet)
 	}
 	if err != nil {
-		log.Printf("setup: %s configuration keys not registered: %v", facet, err)
+		log.Printf("setup: %s settings keys not registered: %v", facet, err)
 	}
 }
 

@@ -97,3 +97,6 @@ const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
 const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
+type SetRulesChange wire.SetRulesChange
+type SetRulesRequest wire.SetRulesRequest
+type SetRulesRequestPage wire.SetRulesRequestPage

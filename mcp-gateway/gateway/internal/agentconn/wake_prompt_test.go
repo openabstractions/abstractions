@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/diagnostic"
 	"os"
 	"path/filepath"
@@ -168,7 +169,7 @@ func TestWakeTicketsSurviveRestartAndStoreNoText(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
 	binding := codexReceiverTestBinding(t)
 	open := func() *wakeTicketState {
-		s, err := codexWakeReceipt(ctx, "oa-codex-integration", "chat-"+strings.Repeat("6", 48), binding.thread)
+		s, err := openTurnWakeReceipt(ctx, "oa-codex-integration", "chat-"+strings.Repeat("6", 48), binding.thread)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,18 +179,6 @@ func TestWakeTicketsSurviveRestartAndStoreNoText(t *testing.T) {
 	ticket, err := s.Reserve(ctx, "0001")
 	if err != nil {
 		t.Fatal(err)
-	}
-	text, err := s.Pointer(ctx, ticket, "Codex")
-	if err != nil || text != codexQueuedWakePrompt(ticket) {
-		t.Fatal("the Codex prompt omitted its wake ticket instruction", text, err)
-	}
-	// A restarted helper still knows the ticket it handed to the host.
-	reopened := open()
-	if issued, err := reopened.Issued(ctx, ticket); err != nil || !issued {
-		t.Fatal("a restarted helper forgot its issued ticket", issued, err)
-	}
-	if held, err := reopened.Held(ctx); err != nil || !held {
-		t.Fatal("a restarted helper lost the held pointer", held, err)
 	}
 	// Text written into the state file never reaches the host's queue.
 	d := diagnostic.From(ctx)
@@ -208,8 +197,21 @@ func TestWakeTicketsSurviveRestartAndStoreNoText(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := open().Pointer(ctx, ticket, "Codex"); err != nil || got != codexQueuedWakePrompt(ticket) {
-		t.Fatal("persisted text reached the pointer", got, err)
+	text, err := open().Pointer(ctx, ticket, "Codex")
+	if err != nil || text != codexQueuedWakePrompt(ticket) {
+		t.Fatal("persisted text reached the pointer, or the Codex prompt omitted its wake ticket instruction", text, err)
+	}
+	// A restarted helper still knows the ticket it handed to the host.
+	reopened := open()
+	if issued, err := reopened.Issued(ctx, ticket); err != nil || !issued {
+		t.Fatal("a restarted helper forgot its issued ticket", issued, err)
+	}
+	if held, err := reopened.Held(ctx); err != nil || !held {
+		t.Fatal("a restarted helper lost the held pointer", held, err)
+	}
+	// A ticket goes to the queue once.
+	if again, err := reopened.Pointer(ctx, ticket, "Codex"); again != "" || !errors.Is(err, errWakeAlreadyIssued) {
+		t.Fatal("a ticket was handed to the queue twice", again, err)
 	}
 	if wake, ok, err := reopened.ConfirmChatWake(ctx, ticket); err != nil || !ok || wake != "0001" {
 		t.Fatal(wake, ok, err)
