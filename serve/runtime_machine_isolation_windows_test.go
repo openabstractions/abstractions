@@ -111,8 +111,8 @@ func TestIsolatedRuntimeReadsNoMachineConfiguration(t *testing.T) {
 			stop()
 			t.Fatalf("isolated runtime exited before READY:\n%s", stderr.String())
 		}
-	case <-time.After(runtimeWait):
-		t.Fatalf("isolated runtime not ready within %v:\n%s", runtimeWait, stderr.String())
+	case <-testWait(t):
+		t.Fatalf("isolated runtime not ready by the test's deadline:\n%s", stderr.String())
 	}
 	endpoint := options.configEndpoint
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

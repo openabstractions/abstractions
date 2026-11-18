@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 )
@@ -76,9 +75,9 @@ func TestBunBindingCallsAnIsolatedRuntimeThroughTheSharedLibrary(t *testing.T) {
 	case <-ready:
 	case err := <-done:
 		t.Fatalf("startup: %v", err)
-	case <-time.After(runtimeWait):
+	case <-testWait(t):
 		dumpGoroutines()
-		t.Fatalf("runtime not ready within %v", runtimeWait)
+		t.Fatal("runtime not ready by the test's deadline")
 	}
 	defer func() {
 		cancel()

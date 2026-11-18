@@ -119,7 +119,7 @@ func (g *changeGate) asPanel(t *testing.T, id, option string) askclient.Operator
 	t.Helper()
 	g.panel.Store(true)
 	defer g.panel.Store(false)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	operator, err := client.New(g.options.endpoint).ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
@@ -137,7 +137,7 @@ func (g *changeGate) question(t *testing.T, id string) askclient.RecordMetadata 
 	t.Helper()
 	g.panel.Store(true)
 	defer g.panel.Store(false)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	operator, err := client.New(g.options.endpoint).ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
@@ -237,7 +237,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 		t.Fatalf("the person's Allow: %+v", decision)
 	}
 	var follow bytes.Buffer
-	err = rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", "10s", "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
+	err = rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
 	var followed requestsReply
 	if json.Unmarshal(follow.Bytes(), &followed) != nil || err != nil || followed.Outcome != "applied" || len(followed.Requests) != 1 || followed.Requests[0].Exempt {
 		t.Fatalf("the allowed request: %v %s", err, follow.String())
@@ -262,7 +262,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 	}
 	g.asPanel(t, revoke.Request, "not_now")
 	follow.Reset()
-	err = rightsCommand([]string{"requests", "--follow", revoke.Request, "--wait", "10s", "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
+	err = rightsCommand([]string{"requests", "--follow", revoke.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
 	if exitCode(err) != exitRefusedCall || !strings.Contains(follow.String(), `"refused"`) {
 		t.Fatalf("a refused revoke: %v %s", err, follow.String())
 	}
@@ -326,7 +326,7 @@ func TestUnansweredChangeRequestExpires(t *testing.T) {
 		t.Fatalf("an unelevated grant: %v %+v", err, pending)
 	}
 	var follow, diagnostics bytes.Buffer
-	err = rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", "10s", "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
+	err = rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
 	if exitCode(err) != exitRefusedCall || !strings.Contains(follow.String(), `"expired"`) {
 		t.Fatalf("an unanswered request did not expire: %v %s", err, follow.String())
 	}

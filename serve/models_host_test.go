@@ -43,6 +43,11 @@ func TestModelsHostDeclaresTheCardItLoadsInto(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// declareHost writes against the page's revision; a refused listing has
+	// none (the command refuses it the same way, models_host.go).
+	if list.Outcome != wire.DeclarationListOutcomePage {
+		t.Fatalf("declarations: %v", list.Outcome)
+	}
 
 	programDir := filepath.Join(t.TempDir(), "model host program")
 	if err := os.MkdirAll(programDir, 0o700); err != nil {

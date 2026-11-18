@@ -331,7 +331,7 @@ func TestRuntimeEngineHTTPRetainsCurrentProductObservationAcrossCanonicalRead(t 
 func TestRuntimeEngineHTTPRequiresExistingVerifiedProgramFacts(t *testing.T) {
 	file := newHostFile(wire.HostEntry{Name: "lmstudio", Kind: "lmstudio", Base: "http://127.0.0.1:12345"}, "fixture")
 	file.Source, file.ProductPresence, file.ProductProgram = declarationSourceProduct, "verified", "/fixture/engine"
-	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), products: func() []providerFile { return []providerFile{file} }}
+	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), products: func(context.Context) []providerFile { return []providerFile{file} }}
 	if program, err := p.expectedEngineProgram(t.Context(), "http://127.0.0.1:12345/v1/models"); err != nil || program != file.ProductProgram {
 		t.Fatal(program, err)
 	}
@@ -397,7 +397,7 @@ func TestRuntimeLocalChatAndImageRequireVerifiedEngine(t *testing.T) {
 				Profiles: []string{router.ProfileChat, router.ProfileImage}}, "fixture")
 			file.Source, file.ProductPresence, file.ProductProgram = declarationSourceProduct, "verified", tc.expectedProgram
 			providers := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"),
-				products: func() []providerFile { return []providerFile{file} }, report: func(err error) { t.Error(err) }}
+				products: func(context.Context) []providerFile { return []providerFile{file} }, report: func(err error) { t.Error(err) }}
 			// The fixture has a static model list. The runtime still resolves the
 			// exact registration and proves the real listener for both POSTs.
 			host := router.OpenAICompatible(hostName, server.URL, "/v1", []string{model})

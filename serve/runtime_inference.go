@@ -819,7 +819,7 @@ func composeInference(options runtimeFlags, c *runtimeCredentials, sink logstore
 			if providers == nil {
 				return nil
 			}
-			return providers.hostFiles()
+			return providers.hostFilesObserved(ctx, nil)
 		}, ceilings)
 	}
 	composed.providerSetup = true
@@ -1060,4 +1060,5 @@ func composeGatewayWindows(composed *runtimeInference, operator *inferenceOperat
 		}}
 	operator.standardPort = composed.standardPort
 	operator.router.SetSelf(composed.standardPort.self)
+	operator.providers.setOwnWindows(composed.standardPort.self)
 }

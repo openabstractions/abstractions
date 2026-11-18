@@ -81,7 +81,9 @@ func TestRegistryV3NativeRawSpecBoundBeforePublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := (listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: program}}).WithContext(ctx)
+	calls, endCalls := testWaitContext(t, ctx)
+	t.Cleanup(endCalls)
+	transport := (listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: program}}).WithContext(calls)
 	client := registration.NewRegistryV3Client(transport)
 	padded := registration.NewRegistryV3Client(registry3PaddedSpecTransport{EndpointTransport: transport, t: t})
 	empty, err := client.Registrations("", 1)

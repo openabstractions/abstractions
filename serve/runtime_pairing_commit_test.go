@@ -210,7 +210,7 @@ func TestPairingCommittedRefreshPreservesPaired(t *testing.T) {
 				// label. A host-bound Allow saves against the host view.
 				file := newHostFile(iwire.HostEntry{Name: "ollama", Kind: "ollama", Base: "http://127.0.0.1:12345"}, "fixture")
 				file.Source = declarationSourceProduct
-				providers.products = func() []providerFile { return []providerFile{file} }
+				providers.products = func(context.Context) []providerFile { return []providerFile{file} }
 				serveFixtureHostBinding(t, rights.policy)
 				preparation.Offer = mwire.MachineScopeKindOneHostInference
 				preparation.OfferHost = "ollama"

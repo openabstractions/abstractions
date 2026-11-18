@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net/http"
@@ -102,15 +103,31 @@ func (d *diskSpaceTest) run(t *testing.T, size int64) *api.OperationSnapshot {
 	if err != nil || accepted.Receipt == nil {
 		t.Fatalf("submit = %+v err=%v", accepted, err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	// The executor runs without a break until the work ends or the test's
+	// wait deadline: a source without ranges restarts from zero after every
+	// interruption, so passes of a fixed length may never reach the floor.
+	ctx, cancel := context.WithDeadline(context.Background(), testWaitDeadline(t))
+	executed := make(chan error, 1)
+	go func() { executed <- d.provider.Execute(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-executed; err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	}()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
 	for {
-		runDownloadExecutorPass(t, d.provider)
 		observed, err := d.provider.BindOperations("caller").ObserveWork(identity)
 		if err != nil || observed.Snapshot == nil {
 			t.Fatalf("observed = %+v err=%v", observed, err)
 		}
-		if state := observed.Snapshot.State.String(); state == "complete" || state == "failed" || time.Now().After(deadline) {
+		if state := observed.Snapshot.State.String(); state == "complete" || state == "failed" || ctx.Err() != nil {
 			return observed.Snapshot
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
 		}
 	}
 }

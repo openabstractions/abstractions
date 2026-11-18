@@ -281,14 +281,28 @@ func followPendingEditFromCaller(ctx context.Context, machine *client.Machine, c
 		}
 		observed, err := operator.ObserveChangeRequestContext(ctx, id, next.Milliseconds())
 		if err != nil {
-			if ctx.Err() != nil {
-				return true, pendingEditStopped(command, state, ctx.Err())
+			if cause := callerEnded(ctx); cause != nil {
+				return true, pendingEditStopped(command, state, cause)
 			}
 			return true, changeUncertain(command, err)
 		}
 		state = observed
 	}
 	return true, changeFailure(command, state)
+}
+
+// callerEnded is the caller's cancellation, or context.DeadlineExceeded once
+// the caller's deadline has passed. A call's native I/O reports that deadline
+// before the context's timer marks ctx done, and the request stays pending in
+// either ordering.
+func callerEnded(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func pendingEditStopped(command string, state rightswire.ChangeRequestState, cause error) error {

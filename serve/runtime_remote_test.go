@@ -930,6 +930,9 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 	if err := os.WriteFile(r.path, oldState, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := policyChangedOutside(t, r.policy); err != nil {
+		t.Fatal(err)
+	}
 	stale := call
 	stale.minimum = later
 	gets = backend.gets

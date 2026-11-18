@@ -182,16 +182,22 @@ func safeTail(line string) string {
 	return redact.Line(line, providerTailLimit)
 }
 
-// tail is the last non-empty line the child wrote, made safe, once the
-// readers have finished or after a short wait for them: a process the child
-// started can hold the pipes open after the child itself exited.
-func (o *providerOutput) tail() string {
+// settle waits until the readers have recorded the child's last line, or
+// providerTailWait at most: a process the child started can hold the pipes
+// open after the child itself exited.
+func (o *providerOutput) settle() {
 	timer := time.NewTimer(providerTailWait)
+	defer timer.Stop()
 	select {
 	case <-o.done:
 	case <-timer.C:
 	}
-	timer.Stop()
+}
+
+// tail is the last non-empty line the child wrote, made safe, once the
+// output has settled.
+func (o *providerOutput) tail() string {
+	o.settle()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.last

@@ -33,7 +33,7 @@ func (d *applicationDirectory) captureLegacyProgramEditImage(ctx context.Context
 		}
 		proof.source = *source
 		var why string
-		proof.held, why = holdSavedProviderImage(ctx, *source)
+		proof.held, why = d.holdSavedProviderImage(ctx, *source)
 		return proof, why
 	}
 	held, err := openRegistryProgramImage(ctx, fileid.Self, program)

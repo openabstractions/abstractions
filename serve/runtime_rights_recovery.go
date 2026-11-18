@@ -64,7 +64,7 @@ func startInferenceRightsRecovery(rights *runtimeRights, bindings *runtimeHostBi
 					r.mu.Lock()
 					r.invalidateInventoryLocked()
 					r.mu.Unlock()
-					readable := rights.policy.CheckState(ctx) == nil
+					readable := rights.checkState(ctx) == nil
 					r.signal()
 					if readable {
 						bindings.requestRightsRecovery()

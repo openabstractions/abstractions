@@ -117,9 +117,9 @@ func (f providerFile) routerHost(aliases ...func(context.Context, string, string
 // productHostFiles promotes live servers from the products' recorded endpoint
 // candidates (INF-H1). Read-only probes and the shared bounded router survey
 // supply the snapshot; no discovered declaration is written to disk.
-func productHostFiles(report func(error), snapshot func() ([]router.HostState, time.Time)) ([]providerFile, time.Time) {
+func productHostFiles(ctx context.Context, report func(error), snapshot func() ([]router.HostState, time.Time), own func(string) bool) ([]providerFile, time.Time) {
 	var out []providerFile
-	readings, observed := declaredLocalHosts(report, snapshot)
+	readings, observed := declaredLocalHosts(ctx, report, snapshot, own)
 	for _, reading := range readings {
 		h := reading.Host
 		entry := iwire.HostEntry{Name: h.Name, Kind: h.Name, Base: h.Base, Profiles: h.Profiles}

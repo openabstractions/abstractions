@@ -108,7 +108,9 @@ func (w *oneWaveJobs) submit(t *testing.T, s jobapi.Submission) jobapi.Acceptanc
 		}
 		done <- err
 	}()
-	result, err := jobapi.NewRecoverableAcceptanceClient(listen.FrameClient{Endpoint: endpoint, Timeout: 25 * time.Second, MaxFrame: acceptanceprovider.MaxFrameBytes}).Submit(s)
+	calls, endCalls := testWaitContext(t, context.Background())
+	defer endCalls()
+	result, err := jobapi.NewRecoverableAcceptanceClient(listen.FrameClient{Endpoint: endpoint, MaxFrame: acceptanceprovider.MaxFrameBytes}.WithContext(calls)).Submit(s)
 	if serverErr := <-done; err != nil || serverErr != nil {
 		t.Fatal(err, serverErr)
 	}

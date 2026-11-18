@@ -174,9 +174,11 @@ func agent1478Question(t *testing.T, run *selfRegisteredRun, name string) asks.R
 	}
 	return r
 }
+// agent1478Wait waits until name's agent mark reads state, at most until the
+// test's wait deadline: a person answer applies on the questions follower.
 func agent1478Wait(t *testing.T, run *selfRegisteredRun, name, state string) {
 	t.Helper()
-	until := time.Now().Add(3 * time.Second)
+	until := testWaitDeadline(t)
 	for {
 		run.d.mu.Lock()
 		m := run.d.unconfirmed[name]

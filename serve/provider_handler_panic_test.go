@@ -54,8 +54,10 @@ func TestAProviderHandlerPanicReachesTheProviderLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := listen.FrameClient{Endpoint: string(address), Timeout: 10 * time.Second, MaxFrame: 8 << 20,
-		Server: &listen.ServerExpectation{Principal: p.principal, Program: program}}.WithContext(t.Context())
+	calls, endCalls := testWaitContext(t, t.Context())
+	t.Cleanup(endCalls)
+	transport := listen.FrameClient{Endpoint: string(address), MaxFrame: 8 << 20,
+		Server: &listen.ServerExpectation{Principal: p.principal, Program: program}}.WithContext(calls)
 	_, err = iwire.NewChatClient(transport).Start(iwire.Request{Model: "fixture-model",
 		Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "hello"}}}}})
 	var refusal *iwire.ServiceError

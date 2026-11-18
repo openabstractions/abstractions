@@ -41,9 +41,9 @@ func TestEveryRuntimeEndpointDescribesTheServicesItHosts(t *testing.T) {
 	case <-ready:
 	case err := <-done:
 		t.Fatalf("startup: %v", err)
-	case <-time.After(runtimeWait):
+	case <-testWait(t):
 		dumpGoroutines()
-		t.Fatalf("runtime not ready within %v", runtimeWait)
+		t.Fatal("runtime not ready by the test's deadline")
 	}
 	defer func() {
 		cancel()
@@ -64,7 +64,9 @@ func TestEveryRuntimeEndpointDescribesTheServicesItHosts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		current, err := registration.NewEndpointV2Client((listen.FrameClient{Endpoint: endpoint, Timeout: 5 * time.Second, MaxFrame: 1 << 20}).WithContext(ctx)).Describe()
+		calls, endCalls := testWaitContext(t, ctx)
+		current, err := registration.NewEndpointV2Client((listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}).WithContext(calls)).Describe()
+		endCalls()
 		if err != nil {
 			t.Fatalf("endpoint@2 %s: %v", endpoint, err)
 		}

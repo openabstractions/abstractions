@@ -227,6 +227,38 @@ func TestRollbackWithoutAnAsideStillProvesBothProgramOrigins(t *testing.T) {
 	}
 }
 
+// A standard user's per-user rollback runs under the elevated Windows Installer
+// service, which this account may not open. The rollback releases the
+// exclusion that installer began and starts nothing; another occurrence keeps it.
+func TestUnprovedRollbackReleasesItsExclusionWithoutStarting(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		release bool
+	}{{"same installer", true}, {"other installer", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			x := newUpgradeLibraryExclusion(t)
+			folder := t.TempDir()
+			installer := holderFor(61)
+			installer.Created = 0
+			if err := x.env.begin("user", []string{folder}, installer); err != nil {
+				t.Fatal(err)
+			}
+			caller := installer
+			if !row.release {
+				caller.PID = 62
+			}
+			notes, _, err := releaseUnprovedUpgradeRollback(t.Context(), x.env, "user", caller)
+			record, _, loadErr := x.env.load("user")
+			if loadErr != nil || (err == nil) != row.release || (record == nil) != row.release {
+				t.Fatalf("release=%t: outcome %v, record %+v, load %v", row.release, err, record, loadErr)
+			}
+			if row.release && (len(notes) == 0 || notes[len(notes)-1] != upgradeRollbackUnprovedStart) {
+				t.Fatalf("the released rollback did not say it started nothing: %q", notes)
+			}
+		})
+	}
+}
+
 func TestHostRegisterRefusesMissingPackageProgramProof(t *testing.T) {
 	record := recordHostRegistrationFailure
 	t.Cleanup(func() { recordHostRegistrationFailure = record })

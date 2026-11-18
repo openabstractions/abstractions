@@ -83,11 +83,8 @@ func memoryRuntime(t *testing.T, ctx context.Context, configure func(*host.Optio
 	go func() { done <- h.Serve(serve) }()
 	t.Cleanup(func() {
 		stop()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("runtime did not stop")
-		}
+		//unchecked: the host's own Serve error is not what this cleanup checks
+		awaitStopped(t, done, "runtime")
 	})
 	return options, sink.(*logstore.FileSink), policy
 }

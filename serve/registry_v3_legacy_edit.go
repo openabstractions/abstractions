@@ -47,7 +47,7 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 	if operation == "remove" {
 		p.forgetProducts()
 	}
-	p.productDeclarations()
+	p.productDeclarationsContext(ctx)
 	p.mu.Lock()
 	if err := providerAdmit(ctx, admit); err != nil {
 		out := p.editFailureLocked(err)
@@ -484,7 +484,12 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 			domain.Reason = "disabled"
 		}
 	}
-	p.refreshProgramRegistrations(ctx)
+	// This edit renews the router hosts once, including for a remote
+	// binding the projection replaced.
+	remotes, projected := p.projectProgramRegistrations()
+	if projected != nil && !errors.Is(projected, errProviderPublicationClosed) {
+		p.report(projected)
+	}
 	p.mu.Lock()
 	_, domain.Revision, _, err = p.readWithDisabled(true)
 	p.mu.Unlock()
@@ -492,7 +497,7 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 		domain.Outcome = wire.DeclarationEditOutcomeUnavailable
 	}
 	p.notify()
-	if p.remotesChanged != nil && domain.Reason != "disabled" {
+	if p.remotesChanged != nil && (domain.Reason != "disabled" || remotes) {
 		if err := p.remotesChanged(); err != nil {
 			p.report(err)
 			domain.Reason = "hosts:unavailable"

@@ -293,7 +293,7 @@ func serviceCommand(args []string, output, diagnostics io.Writer) error {
 		err = repairMachineFolderCommand(output)
 	case "remove-sandboxes":
 		if request.records {
-			err = removeSandboxRecords(output, windows.GetCurrentProcessToken().IsElevated, sandbox.RemoveMachineRecords, func(line string) {
+			err = removeSandboxRecords(output, windows.GetCurrentProcessToken().IsElevated, sandbox.RemoveMachineRecords, pruneMachineFolder, func(line string) {
 				recordInstallerNote(installerActionsPath, "machine", "service remove-sandboxes --records", line, time.Now())
 			})
 			break
@@ -423,7 +423,7 @@ func serviceBeginExclusion(request serviceRequest, output io.Writer) error {
 		recordEarlyUpgradeStop(installerActionsPath, "held-census-empty", report, time.Now())
 	} else if request.command == "begin-upgrade" {
 		if err := stageProviderInstallPredecessor(request, predecessors, holder, env); err != nil {
-			recordInstallerNote(installerActionsPath, scope, "provider predecessor", errProviderInstallPredecessor.Error(), time.Now())
+			recordInstallerNote(installerActionsPath, scope, "provider predecessor", "stage: "+err.Error(), time.Now())
 		}
 		reportUpgradeAside(output, scope, "service begin-upgrade --"+scope, moveUpgradeImagesAsideFor(env, scope, folders, tools, holder, earlier))
 	}
@@ -458,6 +458,9 @@ func serviceExclusionFolders(request serviceRequest, info productInfoFunc) ([]st
 
 func serviceEndUpgrade(ctx context.Context, request serviceRequest, output io.Writer) (err error) {
 	if request.incoming == "" {
+		if err := retireRemovedProviderPredecessors(request.scope); err != nil {
+			recordInstallerNote(installerActionsPath, request.scope, "provider predecessor", "removal: "+err.Error(), time.Now())
+		}
 		notes, releaseNotes, err := settleInstallerUpgrade(request.scope, false)
 		reportUpgradeAside(output, request.scope, "service end-upgrade --"+request.scope, notes)
 		if err != nil {
@@ -486,7 +489,7 @@ func serviceEndUpgrade(ctx context.Context, request serviceRequest, output io.Wr
 	}
 	defer func() { err = errors.Join(err, release()) }()
 	if err := commitProviderInstallPredecessor(request.scope, request.incoming); err != nil {
-		recordInstallerNote(installerActionsPath, request.scope, "provider predecessor", errProviderInstallPredecessor.Error(), time.Now())
+		recordInstallerNote(installerActionsPath, request.scope, "provider predecessor", "commit: "+err.Error(), time.Now())
 	}
 	checkFolder := func(record *upgradeExclusion) error {
 		_, err := upgradeRollbackFolders(request, record)
@@ -510,6 +513,15 @@ func serviceEndUpgrade(ctx context.Context, request serviceRequest, output io.Wr
 		return err
 	}
 	return printUpgradeRelease(output, request.scope, releaseNotes)
+}
+
+// Only a real removal releases without an incoming product.
+func retireRemovedProviderPredecessors(scope string) error {
+	holder, err := installerIdentity()
+	if err != nil {
+		return err
+	}
+	return retireProviderInstallPredecessors(scope, holder, systemExclusionEnv())
 }
 
 func printUpgradeRelease(output io.Writer, scope string, notes []string) error {

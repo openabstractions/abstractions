@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,17 @@ func startAfterUpgradeRollback(ctx context.Context, request serviceRequest, outp
 	if err != nil {
 		return errors.New("the installer occurrence settling the rollback could not be verified")
 	}
+	env := systemExclusionEnv()
+	if holder.Created <= 0 {
+		notes, releaseNotes, err := releaseUnprovedUpgradeRollback(ctx, env, request.scope, holder)
+		reportUpgradeAside(output, request.scope, "service start --"+request.scope, notes)
+		for _, note := range releaseNotes {
+			if err := printPresenterStatus(output, note); err != nil {
+				log.Printf("service start --%s: rollback note not shown: %v", request.scope, err)
+			}
+		}
+		return err
+	}
 	var start preparedUpgradeStart
 	prepareHeld := func(record *upgradeExclusion) error {
 		programs, err := parseUpgradePackagePrograms(request.programs)
@@ -41,7 +53,6 @@ func startAfterUpgradeRollback(ctx context.Context, request serviceRequest, outp
 		start, err = prepare(record, programs, earlier)
 		return err
 	}
-	env := systemExclusionEnv()
 	notes, releaseNotes, err := settleUpgradeAsideBeforeRelease(ctx, env, request.scope, true, holder, true, nil, prepareHeld)
 	if start.release != nil {
 		defer start.release()
@@ -60,6 +71,24 @@ func startAfterUpgradeRollback(ctx context.Context, request serviceRequest, outp
 		return errors.New("OpenAbstractions was not started: the installer occurrence could not be verified")
 	}
 	return start.run(ctx)
+}
+
+// upgradeRollbackUnprovedStart is the installer-actions note of a rollback whose
+// Windows Installer parent this account may not open. A standard user's
+// per-user rollback runs under the elevated Windows Installer service.
+const upgradeRollbackUnprovedStart = "OpenAbstractions was not started: this account cannot verify the installer occurrence. " +
+	"No upgrade exclusion remains; the Startup activation starts OpenAbstractions at the next sign-in."
+
+// releaseUnprovedUpgradeRollback releases the exclusion of a rollback whose
+// installer has no creation time, with the same admitted-installer match that
+// end-upgrade uses for that installer at commit. Starting held programs needs
+// a live installer proof, so nothing starts here.
+func releaseUnprovedUpgradeRollback(ctx context.Context, env exclusionEnv, scope string, holder processIdentity) (notes, releaseNotes []string, err error) {
+	notes, releaseNotes, err = settleUpgradeAsideBeforeRelease(ctx, env, scope, true, holder, true, nil, nil)
+	if err != nil {
+		return notes, releaseNotes, fmt.Errorf("OpenAbstractions was not started: %w", err)
+	}
+	return append(notes, upgradeRollbackUnprovedStart), releaseNotes, nil
 }
 
 func upgradeRollbackFolders(request serviceRequest, record *upgradeExclusion) ([]string, error) {

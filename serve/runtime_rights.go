@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -133,6 +134,12 @@ type runtimeRights struct {
 	// Nil recognizes none: a rule the runtime wrote then admits no live
 	// process of a runtime image beyond operator administration.
 	serving func(*identity.Peer) bool
+	// setup orders the policy's assign-before-sharing configuration
+	// (definitions, installation actions, box-own proofs, StateRequired)
+	// against the policy-file watch, which starts with inference and reads
+	// the policy on each change (runtime_rights_recovery.go). A writer holds
+	// it; the watch's read holds it shared through checkState.
+	setup sync.RWMutex
 }
 
 // decideRemote maps the live paired key for each evaluation. The optional
@@ -695,6 +702,14 @@ func (r *runtimeRights) decider() host.Decider {
 	return r
 }
 
+// checkState is the policy's CheckState, read after any configuration in
+// progress has finished.
+func (r *runtimeRights) checkState(ctx context.Context) error {
+	r.setup.RLock()
+	defer r.setup.RUnlock()
+	return r.policy.CheckState(ctx)
+}
+
 // install registers the composed capabilities' actions, then writes each
 // installation rule an operator program has not received before and records it
 // in the marker. A rule the person revoked is never written again, and an
@@ -715,7 +730,9 @@ func (r *runtimeRights) installContext(ctx context.Context, actions []string, ru
 	if !r.policy.StateRequired {
 		defer func() {
 			if _, err := os.Stat(r.path); err == nil {
+				r.setup.Lock()
 				r.policy.StateRequired = true
+				r.setup.Unlock()
 			}
 		}()
 	}
@@ -1143,6 +1160,8 @@ func (r *runtimeRights) configure(o *host.Options, actions []string) error {
 	if r == nil {
 		return nil
 	}
+	r.setup.Lock()
+	defer r.setup.Unlock()
 	if r.policyOutage {
 		o.RightsPolicy, o.RightsEndpoint, o.RightsOperator = r.policy, r.endpoint, r.authorizeOperator
 		o.RightsActions = nil

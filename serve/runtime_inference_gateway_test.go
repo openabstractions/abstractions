@@ -237,10 +237,10 @@ func startGatewayFixtureWith(t *testing.T, productHome string, compose func(*run
 	case err := <-done:
 		cancel()
 		t.Fatalf("startup: %v", err)
-	case <-time.After(runtimeWait):
+	case <-testWait(t):
 		cancel()
 		dumpGoroutines()
-		t.Fatalf("runtime not ready within %v", runtimeWait)
+		t.Fatal("runtime not ready by the test's deadline")
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -307,7 +307,7 @@ func gatewayProductReady(t *testing.T, options runtimeFlags, engine gatewayFixtu
 			t.Log("last product reading:", last)
 		}
 	}()
-	eventually(t, productDeclarationAge, "verified fixture product", func() bool {
+	eventually(t, time.Until(testWaitDeadline(t)), "verified fixture product", func() bool {
 		state := providerStates(t, endpoint)["lmstudio"]
 		last = fmt.Sprintf("%+v", state)
 		return state.DeclaredBy == router.DeclaredByLMStudio && state.Why == "host:presence_verified" &&

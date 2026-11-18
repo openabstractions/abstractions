@@ -134,7 +134,7 @@ func (h *applicationsHost) Close() error {
 			h.stopProviderConfig()
 		}
 		h.directory.closeNativeInboxes()
-		h.directory.agentImages.forget()
+		h.directory.agentImages.close()
 		h.messageAudit.close()
 	})
 	return err

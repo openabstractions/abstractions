@@ -91,7 +91,7 @@ func TestCommandLineProviderAddWaitsForThePerson(t *testing.T) {
 		t.Fatalf("the person's question: %+v", question)
 	}
 	g.asPanel(t, id, "allow")
-	if _, err := g.rights(t, "requests", "--follow", id, "--wait", "10s"); err != nil {
+	if _, err := g.rights(t, "requests", "--follow", id, "--wait", testWaitFlag(t)); err != nil {
 		t.Fatalf("the allowed declaration: %v", err)
 	}
 	if !g.declared(t, "localai") || g.ruleRead(t, bin, resourceservice.ActionHold, ResourceCard("0")) != "found" || g.ruleRead(t, bin, resourceservice.ActionHold, resourceservice.ResourceAwake) != "found" {
@@ -99,6 +99,30 @@ func TestCommandLineProviderAddWaitsForThePerson(t *testing.T) {
 	}
 	if lines := g.activity(t, 1); len(lines) != 1 || !strings.HasPrefix(lines[0]["change"], "add the provider 'localai'") || lines[0]["undo"] == "" {
 		t.Fatalf("the allowed declaration's Activity line: %+v", lines)
+	}
+}
+
+// deadlinePassedCaller is a caller whose deadline has passed while its timer
+// has not yet marked it done, as a call's native I/O sees it under load.
+type deadlinePassedCaller struct{ context.Context }
+
+func (deadlinePassedCaller) Deadline() (time.Time, bool) {
+	return time.Now().Add(-time.Millisecond), true
+}
+
+// A follow whose call ended at the caller's deadline leaves the same pending
+// request in either ordering of the call's error and the caller's timer.
+func TestPendingEditFollowEndsPendingAtThePassedCallerDeadline(t *testing.T) {
+	if err := callerEnded(t.Context()); err != nil {
+		t.Fatalf("a live caller ended: %v", err)
+	}
+	cause := callerEnded(deadlinePassedCaller{t.Context()})
+	if !errors.Is(cause, context.DeadlineExceeded) {
+		t.Fatalf("a passed caller deadline read as %v", cause)
+	}
+	state := rightswire.ChangeRequestState{Outcome: rightswire.ChangeRequestOutcomePending, ID: "fixture-request", Expires: "it expires"}
+	if err := pendingEditStopped("provider add", state, cause); pendingID(t, err) != state.ID {
+		t.Fatalf("the passed deadline left %v", err)
 	}
 }
 
@@ -123,7 +147,6 @@ func TestProviderDeclarationObservationOutlivesFramingBudget(t *testing.T) {
 		observationWaitMS = 20_000
 		callerBudget      = observationWaitMS*time.Millisecond + listen.DefaultFrameTimeout
 		shortCaller       = 200 * time.Millisecond
-		allowWakeBudget   = 7 * time.Second
 	)
 	ctx, cancel := context.WithTimeout(t.Context(), callerBudget)
 	defer cancel()
@@ -189,13 +212,10 @@ func TestProviderDeclarationObservationOutlivesFramingBudget(t *testing.T) {
 	if decision := g.asPanel(t, id, "allow"); decision.Outcome.String() != "answered" {
 		t.Fatalf("the person's Allow: %+v", decision)
 	}
-	select {
-	case got := <-result:
-		if got.err != nil || got.state.Outcome != rightswire.ChangeRequestOutcomeApplied || got.state.ID != id {
-			t.Fatalf("the allowed declaration: %+v, %v", got.state, got.err)
-		}
-	case <-time.After(allowWakeBudget):
-		t.Fatal("the person's Allow did not wake the pending observation")
+	// An observation the Allow did not wake ends at its own wait and reads
+	// pending.
+	if got := <-result; got.err != nil || got.state.Outcome != rightswire.ChangeRequestOutcomeApplied || got.state.ID != id {
+		t.Fatalf("the person's Allow did not wake the pending observation into its receipt: %+v, %v", got.state, got.err)
 	}
 	if !g.declared(t, name) || g.ruleRead(t, program, resourceservice.ActionHold, ResourceCard("0")) != "found" {
 		t.Fatal("the observed receipt did not apply the declaration and its rule")
@@ -411,7 +431,7 @@ func TestCredentialApplyRuleWaitsForAllow(t *testing.T) {
 		t.Fatalf("the person's question: %+v", question)
 	}
 	g.asPanel(t, id, "allow")
-	if _, err := g.rights(t, "requests", "--follow", id, "--wait", "10s"); err != nil {
+	if _, err := g.rights(t, "requests", "--follow", id, "--wait", testWaitFlag(t)); err != nil {
 		t.Fatalf("the allowed host add: %v", err)
 	}
 	if g.ruleRead(t, runtimeProgram, credentials.ActionApply, apply) != "found" {

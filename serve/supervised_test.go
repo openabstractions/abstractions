@@ -80,8 +80,8 @@ func awaitStopped(t *testing.T, done <-chan error, what string) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(runtimeWait):
-		t.Errorf("%s did not return within %v of cancellation", what, runtimeWait)
+	case <-testWait(t):
+		t.Errorf("%s did not return after cancellation by the test's deadline", what)
 		return nil
 	}
 }
@@ -485,7 +485,7 @@ func TestSupervisedCancellationDoesNotWaitForStdin(t *testing.T) {
 	defer readyW.Close()
 	done := make(chan error, 1)
 	go func() { done <- superviseRuntime(ctx, o, r, readyW) }()
-	line, err := awaitReadiness(readyR, done, runtimeWait)
+	line, err := awaitReadiness(readyR, done, time.Until(testWaitDeadline(t)))
 	if err != nil || line != "READY 1\n" {
 		t.Fatal(line, err)
 	}
@@ -515,7 +515,7 @@ func TestSupervisedStartupFailureEndsTheReadinessWait(t *testing.T) {
 	defer readyW.Close()
 	done := make(chan error, 1)
 	go func() { done <- superviseRuntime(context.Background(), o, r, readyW) }()
-	line, err := awaitReadiness(readyR, done, runtimeWait)
+	line, err := awaitReadiness(readyR, done, time.Until(testWaitDeadline(t)))
 	want := listen.ErrTaken
 	if errors.Is(listen.CanEver(o.endpoint, listen.Program), identity.ErrNotProven) {
 		// A transport that cannot prove Program refuses before trying to bind.

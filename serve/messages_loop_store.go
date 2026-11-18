@@ -22,8 +22,9 @@ const (
 	messageLoopDefault     = 24
 	messageLoopLimit       = 32 << 10
 	messageLoopReportLimit = 16
-	// Counter custody is optional. Leave the rest of the caller's operation
-	// budget to the existing canonical acceptance owner.
+	// Counter custody is optional. It bounds the counter of a caller
+	// without a deadline; messageLoopContext leaves a dated caller's other
+	// three quarters to the existing canonical acceptance owner.
 	messageLoopMaxWait = 250 * time.Millisecond
 )
 
@@ -178,10 +179,14 @@ func (s *messageStore) resetMessageLoopsForChat(ctx context.Context, account, pr
 	return err
 }
 
+// messageLoopContext gives the counter a quarter of the caller's remaining
+// time. The other direction of a conversation holds the counter's guard
+// through its whole publication, and that takes longer on a busy machine.
+// A caller without a deadline gives the counter messageLoopMaxWait.
 func messageLoopContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	budget := messageLoopMaxWait
 	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, time.Until(deadline)/4)
+		budget = time.Until(deadline) / 4
 	}
 	return context.WithTimeout(ctx, budget)
 }

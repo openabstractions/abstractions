@@ -281,31 +281,22 @@ func (m *providerMediation) sweepLocked(bindingID string, route *providerMediati
 	m.workers.Add(1)
 	go func() {
 		defer m.workers.Done()
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-m.ctx.Done():
-				return
-			case <-ticker.C:
-				if m.provider.HasBindingOperations(bindingID) {
-					continue
-				}
-				m.mu.Lock()
-				removed := false
-				current := m.routes[bindingID]
-				if !m.closed && current == route && current.retired {
-					//unchecked: background sweep goroutine has no caller to report a close failure to; the route is removed from routing regardless
-					_ = current.host.Close()
-					delete(m.routes, bindingID)
-					removed = true
-				}
-				m.mu.Unlock()
-				if removed {
-					m.providers.notify()
-				}
-				return
-			}
+		// The provider wakes this wait when it forgets an operation.
+		if m.provider.AwaitBindingOperations(m.ctx, bindingID) != nil {
+			return
+		}
+		m.mu.Lock()
+		removed := false
+		current := m.routes[bindingID]
+		if !m.closed && current == route && current.retired {
+			//unchecked: background sweep goroutine has no caller to report a close failure to; the route is removed from routing regardless
+			_ = current.host.Close()
+			delete(m.routes, bindingID)
+			removed = true
+		}
+		m.mu.Unlock()
+		if removed {
+			m.providers.notify()
 		}
 	}()
 }

@@ -13,6 +13,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go/api"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	watch "github.com/openabstractions/abstraction-watch/go"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1086,11 +1087,13 @@ func (d *applicationDirectory) remove(ctx context.Context, s rights.Subject, nam
 	if _, ok := d.descriptors[name]; !ok {
 		return appChange(wire.ApplicationOutcomeUnknown, "")
 	}
+	started := time.Now()
 	outcome, err := d.removeLocked(ctx, name)
 	if outcome != wire.ApplicationOutcomeApplied || err != nil {
 		// A removed entry whose mark, pin or Setup Keep could not be
 		// cleared answers unavailable: the descriptor is gone and those
 		// records remain.
+		log.Printf("applications: removing %s answered unavailable after %v: %v", name, time.Since(started).Round(time.Millisecond), err)
 		return appChange(wire.ApplicationOutcomeUnavailable, "persistence")
 	}
 	return appChange(outcome, "")

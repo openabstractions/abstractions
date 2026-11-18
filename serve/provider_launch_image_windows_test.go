@@ -82,7 +82,7 @@ func TestSavedProviderImageLaunchRequiresCurrentHeldProof(t *testing.T) {
 	}
 	legacyPin := *readPin
 	legacyPin.ImageSHA256 = ""
-	if held, why := holdSavedProviderImage(run.ctx, legacyPin); held != nil || why != programChangedReason {
+	if held, why := run.d.holdSavedProviderImage(run.ctx, legacyPin); held != nil || why != programChangedReason {
 		if held != nil {
 			held.Close()
 		}

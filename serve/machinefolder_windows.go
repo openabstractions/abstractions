@@ -58,6 +58,25 @@ func administrativeOwnerSID(_, owner string) bool {
 	return owner == "S-1-5-18" || owner == "S-1-5-32-544"
 }
 
+// machineDataFolder is %ProgramData%\abstraction, as the machine's registry
+// records ProgramData.
+func machineDataFolder() (string, error) {
+	data, err := layout.ProgramData()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(data, "abstraction"), nil
+}
+
+// pruneMachineFolder removes the machine folder while it is empty.
+func pruneMachineFolder() error {
+	dir, err := machineDataFolder()
+	if err != nil {
+		return err
+	}
+	return removeEmptyFolders(dir)
+}
+
 // repairMachineFolderCommand runs the repair on %ProgramData%\abstraction as
 // the machine's registry records ProgramData. Each change is printed and
 // named in installer-actions.txt.
@@ -65,12 +84,11 @@ func repairMachineFolderCommand(output io.Writer) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("repair-machine-folder: an administrator token is required")
 	}
-	data, err := layout.ProgramData()
+	dir, err := machineDataFolder()
 	if err != nil {
 		return err
 	}
 	enablePrivileges("SeBackupPrivilege", "SeRestorePrivilege", "SeTakeOwnershipPrivilege")
-	dir := filepath.Join(data, "abstraction")
 	notes, err := repairMachineFolder(dir, machineFolderOps{owner: "S-1-5-32-544", sddl: machineUpgradeSDDL, trusted: administrativeOwnerSID, now: time.Now})
 	for _, note := range notes {
 		recordInstallerNote(installerActionsPath, "machine", "service repair-machine-folder", note, time.Now())

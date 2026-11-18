@@ -50,10 +50,10 @@ func TestRuntimeLogStorageFailurePreservesIndependentServices(t *testing.T) {
 	case <-ready:
 	case err := <-done:
 		t.Fatalf("failed log disabled runtime: %v", err)
-	case <-time.After(runtimeWait):
+	case <-testWait(t):
 		dumpGoroutines()
 		cancel()
-		t.Fatalf("runtime not ready within %v", runtimeWait)
+		t.Fatal("runtime not ready by the test's deadline")
 	}
 	defer func() {
 		cancel()

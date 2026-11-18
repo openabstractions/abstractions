@@ -14,6 +14,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	"github.com/openabstractions/abstraction-facade/go/supervision"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/openabstractions/abstraction-provider-kit/go/modelobserver"
@@ -128,18 +129,17 @@ func openRuntimeProviders(options runtimeFlags, state string, config inferenceHo
 	return openProvidersWith(state, declared, report, endpointFor, options.engineCheck)
 }
 
-// productSurveyBudget bounds one survey of the products' declared
-// endpoints. The survey refreshes the runtime's provider list and no caller
-// waits on it; a listener that has not answered within it reads absent until
-// the next survey.
-const productSurveyBudget = 2 * time.Second
-
 // declaredLocalHosts is the local hosts the products on this machine declare,
-// used when hosts.json names no local list.
-func declaredLocalHosts(report func(error), snapshot func() ([]router.HostState, time.Time)) ([]modelobserver.Reading, time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), productSurveyBudget)
-	defer cancel()
-	return liveProductHosts(ctx, router.Declared(declarationEnv(report)), snapshot)
+// used when hosts.json names no local list. The caller's ctx bounds the
+// survey. A candidate at one of this runtime's own windows (own) is left
+// out: the runtime answers there, and asking itself would wait on its own
+// survey.
+func declaredLocalHosts(ctx context.Context, report func(error), snapshot func() ([]router.HostState, time.Time), own func(string) bool) ([]modelobserver.Reading, time.Time) {
+	candidates := router.Declared(declarationEnv(report))
+	if own != nil {
+		candidates = slices.DeleteFunc(candidates, func(h *router.Host) bool { return h != nil && own(h.Base) })
+	}
+	return liveProductHosts(ctx, candidates, snapshot)
 }
 
 // Every product candidate uses the same kit observer for present program and

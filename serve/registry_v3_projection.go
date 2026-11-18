@@ -268,6 +268,25 @@ func (p *runtimeProviders) refreshProgramRegistrations(ctx context.Context) {
 }
 
 func (p *runtimeProviders) refreshProgramRegistrationsChecked() error {
+	remotes, err := p.projectProgramRegistrations()
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	refreshRemotes := p.remotesChanged
+	p.mu.Unlock()
+	if remotes && refreshRemotes != nil {
+		if err := refreshRemotes(); err != nil {
+			p.report(err)
+		}
+	}
+	return nil
+}
+
+// projectProgramRegistrations reconciles the supervisors with the current
+// declarations. It reports whether a remote binding changed, which the
+// caller answers by renewing the router hosts once.
+func (p *runtimeProviders) projectProgramRegistrations() (bool, error) {
 	// Publication removes eligibility immediately through the directory read.
 	// FAC-R8 ends the supervised child at retirement. Accepted operation
 	// records remain reachable through the runtime's mediation owner.
@@ -279,12 +298,12 @@ func (p *runtimeProviders) refreshProgramRegistrationsChecked() error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return errProviderPublicationClosed
+		return false, errProviderPublicationClosed
 	}
 	files, _, err := p.readCached()
 	if err != nil {
 		p.mu.Unlock()
-		return err
+		return false, err
 	}
 	selected := map[string]providerFile{}
 	for _, f := range servingView(files) {
@@ -292,6 +311,9 @@ func (p *runtimeProviders) refreshProgramRegistrationsChecked() error {
 			selected[f.Declaration.Name] = f
 		}
 	}
+	// A remote's router host admits only its supervisor's current binding.
+	// Any remote binding this projection replaces renews the router hosts.
+	remotes := false
 	// Retiring a binding can put its successor back under the same name.
 	// Visit only the names present at the start of this projection.
 	for _, name := range slices.Sorted(maps.Keys(p.supervisors)) {
@@ -301,6 +323,7 @@ func (p *runtimeProviders) refreshProgramRegistrationsChecked() error {
 			delete(selected, name)
 			continue
 		}
+		remotes = remotes || old.file.Declaration.remote() || ok && next.Declaration.remote()
 		retired := p.beginRetirementLocked(name)
 		if ok {
 			p.supervisors[name] = newProviderSupervisor(p, next)
@@ -313,6 +336,7 @@ func (p *runtimeProviders) refreshProgramRegistrationsChecked() error {
 	for name, f := range selected {
 		next := newProviderSupervisor(p, f)
 		p.supervisors[name] = next
+		remotes = remotes || f.Declaration.remote()
 		if p.retiring[name] == nil {
 			pending = append(pending, retirement{name: name, next: next})
 		}
@@ -325,7 +349,7 @@ func (p *runtimeProviders) refreshProgramRegistrationsChecked() error {
 	// A kept declaration's program may have gone or come back since its
 	// supervisor read it; each reconcile reads it again.
 	p.recheckPrograms()
-	return nil
+	return remotes, nil
 }
 
 // decodeProviderRegistration receives the generated spec channel used by

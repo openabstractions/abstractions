@@ -403,7 +403,9 @@ func TestExpectConnectChecksTheLivePanelImage(t *testing.T) {
 				done <- nil
 			}()
 			server := listen.ServerExpectation{Principal: principal, Program: exe}
-			transport := listen.FrameClient{Endpoint: endpoint, Server: &server, Timeout: 5 * time.Second, MaxFrame: 4096}.WithContext(ctx)
+			bounded, endBounded := testWaitContext(t, ctx)
+			t.Cleanup(endBounded)
+			transport := listen.FrameClient{Endpoint: endpoint, Server: &server, MaxFrame: 4096}.WithContext(bounded)
 			client := applications.NewApplicationsOperatorClient(transport)
 			got, err := client.ExpectConnect(applications.ConnectExpectation{Application: "comfyui", Program: exe, SHA256: strings.Repeat("a", 64)})
 			if err != nil || got.Outcome != test.want {

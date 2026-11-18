@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -236,18 +237,30 @@ func withProviderInstallExclusion(scope string, holder processIdentity, env excl
 	defer cancel()
 	path, unlock, err := env.lockScope(ctx, scope)
 	if err != nil {
-		return err
+		return providerPredecessorStage("scope lock", err)
 	}
 	defer unlock()
 	guard, _, err := env.load(scope)
 	if err != nil || guard == nil {
-		return errProviderInstallPredecessor
+		return providerPredecessorStage("exclusion", errors.Join(err, errors.New("no exclusion record")))
 	}
 	admitted, err := env.admittedUpgradeInstaller(path, guard)
-	if err != nil || !sameUpgradeInstaller(admitted, holder) {
-		return errProviderInstallPredecessor
+	if err != nil {
+		return providerPredecessorStage("admitted installer", err)
+	}
+	if !sameUpgradeInstaller(admitted, holder) {
+		return providerPredecessorStage("admitted installer", fmt.Errorf("admitted %+v, caller %+v", admitted, holder))
 	}
 	return use(path, guard, admitted)
+}
+
+// providerPredecessorStage keeps the sentinel for callers and names the
+// failed check and its cause for the installer actions log.
+func providerPredecessorStage(stage string, cause error) error {
+	if errors.Is(cause, errProviderInstallPredecessor) {
+		return fmt.Errorf("%s: %w", stage, cause)
+	}
+	return fmt.Errorf("%w: %s: %w", errProviderInstallPredecessor, stage, cause)
 }
 
 func writeProviderPredecessor(env exclusionEnv, path string, p providerInstallPredecessor) error {
@@ -281,22 +294,85 @@ func commitProviderInstallPredecessor(scope, incoming string) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		p, decodeErr := decodeProviderPredecessor(data)
-		if err != nil || decodeErr != nil || !p.mayCommit(scope, incoming, admitted, guard.Begun) {
-			return errProviderInstallPredecessor
+		if err != nil {
+			return providerPredecessorStage("read pending", err)
+		}
+		p, err := decodeProviderPredecessor(data)
+		if err != nil {
+			return providerPredecessorStage("decode pending", err)
+		}
+		if !p.mayCommit(scope, incoming, admitted, guard.Begun) {
+			return providerPredecessorStage("pending installer", fmt.Errorf("staged by %+v at %s, committed by %+v at %s",
+				p.Installer, p.Begun.Format(time.RFC3339Nano), admitted, guard.Begun.Format(time.RFC3339Nano)))
 		}
 		registered, err := readProviderInstallProduct(providerPredecessorInfo(scope), incoming)
-		if err != nil || !p.Incoming.same(registered) {
-			return errProviderInstallPredecessor
+		if err != nil {
+			return providerPredecessorStage("incoming registration", err)
+		}
+		if !p.Incoming.same(registered) {
+			return providerPredecessorStage("incoming registration", fmt.Errorf("staged %+v, registered %+v", p.Incoming, registered))
 		}
 		p.Runtime, err = providerPredecessorRuntimeFile(context.Background(), scope, registered.Root)
 		if err != nil {
-			return err
+			return providerPredecessorStage("runtime file", err)
 		}
 		if err := writeProviderPredecessor(env, providerPredecessorPath(path, incoming), p); err != nil {
 			return err
 		}
 		return env.remove(providerPredecessorPath(path, "pending"))
+	})
+}
+
+// isProviderPredecessorRecord names the records this scope's upgrades write
+// beside the exclusion: the pending stage and each committed product's.
+func isProviderPredecessorRecord(name string) bool {
+	code, ok := strings.CutPrefix(name, "provider-predecessor-")
+	if !ok {
+		return false
+	}
+	code, ok = strings.CutSuffix(code, ".json")
+	return ok && (code == "pending" || productCodePattern.MatchString(code))
+}
+
+func providerPredecessorRecords(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var records []string
+	for _, entry := range entries {
+		if isProviderPredecessorRecord(entry.Name()) && entry.Type().IsRegular() {
+			records = append(records, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return records, nil
+}
+
+// A real removal ends every provider predecessor record of its scope while it
+// holds the scope's exclusion. The removed product's runtime was their only
+// reader, and a stage whose commit never ran has no successor. The removal's
+// release then prunes the emptied upgrade folder. A scope without records is
+// left untouched, its lock included. A record that stays is named; it fails
+// nothing.
+func retireProviderInstallPredecessors(scope string, holder processIdentity, env exclusionEnv) error {
+	exclusion, err := env.path(scope)
+	if err != nil {
+		return err
+	}
+	if records, err := providerPredecessorRecords(filepath.Dir(exclusion)); err != nil || len(records) == 0 {
+		return err
+	}
+	return withProviderInstallExclusion(scope, holder, env, func(path string, _ *upgradeExclusion, _ processIdentity) error {
+		records, failure := providerPredecessorRecords(filepath.Dir(path))
+		for _, record := range records {
+			if err := env.remove(record); err != nil && !errors.Is(err, os.ErrNotExist) {
+				failure = errors.Join(failure, fmt.Errorf("%s: %w", record, err))
+			}
+		}
+		return failure
 	})
 }
 

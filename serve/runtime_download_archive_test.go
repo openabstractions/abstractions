@@ -194,7 +194,7 @@ func testRuntimeArchiveWriteBack(t *testing.T, inherit bool) {
 			if runErr != nil && !errors.Is(runErr, context.Canceled) {
 				t.Error(runErr)
 			}
-		case <-time.After(runtimeWait):
+		case <-testWait(t):
 			t.Error("runtime did not stop")
 		}
 	}()
@@ -396,7 +396,10 @@ func TestArchiveWorkersStartWhenAnotherReadingAnswers(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "archive")
 	reads := make(chan int, 4)
 	var count int
-	setting := &archiveSetting{now: time.Now, life: t.Context(), read: func(context.Context, []string) (configwire.ReadResult, error) {
+	// A fixed clock keeps each answer for the whole test: the only readings
+	// are the workers' first and the admission's fresh one.
+	at := time.Now()
+	setting := &archiveSetting{now: func() time.Time { return at }, life: t.Context(), read: func(context.Context, []string) (configwire.ReadResult, error) {
 		count++
 		reads <- count
 		if count == 1 {
@@ -415,6 +418,12 @@ func TestArchiveWorkersStartWhenAnotherReadingAnswers(t *testing.T) {
 	defer stop()
 	if first := <-reads; first != 1 {
 		t.Fatalf("the first reading was %d", first)
+	}
+	// The read has returned its error, but the reading ends when it records
+	// the answer. A fresh reading started before then would join it. get
+	// waits for that reading or answers its kept failure.
+	if _, ok := setting.get(t.Context()); ok {
+		t.Fatal("the failed first reading answered a folder")
 	}
 	failed := time.Now()
 	if got, ok := setting.fresh(t.Context()); !ok || got != folder {

@@ -488,7 +488,7 @@ func TestRegistryTurnOnLegacyDeclareRechecksLowerImageAfterCapture(t *testing.T)
 	const name = "held-engine"
 	product := registry3LegacyFile(name, lowerPath)
 	product.Source = declarationSourceProduct
-	p.products = func() []providerFile { return []providerFile{product} }
+	p.products = func(context.Context) []providerFile { return []providerFile{product} }
 	p.productDeclarations()
 	if err := p.disable(name); err != nil {
 		t.Fatal(err)
@@ -543,7 +543,7 @@ func TestRegistryTurnOnVerbatimProductDeclareRemainsMasked(t *testing.T) {
 	entry := iwire.HostEntry{Name: "ollama", Kind: "ollama", Base: "http://127.0.0.1:1", Profiles: []string{"chat"}}
 	file := newHostFile(entry, "fixture product")
 	file.Source = declarationSourceProduct
-	p.products = func() []providerFile { return []providerFile{file} }
+	p.products = func(context.Context) []providerFile { return []providerFile{file} }
 	if err := p.disable(entry.Name); err != nil {
 		t.Fatal(err)
 	}

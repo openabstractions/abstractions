@@ -75,10 +75,10 @@ func TestRuntimeEmbedsThroughAHostedHost(t *testing.T) {
 	case err := <-done:
 		cancel()
 		t.Fatalf("startup: %v", err)
-	case <-time.After(runtimeWait):
+	case <-testWait(t):
 		dumpGoroutines()
 		cancel()
-		t.Fatalf("runtime not ready within %v", runtimeWait)
+		t.Fatal("runtime not ready by the test's deadline")
 	}
 	t.Cleanup(func() {
 		cancel()

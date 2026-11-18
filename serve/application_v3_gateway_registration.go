@@ -174,7 +174,7 @@ func (g *applicationV3Gateway) kept(view applicationV3RegistrationView, peer *id
 		}
 		_, digest, err := g.heldDeclaration(current, view.Program)
 		if err != nil {
-			current.Close()
+			closeHeldManifest(current, "registration")
 			return err
 		}
 		if digest != view.ManifestDigest {

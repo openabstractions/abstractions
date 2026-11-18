@@ -147,7 +147,7 @@ func startKeptModelHostConfig(t *testing.T) keptModelHostConfig {
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-testWait(t):
 			t.Error("config service did not stop")
 		}
 	})

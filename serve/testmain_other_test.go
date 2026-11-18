@@ -26,7 +26,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "durabletemp:", err)
 		os.Exit(2)
 	}
-	code := xpcMain(func() int { return withInstalledStoresPinned(func() int { return personfolders.Main(m) }) })
+	code := xpcMain(func() int {
+		setFixtureDeadline()
+		return withInstalledStoresPinned(func() int { return personfolders.Main(m) })
+	})
 	durabletemp.Leave(temp)
 	os.Exit(code)
 }

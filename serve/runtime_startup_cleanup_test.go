@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/openabstractions/abstraction-identity/listen"
 )
@@ -62,9 +61,9 @@ func TestRuntimeStartupFailureReleasesCompanionListeners(t *testing.T) {
 	case <-ready:
 	case err := <-done:
 		t.Fatalf("second start on the released names: %v", err)
-	case <-time.After(runtimeWait):
+	case <-testWait(t):
 		dumpGoroutines()
-		t.Fatalf("runtime not ready within %v", runtimeWait)
+		t.Fatal("runtime not ready by the test's deadline")
 	}
 	cancel()
 	if err := awaitStopped(t, done, "runtime"); err != nil {

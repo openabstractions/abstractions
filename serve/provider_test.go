@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -61,6 +63,29 @@ func init() {
 	}
 	if len(os.Args) == 6 && os.Args[1] == mediatedImageFixtureArg {
 		os.Exit(runMediatedImageFixture(os.Args[2], os.Args[3], os.Args[4], os.Args[5]))
+	}
+}
+
+// fixtureDeadlineVariable carries the launching test binary's deadline, in
+// Unix milliseconds, to every fixture provider the binary starts itself or
+// through a runtime. A fixture provider serves until its supervisor stops it
+// and ends by itself at that deadline, so none outlives the run.
+const fixtureDeadlineVariable = "OA_TEST_FIXTURE_DEADLINE_MS"
+
+// setFixtureDeadline records the binary's deadline for its fixture
+// providers: now plus -test.timeout, or plus ten minutes, go test's default,
+// when the run sets none, as testWaitDeadline reads it. TestMain calls it
+// before m.Run.
+func setFixtureDeadline() {
+	flag.Parse()
+	timeout := 10 * time.Minute
+	if f := flag.Lookup("test.timeout"); f != nil {
+		if d, ok := f.Value.(flag.Getter).Get().(time.Duration); ok && d > 0 {
+			timeout = d
+		}
+	}
+	if err := os.Setenv(fixtureDeadlineVariable, strconv.FormatInt(time.Now().Add(timeout).UnixMilli(), 10)); err != nil {
+		fmt.Fprintln(os.Stderr, "fixture providers serve until stopped:", err)
 	}
 }
 
@@ -225,11 +250,12 @@ func runMediatedOperationFixture(endpoint, operation, resultPath string) int {
 	return 0
 }
 
-// runProviderFixture serves one contract on the endpoint until killed, for at
-// most two minutes: chat serves chat@1 through its generated dispatcher, and
-// old answers every call unknown_service, as a provider built before
-// endpoint@1. It records its pid in dir; a relaunch waits a second before
-// listening, which keeps a restart observable.
+// runProviderFixture serves one contract on the endpoint until killed, at
+// most until the launching test binary's deadline (fixtureDeadlineVariable):
+// chat serves chat@1 through its generated dispatcher, and old answers every
+// call unknown_service, as a provider built before endpoint@1. It records its
+// pid in dir; a relaunch waits a second before listening, which keeps a
+// restart observable.
 func runProviderFixture(kind, endpoint, dir, brokerProgram string) int {
 	entries, _ := os.ReadDir(dir)
 	if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(os.Getpid())), nil, 0o600); err != nil {
@@ -292,7 +318,9 @@ func runProviderFixture(kind, endpoint, dir, brokerProgram string) int {
 	if err := os.WriteFile(filepath.Join(dir, "endpoint"), []byte(address), 0600); err != nil {
 		return fixtureExit(4, "provider fixture endpoint record: %v", err)
 	}
-	time.AfterFunc(2*time.Minute, func() { os.Exit(fixtureExit(5, "provider fixture: served its two minutes")) })
+	if ms, err := strconv.ParseInt(os.Getenv(fixtureDeadlineVariable), 10, 64); err == nil {
+		time.AfterFunc(time.Until(time.UnixMilli(ms)), func() { os.Exit(fixtureExit(5, "provider fixture: the launching test run reached its deadline")) })
+	}
 	callBudget := 5 * time.Second
 	if kind == "inventory-blocked" {
 		callBudget = fixtureClientTimeout
@@ -642,6 +670,48 @@ func providerStates(t *testing.T, endpoint []string) map[string]fwire.Declaratio
 		states[p.Declaration.Name] = p
 	}
 	return states
+}
+
+// awaitProviderState waits on registry@1 Observe until reached accepts the
+// named declaration's state; listed is false while the registry lists no
+// such declaration. Each change of the registry's readings wakes the wait.
+// reached returns a failure for a state from which the expected one cannot
+// come, and the test fails at once with that state. A wait whose state stops
+// changing fails at the test's wait deadline with the last state read and
+// the goroutines.
+func awaitProviderState(t *testing.T, endpoint, name, what string, reached func(state fwire.DeclarationState, listed bool) (bool, string)) fwire.DeclarationState {
+	t.Helper()
+	call, cancel := testWaitContext(t, context.Background())
+	defer cancel()
+	registry, err := client.New(endpoint).ResolveRegistry(call, client.Requirements{})
+	if err != nil {
+		t.Fatalf("%s: registry: %v", what, err)
+	}
+	cursor := ""
+	var last fwire.DeclarationState
+	for {
+		observed, err := registry.WithContext(call).Observe(cursor, maxObserveWait)
+		if call.Err() != nil {
+			dumpGoroutines()
+			t.Fatalf("%s did not happen by the test's deadline; last reading %+v", what, last)
+		}
+		if err != nil || observed.Outcome != fwire.DeclarationListOutcomePage {
+			t.Fatalf("%s: registry Observe: %v %v", what, observed.Outcome, err)
+		}
+		cursor = observed.Cursor
+		i := slices.IndexFunc(observed.Declarations, func(state fwire.DeclarationState) bool { return state.Declaration.Name == name })
+		last = fwire.DeclarationState{}
+		if i >= 0 {
+			last = observed.Declarations[i]
+		}
+		done, failure := reached(last, i >= 0)
+		if failure != "" {
+			t.Fatalf("%s: %s; reading %+v", what, failure, last)
+		}
+		if done {
+			return last
+		}
+	}
 }
 
 func eventually(t *testing.T, within time.Duration, what string, check func() bool) {
@@ -1024,14 +1094,15 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	startInferenceRuntime(t, options)
-	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}
+	// Each command call takes its bound from the test's remaining wait.
+	endpoint := func() []string { return []string{"--endpoint", options.endpoint, "--timeout", testWaitFlag(t)} }
 
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	self = identity.CanonicalProgramPath(filepath.Clean(self))
-	out, err := runProvider(t, append([]string{"add", "self", "--program", self, "--provider-endpoint", name + "-self", "--contract", inference.Contract}, endpoint...)...)
+	out, err := runProvider(t, append([]string{"add", "self", "--program", self, "--provider-endpoint", name + "-self", "--contract", inference.Contract}, endpoint()...)...)
 	var exit *exitError
 	if !errors.As(err, &exit) || exit.code != exitRefusedCall || !strings.Contains(err.Error(), "program:self") {
 		t.Fatalf("a program declaring itself: %v\n%s", err, out)
@@ -1039,11 +1110,11 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 
 	addArgs := []string{"add", name, "--program", program, "--provider-endpoint", name, "--contract", inference.Contract,
 		"--guarantee", fixtureGuarantee, "--model", "fixture-model", "--arg", providerFixtureArg, "--arg", "chat-delayed", "--arg", "{endpoint}", "--arg", pidDir, "--arg", self}
-	out, err = runProvider(t, append(addArgs, endpoint...)...)
+	out, err = runProvider(t, append(addArgs, endpoint()...)...)
 	if err != nil {
 		t.Fatalf("provider add: %v\n%s", err, out)
 	}
-	if state := providerStates(t, endpoint)[name]; state.Readiness != fwire.DeclarationReadinessIdle || state.DeclaredBy == "" || len(pids(t, pidDir)) != 0 {
+	if state := providerStates(t, endpoint())[name]; state.Readiness != fwire.DeclarationReadinessIdle || state.DeclaredBy == "" || len(pids(t, pidDir)) != 0 {
 		t.Fatalf("before any resolution: %+v, launched %v", state, pids(t, pidDir))
 	}
 	resolve := func() fwire.ResolveResult {
@@ -1064,8 +1135,8 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatalf("resolved %+v", ref)
 	}
 	mediatedEndpoint := resolved.Reference.Endpoint
-	if launched := pids(t, pidDir); len(launched) != 0 || providerStates(t, endpoint)[name].Readiness != fwire.DeclarationReadinessIdle {
-		t.Fatalf("resolution started downstream provider: %v, state %+v", launched, providerStates(t, endpoint)[name])
+	if launched := pids(t, pidDir); len(launched) != 0 || providerStates(t, endpoint())[name].Readiness != fwire.DeclarationReadinessIdle {
+		t.Fatalf("resolution started downstream provider: %v, state %+v", launched, providerStates(t, endpoint())[name])
 	}
 	appProgram := copyTestBinary(t, "oa-mediated-app")
 	type mediatedResult struct {
@@ -1127,8 +1198,8 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatalf("permitted caller reached provider %q", calls)
 	}
 	launched := pids(t, pidDir)
-	if len(launched) != 1 || providerStates(t, endpoint)[name].Readiness != fwire.DeclarationReadinessReady {
-		t.Fatalf("admission did not launch provider: %v, state %+v", launched, providerStates(t, endpoint)[name])
+	if len(launched) != 1 || providerStates(t, endpoint())[name].Readiness != fwire.DeclarationReadinessReady {
+		t.Fatalf("admission did not launch provider: %v, state %+v", launched, providerStates(t, endpoint())[name])
 	}
 
 	child, err := os.FindProcess(launched[0])
@@ -1138,16 +1209,34 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 	if err := child.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	eventuallyInTest(t, "the crash being noticed", func() bool {
-		return providerStates(t, endpoint)[name].Readiness != fwire.DeclarationReadinessReady
+	// A restart counted is a crash noticed, also when the relaunched child
+	// reads ready again before the wait's first reading.
+	awaitProviderState(t, options.endpoint, name, "the crash being noticed", func(s fwire.DeclarationState, listed bool) (bool, string) {
+		if !listed {
+			return false, "the declaration left the registry"
+		}
+		return s.Readiness != fwire.DeclarationReadinessReady || s.Restarts > 0, ""
 	})
 	// The OA mediator stays resolvable while the downstream provider restarts.
 	if result := resolve(); result.Status != fwire.ResolutionStatusResolved || result.Reference.Endpoint != mediatedEndpoint {
 		t.Fatalf("mediator after downstream crash %+v", result)
 	}
-	eventuallyInTest(t, "the provider restarting", func() bool {
-		s := providerStates(t, endpoint)[name]
-		return s.Readiness == fwire.DeclarationReadinessReady && s.Restarts == 1 && len(pids(t, pidDir)) == 2
+	// Restarts and launches only grow, and a supervisor that ended on an
+	// unconfirmed exit or stopped after failed starts launches nothing more
+	// on its own: each of those fails the wait when it is read.
+	awaitProviderState(t, options.endpoint, name, "the provider restarting", func(s fwire.DeclarationState, listed bool) (bool, string) {
+		launched := pids(t, pidDir)
+		switch {
+		case !listed:
+			return false, "the declaration left the registry"
+		case s.Restarts > 1 || len(launched) > 2:
+			return false, fmt.Sprintf("the provider restarted more than once; launched %v", launched)
+		case strings.HasPrefix(s.Why, "exit-unconfirmed:"), strings.HasPrefix(s.Why, "stop-unconfirmed:"):
+			return false, "supervision ended on an unconfirmed exit"
+		case strings.HasPrefix(s.Why, startFailedPrefix):
+			return false, "the supervisor stopped relaunching"
+		}
+		return s.Readiness == fwire.DeclarationReadinessReady && s.Restarts == 1 && len(launched) == 2, ""
 	})
 	eventuallyInTest(t, "the restarted provider returning to the catalogue", func() bool {
 		resolved = resolve()
@@ -1162,11 +1251,11 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatalf("restarted provider endpoint was not live: %q %v", childEndpoint, err)
 	}
 	exited := fixtureExitProof(t, newFixturePID(t, pidDir, launched))
-	out, err = runProvider(t, append([]string{"remove", name}, endpoint...)...)
+	out, err = runProvider(t, append([]string{"remove", name}, endpoint()...)...)
 	if err != nil {
 		t.Fatalf("provider remove: %v\n%s", err, out)
 	}
-	if _, listed := providerStates(t, endpoint)[name]; listed {
+	if _, listed := providerStates(t, endpoint())[name]; listed {
 		t.Fatal("a removed provider is still listed")
 	}
 	exited()
@@ -1189,7 +1278,7 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 
 	// A redeclaration has a fresh binding generation and endpoint. Work sent to
 	// the stale endpoint is refused before the replacement provider is started.
-	out, err = runProvider(t, append(addArgs, endpoint...)...)
+	out, err = runProvider(t, append(addArgs, endpoint()...)...)
 	if err != nil {
 		t.Fatalf("provider re-add: %v\n%s", err, out)
 	}
@@ -1219,7 +1308,7 @@ func TestOnDemandProviderStartsRestartsAndStops(t *testing.T) {
 		t.Fatalf("replacement calls %q", calls)
 	}
 	replacementExited := fixtureExitProof(t, newFixturePID(t, pidDir, previousPIDs))
-	out, err = runProvider(t, append([]string{"remove", name}, endpoint...)...)
+	out, err = runProvider(t, append([]string{"remove", name}, endpoint()...)...)
 	if err != nil {
 		t.Fatalf("replacement remove: %v\n%s", err, out)
 	}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	cas "github.com/openabstractions/abstraction-cas/go"
 	config "github.com/openabstractions/abstraction-config/go"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-provider-kit/go/box"
@@ -83,6 +84,63 @@ func boxRoot(state string) (string, error) {
 		return "", errors.New("the state folder must be an absolute path")
 	}
 	return filepath.Join(state, "boxes"), nil
+}
+
+// boxAdmissionBudget bounds a box's start's wait for its admission. A
+// runtime that has not admitted the box by then leaves it without OA's
+// services and the program runs: the runtime's endpoints refuse the box's
+// processes until the runtime admits it (KIT-B7).
+var boxAdmissionBudget = 30 * time.Second
+
+// boxRuntimeWatch is a box's start's watch of the runtime that admits boxes
+// under root: one holds the instance claim of the state the root is in
+// (RUN-R11). The probe tries the claim once and waits for nothing; a claim it
+// cannot read counts as no runtime, and the box runs as it would with none.
+// While a runtime holds the claim, a shared hold of it, bounded by ctx, tells
+// when that runtime has stopped, crash included.
+func boxRuntimeWatch(root string) box.RuntimeWatch {
+	claim := filepath.Join(filepath.Dir(root), runtimeClaimName)
+	return func(ctx context.Context) <-chan struct{} {
+		held, err := cas.LockHeld(claim)
+		if err != nil {
+			complain("box admission: the runtime's instance claim:", err)
+		}
+		if !held {
+			return nil
+		}
+		gone := make(chan struct{})
+		go func() {
+			release, err := cas.LockContext(ctx, claim, true)
+			if err != nil {
+				return
+			}
+			release()
+			close(gone)
+		}()
+		return gone
+	}
+}
+
+// awaitBoxAdmission waits, within boxAdmissionBudget of ctx, until the
+// runtime admits the box whose container is sid (KIT-B7). Every outcome but
+// the caller's own cancellation lets the program start; name names the box
+// in diagnostics.
+func awaitBoxAdmission(ctx context.Context, diagnostics io.Writer, root, sid, name string) error {
+	admitting, cancel := context.WithTimeout(ctx, boxAdmissionBudget)
+	defer cancel()
+	_, err := box.WaitForAdmission(admitting, root, sid, boxRuntimeWatch(root))
+	switch {
+	case err == nil:
+	case errors.Is(err, box.ErrTooManyBoxes):
+		//unchecked: advice only; the box runs either way
+		fmt.Fprintf(diagnostics, "%s cannot reach OA's services because too many boxes exist. Remove boxes you no longer use.\n", name)
+	case ctx.Err() != nil:
+		return err
+	default:
+		//unchecked: advice only; the box runs either way
+		fmt.Fprintf(diagnostics, "OA's services may not answer %s yet: %v\n", name, err)
+	}
+	return nil
 }
 
 // boxProtected is what no box may be given beside the box root: the runtime
@@ -178,19 +236,16 @@ func runCommand(args []string, output, diagnostics io.Writer) error {
 		_, closeErr := session.Close()
 		return errors.Join(err, closeErr)
 	}
-	// The runtime admits the box's container to OA's services as soon as
-	// the box's folder exists; the program starts once it has (KIT-B7). A
-	// runtime that does not answer in time leaves the box without OA's
-	// services until it does, and the program runs.
-	if _, err := box.WaitForAdmission(root, session.SID(), 5*time.Second); errors.Is(err, box.ErrTooManyBoxes) {
-		//unchecked: advice only; the box runs either way
-		fmt.Fprintf(diagnostics, "This box cannot reach OA's services because too many boxes exist. Remove boxes you no longer use.\n")
-	} else if err != nil {
-		//unchecked: advice only; the box runs either way
-		fmt.Fprintf(diagnostics, "OA's services may not answer the box yet: %v\n", err)
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	// The runtime admits the box's container to OA's services as soon as
+	// the box's folder exists; the program starts once it has, or once the
+	// wait's budget ends (KIT-B7). With no runtime serving the state the
+	// program starts at once, and a runtime admits the box when it starts.
+	if err := awaitBoxAdmission(ctx, diagnostics, root, session.SID(), "This box"); err != nil {
+		_, closeErr := session.Close()
+		return errors.Join(fmt.Errorf("run: %w", err), closeErr)
+	}
 	process, err := session.Start(ctx, exe, programArgs, box.Environment(os.Environ(), session.Home(), envNames...), "", os.Stdin, os.Stdout, os.Stderr, true)
 	if err != nil {
 		_, closeErr := session.Close()

@@ -220,7 +220,7 @@ func TestRuntimeImageWatchSeesItsImageMovedAside(t *testing.T) {
 				cmd.Process.Kill()
 				<-done
 			}()
-			line, err := awaitReadiness(stdout, nil, runtimeWait)
+			line, err := awaitReadiness(stdout, nil, time.Until(testWaitDeadline(t)))
 			if err != nil || line != "READY 1\n" {
 				t.Fatalf("runtime readiness = %q, %v", line, err)
 			}

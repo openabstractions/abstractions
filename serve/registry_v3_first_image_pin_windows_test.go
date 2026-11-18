@@ -65,7 +65,7 @@ func TestInstalledUnsignedEngineRegistersWithItsImagePinned(t *testing.T) {
 	if err != nil || source == nil || source.Proof != identity.ProofUnsigned || source.ImageSHA256 != hex.EncodeToString(digest[:]) {
 		t.Fatalf("first image was not pinned to the installed bytes: %+v %v", source, err)
 	}
-	held, why := holdSavedProviderImage(t.Context(), *source)
+	held, why := d.holdSavedProviderImage(t.Context(), *source)
 	if held == nil || why != "" {
 		t.Fatalf("launch check refused the installed image: %q", why)
 	}
@@ -90,7 +90,7 @@ func TestInstalledUnsignedEngineRegistersWithItsImagePinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if held, why := holdSavedProviderImage(t.Context(), *source); held != nil || why != programChangedReason {
+	if held, why := d.holdSavedProviderImage(t.Context(), *source); held != nil || why != programChangedReason {
 		if held != nil {
 			held.Close()
 		}

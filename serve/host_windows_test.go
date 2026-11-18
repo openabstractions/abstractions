@@ -105,6 +105,7 @@ func TestMain(m *testing.M) {
 			os.Exit(movedEnrollmentReadChild(os.Args[5]))
 		}
 	}
+	setFixtureDeadline()
 	os.Exit(withInstalledStoresPinned(func() int { return personfolders.Main(m) }))
 }
 

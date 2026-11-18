@@ -19,7 +19,7 @@ func TestCurrentComfyBindingReadsDisabledProductAndRejectsStaleIdentity(t *testi
 	file.Source = declarationSourceProduct
 	available := true
 	probes := 0
-	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), report: func(err error) { t.Error(err) }, products: func() []providerFile {
+	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), report: func(err error) { t.Error(err) }, products: func(context.Context) []providerFile {
 		probes++
 		if available {
 			return []providerFile{file}

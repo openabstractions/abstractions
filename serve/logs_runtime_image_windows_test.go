@@ -90,7 +90,7 @@ func TestRuntimeImageReadsTheRuntimeLogAsAnOrdinaryProgram(t *testing.T) {
 		stop()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-testWait(t):
 			t.Error("runtime did not stop")
 		}
 	})

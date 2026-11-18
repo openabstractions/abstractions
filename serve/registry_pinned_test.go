@@ -232,7 +232,7 @@ func TestRegistryCompat1687ReplacePrecommitRefusals(t *testing.T) {
 			case "product":
 				f := r.providers.lookup(d.Name).file
 				f.Source = declarationSourceProduct
-				r.providers.products = func() []providerFile { return []providerFile{f} }
+				r.providers.products = func(context.Context) []providerFile { return []providerFile{f} }
 				r.providers.productHas = false
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)

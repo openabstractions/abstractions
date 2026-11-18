@@ -80,8 +80,9 @@ func (w *providerLaunchWitness) observeChild(ctx context.Context, proof heldProv
 	if diagnostics == nil {
 		return false
 	}
-	// openSavedImage already hashed the bytes of this same write-excluding
-	// hold and matched them to the saved source's digest.
+	// openSavedImage already matched the bytes of this same write-excluding
+	// hold to the saved source, by reading them or by the retained
+	// verification of this unchanged image (recaptureKeptImage).
 	w.Runtime = supervision.StartProcess{PID: self.PID, Created: processFiletime(self.StartTime)}
 	w.Child = supervision.StartProcess{PID: started.PID(), Created: processFiletime(started.StartTime())}
 	w.AfterStart, w.emitter = providerLaunchFiletime(), diagnostics.emitter

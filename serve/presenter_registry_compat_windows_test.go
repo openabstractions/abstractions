@@ -98,7 +98,9 @@ func testPresenterPictureRegistryCompatibility(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	transport := (listen.FrameClient{Endpoint: endpoint, Timeout: 5 * time.Second, MaxFrame: 1 << 20}).WithContext(ctx)
+	calls, endCalls := testWaitContext(t, ctx)
+	t.Cleanup(endCalls)
+	transport := (listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}).WithContext(calls)
 	client := wire.NewRegistryV2Client(transport)
 	read := func() wire.DeclarationListV2 {
 		t.Helper()

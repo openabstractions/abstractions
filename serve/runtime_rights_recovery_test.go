@@ -27,6 +27,9 @@ func TestInferenceRightsRecoveryObservesRestoredPolicy(t *testing.T) {
 	if err := os.Rename(r.path, previous); err != nil {
 		t.Fatal(err)
 	}
+	if err := policyChangedOutside(t, r.policy); err == nil {
+		t.Fatal("the moved required policy read as present")
+	}
 	recovery, stop := startInferenceRightsRecovery(r, nil)
 	t.Cleanup(stop)
 	wait := recovery.beforeDecision()

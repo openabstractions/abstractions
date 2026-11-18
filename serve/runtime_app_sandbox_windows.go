@@ -78,6 +78,10 @@ func admitRuntimeBoxes(options runtimeFlags, admission *listen.Admission) func()
 	leases := map[string]func() error{}
 	subjects := map[string]string{}
 	full := map[string]bool{}
+	// failed names the boxes this runtime could not admit for a reason other
+	// than the cap; the record tells their starts, which then run without
+	// OA's services instead of waiting.
+	failed := map[string]bool{}
 	admit := func(hold *box.AdmissionHold) {
 		known, err := box.Boxes(root)
 		if err != nil {
@@ -112,6 +116,11 @@ func admitRuntimeBoxes(options runtimeFlags, admission *listen.Admission) func()
 		for sid := range full {
 			if !present[sid] {
 				delete(full, sid)
+			}
+		}
+		for sid := range failed {
+			if !present[sid] {
+				delete(failed, sid)
 			}
 		}
 		for _, b := range known {
@@ -149,9 +158,11 @@ func admitRuntimeBoxes(options runtimeFlags, admission *listen.Admission) func()
 						boxAdmissionLog("box admission: stopping "+b.Subject+":", err)
 					}
 				}
+				failed[b.SID] = true
 				continue
 			}
 			delete(full, b.SID)
+			delete(failed, b.SID)
 			leases[b.SID] = func() error { members(); return restore() }
 			subjects[b.SID] = b.Subject
 		}
@@ -165,7 +176,12 @@ func admitRuntimeBoxes(options runtimeFlags, admission *listen.Admission) func()
 			refused = append(refused, sid)
 		}
 		slices.Sort(refused)
-		if err := hold.Publish(admitted, refused); err != nil {
+		unadmitted := make([]string, 0, len(failed))
+		for sid := range failed {
+			unadmitted = append(unadmitted, sid)
+		}
+		slices.Sort(unadmitted)
+		if err := hold.Publish(admitted, refused, unadmitted); err != nil {
 			boxAdmissionLog("box admission: recording admitted boxes:", err)
 		}
 	}

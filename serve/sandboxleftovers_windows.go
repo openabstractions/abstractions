@@ -142,8 +142,11 @@ func removeAccountSandboxes(output io.Writer, elevated func() bool, sweep func()
 // KIT-S9, ruling 2026-11-26 item 3). It needs an administrator; an
 // unelevated token is refused with an error. Each object the kit could not
 // delete is printed and passed to note, one line each, and fails nothing:
-// the removal has already committed.
-func removeSandboxRecords(output io.Writer, elevated func() bool, remove func() ([]string, error), note func(line string)) error {
+// the removal has already committed. When the kit deleted everything, prune
+// removes %ProgramData%\abstraction while it is empty: the removal's commit
+// pruned its upgrade scratch earlier and stopped at this sandbox folder. A
+// prune failure is noted the same way.
+func removeSandboxRecords(output io.Writer, elevated func() bool, remove func() ([]string, error), prune func() error, note func(line string)) error {
 	if !elevated() {
 		return errors.New("remove-sandboxes --records: an administrator token is required")
 	}
@@ -158,6 +161,13 @@ func removeSandboxRecords(output io.Writer, elevated func() bool, remove func() 
 		}
 	}
 	if len(left) == 0 {
+		if err := prune(); err != nil {
+			line := "the machine folder: " + err.Error()
+			note(line)
+			if err := printLine(output, "not deleted: "+line); err != nil {
+				return err
+			}
+		}
 		return printLine(output, "the machine sandbox records are deleted")
 	}
 	return nil

@@ -565,15 +565,20 @@ type runtimeProviders struct {
 	// hostAliases is published once before watchers start. The native
 	// inference adapter owns discovery/readiness; this directory owns binding.
 	hostAliases func(context.Context, string, string, string) ([]string, error)
+	// ownWindows reports whether a local base is a window this runtime
+	// answers at itself; nil reports none. The product survey leaves those
+	// out: they are this runtime, and its own handlers read the survey.
+	ownWindows atomic.Pointer[func(base string) bool]
 	// products reads the host declarations the products on this machine make
 	// from their own records; nil reads none. A product record is read at
-	// most once every productDeclarationAge, because a probe runs a product's
-	// own status command and the registry is read on every call.
-	products          func() []providerFile
+	// most once every half productDeclarationAge, because a probe runs a
+	// product's own status command and the registry is read on every call.
+	products          func(context.Context) []providerFile
 	productsMu        sync.Mutex
-	productRefreshMu  sync.Mutex
+	productRefresh    surveyTurn
+	productSurveyAge  time.Duration // a test's shorter survey bound; zero is productDeclarationAge
 	productGeneration uint64
-	productReadAt     time.Time // populated by the default reader under productRefreshMu
+	productReadAt     time.Time // populated by the default reader during productRefresh
 	productAt         time.Time
 	productHas        bool
 	product           []providerFile
@@ -778,8 +783,8 @@ func openProvidersLimited(state string, declared bool, report func(error), endpo
 		report: report, principal: principal, endpointFor: endpointFor, packagesByPath: packagesByPath, nativeLimit: nativeLimit, handoffRuntime: handoffRuntime,
 		supervisors: map[string]*providerSupervisor{}, timing: defaultProviderTiming, changes: make(chan struct{}), mediated: map[string]mediatedProvider{}}
 	if declared {
-		p.products = func() []providerFile {
-			files, observed := productHostFiles(report, p.routerHostSnapshot)
+		p.products = func(ctx context.Context) []providerFile {
+			files, observed := productHostFiles(ctx, report, p.routerHostSnapshot, p.ownWindow)
 			p.productReadAt = observed
 			return files
 		}
@@ -812,8 +817,71 @@ func openProvidersLimited(state string, declared bool, report func(error), endpo
 	return p, nil
 }
 
-// productDeclarationAge bounds how often the product probes run.
+// productDeclarationAge is how long a product reading stays current. A
+// reader surveys again once the reading is half that age.
 const productDeclarationAge = 30 * time.Second
+
+// setOwnWindows names the local addresses this runtime answers at itself,
+// the router's self (Router.SetSelf). Nil names none.
+func (p *runtimeProviders) setOwnWindows(self func(base string) bool) {
+	if p == nil {
+		return
+	}
+	if self == nil {
+		p.ownWindows.Store(nil)
+		return
+	}
+	p.ownWindows.Store(&self)
+}
+
+// ownWindow reports whether base is one of this runtime's own windows.
+func (p *runtimeProviders) ownWindow(base string) bool {
+	self := p.ownWindows.Load()
+	return self != nil && (*self)(base)
+}
+
+// surveyTurn admits one product survey at a time. A reader waiting for its
+// turn leaves when its own context ends. The zero value is ready.
+type surveyTurn struct {
+	once sync.Once
+	held chan struct{}
+}
+
+func (s *surveyTurn) ready() chan struct{} {
+	s.once.Do(func() { s.held = make(chan struct{}, 1) })
+	return s.held
+}
+
+func (s *surveyTurn) take(ctx context.Context) bool {
+	select {
+	case s.ready() <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// tryTake takes the turn when no survey holds it.
+func (s *surveyTurn) tryTake() bool {
+	select {
+	case s.ready() <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *surveyTurn) give() { <-s.ready() }
+
+// productReadingAge reports whether the product reading is current, younger
+// than productDeclarationAge, and whether it is fresh, younger than half that.
+func (p *runtimeProviders) productReadingAge() (current, fresh bool) {
+	p.productsMu.Lock()
+	defer p.productsMu.Unlock()
+	age := time.Since(p.productAt)
+	current = p.productHas && age >= 0 && age < productDeclarationAge
+	return current, current && age < productDeclarationAge/2
+}
 
 // productDeclarations is the host declarations the products on this machine
 // make, re-probed when the last reading is older than productDeclarationAge.
@@ -825,13 +893,33 @@ func (p *runtimeProviders) productDeclarationsContext(ctx context.Context) []pro
 	if p.products == nil {
 		return nil
 	}
-	p.productRefreshMu.Lock()
-	defer p.productRefreshMu.Unlock()
+	if ctx.Err() != nil {
+		return p.cachedProducts()
+	}
+	// A reading past half its age is surveyed again by the first reader
+	// that finds no survey running; the others keep the current reading
+	// meanwhile, so evidence a product keeps renewing never lapses. A
+	// reader without a current reading waits for the running survey until
+	// its own context ends, and then reads the cached reading.
+	current, fresh := p.productReadingAge()
+	switch {
+	case fresh:
+		return p.cachedProducts()
+	case current:
+		if !p.productRefresh.tryTake() {
+			return p.cachedProducts()
+		}
+	case !p.productRefresh.take(ctx):
+		return p.cachedProducts()
+	}
+	defer p.productRefresh.give()
 	if ctx.Err() != nil {
 		return p.cachedProducts()
 	}
 	p.productsMu.Lock()
-	if p.productHas && time.Since(p.productAt) < productDeclarationAge {
+	age := time.Since(p.productAt)
+	if p.productHas && age >= 0 && age < productDeclarationAge && (!current || age < productDeclarationAge/2) {
+		// A survey that ran while this reader waited left a reading it needs.
 		out := slices.Clone(p.product)
 		p.productsMu.Unlock()
 		return out
@@ -844,11 +932,26 @@ func (p *runtimeProviders) productDeclarationsContext(ctx context.Context) []pro
 	}
 	defer finish()
 	p.productReadAt = time.Time{}
-	product := p.products()
+	// The survey ends at the caller's deadline or after the reading's age,
+	// whichever comes first. A survey the caller's own end cut short is not
+	// kept, and the products it had not heard from keep their last reading.
+	// One that outlasted the reading's age is kept, as a complete one is, so a
+	// product that never answers reads absent and holds up one survey in
+	// that time.
+	bound := p.productSurveyAge
+	if bound <= 0 {
+		bound = productDeclarationAge
+	}
+	survey, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	product := p.products(survey)
 	p.productsMu.Lock()
 	defer p.productsMu.Unlock()
 	if ctx.Err() != nil {
 		return slices.Clone(p.product)
+	}
+	if survey.Err() != nil {
+		complain("providers: the product survey outlasted its reading's age; a product that had not answered reads absent until the next survey:", survey.Err())
 	}
 	if generation != p.productGeneration {
 		return nil
@@ -1928,7 +2031,7 @@ func (p *runtimeProviders) listPinned() ([]wire.PinnedDeclarationState, string, 
 }
 
 func (p *runtimeProviders) listPinnedContext(ctx context.Context) ([]wire.PinnedDeclarationState, string, error) {
-	p.productDeclarations()
+	p.productDeclarationsContext(ctx)
 	p.recheckPrograms()
 	p.mu.Lock()
 	files, revision, err := p.readCached()
@@ -2066,7 +2169,7 @@ func (p *runtimeProviders) addStore(ctx context.Context, expected string, f prov
 	if change, handled := p.editCanonicalLegacy(ctx, "add", expected, f.Declaration.Name, f, admit, mutate, binding, nil); handled {
 		return change
 	}
-	p.productDeclarations()
+	p.productDeclarationsContext(ctx)
 	p.mu.Lock()
 	change := p.addLockedAdmitted(ctx, expected, f, admit, mutate, binding)
 	next := p.supervisors[f.Declaration.Name]
@@ -2201,7 +2304,7 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 	if change, handled := p.editCanonicalLegacy(ctx, "replace", expected, f.Declaration.Name, f, admit, mutate, binding, nil); handled {
 		return change
 	}
-	p.productDeclarations()
+	p.productDeclarationsContext(ctx)
 	p.mu.Lock()
 	if err := providerAdmit(ctx, admit); err != nil {
 		change := p.editFailureLocked(err)
@@ -2340,7 +2443,7 @@ func (p *runtimeProviders) removeStore(ctx context.Context, expected, name strin
 		return change
 	}
 	p.forgetProducts()
-	p.productDeclarations()
+	p.productDeclarationsContext(ctx)
 	p.mu.Lock()
 	if err := providerAdmit(ctx, admit); err != nil {
 		change := p.editFailureLocked(err)

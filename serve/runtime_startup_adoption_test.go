@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
 )
@@ -52,11 +51,11 @@ func TestRuntimeReadyFollowsRegistrationAdoption(t *testing.T) {
 			return
 		}
 		t.Fatalf("startup: %v", err)
-	case <-time.After(runtimeWait):
+	case <-testWait(t):
 		cancel()
 		awaitStopped(t, done, "runtime")
 		dumpGoroutines()
-		t.Fatalf("runtime not ready within %v", runtimeWait)
+		t.Fatal("runtime not ready by the test's deadline")
 	}
 }
 

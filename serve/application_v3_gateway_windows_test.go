@@ -218,11 +218,14 @@ func newApplicationV3GatewayFixtureWith(t *testing.T, newHost func(string, *appl
 		}
 	})
 	expected := runtimeExpectation(t)
-	native := listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: 3 * time.Second, MaxFrame: 1 << 20}
+	native := listen.FrameClient{Endpoint: endpoint, Server: &expected, MaxFrame: 1 << 20}
 	keep := native
 	keep.Timeout = openTestWait(t)
 	f.keep = keep.OpenSession
-	transport := native.WithContext(ctx)
+	// Each call ends at the test's wait deadline, or when the host stops.
+	calls, endCalls := testWaitContext(t, ctx)
+	t.Cleanup(endCalls)
+	transport := native.WithContext(calls)
 	f.raw = transport.ExchangeFrame
 	f.c = applications.NewApplicationsClient(transport)
 	f.client = func(timeout time.Duration) *applications.ApplicationsClient {

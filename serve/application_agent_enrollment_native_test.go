@@ -69,8 +69,10 @@ func exerciseApplicationAgentNativePeer(t *testing.T, endpoint, otherProgram str
 	}
 	expected := listen.ServerExpectation{Principal: principal, Program: program}
 	clientDone := make(chan error, 1)
+	calls, endCalls := testWaitContext(t, ctx)
+	t.Cleanup(endCalls)
 	go func() {
-		_, err := (listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: 10 * time.Second, MaxFrame: 4096}).ExchangeFrameContext(ctx, []byte("{}"))
+		_, err := (listen.FrameClient{Endpoint: endpoint, Server: &expected, MaxFrame: 4096}).ExchangeFrameContext(calls, []byte("{}"))
 		clientDone <- err
 	}()
 	var call *listen.FramedCall

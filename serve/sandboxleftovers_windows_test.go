@@ -227,23 +227,71 @@ func TestRemoveSandboxRecordsNamesWhatStays(t *testing.T) {
 	note := func(line string) { noted = append(noted, line) }
 	left := []string{`C:\ProgramData\abstraction\sandbox\accounts\S-1-5-21-1\manifests.json: in use`, `C:\ProgramData\abstraction\sandbox: it still holds what could not be deleted`}
 	remove := func() ([]string, error) { removed = true; return left, nil }
+	pruned := false
+	prune := func() error { pruned = true; return nil }
 	var out bytes.Buffer
-	if err := removeSandboxRecords(&out, unelevated, remove, note); err == nil || removed {
+	if err := removeSandboxRecords(&out, unelevated, remove, prune, note); err == nil || removed {
 		t.Fatalf("an unelevated removal: %v removed=%v", err, removed)
 	}
-	if err := removeSandboxRecords(&out, func() bool { return true }, remove, note); err != nil {
+	if err := removeSandboxRecords(&out, func() bool { return true }, remove, prune, note); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(noted, "\n") != strings.Join(left, "\n") || strings.Count(out.String(), "not deleted: ") != 2 {
-		t.Fatalf("noted %q, printed %q", noted, out.String())
+	if pruned || strings.Join(noted, "\n") != strings.Join(left, "\n") || strings.Count(out.String(), "not deleted: ") != 2 {
+		t.Fatalf("pruned %v, noted %q, printed %q", pruned, noted, out.String())
 	}
 	refused := errors.New(`sandbox: C:\ProgramData\abstraction is owned by S-1-5-21-1, not SYSTEM or Administrators`)
-	if err := removeSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, refused }, note); !errors.Is(err, refused) {
-		t.Fatalf("the kit's refusal: %v", err)
+	if err := removeSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, refused }, prune, note); !errors.Is(err, refused) || pruned {
+		t.Fatalf("the kit's refusal: %v pruned %v", err, pruned)
 	}
 	out.Reset()
-	if err := removeSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, nil }, note); err != nil || !strings.Contains(out.String(), "deleted") {
-		t.Fatalf("a clean removal: %v %q", err, out.String())
+	if err := removeSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, nil }, prune, note); err != nil || !strings.Contains(out.String(), "deleted") || !pruned {
+		t.Fatalf("a clean removal: %v %q pruned %v", err, out.String(), pruned)
+	}
+}
+
+// TestRemoveSandboxRecordsPrunesTheEmptyMachineFolder: a machine install
+// creates %ProgramData%\abstraction\sandbox\accounts, so the removal's commit
+// prunes upgrade-v1 and stops at the sandbox folder. Once the records are
+// deleted the empty machine folder goes too. A machine folder that still
+// holds a file stays, and that fails nothing.
+func TestRemoveSandboxRecordsPrunesTheEmptyMachineFolder(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		machine := filepath.Join(t.TempDir(), "abstraction")
+		records := filepath.Join(machine, "sandbox")
+		for _, dir := range []string{filepath.Join(records, "accounts"), filepath.Join(machine, "upgrade-v1")} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if keep {
+			if err := os.WriteFile(filepath.Join(machine, "config.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The removal's commit, as end-upgrade runs it, stops at sandbox.
+		if err := pruneUpgradeScratch(filepath.Join(machine, "upgrade-v1")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(records); err != nil {
+			t.Fatalf("the upgrade scratch prune reached the sandbox records: %v", err)
+		}
+		var noted []string
+		var out bytes.Buffer
+		remove := func() ([]string, error) { return nil, os.RemoveAll(records) }
+		prune := func() error { return removeEmptyFolders(machine) }
+		if err := removeSandboxRecords(&out, func() bool { return true }, remove, prune, func(line string) { noted = append(noted, line) }); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(machine)
+		if keep && err != nil {
+			t.Fatalf("a machine folder holding config.json was removed: %v", err)
+		}
+		if !keep && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the empty machine folder stayed: %v", err)
+		}
+		if len(noted) != 0 || !strings.Contains(out.String(), "deleted") {
+			t.Fatalf("keep=%v noted %q, printed %q", keep, noted, out.String())
+		}
 	}
 }
 

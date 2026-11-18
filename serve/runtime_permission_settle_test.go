@@ -59,7 +59,11 @@ func TestSavedDefaultsSettleOnlyTheCompletePendingTypedEffect(t *testing.T) {
 	waitPass(t, passes)
 	for i, d := range defaults {
 		set(d.Name, true)
-		waitPass(t, passes)
+		if i == len(defaults)-1 {
+			waitSettled(t, passes, func() bool { return len(pendingTypedNow(t, f.a)) == 0 })
+		} else {
+			waitPass(t, passes)
+		}
 		pending, err := f.a.book.PendingTypedPermissions()
 		if err != nil {
 			t.Fatal(err)
@@ -96,7 +100,9 @@ func settledRuntime(t *testing.T) (*runtimeAsks, rwire.Subject, <-chan struct{})
 func TestStopEndsTheSettlingPassBeforeTheBookCloses(t *testing.T) {
 	a, subject := typedRuntime(t)
 	record := pendingTyped(t, a, subject, false)
-	entered, released := make(chan struct{}), make(chan struct{})
+	// entered holds the first entry: the start pass can reach its decision
+	// before this goroutine waits on it.
+	entered, released := make(chan struct{}, 1), make(chan struct{})
 	var calls atomic.Int64
 	a.settler.decide = func(ctx context.Context, effect rwire.PermissionEffect) rwire.BatchDecision {
 		calls.Add(1)
@@ -132,11 +138,12 @@ func TestStopEndsTheSettlingPassBeforeTheBookCloses(t *testing.T) {
 	if _, found, err := a.book.ApplicationRecord(record.ID); err != nil || !found {
 		t.Fatalf("a cancelled pass edited the Book: %v %v", found, err)
 	}
+	// A request after stop starts no pass: a started pass stays running
+	// until its decision returns, and its decision counts a call.
 	before := calls.Load()
 	setSelector(t, a, subject, typedTestSelection(true), false)
 	a.settleSoon()
-	time.Sleep(100 * time.Millisecond)
-	if calls.Load() != before {
+	if !a.settler.recheck.Idle() || calls.Load() != before {
 		t.Fatal("a pass started after stop")
 	}
 }
@@ -167,6 +174,24 @@ func TestSlowRightsDecisionStillSettlesItsOriginalRequest(t *testing.T) {
 			t.Fatalf("slow decision left the original request pending: %v %v", found, err)
 		}
 	})
+}
+
+// waitSettled waits for settling passes until settled holds. A pass that
+// began before a change reports first, and the pass after it reads the change.
+func waitSettled(t *testing.T, passes <-chan struct{}, settled func() bool) {
+	t.Helper()
+	for !settled() {
+		waitPass(t, passes)
+	}
+}
+
+func pendingTypedNow(t *testing.T, a *runtimeAsks) []asks.Record {
+	t.Helper()
+	pending, err := a.book.PendingTypedPermissions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pending
 }
 
 func waitPass(t *testing.T, passes <-chan struct{}) {
@@ -216,10 +241,7 @@ func TestASavedRuleOrBlockSettlesAPendingTypedRequest(t *testing.T) {
 		a, subject, passes := settledRuntime(t)
 		record := pendingTyped(t, a, subject, false)
 		setSelector(t, a, subject, typedTestSelection(false), true)
-		waitPass(t, passes)
-		if pending, err := a.book.PendingTypedPermissions(); err != nil || len(pending) != 0 {
-			t.Fatalf("a request the saved rule grants is still pending: %+v %v", pending, err)
-		}
+		waitSettled(t, passes, func() bool { return len(pendingTypedNow(t, a)) == 0 })
 		if _, found, err := a.book.ApplicationRecord(record.ID); err != nil || found {
 			t.Fatalf("the withdrawn request is retained: %v %v", found, err)
 		}
@@ -228,10 +250,7 @@ func TestASavedRuleOrBlockSettlesAPendingTypedRequest(t *testing.T) {
 		a, subject, passes := settledRuntime(t)
 		pendingTyped(t, a, subject, false)
 		setSelector(t, a, subject, typedTestSelection(false), false)
-		waitPass(t, passes)
-		if pending, err := a.book.PendingTypedPermissions(); err != nil || len(pending) != 0 {
-			t.Fatalf("a request a Block refuses is still pending: %+v %v", pending, err)
-		}
+		waitSettled(t, passes, func() bool { return len(pendingTypedNow(t, a)) == 0 })
 	})
 	t.Run("unrelated change", func(t *testing.T) {
 		a, subject, passes := settledRuntime(t)

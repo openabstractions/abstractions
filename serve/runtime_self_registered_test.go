@@ -363,10 +363,11 @@ func unconfirmedNow(d *applicationDirectory, name string) (registered, unconfirm
 	return registered, unconfirmed
 }
 
-// waitDirectory waits for want to hold, woken by each directory change.
+// waitDirectory waits for want to hold, woken by each directory change,
+// until the test's wait deadline.
 func waitDirectory(t *testing.T, d *applicationDirectory, want func() bool) {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
+	deadline := testWait(t)
 	for !want() {
 		d.mu.Lock()
 		changed := d.changed
@@ -385,7 +386,7 @@ func waitDirectory(t *testing.T, d *applicationDirectory, want func() bool) {
 // waitUnfollowed waits until no goroutine follows the question id.
 func waitUnfollowed(t *testing.T, k *selfRegisteredQuestions, id string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := testWaitDeadline(t)
 	for k.followed(id) {
 		if time.Now().After(deadline) {
 			t.Fatal("the question is still followed")

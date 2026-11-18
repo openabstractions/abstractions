@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	watch "github.com/openabstractions/abstraction-watch/go"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 const programUnverifiedReason = "program:unverified"
@@ -259,7 +261,7 @@ func (p *runtimeProviders) recheckMissingProviderImage(ctx context.Context, file
 		return
 	}
 	saved := savedProviderLaunch{source: *source, revision: revision}
-	held, why := holdSavedProviderImage(ctx, saved.source)
+	held, why := d.holdSavedProviderImage(ctx, saved.source)
 	if why == programChangedReason {
 		p.reviewReturnedProviderImage(ctx, file, saved, true, nil)
 		return
@@ -489,7 +491,7 @@ func (s *providerSupervisor) openSavedImage(ctx context.Context) (heldProviderIm
 	if why != "" {
 		return proof, why
 	}
-	proof.image, why = holdSavedProviderImage(ctx, saved.source)
+	proof.image, why = d.holdSavedProviderImage(ctx, saved.source)
 	return proof, why
 }
 
@@ -523,8 +525,67 @@ func (s *providerSupervisor) checkHeldProviderImage(ctx context.Context, proof h
 	return ""
 }
 
-func holdSavedProviderImage(ctx context.Context, source applicationV3Source) (activationImageHold, string) {
+// keptImageVerdictKey prefixes a kept program image's entry among the
+// retained verifications; agent entries are keyed by program and binding.
+const keptImageVerdictKey = "kept\x00"
+
+// recaptureKeptImage is recaptureProgramKeepImage for a saved provider launch
+// and its route checks. Under a new hold it answers from the retained
+// verification of the same kept source while that verification is current
+// for the image's stamp (applicationAgentImages.current); the hold excludes
+// writers, so the stamp read under it describes the bytes the hold reads.
+// Otherwise it verifies the image again, with the watch on its folder armed
+// first, and retains that verification with the stamp read under its hold.
+// An image whose stamp lacks the change journal's sequence number is verified
+// in full on every call and retains nothing: on such a volume a write through
+// a mapped view, or one with its time updates suppressed, leaves the stamp as
+// it was and raises no folder notification. A machine core image is always
+// verified again: its verdict also depends on the running runtime's roster
+// and installation custody.
+func (d *applicationDirectory) recaptureKeptImage(ctx context.Context, source applicationV3Source) (activationImageHold, error) {
+	if source.MachineCore {
+		return recaptureProgramKeepImage(ctx, source)
+	}
+	probe := d.agentStamp
+	if probe == nil {
+		probe = readApplicationAgentStamp
+	}
+	key := keptImageVerdictKey + source.Program
+	journaled := false
+	if held, err := openHeldApplicationImage(ctx, fileid.Self, source.Program); err == nil {
+		stamp, err := probe(source.Program)
+		journaled = err == nil && stamp.witnessesEveryWrite()
+		v, current := d.agentImages.current(key, stamp, d.now())
+		if err == nil && current && v.kept == source && stamp.Key == source.FileKey && applicationV3HeldKey(held) == source.FileKey {
+			held.Code, held.Proof = source.Code, source.Proof
+			return held, nil
+		}
+		closeHeldManifest(held, "kept image recapture")
+	}
+	if !journaled {
+		return recaptureProgramKeepImage(ctx, source)
+	}
+	now := d.now()
+	watched, watchErr := watchAgentImage(source.Program, nil)
+	if watchErr != nil {
+		runtimeDiagnostic(logstore.LevelInfo, "provider image: "+filepath.Dir(source.Program)+" cannot be watched; its image verdict follows the stamp: "+watchErr.Error())
+	}
 	held, err := recaptureProgramKeepImage(ctx, source)
+	if err != nil {
+		watched.close()
+		return nil, err
+	}
+	stamp, err := probe(source.Program)
+	if err != nil || stamp.Key != source.FileKey {
+		watched.close()
+		return held, nil
+	}
+	d.agentImages.retain(key, applicationAgentVerified{stamp: stamp, kept: source, at: now, watch: watched})
+	return held, nil
+}
+
+func (d *applicationDirectory) holdSavedProviderImage(ctx context.Context, source applicationV3Source) (activationImageHold, string) {
+	held, err := d.recaptureKeptImage(ctx, source)
 	if err != nil {
 		switch {
 		case errors.Is(err, os.ErrNotExist):

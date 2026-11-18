@@ -54,6 +54,8 @@ func (r *runtimeRights) configureBoxOwn(ctx context.Context, d *applicationDirec
 	if len(configured) == 0 {
 		return nil
 	}
+	r.setup.Lock()
+	defer r.setup.Unlock()
 	return r.policy.ConfigureBoxOwn(configured)
 }
 

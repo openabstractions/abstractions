@@ -65,14 +65,17 @@ func activationReconcileNativeClient(t *testing.T, run *selfRegisteredRun, opera
 				if err != nil {
 					t.Error(err)
 				}
-			case <-time.After(3 * time.Second):
+			case <-testWait(t):
 				t.Error("native recovery host did not join")
 			}
 		})
 	}
 	t.Cleanup(stop)
 	expected := runtimeExpectation(t)
-	client := applications.NewApplicationsClient(listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: 3 * time.Second, MaxFrame: 1 << 20}.WithContext(ctx))
+	// Each call ends at the test's wait deadline, or when the host stops.
+	calls, endCalls := testWaitContext(t, ctx)
+	t.Cleanup(endCalls)
+	client := applications.NewApplicationsClient(listen.FrameClient{Endpoint: endpoint, Server: &expected, MaxFrame: 1 << 20}.WithContext(calls))
 	return client, endpoint, stop
 }
 

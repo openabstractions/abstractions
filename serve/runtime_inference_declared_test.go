@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	"github.com/openabstractions/abstraction-provider-kit/go/modelobserver"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -118,6 +120,45 @@ func TestRuntimeDefaultListsProductDeclaredHosts(t *testing.T) {
 		if s.Declaration.Name == "lemonade" && (s.Readiness != fwire.DeclarationReadinessDisabled || s.DeclaredBy != "installation") {
 			t.Fatalf("lemonade after withdrawal %+v", s)
 		}
+	}
+}
+
+// A product declaration at one of the runtime's own windows, such as the
+// standard Ollama port while OA holds it, is never surveyed: asking the
+// runtime itself would wait on its own survey. Once the runtime releases the
+// address, a server there is surveyed as the product again.
+func TestProductSurveyLeavesOutTheRuntimesOwnWindows(t *testing.T) {
+	if !identity.LoopbackCeiling().Bindable && runtime.GOOS != "darwin" {
+		t.Skip("current listener-program identity is unsupported on this platform")
+	}
+	var listings atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		listings.Add(1)
+		w.Write([]byte(`{"data":[],"models":[]}`))
+	}))
+	defer server.Close()
+	saved := declarationEnv
+	declarationEnv = fixtureDeclarations(nil, map[string]string{"OLLAMA_HOST": server.URL})
+	t.Cleanup(func() { declarationEnv = saved })
+	p, err := openFixtureRuntimeProviders(t, runtimeFlags{}, t.TempDir(), inferenceHosts{}, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	ctx, cancel := testWaitContext(t, context.Background())
+	defer cancel()
+	own := true
+	p.setOwnWindows(func(base string) bool { return own && base == server.URL })
+	p.forgetProducts()
+	before := listings.Load()
+	if got := p.productDeclarationsContext(ctx); len(got) != 0 || listings.Load() != before {
+		t.Fatalf("the runtime's own window was surveyed: %+v, %d listings", got, listings.Load()-before)
+	}
+	own = false
+	p.forgetProducts()
+	got := p.productDeclarationsContext(ctx)
+	if len(got) != 1 || got[0].Declaration.Name != "ollama" || got[0].ProductPresence == "" || listings.Load() == before {
+		t.Fatalf("a product at a released address: %+v, %d listings", got, listings.Load()-before)
 	}
 }
 
@@ -227,20 +268,61 @@ func TestProductPromotionTimeoutIsolationAndSurveyReuse(t *testing.T) {
 	if !identity.LoopbackCeiling().Bindable && runtime.GOOS != "darwin" {
 		t.Skip("current listener-program identity is unsupported on this platform")
 	}
+	listed := make(chan struct{})
+	var listedOnce sync.Once
 	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"data":[]}`))
+		listedOnce.Do(func() { close(listed) })
 	}))
 	defer live.Close()
-	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	// The slow product answers only after the live one has listed, and then
+	// with a failure: its survey outlasts the live product's in every run.
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-listed:
+			http.Error(w, "late", http.StatusServiceUnavailable)
+		case <-r.Context().Done():
+		}
+	}))
 	defer slow.Close()
 	candidates := []*router.Host{router.LMStudio(live.URL), router.Ollama(slow.URL)}
-	// Native listener identity can take longer than a localhost HTTP round trip.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
-	started := time.Now()
-	got, _ := liveProductHosts(ctx, candidates, nil)
-	if len(got) != 1 || got[0].Host.Name != "lmstudio" || time.Since(started) > 1750*time.Millisecond {
-		t.Fatal("slow product discarded fast listing or exceeded batch", got, time.Since(started))
+	if got, _ := liveProductHosts(ctx, candidates, nil); len(got) != 1 || got[0].Host.Name != "lmstudio" {
+		t.Fatal("slow product discarded fast listing", got)
+	}
+	// A product that never answers ends with the survey's context.
+	entered := make(chan struct{}, 1)
+	hung := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer hung.Close()
+	survey, end := context.WithCancel(ctx)
+	defer end()
+	surveyed := make(chan []modelobserver.Reading, 1)
+	go func() {
+		got, _ := liveProductHosts(survey, []*router.Host{router.Ollama(hung.URL)}, nil)
+		surveyed <- got
+	}()
+	select {
+	case <-entered:
+		end()
+	case got := <-surveyed:
+		t.Fatal("the hung product's survey ended before its request", got)
+	case <-ctx.Done():
+		t.Fatal("the hung product was never asked")
+	}
+	select {
+	case got := <-surveyed:
+		if len(got) != 0 {
+			t.Fatal("a product that never answered was promoted", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("the survey outlasted its context")
 	}
 	// An ordinary Up reading lacks process provenance and is freshly listed.
 	surveyAt := time.Now().Add(-10 * time.Second)
@@ -284,7 +366,7 @@ func TestProductRefreshLeavesRegistryLockAvailable(t *testing.T) {
 
 func testProductRefreshRegistryLock(t *testing.T, operation string) {
 	entered, release := make(chan struct{}), make(chan struct{})
-	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), products: func() []providerFile {
+	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), products: func(context.Context) []providerFile {
 		close(entered)
 		<-release
 		return nil
@@ -321,7 +403,7 @@ func testProductRefreshRegistryLock(t *testing.T, operation string) {
 
 func TestProductInvalidationDiscardsRefreshInFlight(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
-	p := &runtimeProviders{products: func() []providerFile {
+	p := &runtimeProviders{products: func(context.Context) []providerFile {
 		close(entered)
 		<-release
 		return []providerFile{{DeclaredBy: "obsolete"}}
@@ -342,7 +424,7 @@ func TestProductPresenceRegistryReadback(t *testing.T) {
 		t.Run(presence, func(t *testing.T) {
 			file := newHostFile(iwire.HostEntry{Name: "lmstudio", Kind: "lmstudio", Base: "http://127.0.0.1:12345"}, "lmstudio")
 			file.Source, file.ProductPresence = declarationSourceProduct, presence
-			p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), products: func() []providerFile { return []providerFile{file} }, routerHostStates: func() []router.HostState {
+			p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), products: func(context.Context) []providerFile { return []providerFile{file} }, routerHostStates: func() []router.HostState {
 				return []router.HostState{{Host: "lmstudio", Base: file.Declaration.Host.Base, Up: true}}
 			}}
 			entries, _, err := p.listPinned()

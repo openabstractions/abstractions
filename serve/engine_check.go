@@ -34,6 +34,7 @@ import (
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // engineCheckBudget is the whole check's default bound: the E1 target of
@@ -724,19 +725,27 @@ func (c *engineCheck) install() {
 		c.set(caseInstall, engineIncomplete, "the runtime's registry: %v", err)
 		return
 	}
+	// registry@1 Observe answers when the declarations or their readings
+	// change, so readiness is read the moment the runtime records it.
 	var state *fwire.DeclarationState
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
-		list, err := registry.WithContext(ctx).Declarations()
+	cursor := ""
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		wait := max(min(time.Until(deadline), watch.MaxWait), 0)
+		observed, err := registry.WithContext(ctx).Observe(cursor, wait.Milliseconds())
+		if err == nil && observed.Outcome != fwire.DeclarationListOutcomePage {
+			err = fmt.Errorf("registry@1 Observe reads %s", observed.Outcome)
+		}
 		if err != nil {
 			c.set(caseInstall, engineIncomplete, "the runtime's declarations: %v", err)
 			return
 		}
-		for i := range list.Declarations {
-			if list.Declarations[i].Declaration.Name == c.provider {
-				state = &list.Declarations[i]
+		cursor, state = observed.Cursor, nil
+		for i := range observed.Declarations {
+			if observed.Declarations[i].Declaration.Name == c.provider {
+				state = &observed.Declarations[i]
 			}
 		}
-		if state != nil && state.Readiness == fwire.DeclarationReadinessReady || time.Now().After(deadline) || ctx.Err() != nil {
+		if state != nil && state.Readiness == fwire.DeclarationReadinessReady || !time.Now().Before(deadline) || ctx.Err() != nil {
 			break
 		}
 	}
@@ -781,8 +790,36 @@ func (c *engineCheck) modelhostRecords(ctx context.Context) ([]logwire.Record, e
 		return nil, err
 	}
 	bound := reader.WithContext(ctx)
-	target := logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: identity.NormalizeSubjectProgram(c.modelhost)}
-	return readApplicationRecords(bound, bound, target)
+	return readApplicationRecords(bound, bound, c.modelhostTarget())
+}
+
+func (c *engineCheck) modelhostTarget() logwire.ApplicationLogTarget {
+	return logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: identity.NormalizeSubjectProgram(c.modelhost)}
+}
+
+// modelhostRecordAfter reads modelhostd's memory ring after cursor, waiting
+// up to wait for a record when none is there; cursor "end" fixes the
+// current end without waiting. It returns the cursor after what it read,
+// or "" when the runtime keeps no memory ring.
+func (c *engineCheck) modelhostRecordAfter(ctx context.Context, cursor string, wait time.Duration) (string, error) {
+	reader, err := c.machine.ResolveLoggingReaderV2(ctx, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return "", err
+	}
+	page, err := reader.WithContext(ctx).ReadMemory(c.modelhostTarget(), cursor, 64, 65536, false, wait.Milliseconds())
+	if err != nil {
+		if unknownMethod(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	switch page.Outcome {
+	case logwire.HistoryPageOutcomePage:
+		return page.Next, nil
+	case logwire.HistoryPageOutcomeUnsupported:
+		return "", nil
+	}
+	return "", historyOutcomeError(page.Outcome)
 }
 
 // enginePrograms names the installed engine's running processes.
@@ -1042,10 +1079,18 @@ func (c *engineCheck) exitRecord() {
 	}
 	var last error
 	var records []logwire.Record
+	// The memory ring's end is fixed before each full read, and the wait
+	// after it answers as soon as modelhostd writes past that end.
+	cursor := ""
 	for {
 		ctx, done := c.w.call()
 		var err error
-		records, err = c.modelhostRecords(ctx)
+		if cursor == "" {
+			cursor, err = c.modelhostRecordAfter(ctx, "end", 0)
+		}
+		if err == nil {
+			records, err = c.modelhostRecords(ctx)
+		}
 		done()
 		last = err
 		for _, r := range records {
@@ -1060,7 +1105,22 @@ func (c *engineCheck) exitRecord() {
 		if time.Now().After(deadline) || c.w.ctx.Err() != nil {
 			break
 		}
-		time.Sleep(2 * time.Second)
+		if cursor == "" {
+			// A runtime without a memory ring offers no wait: read again.
+			select {
+			case <-c.w.ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+			continue
+		}
+		wait := max(min(time.Until(deadline), watch.MaxWait), 0)
+		waiting, done := context.WithTimeout(c.w.ctx, wait+callBudget)
+		next, err := c.modelhostRecordAfter(waiting, cursor, wait)
+		done()
+		if err != nil {
+			last = err
+		}
+		cursor = next
 	}
 	if last != nil {
 		c.set(caseExit, engineIncomplete, "modelhostd's records were not read: %v", last)

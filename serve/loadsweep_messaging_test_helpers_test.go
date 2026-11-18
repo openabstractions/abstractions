@@ -32,6 +32,13 @@ func testWait(t *testing.T) <-chan time.Time {
 	return time.After(time.Until(testWaitDeadline(t)))
 }
 
+// testWaitFlag is the time until testWaitDeadline as a command's --wait
+// value, for a command test that waits for an expected answer.
+func testWaitFlag(t *testing.T) string {
+	t.Helper()
+	return max(time.Until(testWaitDeadline(t)), time.Second).Truncate(time.Second).String()
+}
+
 // testWaitContext derives from parent and ends at testWaitDeadline. A cleanup
 // may use it with context.Background, since t.Context ends before cleanups
 // run.

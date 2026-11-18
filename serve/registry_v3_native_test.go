@@ -67,8 +67,10 @@ func TestRegistryV3NativeResolvedHostedLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	calls, endCalls := testWaitContext(t, ctx)
+	t.Cleanup(endCalls)
 	frames := func(endpoint string) wire.EndpointTransport {
-		return (listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: program}}).WithContext(ctx)
+		return (listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: program}}).WithContext(calls)
 	}
 	contract := (&registration.RegistryV3Dispatcher{}).ServiceContract()
 	advertised, err := wire.NewEndpointClient(frames(registryEndpoint)).Describe()

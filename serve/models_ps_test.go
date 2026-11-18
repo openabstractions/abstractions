@@ -70,7 +70,11 @@ func TestModelsPsPrintsTheRuntimesResidentModel(t *testing.T) {
 		return output.String()
 	}
 
+	// The unload time counts down from the moment the command reads it, so
+	// the row's time lies between the time left before and after the run.
+	longest := time.Until(expires).Round(time.Second)
 	text := run()
+	shortest := time.Until(expires).Round(time.Second)
 	t.Logf("models ps:\n%s", text)
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "MODEL HOST CARD SIZE IDLE UNTIL" {
@@ -78,8 +82,11 @@ func TestModelsPsPrintsTheRuntimesResidentModel(t *testing.T) {
 	}
 	row := strings.Fields(lines[1])
 	if len(row) != 9 || row[0] != "fixture-chat:1b" || row[1] != "ollama" || row[2] != "-" ||
-		row[3] != "5.00" || row[4] != "GiB" || row[5] != "-" || row[6] != "in" || !strings.HasPrefix(row[7], "4m") {
+		row[3] != "5.00" || row[4] != "GiB" || row[5] != "-" || row[6] != "in" {
 		t.Fatalf("models ps row %q", lines[1])
+	}
+	if until, err := time.ParseDuration(row[7] + row[8]); err != nil || until < shortest || until > longest {
+		t.Fatalf("models ps row %q: until %v, want %v to %v: %v", lines[1], until, shortest, longest, err)
 	}
 
 	var listed []residentOutput

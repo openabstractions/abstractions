@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -196,7 +195,9 @@ func TestPairedHostRoutesApprovedChatAndEmbedding(t *testing.T) {
 			}
 		})
 		expectation := runtimeExpectation(t)
-		embed = iwire.NewEmbedderClient(listen.FrameClient{Endpoint: endpoint, Timeout: 5 * time.Second, MaxFrame: 1 << 20, Server: &expectation}.WithContext(ctx)).Embed
+		calls, endCalls := testWaitContext(t, ctx)
+		t.Cleanup(endCalls)
+		embed = iwire.NewEmbedderClient(listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20, Server: &expectation}.WithContext(calls)).Embed
 	} else {
 		// The measured local transport refusal leaves the remote TLS and
 		// receiving rights checks testable at the provider entry point.

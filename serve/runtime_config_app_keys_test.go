@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-	"time"
 
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	config "github.com/openabstractions/abstraction-config/go"
@@ -37,7 +36,7 @@ func appKeyDirectory() *applicationDirectory {
 // serveAppKeyConfig is the runtime's config service as runtime.go composes
 // it: the rights gate, configureRuntimeTypedConfig over d, and the operators'
 // installation rules.
-func serveAppKeyConfig(t *testing.T, rights *runtimeRights, d *applicationDirectory, state string) listen.FrameClient {
+func serveAppKeyConfig(t *testing.T, rights *runtimeRights, d *applicationDirectory, state string) wire.FrameExchanger {
 	t.Helper()
 	options := host.Options{}
 	gateByRights(&options, rights.decider())
@@ -76,11 +75,14 @@ func serveAppKeyConfig(t *testing.T, rights *runtimeRights, d *applicationDirect
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-testWait(t):
 			t.Error("native config fixture did not stop")
 		}
 	})
-	return listen.FrameClient{Endpoint: endpoint, Timeout: 2 * time.Second, MaxFrame: 1 << 20}
+	// Each call ends at the test's wait deadline.
+	calls, endCalls := testWaitContext(t, context.Background())
+	t.Cleanup(endCalls)
+	return listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}.WithContext(calls)
 }
 
 // Ruling 2026-11-27 panel-declarations, ruling 1: the operator reads and

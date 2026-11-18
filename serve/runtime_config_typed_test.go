@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"slices"
 	"testing"
-	"time"
 
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	config "github.com/openabstractions/abstraction-config/go"
@@ -105,11 +104,13 @@ func TestConfigNativeOperatorReadIsIndependentAndRevocationSurvivesRestart(t *te
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(2 * time.Second):
+		case <-testWait(t):
 			t.Error("native config fixture did not stop")
 		}
 	})
-	transport := listen.FrameClient{Endpoint: endpoint, Timeout: 2 * time.Second, MaxFrame: 1 << 20}
+	calls, endCalls := testWaitContext(t, ctx)
+	t.Cleanup(endCalls)
+	transport := listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}.WithContext(calls)
 	reader := wire.NewConfigReaderV2Client(transport)
 	first, err := reader.Read([]string{"messages_start_questions"})
 	if err != nil || first.Outcome != wire.ReadOutcomeRead || len(first.Entries) != 1 || !first.Entries[0].Value.Boolean {

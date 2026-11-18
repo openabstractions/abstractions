@@ -81,11 +81,84 @@ func readApplicationsRosterWait[T any](t *testing.T, ctx context.Context, answer
 	}
 }
 
+// awaitParkEvidence returns once this process's next native capture carries
+// identity evidence for at least span. A parked observation ends at its
+// caller's evidence expiry (AdmitParkedObservation), and every capture of one
+// process image reuses a cached code verdict until shortly before that
+// verdict expires. A capture of this process over a private endpoint reads
+// the current verdict's expiry; when it falls inside span, the wait ends at
+// that expiry, after which a capture verifies the image again.
+func awaitParkEvidence(t *testing.T, ctx context.Context, span time.Duration) {
+	t.Helper()
+	id, err := applicationToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := mustProviderEndpoint(t, "oa-test-park-evidence-"+id[:16])
+	l, err := listen.ListenFramed(endpoint, listen.Program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	captured := make(chan error, 1)
+	var until time.Time
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			captured <- err
+			return
+		}
+		call, err := listen.ReceiveFramed(ctx, c, listen.Program, 4096)
+		if err != nil {
+			c.Close()
+			captured <- err
+			return
+		}
+		defer call.Close()
+		pin, err := call.RetainProcess()
+		if err == nil {
+			until = pin.EvidenceValidUntil()
+			pin.Close()
+		}
+		captured <- err
+	}()
+	c, err := listen.Dial(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := listen.WriteFrameTo(c, []byte("{}"), 4096); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-captured:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if until.IsZero() || time.Until(until) >= span {
+		return
+	}
+	expired := time.NewTimer(time.Until(until))
+	defer expired.Stop()
+	select {
+	case <-expired.C:
+	case <-ctx.Done():
+		t.Fatalf("the native evidence expiring at %v outlived the test: %v", until, ctx.Err())
+	}
+}
+
 func TestApplicationsNativeParkedObserverRoster(t *testing.T) {
 	f := messagesObserveFixture(t)
 	d, policy := f.run.d, f.reader.host.messageRights
 	bound, stop := testWaitContext(t, f.run.ctx)
 	defer stop()
+	// The roster's sessions park through a quiet window of one and a half
+	// observation waits. Their evidence must outlast that window and the
+	// setup before it.
+	awaitParkEvidence(t, bound, 3*watch.MaxWait)
 	lifetime, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	const ownName, v2Name, v3Name = "parked-roster-own", "native-agent", "parked-roster-read"
@@ -218,12 +291,29 @@ func TestApplicationsNativeParkedObserverRoster(t *testing.T) {
 	if err != nil || headers.Outcome != msg.OutcomePage || headers.Revision == "" || len(headers.Headers) != 0 {
 		t.Fatalf("headers seed: %+v %v", headers, err)
 	}
-	desktop := nativeBaselineSession(t, f)
-	presence := d.announceInSession(bound, f.self, desktop, legacy.ApplicationPresence{
+	// The reader's process holds its presence, as a parked announce does: a
+	// timed lease is at most 2*watch.MaxWait, and under load it lapsed
+	// before the withdrawal below.
+	pin, err := f.reader.call.RetainProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, desktop, process, err := nativeInboxPeer(pin, time.Now())
+	pin.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	presence := d.announceFromProcess(bound, f.self, desktop, &process, legacy.ApplicationPresence{
 		Application: "native-agent", LeaseMs: (2 * watch.MaxWait).Milliseconds(), Contexts: []legacy.ApplicationContext{{Name: bodyName}},
 	})
 	if presence.Outcome != legacy.ApplicationOutcomeApplied || presence.Instance == "" {
 		t.Fatal(presence)
+	}
+	d.mu.Lock()
+	hold, held := d.installPresenceHoldLocked(f.self, desktop, "native-agent", presence.Instance, process)
+	d.mu.Unlock()
+	if hold == nil || held.Outcome != legacy.ApplicationOutcomeApplied {
+		t.Fatal(held)
 	}
 	if inbox, err := messages.InboxOpen(presence.Instance, bodyName, "ready"); err != nil || inbox.Outcome != msg.OutcomeOpened {
 		t.Fatalf("body inbox: %+v %v", inbox, err)
@@ -268,15 +358,15 @@ func TestApplicationsNativeParkedObserverRoster(t *testing.T) {
 		t.Helper()
 		select {
 		case got := <-v2Reply:
-			t.Fatalf("v2 Observe left the roster early: %+v", got)
+			t.Fatalf("v2 Observe left the roster early: %+v %v", got.page, got.err)
 		case got := <-v3Reply:
-			t.Fatalf("v3 Observe left the roster early: %+v", got)
+			t.Fatalf("v3 Observe left the roster early: %+v %v", got.page, got.err)
 		case got := <-ownReply:
-			t.Fatalf("ObserveOwn left the roster early: %+v", got)
+			t.Fatalf("ObserveOwn left the roster early: %+v %v", got.page, got.err)
 		case got := <-headersReply:
-			t.Fatalf("Headers Wait left the roster early: %+v", got)
+			t.Fatalf("Headers Wait left the roster early: %+v %v", got.page, got.err)
 		case got := <-bodyReply:
-			t.Fatalf("body Wait left the roster early: %+v", got)
+			t.Fatalf("body Wait left the roster early: %+v %v", got.page, got.err)
 		case <-quiet:
 		case <-bound.Done():
 			t.Fatal(bound.Err())

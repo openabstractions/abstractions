@@ -280,7 +280,9 @@ func testProviderMediationRetainsOperations(t *testing.T, readinessStage string)
 		awaitPublicationTest(t, ctx, entered, "real process-bound Describe reply")
 		releaseReadiness = func() { close(release) }
 	}
-	client := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second, MaxFrame: 1 << 20})
+	calls, endCalls := testWaitContext(t, t.Context())
+	t.Cleanup(endCalls)
+	client := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20}.WithContext(calls))
 	request := iwire.Request{Model: "fixture-chat:1b", Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "retain"}}}}}
 	admission, err := client.Start(request)
 	if err != nil || admission.Outcome != iwire.StartOutcomeAccepted {

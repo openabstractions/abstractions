@@ -30,8 +30,12 @@ func agentImageCacheFixture(t *testing.T) *agentImageCacheRun {
 	if err := os.WriteFile(r.program, []byte("first image"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readApplicationAgentStamp(r.program); err != nil {
+	stamp, err := readApplicationAgentStamp(r.program)
+	if err != nil {
 		t.Skip("no native image stamp on this platform:", err)
+	}
+	if !stamp.witnessesEveryWrite() {
+		t.Skip("the temporary folder's volume keeps no change journal; every admission verifies in full")
 	}
 	base := time.Now()
 	r.d = &applicationDirectory{now: func() time.Time { return base.Add(time.Duration(r.clock.Load())) }}
@@ -193,4 +197,36 @@ func TestApplicationAgentImageFailuresAreNotRetained(t *testing.T) {
 		}
 	}
 	r.expect(t, 4, 2)
+}
+
+// A verification that ends after its host closed the store retains neither
+// its verdict nor its folder watch.
+func TestImageVerdictStoreRetainsNothingAfterClose(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "image.bin")
+	if err := os.WriteFile(program, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := applicationAgentStamp{Key: "image", Journal: 1}
+	var c applicationAgentImages
+	open, err := watchAgentImage(program, nil)
+	if err != nil {
+		t.Skip("no folder watch on this platform:", err)
+	}
+	if !c.retain("open", applicationAgentVerified{stamp: stamp, at: time.Now(), watch: open}) {
+		t.Fatal("an open store refused a journaled verdict")
+	}
+	c.close()
+	if !open.changed() {
+		t.Fatal("close left a retained watch running")
+	}
+	late, err := watchAgentImage(program, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.retain("late", applicationAgentVerified{stamp: stamp, at: time.Now(), watch: late}) {
+		t.Fatal("a closed store retained a verdict")
+	}
+	if !late.changed() || len(c.entries) != 0 {
+		t.Fatalf("a refused verdict survived: watch changed=%t, entries=%d", late.changed(), len(c.entries))
+	}
 }

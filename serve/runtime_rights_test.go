@@ -121,6 +121,17 @@ func installedRules(t *testing.T, r *runtimeRights) []rwire.PolicyRule {
 	return snapshot.Rules
 }
 
+// policyChangedOutside reads the policy file after the test wrote, moved or
+// removed it as another process would, and returns CheckState's result.
+// Decisions use the held state until the hold's folder notification is read,
+// and under load that notification arrives after the change returns.
+// CheckState reads the file at once, as the runtime's recovery watch does
+// after its own notice of the change.
+func policyChangedOutside(t *testing.T, policy *rights.DecisionPolicy) error {
+	t.Helper()
+	return policy.CheckState(t.Context())
+}
+
 func readMarker(t *testing.T, r *runtimeRights) defaultsMarker {
 	t.Helper()
 	marker, err := r.readMarker()
@@ -143,6 +154,9 @@ func TestFailedInstallationKeepsPolicyFileRequired(t *testing.T) {
 	}
 	if err := os.Rename(r.path, r.path+".moved"); err != nil {
 		t.Fatal(err)
+	}
+	if err := policyChangedOutside(t, r.policy); !errors.Is(err, rights.ErrDecisionStateMissing) {
+		t.Fatalf("the moved policy file read as %v", err)
 	}
 	if decision := r.policy.Decide(subject, valid.Action, valid.Resource); decision.Outcome != rwire.DecisionOutcomeUnavailable {
 		t.Fatalf("missing policy after failed installation: %+v", decision)
@@ -229,6 +243,9 @@ func TestInstallationRulesAndTheDefaultsMarker(t *testing.T) {
 
 	if err := os.Rename(upgraded.path, upgraded.path+".moved"); err != nil {
 		t.Fatal(err)
+	}
+	if err := policyChangedOutside(t, upgraded.policy); !errors.Is(err, rights.ErrDecisionStateMissing) {
+		t.Fatalf("the moved policy file read as %v", err)
 	}
 	if d := upgraded.policy.Decide(rwire.Subject{Account: r.owner, Program: exe}, host.ModelLookupAction, "hf"); d.Outcome != rwire.DecisionOutcomeUnavailable {
 		t.Fatalf("removed policy file: %+v", d)

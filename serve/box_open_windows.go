@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"time"
 
 	applications "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
@@ -260,13 +259,10 @@ func startBoxLaunch(l boxLaunch, output, diagnostics io.Writer) (result error) {
 		defer func() { result = errors.Join(result, closeAttached()) }()
 	}
 	// The runtime admits the box's container to OA's services once the box's
-	// folder exists; the app starts once it has (KIT-B7).
-	if _, err := box.WaitForAdmission(root, session.SID(), 5*time.Second); errors.Is(err, box.ErrTooManyBoxes) {
-		//unchecked: advice only; the box runs either way
-		fmt.Fprintf(diagnostics, "%s cannot reach OA's services because too many boxes exist. Remove boxes you no longer use.\n", l.title)
-	} else if err != nil {
-		//unchecked: advice only; the box runs either way
-		fmt.Fprintf(diagnostics, "OA's services may not answer %s yet: %v\n", l.title, err)
+	// folder exists; the app starts once it has, or once the wait's budget
+	// ends (KIT-B7).
+	if err := awaitBoxAdmission(ctx, diagnostics, root, session.SID(), l.title); err != nil {
+		return fmt.Errorf("%s: %w", l.title, err)
 	}
 	var process *supervision.Process
 	err = coreProof.withCurrent(ctx, state, core, program, &declaration, &choice, func() error {

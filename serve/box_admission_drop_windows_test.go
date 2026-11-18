@@ -87,7 +87,7 @@ func TestRuntimeDropsRemovedBoxesAndReportsTheCap(t *testing.T) {
 	}
 	firstSID := sid(first)
 	until("the new box admitted", func() bool { return admits(firstSID) })
-	if ok, err := box.WaitForAdmission(root, firstSID, 5*time.Second); !ok || err != nil {
+	if ok, err := box.WaitForAdmission(t.Context(), root, firstSID, nil); !ok || err != nil {
 		t.Fatalf("a box's start did not see its admission: %v %v", ok, err)
 	}
 	if err := os.RemoveAll(first.Dir); err != nil {
@@ -106,7 +106,7 @@ func TestRuntimeDropsRemovedBoxesAndReportsTheCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	secondSID := sid(second)
-	if ok, err := box.WaitForAdmission(root, secondSID, 10*time.Second); ok || !errors.Is(err, box.ErrTooManyBoxes) {
+	if ok, err := box.WaitForAdmission(t.Context(), root, secondSID, nil); ok || !errors.Is(err, box.ErrTooManyBoxes) {
 		raw, _ := os.ReadFile(filepath.Join(root, "admission.json"))
 		mu.Lock()
 		t.Fatalf("a box past the cap: %v %v\nrecord %s\nlog %q", ok, err, raw, lines)

@@ -7,6 +7,7 @@ import (
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
+	"log"
 	"strings"
 	"time"
 	"unicode"
@@ -17,6 +18,14 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
+
+// closeHeldManifest releases a program image hold. A release that fails
+// writes one log line naming where and why, and the caller carries on.
+func closeHeldManifest(h *heldApplicationManifest, where string) {
+	if err := h.Close(); err != nil {
+		log.Printf("applications %s: release of the held program image failed: %v", where, err)
+	}
+}
 
 func applicationV3Activation(out applications.ActivationOutcome, reason string) applications.ActivationResult {
 	return applications.ActivationResult{Outcome: out, Reason: reason}
@@ -175,11 +184,11 @@ func (g *applicationV3Gateway) beginOwnedApplicationAs(ctx context.Context, acco
 	// does: an entry kept under the earlier member spelling starts too.
 	fresh, digest, err := g.heldDeclaration(hold, k.program)
 	if err != nil {
-		hold.Close()
+		closeHeldManifest(hold, "activation")
 		return nil, false, fmt.Errorf("manifest: %w", err)
 	}
 	if digest != k.digest {
-		hold.Close()
+		closeHeldManifest(hold, "activation")
 		return nil, false, errors.New("manifest: held image declares another manifest than the kept one")
 	}
 	image := hold.ownedImage()
@@ -204,7 +213,7 @@ func (g *applicationV3Gateway) beginOwnedApplicationAs(ctx context.Context, acco
 		return current.Recheck(ctx)
 	}
 	if g.start == nil {
-		hold.Close()
+		closeHeldManifest(hold, "activation")
 		return nil, false, errors.New("owned host unavailable")
 	}
 	s, err := g.start(ctx, image, binding, append([]string(nil), fresh.Host.Arguments...), authority)

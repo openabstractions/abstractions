@@ -123,10 +123,19 @@ func emptyUpgradeScope(path string) error {
 	return nil
 }
 
+// pruneUpgradeScratch removes the upgrade scratch folder and the folder that
+// holds it, each only while empty. These are two fixed OA folders, never an
+// install or caller-data folder.
 func pruneUpgradeScratch(dir string) error {
-	// These are the two fixed machine scratch folders, never an install or
-	// caller-data folder. Native removal is nonrecursive and clears no attrs.
-	for _, folder := range []string{dir, filepath.Dir(dir)} {
+	return removeEmptyFolders(dir, filepath.Dir(dir))
+}
+
+// removeEmptyFolders removes each fixed OA folder in order, innermost first,
+// and stops at the first that still holds something. The removal is the
+// native nonrecursive RemoveDirectory, which clears no attribute; a folder
+// already gone is passed over.
+func removeEmptyFolders(folders ...string) error {
+	for _, folder := range folders {
 		name, err := windows.UTF16PtrFromString(folder)
 		if err != nil {
 			return err

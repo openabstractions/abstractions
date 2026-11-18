@@ -486,7 +486,7 @@ func composeChat3FixtureWithLog(t *testing.T, legacy bool, productHome string, s
 			if err != nil {
 				t.Error(err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-testWait(t):
 			t.Error("composed facade did not stop")
 		}
 	})
@@ -1464,10 +1464,10 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 	case err := <-done:
 		cancel()
 		t.Fatalf("startup: %v", err)
-	case <-time.After(runtimeWait):
+	case <-testWait(t):
 		dumpGoroutines()
 		cancel()
-		t.Fatalf("runtime not ready within %v", runtimeWait)
+		t.Fatal("runtime not ready by the test's deadline")
 	}
 	t.Cleanup(func() {
 		cancel()

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -139,99 +140,110 @@ func TestApplicationActivationCancellationLeavesAttemptAndApplicationOwnedByUser
 }
 
 func TestApplicationActivationRetainsTimeoutAndReplacementUncertainty(t *testing.T) {
-	d, operator, app, descriptor := activationFixture(t, 100*time.Millisecond)
-	caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
-	var launches atomic.Int32
-	d.launch = func(string, []string) error { launches.Add(1); return nil }
-	first := d.activate(context.Background(), caller, "editor")
-	second := d.activate(context.Background(), caller, "editor")
-	if first.Outcome != wire.ApplicationActivationOutcomeNotReady || !first.Started || second != first || launches.Load() != 1 {
-		t.Fatal(first, second, "launches", launches.Load())
-	}
-	if removed := d.remove(context.Background(), operator, "editor"); removed.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(removed)
-	}
-	descriptor.Activation.Arguments = []string{"--replacement"}
-	if registered := d.register(context.Background(), operator, descriptor); registered.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(registered)
-	}
-	if replaced := d.activate(context.Background(), caller, "editor"); replaced.Outcome != wire.ApplicationActivationOutcomeNotReady && replaced.Outcome != wire.ApplicationActivationOutcomeDisabled {
-		t.Fatal(replaced)
-	}
-	if launches.Load() != 1 {
-		t.Fatal("replacement duplicated an uncertain launch", launches.Load())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, operator, app, descriptor := activationFixture(t, 100*time.Millisecond)
+		caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
+		var launches atomic.Int32
+		d.launch = func(string, []string) error { launches.Add(1); return nil }
+		first := d.activate(context.Background(), caller, "editor")
+		second := d.activate(context.Background(), caller, "editor")
+		if first.Outcome != wire.ApplicationActivationOutcomeNotReady || !first.Started || second != first || launches.Load() != 1 {
+			t.Fatal(first, second, "launches", launches.Load())
+		}
+		if removed := d.remove(context.Background(), operator, "editor"); removed.Outcome != wire.ApplicationOutcomeApplied {
+			t.Fatal(removed)
+		}
+		descriptor.Activation.Arguments = []string{"--replacement"}
+		if registered := d.register(context.Background(), operator, descriptor); registered.Outcome != wire.ApplicationOutcomeApplied {
+			t.Fatal(registered)
+		}
+		if replaced := d.activate(context.Background(), caller, "editor"); replaced.Outcome != wire.ApplicationActivationOutcomeNotReady && replaced.Outcome != wire.ApplicationActivationOutcomeDisabled {
+			t.Fatal(replaced)
+		}
+		if launches.Load() != 1 {
+			t.Fatal("replacement duplicated an uncertain launch", launches.Load())
+		}
+	})
 }
 
 func TestApplicationActivationBoundsAStalledPlatformLaunch(t *testing.T) {
-	d, _, app, _ := activationFixture(t, 100*time.Millisecond)
-	caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
-	release := make(chan struct{})
-	d.launch = func(string, []string) error { <-release; return nil }
-	started := time.Now()
-	first := d.activate(context.Background(), caller, "editor")
-	if first.Outcome != wire.ApplicationActivationOutcomeUnavailable || first.Reason != "launch_timeout" || time.Since(started) > time.Second {
-		t.Fatal(first, time.Since(started))
-	}
-	second := d.activate(context.Background(), caller, "editor")
-	if second != first {
-		t.Fatal("stalled launch uncertainty was not retained", first, second)
-	}
-	close(release)
+	synctest.Test(t, func(t *testing.T) {
+		d, _, app, _ := activationFixture(t, 100*time.Millisecond)
+		caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
+		release := make(chan struct{})
+		d.launch = func(string, []string) error { <-release; return nil }
+		started := time.Now()
+		first := d.activate(context.Background(), caller, "editor")
+		if first.Outcome != wire.ApplicationActivationOutcomeUnavailable || first.Reason != "launch_timeout" || time.Since(started) > time.Second {
+			t.Fatal(first, time.Since(started))
+		}
+		second := d.activate(context.Background(), caller, "editor")
+		if second != first {
+			t.Fatal("stalled launch uncertainty was not retained", first, second)
+		}
+		close(release)
+	})
 }
 
 func TestApplicationActivationBoundsExecutableInspectionInsideRecipeBudget(t *testing.T) {
-	d, _, app, _ := activationFixture(t, 100*time.Millisecond)
-	caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
-	release := make(chan struct{})
-	d.programKeepImage = func(context.Context, applicationV3Source) (activationImageHold, error) {
-		<-release
-		return nil, errors.New("released")
-	}
-	var launches atomic.Int32
-	d.launch = func(string, []string) error { launches.Add(1); return nil }
-	started := time.Now()
-	first := d.activate(context.Background(), caller, "editor")
-	if first.Outcome != wire.ApplicationActivationOutcomeUnavailable || first.Reason != "identity_timeout" || time.Since(started) > time.Second {
-		t.Fatal(first, time.Since(started))
-	}
-	if second := d.activate(context.Background(), caller, "editor"); second != first || launches.Load() != 0 || len(d.attempts) != 1 {
-		t.Fatal(second, "launches", launches.Load(), "attempts", len(d.attempts))
-	}
-	close(release)
+	synctest.Test(t, func(t *testing.T) {
+		d, _, app, _ := activationFixture(t, 100*time.Millisecond)
+		caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
+		release := make(chan struct{})
+		d.programKeepImage = func(context.Context, applicationV3Source) (activationImageHold, error) {
+			<-release
+			return nil, errors.New("released")
+		}
+		var launches atomic.Int32
+		d.launch = func(string, []string) error { launches.Add(1); return nil }
+		started := time.Now()
+		first := d.activate(context.Background(), caller, "editor")
+		if first.Outcome != wire.ApplicationActivationOutcomeUnavailable || first.Reason != "identity_timeout" || time.Since(started) > time.Second {
+			t.Fatal(first, time.Since(started))
+		}
+		if second := d.activate(context.Background(), caller, "editor"); second != first || launches.Load() != 0 || len(d.attempts) != 1 {
+			t.Fatal(second, "launches", launches.Load(), "attempts", len(d.attempts))
+		}
+		close(release)
+	})
 }
 
 func TestApplicationActivationReadinessIsBoundToTheActivatingSession(t *testing.T) {
-	d, _, app, descriptor := activationFixture(t, 150*time.Millisecond)
-	caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
-	d.launch = func(string, []string) error { return nil }
-	result := make(chan wire.ApplicationActivationResult, 1)
-	go func() { result <- d.activateInSession(context.Background(), caller, "session-a", "editor") }()
-	eventually(t, time.Until(testWaitDeadline(t)), "the activation attempt starting", func() bool {
+	synctest.Test(t, func(t *testing.T) {
+		d, _, app, descriptor := activationFixture(t, 150*time.Millisecond)
+		caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
+		d.launch = func(string, []string) error { return nil }
+		result := make(chan wire.ApplicationActivationResult, 1)
+		go func() { result <- d.activateInSession(context.Background(), caller, "session-a", "editor") }()
+		// The attempt has launched and waits for readiness.
+		synctest.Wait()
 		d.mu.Lock()
-		defer d.mu.Unlock()
-		return d.attempts["editor"] != nil
+		started := d.attempts["editor"] != nil
+		d.mu.Unlock()
+		if !started {
+			t.Fatal("the activation attempt did not start")
+		}
+		foreign := d.announceInSession(context.Background(), app, "session-b", wire.ApplicationPresence{Application: "editor", Interfaces: []wire.ApplicationInterface{descriptor.Activation.Readiness}, LeaseMs: 60000})
+		if foreign.Outcome != wire.ApplicationOutcomeApplied {
+			t.Fatal(foreign)
+		}
+		if activated := <-result; activated.Outcome != wire.ApplicationActivationOutcomeNotReady {
+			t.Fatal("another session satisfied readiness", activated)
+		}
+		if activated := d.activateInSession(context.Background(), caller, "session-b", "editor"); activated.Outcome != wire.ApplicationActivationOutcomeForbidden || activated.Reason != "session" {
+			t.Fatal("another session joined the attempt", activated)
+		}
+		local := d.announceInSession(context.Background(), app, "session-a", wire.ApplicationPresence{Application: "editor", Interfaces: []wire.ApplicationInterface{descriptor.Activation.Readiness}, LeaseMs: 60000})
+		if local.Outcome != wire.ApplicationOutcomeApplied {
+			t.Fatal(local)
+		}
+		if withdrawn := d.withdrawInSession(context.Background(), app, "session-b", "editor", local.Instance); withdrawn.Outcome != wire.ApplicationOutcomeForbidden {
+			t.Fatal("another session withdrew readiness", withdrawn)
+		}
+		if activated := d.activateInSession(context.Background(), caller, "session-a", "editor"); activated.Outcome != wire.ApplicationActivationOutcomeReady || activated.Instance != local.Instance {
+			t.Fatal(activated)
+		}
 	})
-	foreign := d.announceInSession(context.Background(), app, "session-b", wire.ApplicationPresence{Application: "editor", Interfaces: []wire.ApplicationInterface{descriptor.Activation.Readiness}, LeaseMs: 60000})
-	if foreign.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(foreign)
-	}
-	if activated := <-result; activated.Outcome != wire.ApplicationActivationOutcomeNotReady {
-		t.Fatal("another session satisfied readiness", activated)
-	}
-	if activated := d.activateInSession(context.Background(), caller, "session-b", "editor"); activated.Outcome != wire.ApplicationActivationOutcomeForbidden || activated.Reason != "session" {
-		t.Fatal("another session joined the attempt", activated)
-	}
-	local := d.announceInSession(context.Background(), app, "session-a", wire.ApplicationPresence{Application: "editor", Interfaces: []wire.ApplicationInterface{descriptor.Activation.Readiness}, LeaseMs: 60000})
-	if local.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(local)
-	}
-	if withdrawn := d.withdrawInSession(context.Background(), app, "session-b", "editor", local.Instance); withdrawn.Outcome != wire.ApplicationOutcomeForbidden {
-		t.Fatal("another session withdrew readiness", withdrawn)
-	}
-	if activated := d.activateInSession(context.Background(), caller, "session-a", "editor"); activated.Outcome != wire.ApplicationActivationOutcomeReady || activated.Instance != local.Instance {
-		t.Fatal(activated)
-	}
 }
 
 func TestApplicationActivationBookkeepingStaysBoundedAcrossDescriptorChurn(t *testing.T) {
@@ -380,60 +392,62 @@ func TestApplicationActivationRecipeBounds(t *testing.T) {
 // inside it a repeat answers the retained result and launches nothing, and
 // after it the next activate, from any session, starts afresh.
 func TestApplicationActivationRetainedMissClearsAfterRetention(t *testing.T) {
-	d, _, app, descriptor := activationFixture(t, 100*time.Millisecond)
-	caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
-	base := time.Now()
-	var offset atomic.Int64
-	d.mu.Lock()
-	d.now = func() time.Time { return base.Add(time.Duration(offset.Load())) }
-	d.mu.Unlock()
-	var launches atomic.Int32
-	var announced wire.ApplicationChange
-	// The fresh start announces before its launch returns, so readiness does
-	// not race the 100 ms recipe budget under load.
-	d.launch = func(string, []string) error {
-		if launches.Add(1) == 2 {
-			announced = d.announceInSession(context.Background(), app, "session-b", wire.ApplicationPresence{Application: "editor", Interfaces: []wire.ApplicationInterface{descriptor.Activation.Readiness}, LeaseMs: 60000})
+	synctest.Test(t, func(t *testing.T) {
+		d, _, app, descriptor := activationFixture(t, 100*time.Millisecond)
+		caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
+		base := time.Now()
+		var offset atomic.Int64
+		d.mu.Lock()
+		d.now = func() time.Time { return base.Add(time.Duration(offset.Load())) }
+		d.mu.Unlock()
+		var launches atomic.Int32
+		var announced wire.ApplicationChange
+		// The fresh start announces before its launch returns, so readiness does
+		// not race the 100 ms recipe budget under load.
+		d.launch = func(string, []string) error {
+			if launches.Add(1) == 2 {
+				announced = d.announceInSession(context.Background(), app, "session-b", wire.ApplicationPresence{Application: "editor", Interfaces: []wire.ApplicationInterface{descriptor.Activation.Readiness}, LeaseMs: 60000})
+			}
+			return nil
 		}
-		return nil
-	}
-	first := d.activateInSession(context.Background(), caller, "session-a", "editor")
-	if first.Outcome != wire.ApplicationActivationOutcomeNotReady || first.Reason != "readiness_timeout" || !first.Started || launches.Load() != 1 {
-		t.Fatal(first, "launches", launches.Load())
-	}
-	retention := activationRetention(descriptor.Activation.ReadinessTimeoutMs)
-	if retention != activationRetentionFloor {
-		t.Fatal("retention", retention)
-	}
-	offset.Store(int64(retention - time.Millisecond))
-	if again := d.activateInSession(context.Background(), caller, "session-a", "editor"); again != first || launches.Load() != 1 {
-		t.Fatal("inside the window", again, "launches", launches.Load())
-	}
-	if other := d.activateInSession(context.Background(), caller, "session-b", "editor"); other.Outcome != wire.ApplicationActivationOutcomeForbidden || other.Reason != "session" {
-		t.Fatal("inside the window another session", other)
-	}
-	offset.Store(int64(retention))
-	// Expired retained attempts do not count against the 64-attempt bound.
-	d.mu.Lock()
-	for i := range 64 {
-		done := make(chan struct{})
-		close(done)
-		d.attempts["expired-"+strconv.Itoa(i)] = &applicationActivationAttempt{done: done, completed: true, expires: base}
-	}
-	d.mu.Unlock()
-	got := d.activateInSession(context.Background(), caller, "session-b", "editor")
-	if announced.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal("no fresh start after the window", got, announced, "launches", launches.Load())
-	}
-	if got.Outcome != wire.ApplicationActivationOutcomeReady || got.Instance != announced.Instance || !got.Started {
-		t.Fatal(got)
-	}
-	d.mu.Lock()
-	remaining := len(d.attempts)
-	d.mu.Unlock()
-	if remaining != 0 || launches.Load() != 2 {
-		t.Fatal("attempts", remaining, "launches", launches.Load())
-	}
+		first := d.activateInSession(context.Background(), caller, "session-a", "editor")
+		if first.Outcome != wire.ApplicationActivationOutcomeNotReady || first.Reason != "readiness_timeout" || !first.Started || launches.Load() != 1 {
+			t.Fatal(first, "launches", launches.Load())
+		}
+		retention := activationRetention(descriptor.Activation.ReadinessTimeoutMs)
+		if retention != activationRetentionFloor {
+			t.Fatal("retention", retention)
+		}
+		offset.Store(int64(retention - time.Millisecond))
+		if again := d.activateInSession(context.Background(), caller, "session-a", "editor"); again != first || launches.Load() != 1 {
+			t.Fatal("inside the window", again, "launches", launches.Load())
+		}
+		if other := d.activateInSession(context.Background(), caller, "session-b", "editor"); other.Outcome != wire.ApplicationActivationOutcomeForbidden || other.Reason != "session" {
+			t.Fatal("inside the window another session", other)
+		}
+		offset.Store(int64(retention))
+		// Expired retained attempts do not count against the 64-attempt bound.
+		d.mu.Lock()
+		for i := range 64 {
+			done := make(chan struct{})
+			close(done)
+			d.attempts["expired-"+strconv.Itoa(i)] = &applicationActivationAttempt{done: done, completed: true, expires: base}
+		}
+		d.mu.Unlock()
+		got := d.activateInSession(context.Background(), caller, "session-b", "editor")
+		if announced.Outcome != wire.ApplicationOutcomeApplied {
+			t.Fatal("no fresh start after the window", got, announced, "launches", launches.Load())
+		}
+		if got.Outcome != wire.ApplicationActivationOutcomeReady || got.Instance != announced.Instance || !got.Started {
+			t.Fatal(got)
+		}
+		d.mu.Lock()
+		remaining := len(d.attempts)
+		d.mu.Unlock()
+		if remaining != 0 || launches.Load() != 2 {
+			t.Fatal("attempts", remaining, "launches", launches.Load())
+		}
+	})
 }
 
 func TestApplicationActivationRetentionBounds(t *testing.T) {

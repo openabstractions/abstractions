@@ -20,6 +20,8 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	"github.com/openabstractions/abstraction-inference/go/service"
 	router "github.com/openabstractions/abstraction-router/go"
+	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
+	routerclient "github.com/openabstractions/abstraction-router/go/client"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
@@ -333,25 +335,55 @@ func testRegistrationBuildMigration(t *testing.T, pinned bool) {
 		if !pinned {
 			return listing
 		} // Missing trust stays visible and unavailable.
-		// The pinned remote's host remains in its domain.
-		call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		// The pinned remote's host remains in its domain. The router
+		// publishes the registry's remote after the registry lists it, so
+		// the read follows router@1's own change notice until the remote's
+		// host appears or the test's deadline passes.
+		call, cancel := testWaitContext(t, context.Background())
 		defer cancel()
 		routes, err := client.New(options.endpoint).ResolveRouter(call, client.Requirements{})
 		if err != nil {
 			t.Fatalf("%s: %v", round, err)
 		}
-		snapshot, err := routes.HostsContext(call, true)
-		if err != nil {
-			t.Fatalf("%s: %v", round, err)
+		var hosts []routerwire.HostState
+		for after := ""; ; {
+			if after == "" {
+				// Arm the change notice before the read it follows.
+				observed, err := routes.ObserveHostsContext(call, "", 0)
+				if err != nil || observed.Outcome != routerclient.HostsObservationOutcomeChanged {
+					t.Fatalf("%s: hosts cursor: %+v %v", round, observed, err)
+				}
+				after = observed.Next
+			}
+			snapshot, err := routes.HostsContext(call, true)
+			if err != nil {
+				t.Fatalf("%s: %v", round, err)
+			}
+			hosts = snapshot.Hosts
+			if slices.ContainsFunc(hosts, func(h routerwire.HostState) bool { return h.Host == "lab/openrouter" && h.Domain == "lab" }) {
+				return listing
+			}
+			for changed := false; !changed; {
+				wait := min(time.Until(testWaitDeadline(t)), 30*time.Second)
+				if wait <= 0 {
+					t.Fatalf("%s: router@1 hosts lack the remote's host: %+v", round, hosts)
+				}
+				observed, err := routes.ObserveHostsContext(call, after, wait.Milliseconds())
+				if err != nil {
+					t.Fatalf("%s: router@1 hosts lack the remote's host: %+v (%v)", round, hosts, err)
+				}
+				switch observed.Outcome {
+				case routerclient.HostsObservationOutcomeGap:
+					after, changed = "", true
+				case routerclient.HostsObservationOutcomeChanged:
+					after, changed = observed.Next, true
+				case routerclient.HostsObservationOutcomeUnchanged:
+					after = observed.Next
+				default:
+					t.Fatalf("%s: hosts observation: %+v", round, observed)
+				}
+			}
 		}
-		domainHost := false
-		for _, h := range snapshot.Hosts {
-			domainHost = domainHost || h.Host == "lab/openrouter" && h.Domain == "lab"
-		}
-		if !domainHost {
-			t.Fatalf("%s: router@1 hosts lack the remote's host: %+v", round, snapshot.Hosts)
-		}
-		return listing
 	}
 
 	stop := startInferenceRuntime(t, options)

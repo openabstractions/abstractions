@@ -156,7 +156,9 @@ func TestModelHostOperatorConfiguredDefaultJourney(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy, observed, err := providerDescribeEndpoint((listen.FrameClient{Endpoint: endpoint, Timeout: 2 * time.Second, MaxFrame: providerDescriptionFrameLimit, Server: &listen.ServerExpectation{Principal: principal, Program: program}}).WithContext(t.Context()))
+	calls, endCalls := testWaitContext(t, t.Context())
+	t.Cleanup(endCalls)
+	legacy, observed, err := providerDescribeEndpoint((listen.FrameClient{Endpoint: endpoint, MaxFrame: providerDescriptionFrameLimit, Server: &listen.ServerExpectation{Principal: principal, Program: program}}).WithContext(calls))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,14 +231,18 @@ func TestModelHostOperatorPyTorchKeepPinsFirstRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	native := modelHostOperatorNative{listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: self}}}
+	native := modelHostOperatorNative{listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: self}}}
+	// The writer reads its registrations within the test's wait deadline;
+	// each later edit carries its own call's deadline.
+	calls, endCalls := testWaitContext(t, ctx)
+	t.Cleanup(endCalls)
 	settings := hostSettings{
 		torch: torchSettings{program: program, endpoint: "pytorch-recipe-review"},
 		media: hostMedia{imageModel: "z-image-turbo", torchPython: filepath.Join(t.TempDir(), "venv-python.exe")},
 	}
 	configure := func() (string, string, error) {
 		t.Helper()
-		writer, err := newModelHostRegistryWriter(ctx, &modelHostOperatorFixture{}, native)
+		writer, err := newModelHostRegistryWriter(calls, &modelHostOperatorFixture{}, native)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -500,9 +506,13 @@ func TestModelHostOperatorUnsignedNativePersonKeep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	native := modelHostOperatorNative{listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: self}}}
+	native := modelHostOperatorNative{listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: self}}}
+	// The writer reads its registrations within the test's wait deadline;
+	// each later edit carries its own call's deadline.
+	calls, endCalls := testWaitContext(t, t.Context())
+	t.Cleanup(endCalls)
 	legacy := &modelHostOperatorFixture{}
-	writer, err := newModelHostRegistryWriter(t.Context(), legacy, native)
+	writer, err := newModelHostRegistryWriter(calls, legacy, native)
 	if err != nil {
 		t.Fatal(err)
 	}

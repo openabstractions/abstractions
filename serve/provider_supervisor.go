@@ -849,8 +849,10 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 				s.noteUnconfirmedChildExit("stop-unconfirmed", errors.Join(stopErr, outcome.err))
 			} else {
 				// Wait is the proof of exit. Stop can race a natural exit and
-				// report that the process had already ended.
+				// report that the process had already ended. The stop ends
+				// once the launch's output is in its records.
 				confirmed = true
+				output.settle()
 				s.p.providerCrashed(d.Program, crashOutput, child.PID(), outcome.code)
 				s.set(wire.DeclarationReadinessIdle, "stopped")
 			}
@@ -862,6 +864,7 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 				return false, everReady
 			}
 			confirmed = true
+			output.settle()
 			s.p.providerCrashed(d.Program, crashOutput, child.PID(), outcome.code)
 			why := "exited"
 			if outcome.code != 0 {

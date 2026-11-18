@@ -46,6 +46,11 @@ func registration1459Directory(t *testing.T, state string) *applicationDirectory
 		t.Fatal(err)
 	}
 	d.operator = func(p string) bool { return p == "operator" }
+	// The applications host closes its directory's image verdict store at
+	// Close; this directory has no host. A folder watch the store keeps
+	// otherwise outlives the test, and in a synctest bubble its reporter,
+	// parked in a system call, keeps the bubble from ever exiting.
+	t.Cleanup(d.agentImages.close)
 	return d
 }
 
