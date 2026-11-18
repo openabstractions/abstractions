@@ -39,7 +39,7 @@ func boxReadCompleteGap() int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	image, err := os.Executable()
+	image, err := testProgramPath()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2

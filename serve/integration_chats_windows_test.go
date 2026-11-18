@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"testing"
 
@@ -23,7 +24,7 @@ func TestPublicCallRefusesChats(t *testing.T) {
 	panelProgram := run.f.panel.Program
 	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, panelProgram) }
 	app, panel := exampleIntegrationDocuments(t)
-	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+	if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pin, _ := imagePin(t, program)

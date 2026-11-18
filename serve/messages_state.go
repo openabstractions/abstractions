@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"reflect"
 
@@ -36,6 +37,8 @@ type messageState struct {
 	Acceptance             *messageAcceptedRoute     `json:",omitempty"`
 	Delivery               *messageDeliveryState     `json:",omitempty"`
 	SenderRemoved          bool                      `json:",omitempty"`
+	// Interrupted marks a message whose interrupt record was written.
+	Interrupted bool `json:",omitempty"`
 }
 
 // Post-canonical acceptance evidence in the existing state owner. This contains
@@ -125,14 +128,14 @@ func readMessageState(raw []byte, r *messageRecord) (messageState, error) {
 		return state, errors.New("messages: invalid state record")
 	}
 	if route := state.Acceptance; route != nil {
-		if !agentHex(route.Key, 32) || route.Token != r.Token || route.Pair != r.Pair || route.ID != r.ID || route.ContextID != r.ContextID || route.Receiver != r.Receiver || route.AcceptedAt != r.AcceptedAt || route.ExpiresUnixMs != r.ExpiresUnixMs || route.To != request.To || route.Context != request.Context || route.Kind != request.Kind || !reflect.DeepEqual(route.Actor, r.Actor) {
+		if !oasetup.AgentHex(route.Key, 32) || route.Token != r.Token || route.Pair != r.Pair || route.ID != r.ID || route.ContextID != r.ContextID || route.Receiver != r.Receiver || route.AcceptedAt != r.AcceptedAt || route.ExpiresUnixMs != r.ExpiresUnixMs || route.To != request.To || route.Context != request.Context || route.Kind != request.Kind || !reflect.DeepEqual(route.Actor, r.Actor) {
 			return state, errors.New("messages: accepted route differs from canonical custody")
 		}
 	}
-	if (state.ReplyKey == "") != (state.ReplyToken == "") || (state.ReplyKey != "" && (!agentHex(state.ReplyKey, 32) || !agentHex(state.ReplyToken, 24))) {
+	if (state.ReplyKey == "") != (state.ReplyToken == "") || (state.ReplyKey != "" && (!oasetup.AgentHex(state.ReplyKey, 32) || !oasetup.AgentHex(state.ReplyToken, 24))) {
 		return state, errors.New("messages: invalid reply reservation")
 	}
-	if (state.CancelKey == "") != (state.CancelToken == "") || (state.CancelKey != "" && (!agentHex(state.CancelKey, 32) || !agentHex(state.CancelToken, 24))) {
+	if (state.CancelKey == "") != (state.CancelToken == "") || (state.CancelKey != "" && (!oasetup.AgentHex(state.CancelKey, 32) || !oasetup.AgentHex(state.CancelToken, 24))) {
 		return state, errors.New("messages: invalid cancellation reservation")
 	}
 	if state.AcceptedTerminal != "" && state.AcceptedTerminal != "complete" && state.AcceptedTerminal != "cancel" {
@@ -142,7 +145,7 @@ func readMessageState(raw []byte, r *messageRecord) (messageState, error) {
 		return state, errors.New("messages: terminal authorization kind mismatch")
 	}
 	if intent := state.RemoteReply; intent != nil {
-		if r.Actor.Remote == nil || request.Kind != msg.KindQuestion || !agentHex(intent.Fingerprint, 32) || intent.Completed && intent.Failed || intent.Reference != nil && (!validPairingHex(intent.Reference.OwnerPeerKey, 32) || len(intent.Reference.MessageID) < 1 || len(intent.Reference.MessageID) > 128) {
+		if r.Actor.Remote == nil || request.Kind != msg.KindQuestion || !oasetup.AgentHex(intent.Fingerprint, 32) || intent.Completed && intent.Failed || intent.Reference != nil && (!validPairingHex(intent.Reference.OwnerPeerKey, 32) || len(intent.Reference.MessageID) < 1 || len(intent.Reference.MessageID) > 128) {
 			return state, errors.New("messages: invalid remote reply intent")
 		}
 		if len(intent.ContextID) > 128 || intent.ContextID != "" && (intent.Reference == nil || !intent.Completed && !intent.Failed) {
@@ -155,7 +158,7 @@ func readMessageState(raw []byte, r *messageRecord) (messageState, error) {
 		}
 	}
 	for i, event := range state.Events {
-		if event.Version != uint64(i+1) || !agentHex(event.Change, 24) {
+		if event.Version != uint64(i+1) || !oasetup.AgentHex(event.Change, 24) {
 			return state, errors.New("messages: invalid state history")
 		}
 	}

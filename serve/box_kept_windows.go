@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"strings"
 
@@ -38,23 +39,30 @@ type keptBox struct {
 // given, must name it. An unsigned runtime proves no declaration
 // (proofs-and-sources 4.1) and keeps the preview path: program is the kept
 // entry's own image.
-func holdKeptBox(ctx context.Context, state, app, program string) (*heldApplicationManifest, keptBox, error) {
+func holdKeptBox(ctx context.Context, state, app, program string) (*oasetup.HeldApplicationManifest, keptBox, error) {
+	return holdKeptBoxPlacing(ctx, state, app, program, nil)
+}
+
+// holdKeptBoxPlacing is holdKeptBox that, on a signed runtime, first places
+// the declared box program through fetch when the declaration says where it
+// comes from.
+func holdKeptBoxPlacing(ctx context.Context, state, app, program string, fetch boxProgramFetch) (*oasetup.HeldApplicationManifest, keptBox, error) {
 	entry, stored, index, err := readKeptBox(ctx, state, app)
 	if err != nil {
 		return nil, keptBox{}, errKeptBoxImage
 	}
-	runtime, authority, err := holdRuntimeAuthority(ctx)
+	runtime, authority, err := oasetup.HoldRuntimeAuthority(ctx)
 	if err != nil {
 		return nil, keptBox{}, errKeptBoxImage
 	}
-	if authority.trustsDeclarations() {
-		return holdDeclaredBoxProgram(ctx, state, app, program, entry, stored, index, runtime, authority)
+	if authority.TrustsDeclarations() {
+		return holdDeclaredBoxProgram(ctx, state, app, program, entry, stored, index, runtime, authority, fetch)
 	}
 	if err := runtime.Close(); err != nil {
 		return nil, keptBox{}, errKeptBoxImage
 	}
 	complain("box open: this runtime is unsigned, so the box of", app, "runs the kept image in place of the declared box program")
-	image, err := openSignedApplicationManifest(ctx, fileid.Self, program)
+	image, err := oasetup.OpenSignedApplicationManifest(ctx, fileid.Self, program)
 	if err != nil {
 		return nil, keptBox{}, errKeptBoxImage
 	}
@@ -65,17 +73,17 @@ func holdKeptBox(ctx context.Context, state, app, program string) (*heldApplicat
 		}
 	}()
 	if applicationV3HeldKey(image) != stored.Source.FileKey ||
-		!sameBoxProgram(stored.Source.Program, image.program) ||
+		!sameBoxProgram(stored.Source.Program, image.Program) ||
 		!bytes.Equal(image.Bytes, stored.Raw) || !bytes.Equal(image.Panel, stored.Panel) ||
-		identity.ScriptHostProgram(image.program, image.Code) {
+		identity.ScriptHostProgram(image.Program, image.Code) {
 		return nil, keptBox{}, errKeptBoxImage
 	}
-	digest, size, err := applicationHeldPin(ctx, image)
+	digest, size, err := oasetup.ApplicationHeldPin(ctx, image)
 	if err != nil || digest == "" {
 		return nil, keptBox{}, errKeptBoxImage
 	}
 	if stored.Source.signed() {
-		if !heldSigned(image) || image.Code.Subject != stored.Source.Code.Subject || image.Code.Issuer != stored.Source.Code.Issuer ||
+		if !oasetup.HeldSigned(image) || image.Code.Subject != stored.Source.Code.Subject || image.Code.Issuer != stored.Source.Code.Issuer ||
 			stored.Source.ImageSHA256 != "" && stored.Source.ImageSHA256 != digest {
 			return nil, keptBox{}, errKeptBoxImage
 		}
@@ -93,7 +101,7 @@ func holdKeptBox(ctx context.Context, state, app, program string) (*heldApplicat
 // holdDeclaredBoxProgram proves the kept declaring image against the
 // running runtime's release key, reads its box, and holds box.host. The
 // launch holds the declaration again through its start (holdBoxDeclaration).
-func holdDeclaredBoxProgram(ctx context.Context, state, app, program string, entry applicationV3Registration, stored applicationV3ManifestFile, index []byte, runtime *runningImageHold, authority runtimeAuthority) (_ *heldApplicationManifest, _ keptBox, err error) {
+func holdDeclaredBoxProgram(ctx context.Context, state, app, program string, entry applicationV3Registration, stored applicationV3ManifestFile, index []byte, runtime *oasetup.RunningImageHold, authority oasetup.RuntimeAuthority, fetch boxProgramFetch) (_ *oasetup.HeldApplicationManifest, _ keptBox, err error) {
 	declaring, err := holdPanelAdopterDeclaration(ctx, stored, authority)
 	err = errors.Join(err, runtime.Close())
 	if err != nil {
@@ -103,15 +111,15 @@ func holdDeclaredBoxProgram(ctx context.Context, state, app, program string, ent
 		return nil, keptBox{}, errKeptBoxImage
 	}
 	defer declaring.Close()
-	panel, err := parseApplicationPanel(stored.Panel, app, stored.Raw)
+	panel, err := oasetup.ParseApplicationPanel(stored.Panel, app, stored.Raw)
 	if err != nil || panel == nil {
 		return nil, keptBox{}, errKeptBoxImage
 	}
-	host, _, err := holdDeclaredBoxHost(ctx, panel.Box)
+	host, _, err := holdDeclaredBoxHostPlacing(ctx, panel.Box, fetch)
 	if errors.Is(err, errNoBoxProgram) {
 		return nil, keptBox{}, err
 	}
-	if err != nil || program != "" && !sameBoxProgram(host.program, program) {
+	if err != nil || program != "" && !sameBoxProgram(host.Program, program) {
 		if host != nil {
 			host.Close()
 		}
@@ -123,12 +131,12 @@ func holdDeclaredBoxProgram(ctx context.Context, state, app, program string, ent
 			host.Close()
 		}
 	}()
-	digest, _, err := applicationHeldPin(ctx, host)
-	if err != nil || digest == "" || identity.ScriptHostProgram(host.program, host.Code) {
+	digest, _, err := oasetup.ApplicationHeldPin(ctx, host)
+	if err != nil || digest == "" || identity.ScriptHostProgram(host.Program, host.Code) {
 		return nil, keptBox{}, errKeptBoxImage
 	}
 	proof := keptBox{app: app, revision: entry.Revision, record: entry.FileHash, fileKey: applicationV3HeldKey(host), digest: digest, index: index, file: stored, declared: true}
-	if err := proof.check(ctx, state, host, host.program); err != nil {
+	if err := proof.check(ctx, state, host, host.Program); err != nil {
 		return nil, keptBox{}, err
 	}
 	proved = true
@@ -144,20 +152,20 @@ func sameBoxProgram(a, b string) bool {
 
 // A successful hash lives with the held image. Native write/delete exclusion
 // plus Recheck keep the measured bytes fixed while the exact Keep remains.
-func (p keptBox) check(ctx context.Context, state string, image *heldApplicationManifest, program string) error {
+func (p keptBox) check(ctx context.Context, state string, image *oasetup.HeldApplicationManifest, program string) error {
 	return p.withCurrent(ctx, state, image, program, nil, nil, nil)
 }
 
 // withCurrent fences a cooperating registry change through a box effect.
 // The held images and the bounded current registration are rechecked with
 // the descriptor CAS. Signature verification happened before this lock.
-func (p keptBox) withCurrent(ctx context.Context, state string, image *heldApplicationManifest, program string, held *heldBoxDeclaration, choice *appBoxChoice, effect func() error) error {
-	var runtime *runningImageHold
-	var declaring *heldApplicationManifest
+func (p keptBox) withCurrent(ctx context.Context, state string, image *oasetup.HeldApplicationManifest, program string, held *heldBoxDeclaration, choice *appBoxChoice, effect func() error) error {
+	var runtime *oasetup.RunningImageHold
+	var declaring *oasetup.HeldApplicationManifest
 	if held != nil {
 		runtime, declaring = held.runtime, held.declaring
 	}
-	if p.digest == "" || !sameBoxProgram(image.program, program) {
+	if p.digest == "" || !sameBoxProgram(image.Program, program) {
 		return errKeptBoxImage
 	}
 	release, err := lockKeptBoxes(ctx, state)
@@ -173,8 +181,14 @@ func (p keptBox) withCurrent(ctx context.Context, state string, image *heldAppli
 		if err != nil || key != p.fileKey {
 			return errKeptBoxImage
 		}
+		// An effect may use the program's path: the strict hold is back and
+		// the name rechecked before it runs.
+		recheck := image.Recheck
+		if effect != nil {
+			recheck = image.HoldStrictly
+		}
 		entry, _, index, err := readKeptBoxLocked(ctx, state, p.app)
-		if err != nil || entry.Revision != p.revision || entry.FileHash != p.record || image.Recheck(ctx) != nil {
+		if err != nil || entry.Revision != p.revision || entry.FileHash != p.record || recheck(ctx) != nil {
 			return errKeptBoxImage
 		}
 		if runtime != nil && ((runtime.Signed || p.declared) && !bytes.Equal(p.index, index) || runtime.Recheck(ctx) != nil) {
@@ -238,8 +252,8 @@ func unreadableBoxSettings(ctx context.Context, path string) error {
 type heldBoxDeclaration struct {
 	app       string
 	widenings []box.Widening
-	runtime   *runningImageHold
-	declaring *heldApplicationManifest
+	runtime   *oasetup.RunningImageHold
+	declaring *oasetup.HeldApplicationManifest
 }
 
 func (h *heldBoxDeclaration) close() error {
@@ -254,15 +268,15 @@ func (h *heldBoxDeclaration) close() error {
 	return err
 }
 
-func (p keptBox) holdBoxDeclaration(ctx context.Context, image *heldApplicationManifest) (_ heldBoxDeclaration, err error) {
-	runtime, authority, err := holdRuntimeAuthority(ctx)
+func (p keptBox) holdBoxDeclaration(ctx context.Context, image *oasetup.HeldApplicationManifest) (_ heldBoxDeclaration, err error) {
+	runtime, authority, err := oasetup.HoldRuntimeAuthority(ctx)
 	if err != nil {
 		return heldBoxDeclaration{}, errKeptBoxImage
 	}
-	if authority.trustsDeclarations() != p.declared {
+	if authority.TrustsDeclarations() != p.declared {
 		return heldBoxDeclaration{}, errors.Join(errKeptBoxImage, runtime.Close())
 	}
-	if !authority.trustsDeclarations() {
+	if !authority.TrustsDeclarations() {
 		complain("box open: this runtime trusts no app's declaration, so the box of", p.app, "opens with no widening")
 		return heldBoxDeclaration{app: p.app, runtime: runtime}, nil
 	}
@@ -280,7 +294,7 @@ func (p keptBox) holdBoxDeclaration(ctx context.Context, image *heldApplicationM
 			err = errors.Join(err, declaring.Close())
 		}
 	}()
-	panel, err := parseApplicationPanel(p.file.Panel, p.app, p.file.Raw)
+	panel, err := oasetup.ParseApplicationPanel(p.file.Panel, p.app, p.file.Raw)
 	if err != nil || panel == nil || panel.Box == nil || panel.Box.Host == nil || image.Recheck(ctx) != nil {
 		return heldBoxDeclaration{}, errKeptBoxImage
 	}
@@ -323,9 +337,9 @@ func readKeptBoxLocked(ctx context.Context, state, name string) (applicationV3Re
 }
 
 // keptBoxManifest decodes only the box app's own kept manifest.
-func keptBoxManifest(app string) func([]byte, string, *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
-	return func(raw []byte, program string, _ *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
-		normalized, _ := applicationV3RetainedManifest(raw)
+func keptBoxManifest(app string) func([]byte, string, *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+	return func(raw []byte, program string, _ *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+		normalized, _ := oasetup.ApplicationV3RetainedManifest(raw)
 		m, err := registration.DecodeManifest(normalized)
 		if err != nil || m.Name != app {
 			return wire.ApplicationDescriptor{}, "", errKeptBoxImage
@@ -337,7 +351,7 @@ func keptBoxManifest(app string) func([]byte, string, *heldApplicationManifest) 
 
 // The job root's Keep is immutable for this suspended launch. check reads
 // the current registration under its descriptor lock and verifies the image.
-func (p keptBox) checkJobRoot(ctx context.Context, state string, image *heldApplicationManifest, root box.JobRoot) error {
+func (p keptBox) checkJobRoot(ctx context.Context, state string, image *oasetup.HeldApplicationManifest, root box.JobRoot) error {
 	if root.Keep == "" || root.Revision == "" || root.Keep != p.record || root.Revision != p.revision {
 		return errKeptBoxImage
 	}
@@ -346,7 +360,7 @@ func (p keptBox) checkJobRoot(ctx context.Context, state string, image *heldAppl
 
 // title is the kept declaration's person-facing title, else its app name.
 func (p keptBox) title() string {
-	normalized, _ := applicationV3RetainedManifest(p.file.Raw)
+	normalized, _ := oasetup.ApplicationV3RetainedManifest(p.file.Raw)
 	if m, err := registration.DecodeManifest(normalized); err == nil && m.Name == p.app && strings.TrimSpace(m.Title) != "" {
 		return strings.TrimSpace(m.Title)
 	}

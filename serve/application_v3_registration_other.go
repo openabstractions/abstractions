@@ -2,6 +2,8 @@
 
 package main
 
-func applicationV3HeldKey(*heldApplicationManifest) string { return "" }
+import "github.com/openabstractions/abstractions/serve/internal/oasetup"
 
-func applicationV3HeldProgram(*heldApplicationManifest) string { return "" }
+func applicationV3HeldKey(*oasetup.HeldApplicationManifest) string { return "" }
+
+func applicationV3HeldProgram(*oasetup.HeldApplicationManifest) string { return "" }

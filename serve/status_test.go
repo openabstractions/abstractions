@@ -6,15 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
@@ -95,7 +97,7 @@ func TestRuntimeStatusUsesLiveResolver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history, err := jobs.GetHistoryWindow(call)
+	history, err := jobs.WithContext(call).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +105,7 @@ func TestRuntimeStatusUsesLiveResolver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	observation, err := operations.ObserveWork(call, api.RequestIdentity{Key: "status-unsubmitted", HistoryEpoch: history.HistoryEpoch})
+	observation, err := operations.WithContext(call).ObserveWork(api.RequestIdentity{Key: "status-unsubmitted", HistoryEpoch: history.HistoryEpoch})
 	if err != nil || observation.Outcome.String() != "unknown" || observation.Snapshot != nil {
 		t.Fatalf("default operation service: %+v %v", observation, err)
 	}
@@ -112,12 +114,12 @@ func TestRuntimeStatusUsesLiveResolver(t *testing.T) {
 func TestRuntimeStatusPreservesRefusal(t *testing.T) {
 	programProven := statusTransportProvesProgram(t)
 	options, _ := isolatedRuntime(t)
-	catalog, err := resolution.New(nil)
+	catalog, err := resolverhost.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	policyCalled := make(chan struct{}, 2)
-	host, err := resolution.Listen(options.endpoint, catalog, func(*identity.Peer, wire.ServiceReference) bool { policyCalled <- struct{}{}; return true })
+	host, err := resolverhost.Listen(options.endpoint, catalog, func(*identity.Peer, wire.ServiceReference) bool { policyCalled <- struct{}{}; return true })
 	if !programProven && errors.Is(err, identity.ErrNotProven) {
 		select {
 		case <-policyCalled:
@@ -179,18 +181,18 @@ func TestRuntimeStatusRequiresJobAndEditorContracts(t *testing.T) {
 	for _, missing := range []string{"abstraction.job/acceptance@1", "abstraction.job/operations@1", "abstraction.config/editor@1"} {
 		t.Run(missing, func(t *testing.T) {
 			options, _ := isolatedRuntime(t)
-			var candidates []resolution.Candidate
+			var candidates []resolverhost.Candidate
 			for _, entry := range [][2]string{{"abstraction.logging", "abstraction.logging/sink@1"}, {"abstraction.config", "abstraction.config/reader@1"}, {"abstraction.job", "abstraction.job/acceptance@1"}, {"abstraction.job", "abstraction.job/operations@1"}, {"abstraction.config", "abstraction.config/editor@1"}} {
 				if entry[1] == missing {
 					continue
 				}
-				candidates = append(candidates, resolution.Candidate{Ready: true, Reference: wire.ServiceReference{Provider: "fixture", Capability: entry[0], Contract: entry[1], Scope: wire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: "unused"}})
+				candidates = append(candidates, resolverhost.Candidate{Ready: true, Reference: wire.ServiceReference{Provider: "fixture", Capability: entry[0], Contract: entry[1], Scope: wire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: "unused"}})
 			}
-			catalog, err := resolution.New(candidates)
+			catalog, err := resolverhost.New(candidates)
 			if err != nil {
 				t.Fatal(err)
 			}
-			host, err := resolution.Listen(options.endpoint, catalog, func(*identity.Peer, wire.ServiceReference) bool { return true })
+			host, err := resolverhost.Listen(options.endpoint, catalog, func(*identity.Peer, wire.ServiceReference) bool { return true })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -386,8 +388,8 @@ func TestRuntimeStatusHelpAndBadFlag(t *testing.T) {
 	out.Reset()
 	diagnostics.Reset()
 	err := runtimeStatus([]string{"--not-a-real-flag"}, &out, &diagnostics)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUsage {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 		t.Fatalf("bad flag: err = %v, want *exitError{exitUsage}", err)
 	}
 	if !strings.Contains(diagnostics.String(), "Usage: openabstractions status") {
@@ -406,8 +408,8 @@ func TestRuntimeStatusHelpAndBadFlag(t *testing.T) {
 func TestStatusSplitsUnexpectedArgumentFromBadTimeout(t *testing.T) {
 	var out, diagnostics bytes.Buffer
 	err := runtimeStatus([]string{"extra-unexpected-arg"}, &out, &diagnostics)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUsage || out.Len() != 0 {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage || out.Len() != 0 {
 		t.Fatalf("unexpected argument: err = %v, out = %q", err, out.String())
 	}
 	if !strings.Contains(diagnostics.String(), `unexpected argument "extra-unexpected-arg"`) {
@@ -421,7 +423,7 @@ func TestStatusSplitsUnexpectedArgumentFromBadTimeout(t *testing.T) {
 		out.Reset()
 		diagnostics.Reset()
 		err := runtimeStatus(args, &out, &diagnostics)
-		if !errors.As(err, &exit) || exit.code != exitUsage || out.Len() != 0 {
+		if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage || out.Len() != 0 {
 			t.Fatalf("%v: err = %v, out = %q", args, err, out.String())
 		}
 		typed := args[1]
@@ -490,8 +492,8 @@ func TestStatusPrintsThisProgramsOwnIdentity(t *testing.T) {
 func TestStatusDescribeRefusesANonEndpointArgument(t *testing.T) {
 	var out, diagnostics bytes.Buffer
 	err := statusDescribe([]string{"abstraction.config/reader@1"}, &out, &diagnostics)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUsage {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 		t.Fatalf("err = %v, want *exitError{exitUsage}", err)
 	}
 	// item 6, round 6: this bare refusal now goes through flagMistake, the
@@ -518,8 +520,8 @@ func TestStatusDescribeNamesNoRuntimeListening(t *testing.T) {
 	endpoint := unreachableEndpoint(t)
 	var out, diagnostics bytes.Buffer
 	err := statusDescribe([]string{endpoint, "--timeout", "2s"}, &out, &diagnostics)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitNotResolved {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitNotResolved {
 		t.Fatalf("err = %v, want *exitError{exitNotResolved}", err)
 	}
 	for _, want := range []string{"no runtime listens at " + endpoint, `run "openabstractions status"`} {

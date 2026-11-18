@@ -42,8 +42,7 @@ func TestAnExtensionInstallThenUninstallLeavesNoAppsEntry(t *testing.T) {
 	installedRecords = func() map[string]string { return record }
 
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
-	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
-		appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
+	p := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 	install, _, err := parseApplicationStart(t.Context(), manifest, "", "overview")
 	if err != nil {
 		t.Fatal(err)
@@ -86,8 +85,7 @@ func TestAnExtensionInstallThenUninstallLeavesNoAppsEntry(t *testing.T) {
 // The node pack and ComfyUI's native host are one app (AD-02a): both name
 // "comfyui", and the native host's applications@3 registration holds it. The
 // pack's request is connected through that registration: Apps keeps one
-// entry, the native one, and lists no Not connected row offering to replace
-// it.
+// entry, the native one.
 func TestThePacksRequestUnderItsNativeHostsNameIsOneEntry(t *testing.T) {
 	native := fwire.ApplicationDescriptor{Name: "comfyui", Program: filepath.Join(t.TempDir(), "oa-backend", "launch-helper.exe"), Title: "ComfyUI — OA build"}
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{"comfyui": native}}
@@ -103,8 +101,7 @@ func TestThePacksRequestUnderItsNativeHostsNameIsOneEntry(t *testing.T) {
 	if err := os.WriteFile(manifest, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
-		appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
+	p := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 	request, _, err := parseApplicationStart(t.Context(), manifest, "", "overview")
 	if err != nil {
 		t.Fatal(err)
@@ -114,15 +111,5 @@ func TestThePacksRequestUnderItsNativeHostsNameIsOneEntry(t *testing.T) {
 	}
 	if len(apps.entries) != 1 || apps.entries["comfyui"] != native || apps.removes != 0 {
 		t.Fatalf("Apps: %+v", apps.entries)
-	}
-	if len(p.appRequests.recorded()) != 0 || len(pendingRows(t, p.handler(applicationTestKey))) != 0 {
-		t.Fatal("the pack waits as Not connected beside its own native entry")
-	}
-	// A request recorded before the native host registered is dropped too.
-	if err := p.appRequests.record("comfyui", manifest); err != nil {
-		t.Fatal(err)
-	}
-	if rows := pendingRows(t, p.handler(applicationTestKey)); len(rows) != 0 || len(p.appRequests.recorded()) != 0 {
-		t.Fatalf("Not connected rows: %+v", rows)
 	}
 }

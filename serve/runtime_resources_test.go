@@ -20,7 +20,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	resourcewire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
-	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -90,23 +89,24 @@ type resourceAdmissionResult struct {
 	err     error
 }
 
-func runResourceAdmission(ctx context.Context, c *resourceclient.Client, route string, subject rightswire.Subject, resource string, yield bool) resourceAdmissionResult {
-	amount, wait := int64(64), time.Duration(0)
+func runResourceAdmission(ctx context.Context, c *resourcewire.LeasesClient, route string, subject rightswire.Subject, resource string, yield bool) resourceAdmissionResult {
+	amount, wait := int64(64), int64(0)
 	if yield {
-		wait = listen.DefaultFrameTimeout
+		wait = listen.DefaultFrameTimeout.Milliseconds()
 	}
+	c = c.WithContext(ctx)
 	switch route {
 	case "free":
-		out, err := c.AcquireFreeContext(ctx, resource, amount)
+		out, err := c.AcquireFree(resource, amount)
 		return resourceAdmissionResult{out.Outcome.String(), out.Lease, out.Asked, err}
 	case "delegated":
 		if !yield {
 			amount = 0
 		}
-		out, err := c.AcquireForContext(ctx, subject, resource, amount, wait)
+		out, err := c.AcquireFor(subject, resource, amount, wait)
 		return resourceAdmissionResult{out.Outcome.String(), out.Lease, out.Asked, err}
 	default:
-		out, err := c.AcquireContext(ctx, resource, amount, wait)
+		out, err := c.Acquire(resource, amount, wait)
 		return resourceAdmissionResult{out.Outcome.String(), out.Lease, out.Asked, err}
 	}
 }
@@ -270,7 +270,7 @@ func checkResourceAdmissionWithHost(t *testing.T, ctx context.Context, r *runtim
 	}
 	hostDone = make(chan error, 1)
 	go func() { hostDone <- host.Serve(t.Context()) }()
-	client := resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	client := resourcewire.NewLeasesClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	// The first call may be decided while its image pin is still written;
 	// the pin's save reports a change of its own, so the test waits for it
 	// before it watches for the edit's report.
@@ -281,7 +281,7 @@ func checkResourceAdmissionWithHost(t *testing.T, ctx context.Context, r *runtim
 		default:
 		}
 	})
-	if lease, err := client.AcquireContext(ctx, sentinel, 1, 0); err != nil || lease.Lease == nil {
+	if lease, err := client.WithContext(ctx).Acquire(sentinel, 1, 0); err != nil || lease.Lease == nil {
 		t.Fatalf("acquire the unrelated sentinel lease: %+v, %v", lease, err)
 	}
 	for r.policy.PinOf(ctx, self).Digest == "" {
@@ -295,7 +295,7 @@ func checkResourceAdmissionWithHost(t *testing.T, ctx context.Context, r *runtim
 	yield := phase == "yield-wait"
 	var holderID string
 	if yield {
-		lease, err := client.AcquireContext(ctx, resource, 1024, 0)
+		lease, err := client.WithContext(ctx).Acquire(resource, 1024, 0)
 		if err != nil || lease.Lease == nil {
 			t.Fatalf("acquire fixture holder: %+v, %v", lease, err)
 		}
@@ -314,8 +314,12 @@ func checkResourceAdmissionWithHost(t *testing.T, ctx context.Context, r *runtim
 	go func() { reply <- runResourceAdmission(ctx, client, route, subject, resource, yield) }()
 	var request string
 	if yield {
-		page, err := client.Observe(ctx, "", listen.DefaultFrameTimeout)
-		if err != nil || len(page.Requests) != 1 || page.Requests[0].Lease != holderID {
+		observed, err := client.WithContext(ctx).Observe("", listen.DefaultFrameTimeout.Milliseconds())
+		if err != nil || observed.Outcome != resourcewire.ResourceCallOutcomeOk {
+			t.Fatalf("native holder observe: %s, %v", observed.Outcome, err)
+		}
+		page := observed.Page
+		if len(page.Requests) != 1 || page.Requests[0].Lease != holderID {
 			t.Fatalf("native holder observed %+v, %v; want one yield for %s", page, err, holderID)
 		}
 		request = page.Requests[0].ID
@@ -362,8 +366,8 @@ func checkResourceAdmissionWithHost(t *testing.T, ctx context.Context, r *runtim
 		}
 		callPause.release()
 	} else if yield {
-		answer, err := client.Answer(ctx, request, resourcewire.YieldAnswerRefused, "")
-		if err != nil || !answer.Recorded {
+		answer, err := client.WithContext(ctx).Answer(request, resourcewire.YieldAnswerRefused, "")
+		if err != nil || answer.Outcome != resourcewire.ResourceCallOutcomeOk || !answer.Answer.Recorded {
 			t.Fatalf("answer the already issued yield: %+v, %v", answer, err)
 		}
 	} else {
@@ -405,7 +409,7 @@ func checkResourceAdmissionWithHost(t *testing.T, ctx context.Context, r *runtim
 
 type resourceRestartHost struct {
 	host     *resourceservice.Host
-	client   *resourceclient.Client
+	client   *resourcewire.LeasesClient
 	stopping chan struct{}
 	joined   chan struct{}
 	err      error
@@ -425,7 +429,7 @@ func startResourceRestartHost(t *testing.T, table *resourceservice.Table, book *
 		t.Fatal(err)
 	}
 	run := &resourceRestartHost{
-		host: host, client: resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}),
+		host: host, client: resourcewire.NewLeasesClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}),
 		stopping: make(chan struct{}), joined: make(chan struct{}),
 	}
 	t.Cleanup(func() {
@@ -499,7 +503,7 @@ func TestResourceHostStopRejectsPendingAdmissionAndReopensSavedControl(t *testin
 			closeRights := sync.OnceFunc(func() { unhook(); r.close() })
 			t.Cleanup(closeRights)
 			old := startResourceRestartHost(t, table, book)
-			held, err := old.client.AcquireContext(ctx, control, 1, 0)
+			held, err := old.client.WithContext(ctx).Acquire(control, 1, 0)
 			if err != nil || held.Lease == nil {
 				t.Fatalf("acquire the valid saved control: %+v, %v", held, err)
 			}
@@ -574,7 +578,7 @@ func TestResourceHostStopRejectsPendingAdmissionAndReopensSavedControl(t *testin
 			if err := awaitPublicationTest(t, ctx, startedCheck, "successor startup Standing"); err != nil {
 				t.Fatal(err)
 			}
-			if change, err := successor.client.RenewContext(ctx, held.Lease.ID); err != nil || !change.Applied {
+			if change, err := successor.client.WithContext(ctx).Renew(held.Lease.ID); err != nil || change.Outcome != resourcewire.ResourceCallOutcomeOk || !change.Change.Applied {
 				t.Fatalf("successor did not keep the authorized control: %+v, %v", change, err)
 			}
 			savedSubject, err := rights.NormalizeDecisionSubject(subject)
@@ -644,14 +648,6 @@ func TestHoldRefusalEvaluatedDecisionOutcomes(t *testing.T) {
 	for _, outcome := range rightswire.DecisionOutcomeValues() {
 		t.Run(outcome.String(), func(t *testing.T) {
 			evaluated := outcome == rightswire.DecisionOutcomePermitted || outcome == rightswire.DecisionOutcomeDenied || outcome == rightswire.DecisionOutcomeNotGranted || outcome == rightswire.DecisionOutcomeUnknownAction
-			// Only an evaluated deny keeps an app's memory; any other evaluated
-			// outcome asks the holder (RES-L3's switch is on by default), and
-			// an outcome never evaluated reads unavailable.
-			yielded := yieldRefusal(outcome, `C:\fixture\holder.exe`)
-			denied := outcome == rightswire.DecisionOutcomeDenied
-			if (yielded == nil) != (evaluated && !denied) || errors.Is(yielded, resourceservice.ErrPolicyUnavailable) == evaluated {
-				t.Fatal("yield outcome classification", outcome, yielded)
-			}
 			if outcome == rightswire.DecisionOutcomePermitted {
 				return // A permitted Require returns nil, never a DecisionError.
 			}

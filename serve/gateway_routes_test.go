@@ -59,6 +59,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -367,7 +368,7 @@ func gwAuditCompleted(t *testing.T, options runtimeFlags, self, profile, model s
 		t.Fatalf("audit json: %v\n%s", err, out)
 	}
 	for _, e := range audit.Entries {
-		if e.Route == inference.RouteWindow && e.Profile == profile && e.Model == model && e.Outcome == "completed" && samePrograms(e.Program, self) {
+		if e.Route == inference.RouteWindow && e.Profile == profile && e.Model == model && e.Outcome == "completed" && oasetup.SamePrograms(e.Program, self) {
 			return
 		}
 	}
@@ -576,10 +577,7 @@ func TestGatewayRoutes(t *testing.T) {
 		}
 	})
 
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	self = filepath.Clean(self)
 	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}
 

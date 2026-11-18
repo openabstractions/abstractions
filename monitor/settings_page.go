@@ -10,7 +10,7 @@ package main
 // Settings read themselves on arrival and follow changes while the page is
 // visible. Each Location row names where the value lives in words
 // ("Default location" or "Custom location", and the D20 location phrase:
-// default, for you, for this device, for this run); the path itself sits on
+// default, for you, for this PC, for this run); the path itself sits on
 // the row's title, never as page text. A row's chooser picks the default or
 // "Custom location…", which shows the path field prefilled with the value in
 // effect. Downloads is one switch per download delegate this build registers
@@ -60,7 +60,7 @@ function settingsDelegateLabel(delegate){const known=settingsDelegates.find(d=>d
 // settingsOriginWords reads one field's Origin (Snapshot.Origins.<field>; its
 // wire field is still Rung until reader@2) as the location phrases of
 // DECISION.md D20.
-function settingsOriginWords(o){if(!o||!o.Rung||o.Rung==='default')return 'default';if(o.Rung==='user')return 'for you';if(o.Rung==='machine')return 'for this device';if(o.Rung==='environment')return 'for this run';return o.Rung}
+function settingsOriginWords(o){if(!o||!o.Rung||o.Rung==='default')return 'default';if(o.Rung==='user')return 'for you';if(o.Rung==='machine')return 'for this PC';if(o.Rung==='environment')return 'for this run';return o.Rung}
 let settingsValues=null,settingsRevision='',settingsSnap=null,settingsEditing=false;
 function settingsOrigin(field){return settingsOriginWords(((settingsSnap&&settingsSnap.Origins)||{})[field])}
 // The chooser already reads Default or Custom location; the caption names

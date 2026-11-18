@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 	"maps"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 func TestAppsRowsDrawEveryStateAndTheList(t *testing.T) {
 	own(t)
 	dir := t.TempDir()
-	listPath := filepath.Join(dir, "apps.json")
+	listPath := filepath.Join(dir, releases.InstalledTableName)
 	savedPath, savedStates := appCatalogPath, appStates
 	t.Cleanup(func() { appCatalogPath, appStates = savedPath, savedStates })
 	appCatalogPath = func() (string, error) { return listPath, nil }
@@ -46,7 +47,7 @@ func TestAppsRowsDrawEveryStateAndTheList(t *testing.T) {
 	 {"application":"example.later","title":"Later","needs":"Not released yet"},
 	 {"application":"example.voice","title":"Voice","download":"https://example.test/voice","installer_url":"https://example.test/v.exe","size":14680064},
 	 {"application":"example.apph","title":"App H","app_download":"https://example.test/apph"}]}`
-	if err := os.WriteFile(listPath, []byte(list), 0o600); err != nil {
+	if err := os.WriteFile(listPath, catalogDoc(list), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h := (&servicePanel{}).handler("test-key")
@@ -59,7 +60,7 @@ func TestAppsRowsDrawEveryStateAndTheList(t *testing.T) {
 		return page
 	}
 	page := read()
-	if !page.Served || len(page.Yours) != len(rows) {
+	if len(page.Yours) != len(rows) {
 		t.Fatalf("%+v", page)
 	}
 	for i, row := range page.Yours {
@@ -102,7 +103,7 @@ func TestAppsRowsDrawEveryStateAndTheList(t *testing.T) {
 // under its app's. It stands under Your apps alone, and its row opens the
 // app's own page when the app is missing.
 func TestAnInstalledIntegrationIsNotOfferedAgain(t *testing.T) {
-	listPath := filepath.Join(t.TempDir(), "apps.json")
+	listPath := filepath.Join(t.TempDir(), releases.InstalledTableName)
 	savedPath, savedStates := appCatalogPath, appStates
 	t.Cleanup(func() { appCatalogPath, appStates = savedPath, savedStates })
 	appCatalogPath = func() (string, error) { return listPath, nil }
@@ -117,7 +118,7 @@ func TestAnInstalledIntegrationIsNotOfferedAgain(t *testing.T) {
 	}
 	appStates = func(context.Context) ([]applications.ApplicationConnection, error) { return rows, nil }
 	entries = append(entries, `{"application":"example.other","title":"Other","download":"https://example.test/other","installer_url":"https://example.test/other.exe"}`)
-	if err := os.WriteFile(listPath, []byte(`{"serial":1,"entries":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
+	if err := os.WriteFile(listPath, catalogDoc(`{"serial":1,"entries":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := downloadsRequest(t, (&servicePanel{}).handler("test-key"), "GET", "/apps/rows", "")
@@ -141,7 +142,7 @@ func TestAnInstalledEngineIsNotOfferedAgain(t *testing.T) {
 	root := t.TempDir()
 	savedPath, savedStates := appCatalogPath, appStates
 	t.Cleanup(func() { appCatalogPath, appStates = savedPath, savedStates })
-	appCatalogPath = func() (string, error) { return filepath.Join(root, "catalog", "apps.json"), nil }
+	appCatalogPath = func() (string, error) { return filepath.Join(root, "catalog", releases.InstalledTableName), nil }
 	appStates = func(context.Context) ([]applications.ApplicationConnection, error) { return nil, nil }
 	engines := product.EngineInstallers()
 	ids := slices.Sorted(maps.Keys(engines))
@@ -153,8 +154,8 @@ func TestAnInstalledEngineIsNotOfferedAgain(t *testing.T) {
 		entries = append(entries, fmt.Sprintf(`{"application":%q,"title":%q,"kind":"engine","download":"https://example.test/%s","installer_url":"https://example.test/%s.exe"}`, id, engines[id].Title, id, id))
 	}
 	for path, text := range map[string]string{
-		filepath.Join(root, "catalog", "apps.json"):           `{"serial":1,"entries":[` + strings.Join(entries, ",") + `]}`,
-		filepath.Join(root, "tools", engines[ids[0]].Program): "engine",
+		filepath.Join(root, "catalog", releases.InstalledTableName): `{"catalog":{"serial":1,"entries":[` + strings.Join(entries, ",") + `]}}`,
+		filepath.Join(root, "tools", engines[ids[0]].Program):       "engine",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)

@@ -49,7 +49,7 @@ func awaitUnavailable(t *testing.T, result chan gateway.MessagesWatchResult, wha
 // TestASecondLongWatchEndsTheFirst: one receiver keeps one parked long
 // watch; a new one answers the earlier one unavailable.
 func TestASecondLongWatchEndsTheFirst(t *testing.T) {
-	b, headers, _ := parkedWatchFixture()
+	b, headers := parkedWatchFixture()
 	first := startLongWatch(t, t.Context(), b, headers)
 	again := &parkedHeadersFixture{started: make(chan error, 1), closed: make(chan struct{})}
 	b.headerSessions = func(_, _ context.Context) (headersSession, error) { return again, nil }
@@ -67,7 +67,7 @@ func TestASecondLongWatchEndsTheFirst(t *testing.T) {
 // TestChatEndEndsAParkedWatch: the chat receiver's end answers its parked
 // long watch unavailable.
 func TestChatEndEndsAParkedWatch(t *testing.T) {
-	b, headers, _ := parkedWatchFixture()
+	b, headers := parkedWatchFixture()
 	lifetime, end := context.WithCancel(t.Context())
 	b.chatReceiver.chatLifetime = lifetime
 	result := startLongWatch(t, t.Context(), b, headers)
@@ -78,7 +78,7 @@ func TestChatEndEndsAParkedWatch(t *testing.T) {
 // TestHandoverEndsAParkedWatch: the helper's handover ends the parked long
 // watches of its connection and joins them.
 func TestHandoverEndsAParkedWatch(t *testing.T) {
-	b, headers, _ := parkedWatchFixture()
+	b, headers := parkedWatchFixture()
 	s := &agentStdio{}
 	result := startLongWatch(t, withAgentStdio(t.Context(), s), b, headers)
 	done := s.retireLocalLocked()

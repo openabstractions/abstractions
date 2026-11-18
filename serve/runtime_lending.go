@@ -282,7 +282,7 @@ func (h *lendingHost) Serve(ctx context.Context) error {
 				var reply []byte
 				receiver := &lendingReceiver{host: h, call: call, ctx: call.WaitContext()}
 				if reply, err = (&lend.LendingDispatcher{Handler: receiver}).ExchangeFrameContext(listen.CallContext(call), call.Frame); err == nil {
-					err = call.Reply(reply)
+					err = replyLogged(call.WaitContext(), call, reply)
 				}
 			}
 			if err != nil && h.report != nil && h.ctx.Err() == nil {

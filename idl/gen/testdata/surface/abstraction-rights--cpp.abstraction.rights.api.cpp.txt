@@ -654,6 +654,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct Authorization
   virtual RevisionDecision decide_for_at_least_revision(const Subject& subject, const std::string& action, const std::string& resource, const std::string& at_least_revision)
   virtual DescriptionPage list_action_descriptions(const std::string& cursor, const std::int64_t& limit)
@@ -665,6 +670,9 @@ template<class Transport>struct AuthorizationClient : Authorization
   DescriptionPage list_action_descriptions(const std::string& cursor, const std::int64_t& limit) override
   Decision decide(const std::string& action, const std::string& resource) override
   Decision decide_for(const Subject& subject, const std::string& action, const std::string& resource) override
+  auto list_action_descriptions_pages(const std::int64_t& limit)
+  auto list_action_descriptions_items(const std::int64_t& limit)
+  std::vector<DescribedAction> list_action_descriptions_all(const std::int64_t& limit)
 struct AuthorizationService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -748,6 +756,12 @@ template<class Transport>struct SelectorAuthorizationClient : SelectorAuthorizat
   BatchDecision check_batch(const CheckBatchRequest& request) override
   BatchDecision check_batch_for(const Subject& subject, const CheckBatchRequest& request) override
   Decision check_legacy_operation_for(const Subject& subject, const LegacyOperationRequest& request) override
+  auto list_permission_definitions_pages(const std::int64_t& limit)
+  auto list_permission_definitions_items(const std::int64_t& limit)
+  std::vector<SelectorPermissionDefinition> list_permission_definitions_all(const std::int64_t& limit)
+  auto list_permission_bundles_pages(const std::int64_t& limit)
+  auto list_permission_bundles_items(const std::int64_t& limit)
+  std::vector<PermissionBundleDefinition> list_permission_bundles_all(const std::int64_t& limit)
 struct SelectorAuthorizationService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -780,6 +794,9 @@ template<class Transport>struct SelectorAuthorizationOperatorClient : SelectorAu
   SelectorEdit remove_bundle(const std::string& expected_revision, const Subject& subject, const std::string& origin_id) override
   SelectorEdit apply_permission_allow(const std::string& expected_revision, const std::string& question_id) override
   SelectorEdit undo_permission_effect(const std::string& expected_revision, const std::string& question_id) override
+  auto list_selector_rules_pages(const std::int64_t& limit)
+  auto list_selector_rules_items(const std::int64_t& limit)
+  std::vector<SelectorRuleRecord> list_selector_rules_all(const std::int64_t& limit)
 struct SelectorAuthorizationOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability

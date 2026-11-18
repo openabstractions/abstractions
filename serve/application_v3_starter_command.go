@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"slices"
 	"strings"
 
@@ -156,7 +157,7 @@ func (g *applicationV3Gateway) describedFor(ctx context.Context, c applicationV3
 // the app still offers. The person reviews the new access before it applies.
 func commandRestrictionsDropped(older, newer []byte) bool {
 	decode := func(raw []byte) *registrationwire.Manifest {
-		current, _ := applicationV3RetainedManifest(raw)
+		current, _ := oasetup.ApplicationV3RetainedManifest(raw)
 		m, err := registrationwire.DecodeManifest(current)
 		if err != nil {
 			return nil

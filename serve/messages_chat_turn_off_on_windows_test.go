@@ -121,10 +121,7 @@ var (
 // tell the builds apart.
 func runnableAgentBuilds(t *testing.T) func(tag string) []byte {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -428,7 +425,8 @@ func TestOtherProgramAtThePathDoesNotInheritAfterTurnOn(t *testing.T) {
 }
 
 // While the app is off, an unknown instance of another program of the same
-// account learns no reason; the turned-off program's own unknown instance
+// account learns no reason, and its announcement answers the same word as
+// one for an unregistered name; the turned-off program's own unknown instance
 // learns it.
 func TestUnknownInstanceOfAnotherProgramGetsNoReason(t *testing.T) {
 	c := newTurnOffChat(t, map[string]identity.Code{})
@@ -447,8 +445,12 @@ func TestUnknownInstanceOfAnotherProgramGetsNoReason(t *testing.T) {
 	}
 	other := rights.Subject{Account: c.u.run.d.owner, Program: c.u.program + ".other.exe"}
 	claimed := c.u.run.d.announceInSession(c.u.run.ctx, other, "1", wire.ApplicationPresence{Application: fixturePanelApp, LeaseMs: 60000})
-	if claimed.Outcome != wire.ApplicationOutcomeForbidden || claimed.Reason != "" {
+	if claimed.Outcome != wire.ApplicationOutcomeForbidden || claimed.Reason != announceNotOwned {
 		t.Fatalf("another program announcing the turned-off app answered %+v", claimed)
+	}
+	unknown := c.u.run.d.announceInSession(c.u.run.ctx, other, "1", wire.ApplicationPresence{Application: "no-such-app", LeaseMs: 60000})
+	if unknown != claimed {
+		t.Fatalf("an unregistered name answered %+v, a name of another program %+v", unknown, claimed)
 	}
 	own, err := c.f.other.InboxOpenChat("not-an-instance", c.h.source, "ready", msg.ChatBinding{})
 	if err != nil {

@@ -34,7 +34,7 @@ func (h *presetFakeHolder) saved(name string) *cwire.Registration {
 	return nil
 }
 
-func (h *presetFakeHolder) Store(_ context.Context, expected string, reg cwire.Registration) (cwire.StoreResult, error) {
+func (h *presetFakeHolder) Store(expected string, reg cwire.Registration) (cwire.StoreResult, error) {
 	if h.failure != nil {
 		return cwire.StoreResult{}, h.failure
 	}
@@ -53,7 +53,7 @@ func (h *presetFakeHolder) Store(_ context.Context, expected string, reg cwire.R
 	return cwire.StoreResult{Outcome: cwire.StoreOutcomeStored, Revision: "c1"}, nil
 }
 
-func (h *presetFakeHolder) Rotate(_ context.Context, expected string, rotation cwire.Rotation) (cwire.RotateResult, error) {
+func (h *presetFakeHolder) Rotate(expected string, rotation cwire.Rotation) (cwire.RotateResult, error) {
 	kept := h.saved(rotation.Name)
 	if kept == nil || expected != "c1" {
 		return cwire.RotateResult{Outcome: cwire.RotateOutcomeConflict}, nil
@@ -133,12 +133,12 @@ func TestConnectBudgetUnitsIgnoreCrossPresetCredentialNames(t *testing.T) {
 
 func (o *presetFakeOperator) rev() string { return fmt.Sprintf("r%d", o.revision) }
 
-func (o *presetFakeOperator) Hosts(context.Context) (iclient.HostList, error) {
+func (o *presetFakeOperator) Hosts() (iclient.HostList, error) {
 	o.calls = append(o.calls, "hosts")
 	return iclient.HostList{Outcome: iwire.ListOutcomePage, Revision: o.rev(), Hosts: append([]iclient.HostState(nil), o.hosts...)}, nil
 }
 
-func (o *presetFakeOperator) AddHost(_ context.Context, expected string, e iclient.HostEntry) (iclient.HostChange, error) {
+func (o *presetFakeOperator) AddHost(expected string, e iclient.HostEntry) (iclient.HostChange, error) {
 	o.calls = append(o.calls, "add "+e.Name)
 	if expected != o.rev() {
 		return iclient.HostChange{Outcome: iwire.EditOutcomeConflict, Revision: o.rev(), Reason: "revision"}, nil
@@ -152,7 +152,7 @@ func (o *presetFakeOperator) AddHost(_ context.Context, expected string, e iclie
 	return iclient.HostChange{Outcome: iwire.EditOutcomeApplied, Revision: o.rev()}, nil
 }
 
-func (o *presetFakeOperator) RemoveHost(_ context.Context, expected, name string) (iclient.HostChange, error) {
+func (o *presetFakeOperator) RemoveHost(expected, name string) (iclient.HostChange, error) {
 	o.calls = append(o.calls, "remove "+name)
 	if expected != o.rev() {
 		return iclient.HostChange{Outcome: iwire.EditOutcomeConflict, Revision: o.rev()}, nil
@@ -349,12 +349,12 @@ type movingOperator struct {
 	moved bool
 }
 
-func (o *movingOperator) AddHost(ctx context.Context, expected string, e iclient.HostEntry) (iclient.HostChange, error) {
+func (o *movingOperator) AddHost(expected string, e iclient.HostEntry) (iclient.HostChange, error) {
 	if !o.moved {
 		o.moved = true
 		o.revision++
 	}
-	return o.presetFakeOperator.AddHost(ctx, expected, e)
+	return o.presetFakeOperator.AddHost(expected, e)
 }
 
 // A new budget replaces the declaration's budget in its preset's unit, and

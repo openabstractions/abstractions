@@ -387,6 +387,10 @@ class ChatV4Dispatcher
 dataclass Cost
   micros: int
   currency: str
+enum CostBasis
+  REPORTED = 'reported'
+  LISTED = 'listed'
+  SUBSCRIPTION = 'subscription'
 dataclass Delivery
   digest: str
   media_type: str
@@ -521,11 +525,13 @@ class Image
   start(request: ImageRequest) -> Admission
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+  get_timing(operation: str) -> TimingRead
 class ImageClient(Image)
   __init__(transport)
   start(request: ImageRequest) -> Admission
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+  get_timing(operation: str) -> TimingRead
 class ImageDispatcher
   __init__(handler)
   service_contract()
@@ -586,12 +592,14 @@ class ImageV2
   start(request: ImageRequestV2) -> AdmissionV2
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+  get_timing(operation: str) -> TimingRead
 class ImageV2Client(ImageV2)
   __init__(transport)
   start_with_guarantees(request: ImageRequestV2, guarantees: list[RequestGuarantee | str]) -> AdmissionV2
   start(request: ImageRequestV2) -> AdmissionV2
   observe(operation: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> DeltaPage
   cancel(operation: str) -> Cancellation
+  get_timing(operation: str) -> TimingRead
 class ImageV2Dispatcher
   __init__(handler)
   service_contract()
@@ -620,6 +628,10 @@ enum ListOutcome
   INVALID = 'invalid'
   FORBIDDEN = 'forbidden'
   UNAVAILABLE = 'unavailable'
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 class Live
   start(request: LiveRequest) -> Admission
   append(operation: str, sequence: int, audio: bytes) -> LiveInputResult
@@ -890,6 +902,10 @@ dataclass RequestEntry
   unavailable_hosts: list[str]
   selection: str
   placement: ServedPlace | None
+  cost: Cost | None
+  cost_basis: CostBasis | None
+  served_by: ServedBy | None
+  host_reason: str
 enum RequestGuarantee
   LOCAL_ONLY = 'abstraction.inference/local-only@1'
   HOSTED_ALLOWED = 'abstraction.inference/hosted-allowed@1'
@@ -1074,6 +1090,17 @@ enum TimestampMode
   SEGMENT = 'segment'
   WORD = 'word'
   SEGMENT_AND_WORD = 'segment_and_word'
+dataclass Timing
+  load_ms: int | None
+enum TimingOutcome
+  AVAILABLE = 'available'
+  UNKNOWN = 'unknown'
+  INVALID = 'invalid'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+dataclass TimingRead
+  outcome: TimingOutcome | None
+  timing: Timing | None
 dataclass Tool
   name: str
   description: str
@@ -1267,6 +1294,8 @@ def decode_speech_request(data)
 def decode_spend(data)
 def decode_target(data)
 def decode_temperature(data)
+def decode_timing(data)
+def decode_timing_read(data)
 def decode_tool(data)
 def decode_transcript_segment(data)
 def decode_transcription_reply(data)
@@ -1364,6 +1393,8 @@ def encode_speech_request(v)
 def encode_spend(v)
 def encode_target(v)
 def encode_temperature(v)
+def encode_timing(v)
+def encode_timing_read(v)
 def encode_tool(v)
 def encode_transcript_segment(v)
 def encode_transcription_reply(v)

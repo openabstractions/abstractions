@@ -71,6 +71,14 @@ func (o *messagesCodecOwner) PersonTurn(string, string) (msg.TurnWakeResult, err
 	return msg.TurnWakeResult{Outcome: msg.OutcomeForbidden}, nil
 }
 
+func (o *messagesCodecOwner) TurnActivity(string, string, msg.ChatActivity) (msg.TurnWakeResult, error) {
+	return msg.TurnWakeResult{Outcome: msg.OutcomeForbidden}, nil
+}
+
+func (o *messagesCodecOwner) InterruptTurn(string, string, string) (msg.StopResult, error) {
+	return msg.StopResult{Outcome: msg.OutcomeForbidden}, nil
+}
+
 type messagesSizedTransport struct {
 	dispatch       *msg.MessagesDispatcher
 	request, reply int
@@ -145,4 +153,8 @@ func (p *messagesCodecOwner) InboxOpenChat(i, c, s string, _ msg.ChatBinding) (m
 
 func (p *messagesCodecOwner) InboxesForPerson(string) (msg.InboxPage, error) {
 	return p.InboxesList(msg.InboxQuery{})
+}
+
+func (o *messagesCodecOwner) AgentApplicationsList() (msg.AgentApplications, error) {
+	return msg.AgentApplications{Outcome: msg.OutcomeUnavailable, AgentApplications: []msg.AgentApplication{}}, nil
 }

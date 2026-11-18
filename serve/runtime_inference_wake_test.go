@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	resclient "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"os"
 	"path/filepath"
 	"sync"
@@ -14,7 +15,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 )
 
@@ -77,7 +77,7 @@ func TestInferenceWakeTakesTheCallingAppsWakeLease(t *testing.T) {
 		host.Close()
 		<-done
 	}()
-	client := resourceclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	client := resclient.NewLeasesClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	var reports []error
 	hold := inferenceWake(client, func(err error) { reports = append(reports, err) })
 	release, err := hold(ctx, app, "model call fixture-model on fixture-host")

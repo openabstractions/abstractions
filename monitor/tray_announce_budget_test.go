@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"fmt"
 	"testing"
@@ -16,10 +18,10 @@ type slowTrayOperator struct {
 	ids []string
 }
 
-func (o slowTrayOperator) ObserveContext(_ context.Context, _ string, _ int64) (askclient.OccurrenceChangePage, error) {
-	changes := askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Next: "next"}
+func (o slowTrayOperator) ObserveContext(_ context.Context, _ string, _ int64) (asksapi.OccurrenceChangePage, error) {
+	changes := asksapi.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Next: "next"}
 	for _, id := range o.ids {
-		changes.Changes = append(changes.Changes, askclient.OccurrenceChange{ID: id, Kind: askclient.OccurrenceKindQuestion, State: askclient.OccurrenceStatePending})
+		changes.Changes = append(changes.Changes, asksapi.OccurrenceChange{ID: id, Kind: asksapi.OccurrenceKindQuestion, State: asksapi.OccurrenceStatePending})
 	}
 	return changes, nil
 }

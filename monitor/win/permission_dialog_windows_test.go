@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && !panel
 
 package win
 
@@ -198,5 +198,24 @@ func TestPermissionPrivateWarningKeepsUnknownAndExplicitFooterText(t *testing.T)
 		if got := permissionVisibleFooter(prompt, false); got != footer {
 			t.Fatal("untyped footer changed")
 		}
+	}
+}
+
+// Buttons share one width that fills the row when every label fits it, and
+// keep their own widths when one does not.
+func TestPermissionEqualWidths(t *testing.T) {
+	got := permissionEqualWidths([]int{100, 120, 140}, []int{40, 50, 70}, 520, 8, 28)
+	if got[0] != 168 || got[1] != 168 || got[2] != 168 {
+		t.Fatalf("equal row = %v", got)
+	}
+	got = permissionEqualWidths([]int{100, 101, 102}, []int{40, 50, 60}, 319, 8, 28)
+	if got[0]+got[1]+got[2]+16 != 319 {
+		t.Fatalf("row does not fill: %v", got)
+	}
+	if got = permissionEqualWidths([]int{100, 400}, []int{40, 380}, 520, 8, 28); got[0] != 100 || got[1] != 400 {
+		t.Fatalf("a long label changed the widths: %v", got)
+	}
+	if got = permissionEqualWidths([]int{100}, []int{40}, 520, 8, 28); got[0] != 100 {
+		t.Fatalf("one button changed: %v", got)
 	}
 }

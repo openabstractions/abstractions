@@ -73,7 +73,7 @@ func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v
 	// startup fence leaves all three records untouched.
 	finish := d.hostBindingOwner.Load().reserveStartupHostMutation()
 	if finish == nil {
-		return appChange(wire.ApplicationOutcomeUnavailable, "persistence"), false
+		return appChange(wire.ApplicationOutcomeUnavailable, hostAdoptionMet), false
 	}
 	defer finish()
 	if !exists {
@@ -151,6 +151,16 @@ var errRegistrationChanged = errors.New("applications: registration changed")
 // editing Rights. The existing index is the durable reservation; a retry uses
 // the unchanged expected revision. No callback runs inside descriptors CAS.
 func (d *applicationDirectory) reserveMessageV3(ctx context.Context, name, expected, source string, replacement *applicationV3Source) (bool, error) {
+	var reserved bool
+	err := d.afterStartupAdoption(ctx, func() error {
+		var err error
+		reserved, err = d.reserveMessageV3Once(ctx, name, expected, source, replacement)
+		return err
+	})
+	return reserved, err
+}
+
+func (d *applicationDirectory) reserveMessageV3Once(ctx context.Context, name, expected, source string, replacement *applicationV3Source) (bool, error) {
 	if d.messageBlock == nil {
 		return false, nil
 	}

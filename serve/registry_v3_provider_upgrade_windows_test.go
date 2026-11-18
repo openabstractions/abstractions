@@ -64,7 +64,11 @@ func TestOAUpgradeCarriesTheKeptAndWaitingProviderAcross(t *testing.T) {
 			})
 			spec := registry3Candidate(t, "unsigned").Spec
 			spec.Program = program
-			if out := r.registerProgram(run.ctx, caller, "", true, spec, fileid.Self); out.Outcome != registration.OutcomeApplied {
+			// A registration call carries its caller's deadline; without one
+			// the provider.manage decision has only its 500 ms fallback.
+			call, cancel := testWaitContext(t, run.ctx)
+			defer cancel()
+			if out := r.registerProgram(call, caller, "", true, spec, fileid.Self); out.Outcome != registration.OutcomeApplied {
 				t.Fatal("signed registration", out)
 			}
 			rows, _, _, _, _, err := run.d.programRegistrations(run.ctx)
@@ -116,7 +120,7 @@ func TestOAUpgradeCarriesTheKeptAndWaitingProviderAcross(t *testing.T) {
 				t.Fatal("a restart turned the Keep question into a grouped review")
 			}
 			question := programKeepQuestion(t, run, key)
-			if question.ID != first.ID || question.Key != first.Key || question.Key != asks.SelfRegisteredNoRequestsKey {
+			if question.ID != first.ID || question.Key != first.Key || question.Key != asks.ConnectKey {
 				t.Fatal("unexpected question after upgrade", question.ID, question.Key)
 			}
 			answer(t, run.f, question.ID, "keep")

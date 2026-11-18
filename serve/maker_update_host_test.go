@@ -184,3 +184,103 @@ func TestActivityTitleIsOneLine(t *testing.T) {
 		t.Errorf("activity title: %q", got)
 	}
 }
+
+// A registration whose call ends right after its commit still carries the
+// right to answer: another signer's earlier host loses it, and a moved
+// host's earlier path gives it up.
+func TestAgentHostCarryOutlivesTheRegisteringCall(t *testing.T) {
+	run, policy := receiverPathRun(t)
+	f := run.f
+	before, proven := agentHostPath, agentHostProven
+	agentHostPath = func(declared string) (string, bool) { return declared, true }
+	agentHostProven = func(context.Context, string, *registrationwire.AgentHost) bool { return true }
+	t.Cleanup(func() { agentHostPath, agentHostProven = before, proven })
+	ended, end := context.WithCancel(run.ctx)
+	end()
+	answers := func(s rwire.Subject) bool {
+		got := policy.ReadRule(s, rights.MetaAnswerAction, rights.MetaScopeApps)
+		return got.Outcome == rwire.RuleReadOutcomeFound && got.Record != nil && got.Record.Rule.Permit
+	}
+	if err := policy.Set(f.lemonade, rights.MetaAnswerAction, rights.MetaScopeApps, true); err != nil {
+		t.Fatal(err)
+	}
+	f.a.rights.agentHostCarried(ended, agentHostCarry{name: "drafts", before: testAgentHost("s", "f", f.lemonade.Program), after: testAgentHost("t", "f", f.lemonade.Program)})
+	if answers(f.lemonade) {
+		t.Fatal("another signer's earlier host kept its right to answer after the call ended")
+	}
+	if err := policy.Set(f.lemonade, rights.MetaAnswerAction, rights.MetaScopeApps, true); err != nil {
+		t.Fatal(err)
+	}
+	f.a.rights.agentHostCarried(ended, agentHostCarry{name: "drafts", before: testAgentHost("s", "f", f.lemonade.Program), after: testAgentHost("s", "f", f.comfy.Program)})
+	if !answers(f.comfy) || answers(f.lemonade) {
+		t.Fatalf("after the move: new path answers %t, earlier path answers %t", answers(f.comfy), answers(f.lemonade))
+	}
+}
+
+// A host move under the same signer gives every rule that names the host at
+// its earlier path as the resource, permits and blocks, to the host at its
+// new path.
+func TestSameSignerHostMoveCarriesRulesThatNameTheHost(t *testing.T) {
+	run, policy := receiverPathRun(t)
+	ctx, f := run.ctx, run.f
+	before, proven := agentHostPath, agentHostProven
+	agentHostPath = func(declared string) (string, bool) { return declared, true }
+	agentHostProven = func(context.Context, string, *registrationwire.AgentHost) bool { return true }
+	t.Cleanup(func() { agentHostPath, agentHostProven = before, proven })
+	if err := policy.Set(f.lemonade, rights.MetaAnswerAction, rights.MetaScopeApps, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Set(f.panel, grants.ApplicationReceiveAction, "app:"+f.lemonade.Program, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Set(f.comfy, grants.ApplicationReceiveAction, "app:"+f.lemonade.Program, false); err != nil {
+		t.Fatal(err)
+	}
+	// A rule by the registered name holds over versions: the name stays.
+	if err := policy.RegisterAction(grants.ApplicationMessageAction); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Set(f.panel, grants.ApplicationMessageAction, "app:drafts", true); err != nil {
+		t.Fatal(err)
+	}
+	f.a.rights.agentHostCarried(ctx, agentHostCarry{name: "drafts", before: testAgentHost("s", "f", f.lemonade.Program), after: testAgentHost("s", "f", f.comfy.Program)})
+	if got := policy.ReadRule(f.panel, grants.ApplicationMessageAction, "app:drafts"); got.Outcome != rwire.RuleReadOutcomeFound || got.Record == nil || !got.Record.Rule.Permit {
+		t.Fatalf("the rule by the registered name did not hold: %+v", got)
+	}
+	for _, c := range []struct {
+		who    rwire.Subject
+		permit bool
+	}{{f.panel, true}, {f.comfy, false}} {
+		got := policy.ReadRule(c.who, grants.ApplicationReceiveAction, "app:"+f.comfy.Program)
+		if got.Outcome != rwire.RuleReadOutcomeFound || got.Record == nil || got.Record.Rule.Permit != c.permit {
+			t.Fatalf("the rule of %s that names the host did not follow it: %+v", c.who.Program, got)
+		}
+	}
+	if open := f.a.book.List(true); len(open) != 0 {
+		t.Fatal("the move asked the person", open[0].Key)
+	}
+}
+
+// Rules that name the host's earlier path carry to its new path also when
+// the earlier path held no right to answer.
+func TestSameSignerHostMoveCarriesRulesWithoutAnswering(t *testing.T) {
+	run, policy := receiverPathRun(t)
+	ctx, f := run.ctx, run.f
+	before := agentHostPath
+	proven := agentHostProven
+	agentHostPath = func(declared string) (string, bool) { return declared, true }
+	agentHostProven = func(context.Context, string, *registrationwire.AgentHost) bool { return true }
+	t.Cleanup(func() { agentHostPath, agentHostProven = before, proven })
+	const action = "oa.test/open"
+	if err := policy.RegisterAction(action); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Set(f.comfy, action, "program:"+f.lemonade.Program, true); err != nil {
+		t.Fatal(err)
+	}
+	f.a.rights.agentHostCarried(ctx, agentHostCarry{name: "drafts", before: testAgentHost("s", "f", f.lemonade.Program), after: testAgentHost("s", "f", f.comfy.Program)})
+	got := policy.ReadRule(f.comfy, action, "program:"+f.comfy.Program)
+	if got.Outcome != rwire.RuleReadOutcomeFound || got.Record == nil || !got.Record.Rule.Permit {
+		t.Fatalf("the rule naming the earlier path did not carry: %+v", got)
+	}
+}

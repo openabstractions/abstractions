@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -29,17 +30,17 @@ func TestProviderUpgradeInstallerArguments(t *testing.T) {
 			args = append(args, "--chain", "")
 		}
 		args = append(args, "--incoming", providerNewProductCode, "0.9.0")
-		request, err := serviceArguments(args)
-		if err != nil || request.scope != scope || request.folder != root || request.related != providerOldProductCode ||
-			request.incoming != providerNewProductCode || request.version != "0.9.0" {
+		request, err := oasetup.ServiceArguments(args)
+		if err != nil || request.Scope != scope || request.Folder != root || request.Related != providerOldProductCode ||
+			request.Incoming != providerNewProductCode || request.Version != "0.9.0" {
 			t.Fatalf("begin %s: %+v, %v", scope, request, err)
 		}
-		request, err = serviceArguments([]string{"end-upgrade", "--" + scope, "--incoming", providerNewProductCode})
-		if err != nil || request.scope != scope || request.incoming != providerNewProductCode {
+		request, err = oasetup.ServiceArguments([]string{"end-upgrade", "--" + scope, "--incoming", providerNewProductCode})
+		if err != nil || request.Scope != scope || request.Incoming != providerNewProductCode {
 			t.Fatalf("commit %s: %+v, %v", scope, request, err)
 		}
 	}
-	if _, err := serviceArguments([]string{"end-upgrade", "--machine", "--incoming", "not-a-product"}); err == nil {
+	if _, err := oasetup.ServiceArguments([]string{"end-upgrade", "--machine", "--incoming", "not-a-product"}); err == nil {
 		t.Fatal("an unbound installer commit was accepted")
 	}
 }
@@ -50,10 +51,10 @@ func TestPublishedProviderFeatureAdmission(t *testing.T) {
 		state  int32
 		want   string
 	}{
-		{0, 3, featureInstalled}, {0, 2, featureAbsent}, {1606, 0, featureAbsent},
+		{0, 3, oasetup.FeatureInstalled}, {0, 2, oasetup.FeatureAbsent}, {1606, 0, oasetup.FeatureAbsent},
 		{1605, 0, ""}, {0, 1, ""}, {0, -6, ""}, {5, 2, ""},
 	} {
-		got, err := providerFeatureState(tc.result, tc.state, nil)
+		got, err := oasetup.ProviderFeatureState(tc.result, tc.state, nil)
 		if got != tc.want || (err == nil) != (tc.want != "") {
 			t.Fatalf("feature status %d/%d: %q, %v, want %q", tc.result, tc.state, got, err, tc.want)
 		}
@@ -61,12 +62,12 @@ func TestPublishedProviderFeatureAdmission(t *testing.T) {
 }
 
 func TestProviderPredecessorRejectsNonlocalProductRoot(t *testing.T) {
-	product := providerInstallProduct{Code: providerNewProductCode, Version: "0.9.0", Root: `\\other-machine\share\OpenAbstractions`}
-	if product.valid() {
+	product := oasetup.ProviderInstallProduct{Code: providerNewProductCode, Version: "0.9.0", Root: `\\other-machine\share\OpenAbstractions`}
+	if product.Valid() {
 		t.Fatal("an installation on another machine was accepted")
 	}
 	product.Root = t.TempDir()
-	if !product.valid() {
+	if !product.Valid() {
 		t.Fatal("a local installation root was refused")
 	}
 }
@@ -96,64 +97,64 @@ func TestProviderPredecessorMachineCustodyChecksAncestors(t *testing.T) {
 	if err := privatedir.Make(root); err != nil {
 		t.Fatal(err)
 	}
-	path := providerPredecessorPath(filepath.Join(root, "exclusion.json"), providerNewProductCode)
+	path := oasetup.ProviderPredecessorPath(filepath.Join(root, "exclusion.json"), providerNewProductCode)
 	if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	owners := trustedpath.MachineOwners()
 	owners.Account = true
-	if err := checkProviderPredecessorPath(path, root, "user", owners); err != nil {
+	if err := oasetup.CheckProviderPredecessorPath(path, root, "user", owners); err != nil {
 		t.Fatalf("account-owned scope was refused: %v", err)
 	}
-	err = checkProviderPredecessorPath(path, root, "machine", owners)
+	err = oasetup.CheckProviderPredecessorPath(path, root, "machine", owners)
 	if !errors.Is(err, trustedpath.ErrUntrusted) || !strings.Contains(err.Error(), "folder "+ancestor+":") {
 		t.Fatalf("machine scope did not refuse the replaceable ancestor: %v", err)
 	}
 }
 
 func TestProviderPredecessorCommitRequiresItsStagedInstaller(t *testing.T) {
-	installer := processIdentity{PID: 7}
+	installer := oasetup.ProcessIdentity{PID: 7}
 	begun := time.Unix(1, 0).UTC()
-	p := providerInstallPredecessor{providerInstallHead: providerInstallHead{Scope: "machine", Installer: installer, Begun: begun, Incoming: providerInstallProduct{Code: providerNewProductCode}}}
-	if !p.mayCommit("machine", providerNewProductCode, installer, begun) {
+	p := oasetup.ProviderInstallPredecessor{ProviderInstallHead: oasetup.ProviderInstallHead{Scope: "machine", Installer: installer, Begun: begun, Incoming: oasetup.ProviderInstallProduct{Code: providerNewProductCode}}}
+	if !p.MayCommit("machine", providerNewProductCode, installer, begun) {
 		t.Fatal("this installer's staged roster was refused")
 	}
-	if p.mayCommit("user", providerNewProductCode, installer, begun) || p.mayCommit("machine", providerOldProductCode, installer, begun) ||
-		p.mayCommit("machine", providerNewProductCode, processIdentity{PID: 8}, begun) ||
-		p.mayCommit("machine", providerNewProductCode, installer, begun.Add(time.Minute)) {
+	if p.MayCommit("user", providerNewProductCode, installer, begun) || p.MayCommit("machine", providerOldProductCode, installer, begun) ||
+		p.MayCommit("machine", providerNewProductCode, oasetup.ProcessIdentity{PID: 8}, begun) ||
+		p.MayCommit("machine", providerNewProductCode, installer, begun.Add(time.Minute)) {
 		t.Fatal("a different scope, product, installer or transaction could finalize the handoff")
 	}
-	p.Runtime = installedRuntimeFile{Key: "installed", Created: 42}
-	if p.mayCommit("machine", providerNewProductCode, installer, begun) {
+	p.Runtime = oasetup.InstalledRuntimeFile{Key: "installed", Created: 42}
+	if p.MayCommit("machine", providerNewProductCode, installer, begun) {
 		t.Fatal("an already finalized record was accepted as stage evidence")
 	}
 }
 
 func TestInstalledPredecessorRosterChecksTheDeclarationDirectory(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "tools", installationDeclarationsDir)
-	p := providerInstallPredecessor{providerInstallHead: providerInstallHead{Old: providerInstallProduct{Root: root}}, Features: fixtureFeatures(featureAbsent, featureAbsent)}
-	if err := p.checkOldDeclarationRoster(); err != nil {
+	path := filepath.Join(root, "tools", oasetup.InstallationDeclarationsDir)
+	p := oasetup.ProviderInstallPredecessor{ProviderInstallHead: oasetup.ProviderInstallHead{Old: oasetup.ProviderInstallProduct{Root: root}}, Features: fixtureFeatures(oasetup.FeatureAbsent, oasetup.FeatureAbsent)}
+	if err := p.CheckOldDeclarationRoster(); err != nil {
 		t.Fatalf("no optional features or loose declarations: %v", err)
 	}
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store := filepath.Join(path, receiptFeatures[0].Provider+".json")
+	store := filepath.Join(path, oasetup.ReceiptFeatures[0].Provider+".json")
 	if err := os.WriteFile(store, []byte("inert fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.checkOldDeclarationRoster(); !errors.Is(err, errProviderInstallPredecessor) {
+	if err := p.CheckOldDeclarationRoster(); !errors.Is(err, oasetup.ErrProviderInstallPredecessor) {
 		t.Fatalf("loose declaration under an absent feature: %v", err)
 	}
-	p.Features[receiptFeatures[0].Provider] = featureInstalled
-	if err := p.checkOldDeclarationRoster(); err != nil {
+	p.Features[oasetup.ReceiptFeatures[0].Provider] = oasetup.FeatureInstalled
+	if err := p.CheckOldDeclarationRoster(); err != nil {
 		t.Fatalf("only the installed feature's declaration: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(path, "extra.json"), []byte("inert fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.checkOldDeclarationRoster(); !errors.Is(err, errProviderInstallPredecessor) {
+	if err := p.CheckOldDeclarationRoster(); !errors.Is(err, oasetup.ErrProviderInstallPredecessor) {
 		t.Fatalf("unmeasured declaration: %v", err)
 	}
 }
@@ -165,21 +166,21 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 			if name == "user" {
 				scope = name
 			}
-			oldRoot, err := userInstallFolder(t.TempDir())
+			oldRoot, err := oasetup.UserInstallFolder(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
-			root, err := userInstallFolder(t.TempDir())
+			root, err := oasetup.UserInstallFolder(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
-			instance := installedRuntimeFile{Key: "fixture-file-id", Created: 42}
-			p := providerInstallPredecessor{providerInstallHead: providerInstallHead{Schema: 1, Scope: scope, Installer: processIdentity{PID: 7}, Begun: time.Unix(1, 0).UTC(),
-				Old: providerInstallProduct{providerOldProductCode, "0.8.1", oldRoot}, Incoming: providerInstallProduct{providerNewProductCode, "0.9.0", root}},
-				Features: fixtureFeatures(featureInstalled, featureAbsent), Runtime: instance}
+			instance := oasetup.InstalledRuntimeFile{Key: "fixture-file-id", Created: 42}
+			p := oasetup.ProviderInstallPredecessor{ProviderInstallHead: oasetup.ProviderInstallHead{Schema: 1, Scope: scope, Installer: oasetup.ProcessIdentity{PID: 7}, Begun: time.Unix(1, 0).UTC(),
+				Old: oasetup.ProviderInstallProduct{Code: providerOldProductCode, Version: "0.8.1", Root: oldRoot}, Incoming: oasetup.ProviderInstallProduct{Code: providerNewProductCode, Version: "0.9.0", Root: root}},
+				Features: fixtureFeatures(oasetup.FeatureInstalled, oasetup.FeatureAbsent), Runtime: instance}
 			switch name {
 			case "uncommitted":
-				p.Runtime = installedRuntimeFile{}
+				p.Runtime = oasetup.InstalledRuntimeFile{}
 			case "wrong scope":
 				p.Scope = "user"
 			case "wrong MSI version":
@@ -189,7 +190,7 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 			case "stale runtime":
 				instance.Created++
 			case "unknown feature":
-				p.Features[receiptFeatures[1].Provider] = "unknown"
+				p.Features[oasetup.ReceiptFeatures[1].Provider] = "unknown"
 			}
 			data, err := json.Marshal(p)
 			if err != nil {
@@ -199,11 +200,11 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 				data = append(data[:len(data)-1], []byte(`,"unknown":true}`)...)
 			}
 			if name == "over bound" {
-				data = make([]byte, providerPredecessorLimit+1)
+				data = make([]byte, oasetup.ProviderPredecessorLimit+1)
 			}
 			info := func(context uintptr, code, property string) (string, error) {
-				if context != providerInstallScope(scope) && name != "mixed installed contexts" {
-					return "", errorUnknownProduct
+				if context != oasetup.ProviderInstallScope(scope) && name != "mixed installed contexts" {
+					return "", oasetup.ErrorUnknownProduct
 				}
 				if code == providerOldProductCode && name == "old still installed" && property == "VersionString" {
 					return "0.8.1", nil
@@ -215,7 +216,7 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 					return oldRoot, nil
 				}
 				if code != providerNewProductCode {
-					return "", errorUnknownProduct
+					return "", oasetup.ErrorUnknownProduct
 				}
 				if property == "VersionString" {
 					return "0.9.0", nil
@@ -223,7 +224,7 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 				if property == "InstallLocation" {
 					return root, nil
 				}
-				return "", errorUnknownProperty
+				return "", oasetup.ErrorUnknownProperty
 			}
 			read := func(capturedScope, code string) ([]byte, error) {
 				if capturedScope != scope || code != providerNewProductCode {
@@ -234,7 +235,7 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 				}
 				return data, nil
 			}
-			image := func(context.Context, string, string) (installedRuntimeFile, error) { return instance, nil }
+			image := func(context.Context, string, string) (oasetup.InstalledRuntimeFile, error) { return instance, nil }
 			codes := []string{providerNewProductCode}
 			if name == "mixed install folders" {
 				codes = append(codes, providerOldProductCode)
@@ -250,7 +251,7 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 					t.Fatalf("missing evidence supplied a roster: %+v %v", roster, err)
 				}
 			default:
-				if !errors.Is(err, errProviderInstallPredecessor) || roster != nil {
+				if !errors.Is(err, oasetup.ErrProviderInstallPredecessor) || roster != nil {
 					t.Fatalf("uncertain evidence supplied a roster: %+v %v", roster, err)
 				}
 			}

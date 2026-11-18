@@ -1,58 +1,71 @@
 package product
 
 import (
+	"context"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 )
 
-// pictureSetupName is the catalog offer of DiffusersModelsHost that Setup
-// offers for pictures.
-const pictureSetupName = "z-image-turbo"
-
-// PictureSetupModel is the gateway's reviewed model offer and its single
-// Setup engine. This describes the built-in offer and ignores local recipes.
-func PictureSetupModel() (name, title, engine string) {
-	return pictureSetupName, "Z-Image-Turbo", DiffusersModelsHost
-}
-
-// PictureSetupNeeds is the picture offer's download, the sum of its files'
-// sizes, and the bytes a launch of it leases, from the catalog's offer. A
-// missing offer or lease writes a log line and counts as zero.
-func PictureSetupNeeds() (download, lease int64) {
-	offer, ok := catalogOffer(DiffusersModelsHost, pictureSetupName)
-	if !ok {
-		log.Printf("picture setup: the catalog has no %s offer of %s", pictureSetupName, DiffusersModelsHost)
-		return 0, 0
-	}
-	for _, f := range offer.Files {
-		download += f.Artifact.Size
-	}
-	if offer.Resources != nil && offer.Resources.Base != nil {
-		lease = *offer.Resources.Base
-	} else {
-		log.Printf("picture setup: the %s offer declares no lease", pictureSetupName)
-	}
-	return download, lease
-}
-
-// catalogOffer is the catalog offer of engine id whose model is name.
-func catalogOffer(id, name string) (registration.ModelOffer, bool) {
-	for _, offer := range CatalogEngineOffers(id) {
-		if offer.Model == name {
+// pictureSetupOffer is the picture offer Setup offers: the first image offer
+// of Setup's picture engine (pictureModelsHost) whose resources state the bytes a launch leases.
+// An offer that states no lease cannot be held against the memory free for
+// models, so Setup's agent question leaves it out.
+func pictureSetupOffer(ctx context.Context) (registration.ModelOffer, bool) {
+	for _, offer := range SetupOffers(ctx, pictureModelsHost()) {
+		if slices.Contains(offer.Modalities, "image") && offer.Resources != nil {
 			return offer, true
 		}
 	}
+	log.Printf("picture setup: %s offers no image model that states its resources", pictureModelsHost())
 	return registration.ModelOffer{}, false
+}
+
+// PictureSetupModel is that offer's model, title and engine, or empty
+// strings when the engine offers none. This describes the engine's offers
+// and ignores local recipes.
+func PictureSetupModel(ctx context.Context) (name, title, engine string) {
+	offer, ok := pictureSetupOffer(ctx)
+	if !ok {
+		return "", "", ""
+	}
+	title = offer.Title
+	if title == "" {
+		title = offer.Model
+	}
+	return offer.Model, title, pictureModelsHost()
+}
+
+// PictureSetupNeeds is the picture offer's download, the sum of its files'
+// sizes, and the bytes a launch of it leases. A missing offer counts as
+// zero.
+func PictureSetupNeeds(ctx context.Context) (download, lease int64) {
+	offer, ok := pictureSetupOffer(ctx)
+	if !ok {
+		return 0, 0
+	}
+	download = OfferSize(offer)
+	return download, OfferNeed(offer)
 }
 
 // PictureSetupEngine finds the unique engine in that offer by model family
 // or display title. Other models and aliases belong to their existing routes.
-func PictureSetupEngine(model string) (title, engine string, ok bool) {
-	name, title, engine := PictureSetupModel()
-	if strings.EqualFold(model, name) || strings.EqualFold(model, title) {
+func PictureSetupEngine(ctx context.Context, model string) (title, engine string, ok bool) {
+	name, title, engine := PictureSetupModel(ctx)
+	if name != "" && (strings.EqualFold(model, name) || strings.EqualFold(model, title)) {
 		return title, engine, true
 	}
 	return "", "", false
+}
+
+// pictureModelsHost is the provider name Setup's picture engine offers its
+// models under: its row's models host, else its own provider name.
+func pictureModelsHost() string {
+	provider := SetupPictureProvider()
+	if host := SetupModelsHost(provider); host != "" {
+		return host
+	}
+	return provider
 }

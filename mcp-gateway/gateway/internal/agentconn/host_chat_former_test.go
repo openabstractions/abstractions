@@ -79,6 +79,55 @@ func TestAdapterKeyAtStartLatchesBeforeFirstCall(t *testing.T) {
 	}
 }
 
+// startKeyHost hands its plug key at start, which may be empty or malformed.
+type startKeyHost struct {
+	metaHost
+	key string
+}
+
+func (h startKeyHost) AdapterKeyAtStart() string { return h.key }
+
+// TestKeyAtStartHostLatchesNoKeyFromACall: a host that hands its plug the
+// key at start latches no first key from a call when that key is missing or
+// malformed, and the chat still binds without a key.
+func TestKeyAtStartHostLatchesNoKeyFromACall(t *testing.T) {
+	for name, key := range map[string]string{"missing": "", "malformed": "not-a-key"} {
+		t.Run(name, func(t *testing.T) {
+			_, _, session, _, stop := serveStartHostOn(t, startKeyHost{key: key}, "oa-opencode-integration", nil)
+			defer stop()
+			if text, _ := callStart(t, session, ToolChatStart, map[string]any{"adapter_key": startKey}); !strings.Contains(text, `"refused"`) || strings.Contains(text, `"adapter":"accepted"`) {
+				t.Fatalf("a first key from a call: %s", text)
+			}
+			if text, failed := callStart(t, session, ToolChatStart, map[string]any{}); failed || strings.Contains(text, `"adapter":"accepted"`) {
+				t.Fatalf("a plain start after the refused key: %s", text)
+			}
+		})
+	}
+}
+
+// wrapperHost has the plug wrapper's shape for a Host whose program hands
+// no key at start, such as Claude: AdapterKeyAtStart answers "" and
+// HandsAdapterKeyAtStart false.
+type wrapperHost struct{ metaHost }
+
+func (wrapperHost) AdapterKeyAtStart() string    { return "" }
+func (wrapperHost) HandsAdapterKeyAtStart() bool { return false }
+
+// TestKeyFromACallLatchesForAHostWithoutAKeyAtStart: a host whose program
+// hands no key at start, behind the plug wrapper, latches its host piece's
+// first key from the keyed start, and a later start with another key is
+// refused.
+func TestKeyFromACallLatchesForAHostWithoutAKeyAtStart(t *testing.T) {
+	_, _, session, _, stop := serveStartHostOn(t, wrapperHost{}, "fixture-plug", nil)
+	defer stop()
+	if text, failed := callStart(t, session, ToolChatStart, map[string]any{"adapter_key": startKey}); failed || !strings.Contains(text, `"adapter":"accepted"`) {
+		t.Fatalf("the host piece's keyed start: %s", text)
+	}
+	if text, _ := callStart(t, session, ToolChatStart, map[string]any{"adapter_key": "123456789012345678901234567890bb"}); !strings.Contains(text, `"reason":"adapter_key"`) {
+		t.Fatalf("a start with another key: %s", text)
+	}
+}
+
 // TestChatEndNeedsTheLatchedKey: oa_chat_end of a chat with a latched key is
 // refused without that key or with another, as a turn signal is, and ends the
 // chat with it.

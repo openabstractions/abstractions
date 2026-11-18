@@ -265,7 +265,7 @@ func identityLimits(goos string, declarations []declarationView, limits identity
 		}
 	}
 	if !limits.Bindable {
-		statements = append(statements, "No binding pins the caller's process on this machine: "+limits.Binding)
+		statements = append(statements, "No binding pins the caller's process on this PC: "+limits.Binding)
 	}
 	if limits.Stronger != "" {
 		statements = append(statements, "A stronger transport exists: "+limits.Stronger)

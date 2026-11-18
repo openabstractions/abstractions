@@ -87,6 +87,7 @@ printed` row starts being printed.
 | serve runtime | exit 1 | `RUN-E1` | printed |
 | serve runtime | exit 2 | `RUN-E1` | printed |
 | serve runtime | exit 3 | `RUN-R6` | printed |
+| serve runtime | exit 7 | `RUN-E1` | printed |
 | start | `--timeout` | `RUN-T2` | printed |
 | start | `--require-unelevated` | `RUN-T3` | not printed |
 | start | exit 0 | `RUN-T2` | printed |
@@ -166,6 +167,15 @@ commands MUST exit with these codes of `RUN-E2`'s table and no others:
 | 2 misuse | an unknown flag or a value its flag's type cannot parse (`RUN-C3`) | a flag or command mistake | a flag or command mistake |
 | 3 refused | this process sees a packaged app's private copy of AppData (`RUN-R6`) | the same refusal for the caller | — |
 | 5 failed | — | any other failure, the end of `--timeout` included | — |
+| 7 start again | a store the runtime reads at its start was held by another program then and reads now (`RUN-S5`) | — | — |
+
+Held means the read ran out of its time or met another program's lock or
+sharing denial. A denied, damaged, oversize or missing store keeps its
+present outcome and never exits 7. Run by hand, the runtime writes one line
+to standard error before it exits 7. Held by:
+`serve/rights_reopen_windows_test.go`
+(`TestARulesFileHeldPastTheStartStartsTheRuntimeAgain`,
+`TestOnlyAnUnreadRulesFileOpensLater`).
 
 The SDK's on-demand activation reads `start`'s codes. It reads 1 as an
 upgrade in progress only when `start`'s record names the upgrade exclusion
@@ -193,9 +203,10 @@ and still waiting (ruling 24 of `decisions/RULINGS-2026-11-24-backlog-batch.md`)
 | 4 | unknown | the outcome is uncertain; find out before deciding |
 | 5 | failed | the command ended without the result |
 | 6 | still waiting | the wait ended before the result; the work continues |
+| 7 | start again | run the same command again now; a fresh process takes up what this one could not |
 | 130 | interrupted | stopped by an interrupt; the work continues |
 
-An error that names no code exits 1. `run` and `opencode open` exit with the
+Only `serve runtime` exits 7 (`RUN-E1`). An error that names no code exits 1. `run` and `box open` exit with the
 application's own code once it ran. The table is defined once, in
 `serve/exitcodes.go`; `openabstractions --help` prints it, and each help page's
 `Exit codes:` paragraph names a code by its word here, with the command's own
@@ -533,7 +544,13 @@ Windows parent. It restarts a failed child after 2, 10 and 30 seconds and
 exits with failure on the fourth consecutive failure; a child that ran five
 minutes resets the count. Before its first launch it takes the account's
 supervisor claim, waiting at most two seconds; when another supervisor holds
-it, it exits cleanly without launching. Every start path (`start`, the
+it, it exits cleanly without launching. A child that exits 7, before or
+after READY, asked to start again. The supervisor launches a new child at
+once, after the same checks as every launch, counts no failure and keeps no
+crash report of it (`LOG-S18`). A further exit 7 before a child ran five
+minutes waits a gap that starts at 1 second and doubles to at most 1 minute.
+The supervisor keeps the gap in its memory; a new supervisor starts at once.
+A five-minute run resets the gap with the failure count. Every start path (`start`, the
 service instance, Restart Manager, a login Run value) launches a supervisor,
 and the claim makes concurrent launches one. Before each launch it refuses
 during an installer upgrade (exit 1) and exits cleanly when another runtime
@@ -542,10 +559,22 @@ registers for restart with Restart Manager, through the windowless stub when
 it has no console window. To stop the child it closes the
 pipe and waits 5 seconds for the child to exit, then forces it and waits 2
 seconds more; both waits fit inside the 10 seconds the service manager waits
-for a stop. Held by: `serve/host_test.go`
+for a stop. On Linux the user unit is the supervisor. Its template carries
+`SuccessExitStatus=7` and `RestartForceExitStatus=7`, so systemd starts the
+runtime again after `RestartSec` without marking a failure, and its start
+limit bounds a repeated cycle. A unit installed without these lines reads 7
+as a failure, and `Restart=on-failure` starts the runtime again after the
+same gap. On macOS launchd starts the runtime on demand: the next request
+starts it again, within launchd's own throttle. Held by: `serve/host_test.go`
 (`TestHostRestartsAFailedChildWithBoundedBackoff`,
+`TestHostStartsAChildThatAsksToStartAgainAtOnce`,
+`TestHostWaitsAGrowingGapForRepeatedStartAgain`,
 `TestHostResetsBackoffAfterAHealthyRun`, `TestHostLeavesAServedEndpointAlone`,
-`TestHostGuardRefusesBeforeLaunch`), `serve/runtime_instance_test.go`
+`TestHostGuardRefusesBeforeLaunch`),
+`serve/internal/runtimehost/host_windows_test.go`
+(`TestAnExitBeforeReadinessKeepsItsCode`),
+`conformance/runtime/systemd_readiness.py`,
+`serve/runtime_instance_test.go`
 (`TestConcurrentSupervisorsStartOneRuntime`), `serve/host_windows_test.go`
 (`TestHostReplacesAKilledChildAndRegistersForRestart`,
 `TestHostServiceRefusesDuringUpgradeAfterRunning`) and
@@ -554,7 +583,9 @@ for a stop. Held by: `serve/host_test.go`
 
 **[RUN-S5] No shutdown endpoint.** The runtime MUST expose no endpoint that
 stops it. A runtime stops when its parent closes the pipe, on an interrupt,
-or when its service manager stops it. Untestable here: a negative; the
+when its service manager stops it, or when a store held at its start reads
+(exit 7, `RUN-E1`). This stop is the orderly stop of every stop, `RUN-U3`'s
+drain included. Untestable here: a negative; the
 declared start table of W1-13 lists every listener the runtime opens.
 
 ## `start`
@@ -666,6 +697,13 @@ architect R35; `serve/keep_card_hold_windows_test.go`). Held by: `serve/runtime_
 and `serve/runtime_defaults_test.go`
 (`TestSelfRegistrationPermitsOperatorsWithoutOverwriting`).
 
+**[RUN-I2] Installed digest reads leave once.** At the first start of a runtime that serves
+`abstraction.storage/operator@1`, the runtime MUST revoke every `abstraction.storage/content.read` permit on a
+`sha256:` resource held by one of its operator programs that the runtime itself wrote (reason `installation`, or
+`installation moved` set by an operator). A rule the person wrote or answered stays. The pass asks nothing, logs each
+revoked rule, and records itself done only after it read every rule. Held by: `serve/runtime_digest_reads_test.go`
+(`TestUpdateWithdrawsInstalledDigestReads`).
+
 ## The provider environment
 
 **[RUN-P1] A provider reaches this runtime.** A provider the runtime starts
@@ -696,6 +734,16 @@ live, trusted exclusion record that covers this installation counts. Held by:
 `serve/start_test.go` (`TestStartUpgradeRefusalKeepsExitStatus`) and
 `serve/upgradeexclusion_windows_test.go`
 (`TestActivationHonoursOnlyLiveCoveringTrustedRecords`).
+`service begin-removal` writes `removal.json`, `{"version":1,"scope":...,
+"holder":{...}}`, beside `exclusion.json` before the exclusion, and
+`end-upgrade` removes it with the exclusion. A trusted removal record whose
+scope and holder match the live exclusion adds "; the installer is removing
+this installation" to the refusal, which keeps exit 1 and the phrase "an
+upgrade of this installation is in progress". Any other removal record reads
+as an update. The record decides nothing about activation, a failure to write or
+remove it is noted and ends no installer step, and
+`exclusion.json` stays version 1. Held by:
+`serve/upgraderemoval_windows_test.go` (`TestRemovalShowsItsOwnSentence`).
 
 **[RUN-U2] A downgrade states what it loses.** A runtime release whose state
 an earlier release cannot read MUST name the file, the earlier releases that
@@ -822,10 +870,9 @@ and stopping an observation retain the service-owned lifetime (`IPC-D5`).
 
 **[RUN-R13] Bounds and receiving lifetime.** Incoming frames are bounded at
 1 MiB before allocation. Replies retain each offered contract's bound: 1 MiB for
-chat/embed/Describe and 8 MiB for router views. Incoming execution is marked leaf
-before owner dispatch: it may execute the selected receiving model server and
-MUST refuse another native or remote OA inference hop. Resource ownership stays
-on the answering machine under
+chat/embed/Describe and 8 MiB for router views. Incoming execution stays on
+this computer (inference INF-A7). Resource ownership stays on the answering
+machine under
 RES-T6 (`../openabstractions-flat/abstraction-resource/CONTRACT.md`).
 An optional minimum policy revision comes from receiving
 configuration, stays bound to the mapped subject, and reaches each resolved

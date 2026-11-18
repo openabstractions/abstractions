@@ -9,9 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-identity/remote"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
@@ -107,16 +108,16 @@ func (m *pairedResolution) sync() error {
 	return nil
 }
 
-func (m *pairedResolution) candidates() []resolution.Candidate {
+func (m *pairedResolution) candidates() []resolverhost.Candidate {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var result []resolution.Candidate
+	var result []resolverhost.Candidate
 	for _, route := range m.routes {
 		if m.current(m.p.ctx, route) != nil {
 			continue
 		}
 		capability, _, _ := strings.Cut(route.contract, "/")
-		result = append(result, resolution.Candidate{Machine: route.name, Ready: true, Reference: fwire.ServiceReference{Provider: route.name, Capability: capability, Contract: route.contract, Scope: fwire.ScopeRemote, Transport: resolution.LocalTransport, Endpoint: route.endpoint, Guarantees: []string{}}})
+		result = append(result, resolverhost.Candidate{Machine: route.name, Ready: true, Reference: fwire.ServiceReference{Provider: route.name, Capability: capability, Contract: route.contract, Scope: fwire.ScopeRemote, Transport: resolution.LocalTransport, Endpoint: route.endpoint, Guarantees: []string{}}})
 	}
 	sort.Slice(result, func(i, j int) bool {
 		a, b := result[i].Reference, result[j].Reference
@@ -240,7 +241,7 @@ func (m *pairedResolution) handle(ctx context.Context, conn listen.Conn, route *
 	if err := m.current(ctx, route); err != nil {
 		return err
 	}
-	return call.Reply(reply)
+	return replyLogged(ctx, call, reply)
 }
 
 type pairedCheckedTransport struct {

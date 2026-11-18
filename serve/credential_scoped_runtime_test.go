@@ -353,7 +353,7 @@ func TestNativeRawReadMissingPermissionAnswerRetryRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, e := reader.Read(ctx, "read-alpha"); e != nil || r.Outcome != cwire.SecretReadOutcomeForbidden || r.Value != nil {
+	if r, e := reader.WithContext(ctx).Read("read-alpha"); e != nil || r.Outcome != cwire.SecretReadOutcomeForbidden || r.Value != nil {
 		t.Fatal("legacy authority implied raw Read")
 	}
 	permission, err := machine.ResolveAsksPermissionOperator(ctx, local)
@@ -398,7 +398,7 @@ func TestNativeRawReadMissingPermissionAnswerRetryRevoke(t *testing.T) {
 	if err != nil || answered.Edit == nil || answered.Edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal("recorded answer did not atomically permit raw Read")
 	}
-	read, err := reader.Read(ctx, "read-alpha")
+	read, err := reader.WithContext(ctx).Read("read-alpha")
 	if err != nil || read.Outcome != cwire.SecretReadOutcomeRead || read.Value == nil || read.Value.Name != "read-alpha" || read.Value.Revision == "" {
 		t.Fatal("named retry failed")
 	}
@@ -407,7 +407,7 @@ func TestNativeRawReadMissingPermissionAnswerRetryRevoke(t *testing.T) {
 	if !equal {
 		t.Fatal("named retry returned wrong value")
 	}
-	if r, e := reader.Read(ctx, "read-beta"); e != nil || r.Outcome != cwire.SecretReadOutcomeForbidden || r.Value != nil {
+	if r, e := reader.WithContext(ctx).Read("read-beta"); e != nil || r.Outcome != cwire.SecretReadOutcomeForbidden || r.Value != nil {
 		t.Fatal("alpha permission disclosed beta")
 	}
 	selection := effect.Selections[0]
@@ -419,7 +419,7 @@ func TestNativeRawReadMissingPermissionAnswerRetryRevoke(t *testing.T) {
 	if err != nil || removed.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal("permit revoke failed")
 	}
-	if r, e := reader.Read(ctx, "read-alpha"); e != nil || r.Outcome != cwire.SecretReadOutcomeForbidden || r.Value != nil {
+	if r, e := reader.WithContext(ctx).Read("read-alpha"); e != nil || r.Outcome != cwire.SecretReadOutcomeForbidden || r.Value != nil {
 		t.Fatal("revoked Read still disclosed bytes")
 	}
 	if replay, e := policy.ApplyPermissionAllowContext(ctx, removed.Revision, id); e != nil || replay.Outcome != rwire.PolicyEditOutcomeConflict {
@@ -484,13 +484,13 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := jobs.WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
 	submit := func(name, key string) api.AcceptanceResult {
 		t.Helper()
-		result, e := jobs.Submit(ctx, api.Submission{Identity: api.RequestIdentity{HistoryEpoch: window.HistoryEpoch, Key: key}, Kind: download.Kind, RequiredGuarantees: required, Spec: request.Encode(&request.Request{Sources: []request.Source{{Scheme: "https", Locator: origin.URL + "/" + key + ".bin", Credential: name}}})})
+		result, e := jobs.WithContext(ctx).Submit(api.Submission{Identity: api.RequestIdentity{HistoryEpoch: window.HistoryEpoch, Key: key}, Kind: download.Kind, RequiredGuarantees: required, Spec: request.Encode(&request.Request{Sources: []request.Source{{Scheme: "https", Locator: origin.URL + "/" + key + ".bin", Credential: name}}})})
 		if e != nil {
 			t.Fatal("scoped submission transport failed")
 		}
@@ -533,7 +533,7 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 			t.Fatal("All Use did not admit explicit route")
 		}
 		for {
-			observed, e := operations.ObserveWork(ctx, result.Receipt.Identity)
+			observed, e := operations.WithContext(ctx).ObserveWork(result.Receipt.Identity)
 			if e != nil || observed.Snapshot == nil {
 				t.Fatal("scoped work observation failed")
 			}
@@ -553,7 +553,7 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := reader.Read(ctx, "use-beta")
+	read, err := reader.WithContext(ctx).Read("use-beta")
 	if err != nil || read.Outcome != cwire.SecretReadOutcomeRead || read.Value == nil {
 		t.Fatal("bundle raw Read member unavailable")
 	}
@@ -562,19 +562,19 @@ func TestNativeFullControlAllUsesExplicitDownloadRouteAndScopedManagement(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := holder.Store(ctx, "", cwire.Registration{Name: "future-gamma", Kind: "bearer", Secret: []byte("future fixture value"), Scope: cwire.Scope{Targets: []string{"127.0.0.1"}, Consumers: []string{"abstraction.download/http-execution@1"}}})
+	created, err := holder.WithContext(ctx).Store("", cwire.Registration{Name: "future-gamma", Kind: "bearer", Secret: []byte("future fixture value"), Scope: cwire.Scope{Targets: []string{"127.0.0.1"}, Consumers: []string{"abstraction.download/http-execution@1"}}})
 	if err != nil || created.Outcome != cwire.StoreOutcomeStored {
 		t.Fatal("All Create did not cover future slot")
 	}
-	rotated, err := holder.Rotate(ctx, created.Revision, cwire.Rotation{Name: "future-gamma", Secret: []byte("rotated fixture value")})
+	rotated, err := holder.WithContext(ctx).Rotate(created.Revision, cwire.Rotation{Name: "future-gamma", Secret: []byte("rotated fixture value")})
 	if err != nil || rotated.Outcome != cwire.RotateOutcomeRotated {
 		t.Fatal("bundle Rotate member unavailable")
 	}
-	metadata, err := holder.Metadata(ctx, "future-gamma")
+	metadata, err := holder.WithContext(ctx).Metadata("future-gamma")
 	if err != nil || metadata.Outcome != cwire.MetadataReadOutcomeFound || metadata.Current == nil || metadata.Current.Revision != rotated.Revision {
 		t.Fatal("bundle named Metadata member unavailable")
 	}
-	if removed, e := holder.Revoke(ctx, rotated.Revision, "future-gamma"); e != nil || removed.Outcome != cwire.RevokeOutcomeRevoked {
+	if removed, e := holder.WithContext(ctx).Revoke(rotated.Revision, "future-gamma"); e != nil || removed.Outcome != cwire.RevokeOutcomeRevoked {
 		t.Fatal("bundle Revoke member unavailable")
 	}
 	// Explicit blocks fence both versions while each retains its own permits.

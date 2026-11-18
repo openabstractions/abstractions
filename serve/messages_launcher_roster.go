@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"log"
 	"path/filepath"
@@ -105,7 +106,7 @@ func validLauncherChatID(chat string) bool {
 }
 
 func validLauncherContext(name string) bool {
-	return messageCanonicalChatContext(name) && agentHex(name[len("chat-"):], 24)
+	return messageCanonicalChatContext(name) && oasetup.AgentHex(name[len("chat-"):], 24)
 }
 
 func (s *messageStore) launcherRoster(ctx context.Context, account, program string) (messageLauncherRoster, error) {
@@ -548,11 +549,10 @@ func (s *messageStore) dropLauncherMarker(ctx context.Context, key, token string
 	}
 }
 
-// recordToLauncherChat reports whether the stored acceptance key, record
-// was accepted for a launcher chat: its marker, or, for a record stored
-// before markers, the catalogue pairing. The kind never follows a later
-// registration change. A missing or empty marker is absent; one that does
-// not read is an error.
+// recordToLauncherChat reports whether record, stored under key, was
+// accepted for a launcher chat: by its marker, or for a record stored before
+// markers by the catalogue pairing read now. A missing or empty marker is
+// absent; one that does not read is an error.
 func (s *messageStore) recordToLauncherChat(ctx context.Context, key string, record *messageRecord, request *msg.SendRequest) (bool, error) {
 	raw, err := cas.ReadLimitContext(ctx, s.launcherMarkerPath(key, record.Token), messageStateLimit)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -562,7 +562,7 @@ func (s *messageStore) recordToLauncherChat(ctx context.Context, key string, rec
 		return true, nil
 	}
 	receiver, ok := strings.CutPrefix(request.To, "app:")
-	return ok && boxRosterConnector(receiver, nil) && validLauncherContext(request.Context), nil
+	return ok && s.launcherApp(ctx, receiver) && validLauncherContext(request.Context), nil
 }
 
 func (s *messageStore) requestToLauncherChat(ctx context.Context, request *msg.SendRequest) bool {

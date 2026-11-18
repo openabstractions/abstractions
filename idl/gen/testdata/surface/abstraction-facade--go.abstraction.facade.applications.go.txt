@@ -157,6 +157,7 @@ const ConnectionStateFailed
 const ConnectionStateTurnedOff
 const ConnectionStateNotTurnedOn
 const ConnectionStateAppMissing
+const ConnectionStateWaitingForYou
 func ConnectionStateValues() []ConnectionState
 func (ConnectionState) IsKnown() bool
 func (ConnectionState) Known() bool
@@ -407,6 +408,7 @@ type OwnRegistration struct
   Revision string
   State OwnRegistrationState
   Keep *OwnRegistrationKeep
+  Providers []oaImported2
 type OwnRegistrationPage struct
   Outcome Outcome
   Cursor string
@@ -427,24 +429,24 @@ type OpenResult struct
   Handle string
 type DescribeResult struct
   Outcome Outcome
-  Answer *oaImported2
+  Answer *oaImported3
   Reason string
 type CommandsResult struct
   Outcome Outcome
-  Answer *oaImported3
+  Answer *oaImported4
   Reason string
 type CallResult struct
   Outcome Outcome
-  Answer *oaImported4
+  Answer *oaImported5
   Reason string
 type CallWithDetailResult struct
   Outcome Outcome
-  Answer *oaImported4
+  Answer *oaImported5
   Reason string
   Detail string
 type ActivationConfiguration struct
-  Expected oaImported5
-  Activation *oaImported6
+  Expected oaImported6
+  Activation *oaImported7
 type LocalHostDeclaration struct
   Base string
   Profiles []string
@@ -464,27 +466,23 @@ type LocalHostObservation struct
   Cursor string
   Host *LocalHost
   Reason string
-type FormerStartProfile struct
-  Name string
-  ChatSettingsWake bool
-  ReceivesBeforeChatNamed bool
 type Integration struct
   Name string
   Title string
   Signer string
   SelfRegisters bool
-  HelperImages map[string]string
   Download string
   CoreMin string
   CoreBelow string
   Labels []string
-  FormerStartProfile *FormerStartProfile
+  Application string
+  Replaces []string
 type Integrations struct
   Integrations []Integration
 type ModelOfferDownloadPlan struct
   Outcome Outcome
   Reason string
-  Offer *oaImported7
+  Offer *oaImported8
   TotalSize *int64
   Token string
 type ModelOfferRow struct
@@ -507,6 +505,7 @@ type ApplicationConnection struct
   ConnectedBy *ConnectedBy
   IntegrationVersion string
   AppVersion string
+  Host string
 type ApplicationConnectionPage struct
   Outcome Outcome
   Cursor string
@@ -615,26 +614,26 @@ type Applications interface
   FindAgentUpdate(request AgentUpdateRequest) (AgentUpdateResult, error)
   PrepareAgentUpdate(request AgentUpdateRequest) (AgentUpdateResult, error)
   CommitAgentUpdate(intent string) (AgentUpdateResult, error)
-  SetActivation(request ActivationConfiguration) (oaImported8, error)
-  ReconcileActivation(expected oaImported5) (oaImported8, error)
-  ConfirmReceiverStart(recipeDigest string) (oaImported8, error)
+  SetActivation(request ActivationConfiguration) (oaImported9, error)
+  ReconcileActivation(expected oaImported6) (oaImported9, error)
+  ConfirmReceiverStart(recipeDigest string) (oaImported9, error)
   ReadAgentEnrollment(application string) (AgentEnrollmentResult, error)
   SetAgentEnrollment(request AgentEnrollmentRequest) (AgentEnrollmentResult, error)
   Register(request RegisterRequest) (Change, error)
-  AskConfirmation(application string) (oaImported8, error)
+  AskConfirmation(application string) (oaImported9, error)
   Remove(request ChangeRequest) (Change, error)
-  Announce(key string, presence oaImported9) (oaImported8, error)
-  Withdraw(application, instance string) (oaImported8, error)
-  Hold(application, instance string, waitMs int64) (oaImported8, error)
+  Announce(key string, presence oaImported10) (oaImported9, error)
+  Withdraw(application, instance string) (oaImported9, error)
+  Hold(application, instance string, waitMs int64) (oaImported9, error)
   Observe(query Query) (Page, error)
   ObserveOwn(cursor string, waitMs int64) (OwnRegistrationPage, error)
   Activate(key string, request ActivateRequest) (ActivationResult, error)
-  Describe(query oaImported10) (DescribeResult, error)
+  Describe(query oaImported11) (DescribeResult, error)
   Open(key string, request OpenRequest) (OpenResult, error)
-  DescribeOpen(query oaImported11) (DescribeResult, error)
-  Commands(query oaImported12) (CommandsResult, error)
-  Call(key string, call oaImported13) (CallResult, error)
-  CallWithDetail(key string, call oaImported13) (CallWithDetailResult, error)
+  DescribeOpen(query oaImported12) (DescribeResult, error)
+  Commands(query oaImported13) (CommandsResult, error)
+  Call(key string, call oaImported14) (CallResult, error)
+  CallWithDetail(key string, call oaImported14) (CallWithDetailResult, error)
   ReadSignInStart() (SignInStartResult, error)
   RequestSetup(use string) (SetupResult, error)
   ReceiveSetupRequest(after string) (SetupRequestRead, error)
@@ -653,28 +652,28 @@ func (ApplicationsDispatcher) RemoteMethodProfile(contract, method string) (stri
 func (ApplicationsClient) FindAgentUpdate(request AgentUpdateRequest) (result AgentUpdateResult, err error)
 func (ApplicationsClient) PrepareAgentUpdate(request AgentUpdateRequest) (result AgentUpdateResult, err error)
 func (ApplicationsClient) CommitAgentUpdate(intent string) (result AgentUpdateResult, err error)
-func (ApplicationsClient) SetActivation(request ActivationConfiguration) (result oaImported8, err error)
-func (ApplicationsClient) ReconcileActivation(expected oaImported5) (result oaImported8, err error)
-func (ApplicationsClient) ConfirmReceiverStart(recipeDigest string) (result oaImported8, err error)
+func (ApplicationsClient) SetActivation(request ActivationConfiguration) (result oaImported9, err error)
+func (ApplicationsClient) ReconcileActivation(expected oaImported6) (result oaImported9, err error)
+func (ApplicationsClient) ConfirmReceiverStart(recipeDigest string) (result oaImported9, err error)
 func (ApplicationsClient) ReadAgentEnrollment(application string) (result AgentEnrollmentResult, err error)
 func (ApplicationsClient) SetAgentEnrollment(request AgentEnrollmentRequest) (result AgentEnrollmentResult, err error)
 func (ApplicationsClient) Register(request RegisterRequest) (result Change, err error)
-func (ApplicationsClient) AskConfirmation(application string) (result oaImported8, err error)
+func (ApplicationsClient) AskConfirmation(application string) (result oaImported9, err error)
 func (ApplicationsClient) Remove(request ChangeRequest) (result Change, err error)
-func (ApplicationsClient) Announce(key string, presence oaImported9) (result oaImported8, err error)
-func (ApplicationsClient) Withdraw(application, instance string) (result oaImported8, err error)
-func (ApplicationsClient) Hold(application, instance string, waitMs int64) (result oaImported8, err error)
+func (ApplicationsClient) Announce(key string, presence oaImported10) (result oaImported9, err error)
+func (ApplicationsClient) Withdraw(application, instance string) (result oaImported9, err error)
+func (ApplicationsClient) Hold(application, instance string, waitMs int64) (result oaImported9, err error)
 func (ApplicationsClient) ObserveWithPrevious(query Query, previous Page) (Page, error)
 func (ApplicationsClient) Observe(query Query) (result Page, err error)
 func (ApplicationsClient) ObserveOwnWithPrevious(previous OwnRegistrationPage) (OwnRegistrationPage, error)
 func (ApplicationsClient) ObserveOwn(cursor string, waitMs int64) (result OwnRegistrationPage, err error)
 func (ApplicationsClient) Activate(key string, request ActivateRequest) (result ActivationResult, err error)
-func (ApplicationsClient) Describe(query oaImported10) (result DescribeResult, err error)
+func (ApplicationsClient) Describe(query oaImported11) (result DescribeResult, err error)
 func (ApplicationsClient) Open(key string, request OpenRequest) (result OpenResult, err error)
-func (ApplicationsClient) DescribeOpen(query oaImported11) (result DescribeResult, err error)
-func (ApplicationsClient) Commands(query oaImported12) (result CommandsResult, err error)
-func (ApplicationsClient) Call(key string, call oaImported13) (result CallResult, err error)
-func (ApplicationsClient) CallWithDetail(key string, call oaImported13) (result CallWithDetailResult, err error)
+func (ApplicationsClient) DescribeOpen(query oaImported12) (result DescribeResult, err error)
+func (ApplicationsClient) Commands(query oaImported13) (result CommandsResult, err error)
+func (ApplicationsClient) Call(key string, call oaImported14) (result CallResult, err error)
+func (ApplicationsClient) CallWithDetail(key string, call oaImported14) (result CallWithDetailResult, err error)
 func (ApplicationsClient) ReadSignInStart() (result SignInStartResult, err error)
 func (ApplicationsClient) RequestSetup(use string) (result SetupResult, err error)
 func (ApplicationsClient) ReceiveSetupRequest(after string) (result SetupRequestRead, err error)
@@ -695,8 +694,8 @@ func (ApplicationsDispatcher) ExchangeParkedFrame(frame []byte, admit func(*int6
 type ApplicationsOperator interface
   ListModelOffers(cursor string) (ModelOfferPage, error)
   ReadModelOffer(provider, model, engine string) (ModelOfferDownloadPlan, error)
-  ReserveOfferDownload(plan, key string) (oaImported14, error)
-  ExpectConnect(expectation ConnectExpectation) (oaImported8, error)
+  ReserveOfferDownload(plan, key string) (oaImported15, error)
+  ExpectConnect(expectation ConnectExpectation) (oaImported9, error)
   Connect(request ChangeRequest) (ConnectResult, error)
   RemoveForPerson(request ChangeRequest) (Change, error)
   RemovalsForPerson(cursor string) (RemovalPage, error)
@@ -718,8 +717,8 @@ func (ApplicationsOperatorClient) WithContext(ctx context.Context) *Applications
 func (ApplicationsOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ApplicationsOperatorClient) ListModelOffers(cursor string) (result ModelOfferPage, err error)
 func (ApplicationsOperatorClient) ReadModelOffer(provider, model, engine string) (result ModelOfferDownloadPlan, err error)
-func (ApplicationsOperatorClient) ReserveOfferDownload(plan, key string) (result oaImported14, err error)
-func (ApplicationsOperatorClient) ExpectConnect(expectation ConnectExpectation) (result oaImported8, err error)
+func (ApplicationsOperatorClient) ReserveOfferDownload(plan, key string) (result oaImported15, err error)
+func (ApplicationsOperatorClient) ExpectConnect(expectation ConnectExpectation) (result oaImported9, err error)
 func (ApplicationsOperatorClient) Connect(request ChangeRequest) (result ConnectResult, err error)
 func (ApplicationsOperatorClient) RemoveForPerson(request ChangeRequest) (result Change, err error)
 func (ApplicationsOperatorClient) RemovalsForPerson(cursor string) (result RemovalPage, err error)
@@ -923,10 +922,6 @@ func DecodeLocalHostObservationAt(in []byte, depth, limit int) (*LocalHostObserv
 func EncodeLocalHostObservationAt(v *LocalHostObservation, depth int) []byte
 func EncodeLocalHostObservation(v *LocalHostObservation) []byte
 func DecodeLocalHostObservation(in []byte) (*LocalHostObservation, error)
-func DecodeFormerStartProfileAt(in []byte, depth, limit int) (*FormerStartProfile, int, error)
-func EncodeFormerStartProfileAt(v *FormerStartProfile, depth int) []byte
-func EncodeFormerStartProfile(v *FormerStartProfile) []byte
-func DecodeFormerStartProfile(in []byte) (*FormerStartProfile, error)
 func DecodeIntegrationAt(in []byte, depth, limit int) (*Integration, int, error)
 func EncodeIntegrationAt(v *Integration, depth int) []byte
 func EncodeIntegration(v *Integration) []byte

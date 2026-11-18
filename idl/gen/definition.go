@@ -167,8 +167,14 @@ type Method struct {
 	ResultPostcondition                 *resultPostcondition // lowered typed relation
 	Observe                             string               // compiler-only input cursor argument
 	ObserveNext                         string               // compiler-only output continuation field
+	ObserveGap                          string               // compiler-only outcome member that is the gap (observe.go)
+	ObserveOn                           []string             // compiler-only outcome members a follower goes on after (observe.go)
+	List, ListNext, ListItems           string               // compiler-only list metadata (list.go)
+	ListPage, ListEnd                   string               // compiler-only list metadata (list.go)
 	CrashHook                           bool                 // compiler-only: emit the language's crash hook over this method (crash_hook.go)
 	Client                              string               // compiler-only: "queued" emits the language's queued writer over this oneway method (queued.go)
+	Parked, ParkedBounds, ParkedAnswer  string               // compiler-only: the parked wait this method takes (go_parked.go)
+	Older                               string               // compiler-only: the method an earlier receiver serves instead (older.go)
 	Remote                              string               // effective compiler-only remote profile; no wire field
 	Oneway                              bool
 	Events                              string // the record an engine handler emits while it runs ([DEF-E11]); thrift_compact only
@@ -184,6 +190,10 @@ type Method struct {
 	NonIdempotent  bool   // compiler-only explicit idempotent=false; no replay guarantee
 	IdempotencyKey string // keyed: the argument or required record path that makes a repeat safe
 	KeyCaller      bool   // idempotency_key_from = "caller": the caller forms this method's key (keys.go)
+	// RequestStream is request = "stream" ([DEF-S5]): generated Go dispatch
+	// hands the handler its one argument as a stream. Compiler-only: no
+	// client, wire field or definition hash reads it.
+	RequestStream bool
 }
 type Service struct {
 	RemoteDefault string // compiler-only default; absent means local

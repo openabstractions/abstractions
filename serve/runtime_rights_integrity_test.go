@@ -227,6 +227,7 @@ func TestMissingRightsStateRefusesAndWritesOneActivityLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := composeRightsBeforeLoad(t.Context(), options)
+	closeRightsAtCleanup(t, r)
 	if err != nil {
 		t.Fatal(err)
 	}

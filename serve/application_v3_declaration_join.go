@@ -5,9 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
-	"slices"
 	"path/filepath"
+	"slices"
 	"unicode/utf8"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -31,13 +32,13 @@ func (j declarationLegacyJoin) valid(name string, entry applicationV3Registratio
 	if j == (declarationLegacyJoin{}) {
 		return true
 	}
-	if entry.Source != "self" || !agentHex(j.Predecessor, 32) {
+	if entry.Source != "self" || !oasetup.AgentHex(j.Predecessor, 32) {
 		return false
 	}
 	if j.Commit == "" {
 		return j.Descriptor == "" && (entry.State == "pending" || entry.State == "removing")
 	}
-	return entry.State == "pending" && entry.Question != "" && agentHex(j.Descriptor, 32) && registryRevisionName(j.Commit)
+	return entry.State == "pending" && entry.Question != "" && oasetup.AgentHex(j.Descriptor, 32) && registryRevisionName(j.Commit)
 }
 
 func (e applicationV3Registration) servesApplication(name string) bool {
@@ -241,7 +242,7 @@ func (d *applicationDirectory) holdDeclarationJoin(ctx context.Context, file app
 	if excluded {
 		return nil, errApplicationAgentSharedGateway
 	}
-	panel, err := parseApplicationPanel(file.Panel, name, file.Raw)
+	panel, err := oasetup.ParseApplicationPanel(file.Panel, name, file.Raw)
 	if err != nil || panel == nil || !pathAgentHost(panel.AgentHost) || !panelHasAgentSection(panel) {
 		return nil, errors.New("applications: missing declared agent host")
 	}
@@ -275,7 +276,7 @@ func (d *applicationDirectory) holdDeclarationJoin(ctx context.Context, file app
 	if legacy.Name == "" {
 		return proof, nil
 	}
-	predecessor, err := openHeldApplicationImage(ctx, fileid.Self, legacy.Program)
+	predecessor, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, legacy.Program)
 	if err != nil {
 		return nil, err
 	}

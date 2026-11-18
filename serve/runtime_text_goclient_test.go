@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	storageapi "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"strings"
 	"testing"
 
@@ -47,7 +48,7 @@ func TestGoLibraryStoresALongChat(t *testing.T) {
 	if len(sent.Content.MessageLists) < 8 {
 		t.Fatalf("an 11 MiB chat travels as %d lists", len(sent.Content.MessageLists))
 	}
-	answer, err := store.Reader.Missing(ctx, sent.Content.MessageLists)
+	answer, err := storageapi.NewContentReaderClient(store.Reader.Transport().WithContext(ctx)).Missing(sent.Content.MessageLists)
 	if err != nil || len(answer.Missing) != 0 {
 		t.Fatalf("after the upload the store lacks %v (%v)", answer.Missing, err)
 	}

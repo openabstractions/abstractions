@@ -2,78 +2,52 @@ package main
 
 import (
 	"context"
-	"errors"
-	"log"
+	"log/slog"
 	"strings"
-
-	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
-// reconcileSetupModelHost declares the hosted chat models again at Presenter
-// start, with this installation's engine and programs. An upgrade changes
-// what the model host's declaration says: the pinned engine's folder, the
-// lender beside modelhostd (residencyd, --residency) and the prompt cache's
-// key wrap. A declaration written by an earlier version keeps none of them
-// until it is declared again, and Setup declares it only when a person adds
-// a model. Here it is declared again once per start; a declaration that
-// already says this writes nothing. The Presenter's lifetime bounds it;
-// the declaration bounds its own call.
+// reconcileSetupModelHost keeps the person's hosted chat models served at
+// Presenter start. The installed package that serves chat stages and checks
+// its own engine at its start, and the runtime moves an earlier version's
+// registration to it. When the account hosts chat models and no installed
+// package serves chat, the default chat package is installed by the one
+// engine installer, local copy first. The parts a Setup Finish chose and
+// that are neither added nor failed continue. The Presenter's lifetime
+// bounds it.
 func reconcileSetupModelHost(lifetime context.Context) {
-	new(servicePanel).reconcileModelHost(lifetime)
+	p := new(servicePanel)
+	go p.finishWantedPackages(lifetime)
+	go resumeSetupAdd(lifetime)
+	p.reconcileModelHost(lifetime)
 }
 
-// reconcileModelHost is reconcileSetupModelHost for p's installation.
-// Without an installed ModelHost feature it writes one log line with the
-// reason.
+// finishWantedPackages runs the one engine installer once for the wanted
+// packages and those a waiting registration needs. A download that waits for
+// the network keeps waiting in the runtime's Download service until the
+// Presenter ends; the next start asks once more. A failure writes one log
+// line.
+func (p *servicePanel) finishWantedPackages(lifetime context.Context) {
+	if _, err := p.modelHostOpenAbstractions(lifetime, "engine", "install", "--wanted", "--json"); err != nil && lifetime.Err() == nil {
+		slog.Warn("finishing the wanted packages: {cause}", "component", "engine packages", "cause", strings.ReplaceAll(err.Error(), "\n", ", "))
+	}
+}
+
+// reconcileModelHost is reconcileSetupModelHost for p's installation. A
+// failure writes one log line with the reason.
 func (p *servicePanel) reconcileModelHost(lifetime context.Context) {
-	ctx := lifetime
-	feature, err := p.modelHostFeatureStatus()
-	if err == nil && !feature.Installed {
-		reason := feature.Reason
-		if reason == "" {
-			reason = "the ModelHost feature is not installed"
-		}
-		log.Printf("model hosting: hosted models not declared again at start: %s", reason)
-		return
-	}
-	var home setup.Home
-	var programs modelHostPrograms
-	var pin modelHostPin
-	if err == nil {
-		home, programs, pin, err = p.modelHostInstalled(ctx, false)
-	}
-	if err == nil {
-		err = p.refreshModelHost(ctx, home, programs, pin)
-		if mediaErr := p.setupMediaServer(ctx, home, programs); mediaErr != nil && lifetime.Err() == nil {
-			log.Printf("model hosting: the picture server: %s", strings.ReplaceAll(mediaErr.Error(), "\n", ", "))
-		}
-	}
-	if err != nil && lifetime.Err() == nil {
-		log.Printf("model hosting: %s", strings.ReplaceAll(err.Error(), "\n", ", "))
+	if err := p.refreshModelHost(lifetime); err != nil && lifetime.Err() == nil {
+		slog.Warn("model hosting failed", "component", "model hosting", "cause", strings.ReplaceAll(err.Error(), "\n", ", "))
 	}
 }
 
-// refreshModelHost stages the installed pin's bundled engine when the saved
-// one is an earlier pin's, then writes the plan of `models host` over the
-// hosted models with that engine and this installation's modelhostd. With
-// no hosted chat model it does nothing.
-func (p *servicePanel) refreshModelHost(ctx context.Context, home setup.Home, programs modelHostPrograms, pin modelHostPin) error {
+// refreshModelHost makes the chat package ready when a chat model is
+// hosted. With no hosted chat model, or with a chat package installed and
+// registered, it changes nothing.
+func (p *servicePanel) refreshModelHost(ctx context.Context) error {
 	hosted, err := p.modelHostHosted(ctx)
 	if err != nil || len(hosted) == 0 {
 		return err
 	}
-	engine := p.modelHostEngineState(ctx, home, programs.ModelHost, pin)
-	if !engine.Staged {
-		archive, err := p.modelHostEngineArchive(ctx, home, programs, pin)
-		if err != nil {
-			return err
-		}
-		if _, err := p.stageModelHostBundledEngine(ctx, home, programs, pin, archive); err != nil {
-			return err
-		}
-		if engine = p.modelHostEngineState(ctx, home, programs.ModelHost, pin); !engine.Staged {
-			return errors.New(engine.Reason)
-		}
-	}
-	return p.modelHostDeclare(ctx, "models", "host", "--engine", engine.Path, "--program", programs.ModelHost, "--json", "--timeout", "30s")
+	_, err = p.ensureChatPackage(ctx)
+	return err
 }

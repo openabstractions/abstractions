@@ -20,10 +20,10 @@ func TestSetupPlanReviewStatesPinSizes(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
 	// On a fresh computer the summary's sizes are the plan's pins.
-	got := call("POST", "/setup/plan", `{"selected":["thenoise"]}`)
+	got := call("POST", "/setup/plan", `{"selected":["lemonade"]}`)
 	var review setupPlanReview
 	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &review) != nil {
-		t.Fatalf("TheNoise plan: %d %s", got.Code, got.Body.String())
+		t.Fatalf("Lemonade plan: %d %s", got.Code, got.Body.String())
 	}
 	if review.AddDownloadBytes != review.DownloadBytes || review.AddDiskBytes != review.PeakBytes || len(review.Included) != 0 || review.PictureEngine != nil {
 		t.Fatalf("summary sizes %d/%d differ from the plan's pins %d/%d", review.AddDownloadBytes, review.AddDiskBytes, review.DownloadBytes, review.PeakBytes)
@@ -60,18 +60,22 @@ func TestSetupNoticeLogsEachSentenceOnce(t *testing.T) {
 }
 
 // A package step finishes and records its phase after the page goes away:
-// the step's context outlives the request's.
+// the step's context outlives the request's and has no limit of its own.
+// Only the person's Cancel or the end of the Panel process ends it.
 func TestSetupActionOutlivesTheClosedPage(t *testing.T) {
 	ctx, closePage := context.WithCancel(context.Background())
 	req := httptest.NewRequest("POST", "/setup/advance-next", nil).WithContext(ctx)
-	step, cancel := setupActionCall(req, setup.Staged, false)
-	defer cancel()
+	step, cancel := setupActionCall(req)
 	closePage()
 	if step.Err() != nil {
 		t.Fatal("closing the page cancelled the package step")
 	}
-	if _, ok := step.Deadline(); !ok {
-		t.Fatal("the package step has no deadline")
+	if deadline, ok := step.Deadline(); ok {
+		t.Fatalf("the package step ends at %v; only Cancel or the end of OA may end it", deadline)
+	}
+	cancel()
+	if step.Err() == nil {
+		t.Fatal("the person's Cancel did not end the package step")
 	}
 }
 
@@ -80,8 +84,7 @@ func TestSetupActionOutlivesTheClosedPage(t *testing.T) {
 func TestInstallCancelStopsTheDriverUntilTheNextInstall(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
-	// The retired engine files ruling keeps a TheNoise first install off,
-	// so the engine-only Lemonade plan carries the install.
+	// The engine-only Lemonade plan carries the install.
 	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +211,7 @@ func TestRunningSetupStepIsReportedAndHoldsTryAgain(t *testing.T) {
 	panel := &servicePanel{setupJournal: &journal}
 	handler := panel.handler("setup-test-key")
 	call := installHandlerFor(handler)
-	ctx, cancel := context.WithTimeout(context.Background(), setupActionTimeout(setup.Verified, false))
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := panel.beginSetupAction("comfyui-app", ctx)
 	var state setupPanelStatus
@@ -216,7 +219,7 @@ func TestRunningSetupStepIsReportedAndHoldsTryAgain(t *testing.T) {
 		t.Fatalf("state: %d %s", got.Code, got.Body.String())
 	}
 	action, ok := state.Actions["comfyui-app"]
-	if !ok || action.StartedAt == "" || action.Deadline == "" {
+	if !ok || action.StartedAt == "" {
 		t.Fatalf("the running step is not reported: %+v", state.Actions)
 	}
 	for _, path := range []string{"/setup/retry", "/setup/recover"} {

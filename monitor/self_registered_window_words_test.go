@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +14,7 @@ import (
 
 // selfRegisteredFixture is a recorded self-registration question with its
 // retained slots, as the runtime records it.
-func selfRegisteredFixture(t *testing.T, key string, slots map[string]string) (askclient.RecordMetadata, *askclient.CatalogueContent) {
+func selfRegisteredFixture(t *testing.T, key string, slots map[string]string) (askclient.RecordMetadata, *asksapi.CatalogueContent) {
 	t.Helper()
 	question, ok := asks.Find(key)
 	if !ok {
@@ -23,7 +25,7 @@ func selfRegisteredFixture(t *testing.T, key string, slots map[string]string) (a
 		t.Fatal(err)
 	}
 	return askclient.RecordMetadata{ID: "q1", Key: key, Asker: "openabstractions", About: slots["program"], Text: text,
-		Options: question.OptionNames(), Asked: "2026-12-23T10:00:00Z"}, &askclient.CatalogueContent{Slots: slots}
+		Options: question.OptionNames(), Asked: "2026-12-23T10:00:00Z"}, &asksapi.CatalogueContent{Slots: slots}
 }
 
 // The window and the Questions line take their words from the

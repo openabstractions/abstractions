@@ -15,13 +15,26 @@ kind, read through the existing Go AST surface
 owner and the historical split mapping. A published export may disappear or
 change kind only where idl/compat_removed.tsv, the D30 removal ledger, names its
 package and identifier with the ruling section that removes it and the version
-it last shipped in, and docs/releases/0.9.0.md names it under "Removed and
-renamed". A row naming an export still published with its kind, or no published
+it last shipped in. A row the published notes of the source's train version
+name under "Removed and renamed" stays there; every other row belongs to the
+notes of release/next_version.txt, whose section this tool writes from the
+ledger (--write-notes) and compares. Rows for other Go
+packages and for C++, Python, Rust and JavaScript client sources sit in the same
+ledger and reach the same notes; only go/client rows are compared with the
+published Go surface. A row
+naming an export still published with its kind, or no published
 export, or a ruling file or section that does not exist, or a version the export
 did not ship in, is refused. The ledger never reaches the definition comparison.
+The frozen definitions (CLAUDE.md "Frozen contracts", scripts/frozen_prose.py
+FILES) are also compared with the cut of the newest published release
+(research/release-*/published.json): they change only by addition since the
+last publish. Their doc strings are prose, which scripts/frozen_prose.py keeps.
+WIRE_SINCE_PUBLISH names further definitions compared with that cut on the
+wire alone, whose prose may change.
 
   py idl/compat_published.py              build the generator and check every public definition
   py idl/compat_published.py --gen GEN    use an already built generator
+  py idl/compat_published.py --write-notes  rewrite the next notes' "Removed and renamed" section
   py idl/compat_published.py --help       this text
 
 Exit 0 when every compared definition is compatible, 1 naming each refusal,
@@ -68,7 +81,28 @@ def published_baselines(root):
             pairs.add((repository, sources[row['receipt']]))
     except gosum_published.RecordError as error:
         raise ValueError(str(error)) from error
+    repositories = {repository for repository, _ in pairs}
+    pairs.update((repository, cut) for cut in release_cuts(root) for repository in repositories)
     return sorted(pairs)
+
+
+def release_cuts(root):
+    """The private cut of every published release record that names one
+    (research/release-*/published.json), so each release stays a baseline
+    after published.tsv moves on to a newer one."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from release import facts
+    cuts = set()
+    for record in (root/'research').glob('release-*/published.json'):
+        try:
+            derived = facts.derive(json.loads(record.read_text(encoding='utf-8')))
+        except (ValueError, KeyError, TypeError):
+            continue  # an older record format names no cut
+        cut = (derived.get('source_identities') or {}).get('cut', '')
+        if derived.get('context') == 'published' and REVISION.match(cut):
+            cuts.add(cut)
+    return sorted(cuts)
 
 
 def published_revisions(root):
@@ -154,15 +188,42 @@ def projection(root, revision, scratch):
     return source
 
 
+# Definitions whose wire a published client reads, compared with the newest
+# published release's cut beside the frozen ones.
+WIRE_SINCE_PUBLISH = (
+    'openabstractions-flat/abstraction-download/operator.thrift',
+)
+
+
+def frozen_baselines(root):
+    """[(repository, private revision, frozen definition paths)] for the
+    newest published release's cut: the frozen definitions change only by
+    addition after it."""
+    if str(ROOT/'scripts') not in sys.path:
+        sys.path.insert(0, str(ROOT/'scripts'))
+    import frozen_prose
+    if not any((root/frozen_prose.RELEASES).glob('release-*/published.json')):
+        return []  # a tree without published releases, such as a test fixture
+    _, cut = frozen_prose.mark(root)
+    by_repository = {}
+    for relative in frozen_prose.FILES + WIRE_SINCE_PUBLISH:
+        if relative.endswith('.thrift'):
+            by_repository.setdefault(relative.split('/')[1], []).append(relative)
+    return [(repository, cut, sorted(paths)) for repository, paths in sorted(by_repository.items())]
+
+
 def check(root, gen, run=subprocess.run):
     """(code, lines): 0 compatible, 1 a refusal, with one line per definition."""
     lines, code = [], 0
-    for repository, revision in published_baselines(root):
+    pairs = [(repository, revision, None) for repository, revision in published_baselines(root)]
+    for repository, revision, only in pairs + frozen_baselines(root):
         if not present(root, revision):
             raise ValueError(f'{repository}: published revision {revision[:12]} is not in this clone; '
                              'fetch it before comparing')
         for definition in sorted((root/'openabstractions-flat'/repository).glob('*.thrift')):
             relative = definition.relative_to(root).as_posix()
+            if only is not None and relative not in only:
+                continue
             with tempfile.TemporaryDirectory(prefix='oa-compat-') as scratch:
                 source = projection(root, revision, Path(scratch))
                 if not materialize(root, revision, relative, Path(scratch), source_for=source):
@@ -271,16 +332,42 @@ LEDGER = 'idl/compat_removed.tsv'
 # The release notes that name every ledgered removal (RULINGS-2026-11-24
 # generated-only-2 ledger conditions): release.yml reads the notes of the
 # release being dispatched, which are 0.8.1's while 0.9.0 is in progress.
-RELEASE_NOTES = 'docs/releases/0.9.0.md'
+RELEASES = 'docs/releases'
 NOTES_SECTION = '## Removed and renamed'
 RULING = re.compile(r'(decisions/[^,\s]+\.md), (\d+)\Z')
 # The rulings that may remove a published client export (D30, 0.9.0).
 RULINGS = ('decisions/RULINGS-2026-11-24-generated-only.md',
            'decisions/RULINGS-2026-11-24-generated-only-2.md',
            'decisions/RULINGS-2026-11-24-generated-only-3.md',
-           'decisions/RULINGS-2026-11-24-backlog-batch.md')
+           'decisions/RULINGS-2026-11-24-backlog-batch.md',
+           'decisions/RULING-2026-12-30-client-code-generated.md')
 VERSION = re.compile(r'\d+\.\d+\.\d+\Z')
 LOCKSTEP = re.compile(r'(?m)^\s*(?:require\s+)?github\.com/openabstractions/\S+\s+v(\d+\.\d+\.\d+)\s*$')
+
+
+LANGUAGES = (('/go/', 'Go'), ('/cpp/', 'C++'), ('/python/', 'Python'), ('/py/', 'Python'),
+             ('/rust', 'Rust'), ('/rs/', 'Rust'), ('/javascript/', 'JavaScript'), ('/js/', 'JavaScript'))
+
+
+def language(package):
+    """The language of a client source path, or None."""
+    for marker, name in LANGUAGES:
+        if marker in package + '/':
+            return name
+    return None
+
+
+def ledger_rows(root):
+    """Every ledger row as (package, identifier, replacement, version, language), in file order."""
+    path = root/LEDGER
+    if not path.exists():
+        return []
+    rows = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        cols = line.split('\t')
+        if line.strip() and not line.startswith('#') and len(cols) == 5:
+            rows.append((cols[0], cols[1], cols[2], cols[4], language(cols[0])))
+    return rows
 
 
 def removal_ledger(root):
@@ -304,7 +391,12 @@ def removal_ledger(root):
             continue
         repository, name, _, ruling, version = cols
         prefix, suffix = 'openabstractions-flat/', '/go/client'
-        if not repository.startswith(prefix) or not repository.endswith(suffix) or not re.fullmatch(r'[A-Z]\w*(\.[A-Z]\w*)?', name):
+        go = repository.endswith(suffix)
+        if not go:
+            if not repository.startswith(prefix) or language(repository) is None or not re.fullmatch(r'[A-Za-z_][\w.:]*', name):
+                problems.append(f'{LEDGER}:{number}: {repository} {name}: one name of a Go, C++, Python, Rust or JavaScript client source under openabstractions-flat/')
+                continue
+        elif not repository.startswith(prefix) or not re.fullmatch(r'[A-Z]\w*(\.[A-Z]\w*)?', name):
             problems.append(f'{LEDGER}:{number}: {repository} {name}: one exported identifier of an openabstractions-flat/<repository>/go/client package')
             continue
         cited = RULING.match(ruling)
@@ -321,6 +413,8 @@ def removal_ledger(root):
         if not VERSION.match(version):
             problems.append(f'{LEDGER}:{number}: {name}: published version {version} is not major.minor.patch')
             continue
+        if not go:
+            continue
         repo = repository[len(prefix):-len(suffix)]
         if name in rows.setdefault(repo, {}):
             problems.append(f'{LEDGER}:{number}: {repository} {name} is listed twice')
@@ -329,22 +423,80 @@ def removal_ledger(root):
     return rows, problems
 
 
-def release_notes_refusals(root, ledger):
-    """Every ledgered removal is named in the 0.9.0 release notes' section."""
-    if not ledger:
-        return []
-    path = root/RELEASE_NOTES
+def version_key(version):
+    return tuple(int(p) for p in version.split('.'))
+
+
+NEXT_VERSION = 'release/next_version.txt'
+
+
+def train_versions(root):
+    """(published train version, next version): the source's train tag and release/next_version.txt."""
+    from train_version import current_version
+    upcoming = (root/NEXT_VERSION).read_text(encoding='utf-8').strip()
+    if not VERSION.match(upcoming):
+        raise ValueError(f'{NEXT_VERSION} holds {upcoming!r}, not major.minor.patch')
+    return current_version(root), upcoming
+
+
+def published_section(root, current):
+    """The "Removed and renamed" section of the published notes, or ''."""
+    path = root/RELEASES/f'{current}.md'
     text = path.read_text(encoding='utf-8') if path.is_file() else ''
     section = text.split(NOTES_SECTION, 1)[1] if NOTES_SECTION in text else ''
-    section = re.split(r'(?m)^## ', section, 1)[0]
-    problems = []
-    for repository, names in sorted(ledger.items()):
-        package = f'openabstractions-flat/{repository}/go/client'
-        rows = [line for line in section.splitlines() if package in line]
-        for name in sorted(names):
-            if not any(re.search(r'`' + re.escape(name) + r'`', line) for line in rows):
-                problems.append(f'{RELEASE_NOTES}: "{NOTES_SECTION}" does not name {package} {name}')
-    return problems
+    return re.split(r'(?m)^## ', section, 1)[0]
+
+
+def named_in(section, package, name):
+    return any(package in line and re.search(r'`' + re.escape(name) + r'`', line) for line in section.splitlines())
+
+def notes_section(rows):
+    """The "Removed and renamed" section the next notes carry, from ledger rows."""
+    out = [NOTES_SECTION, '', '| Old name | What you call now | Language |', '| --- | --- | --- |']
+    for package, name, replacement, _, lang in rows:
+        old = package.removeprefix('openabstractions-flat/')
+        out.append(f'| {old} `{name}` | {replacement} | {lang} |')
+    return '\n'.join(out) + '\n'
+
+
+def next_notes(root, versions=None):
+    """(path, the section it must hold): every ledger row the published notes do not name."""
+    current, upcoming = versions or train_versions(root)
+    published = published_section(root, current)
+    rows = [row for row in ledger_rows(root) if not named_in(published, row[0], row[1])]
+    return root/RELEASES/f'{upcoming}.md', notes_section(rows) if rows else None
+
+
+def write_notes(root, versions=None):
+    """Rewrite the next notes' "Removed and renamed" section; create the page when absent."""
+    path, section = next_notes(root, versions)
+    if section is None:
+        return path
+    upcoming = path.stem
+    text = path.read_text(encoding='utf-8') if path.is_file() else f'# OpenAbstractions {upcoming}\n\n'
+    if NOTES_SECTION in text:
+        head, rest = text.split(NOTES_SECTION, 1)
+        tail = re.split(r'(?m)^## ', rest, 1)
+        text = head + section + ('\n## ' + tail[1] if len(tail) > 1 else '')
+    else:
+        text = text.rstrip('\n') + '\n\n' + section
+    path.write_text(text, encoding='utf-8', newline='\n')
+    return path
+
+
+def release_notes_refusals(root, ledger, versions=None):
+    """Rows the published notes name stay there; every other row is in the next notes' section."""
+    if not ledger_rows(root):
+        return []
+    path, wanted = next_notes(root, versions)
+    if wanted is None:
+        return []
+    text = path.read_text(encoding='utf-8') if path.is_file() else ''
+    have = text.split(NOTES_SECTION, 1)[1] if NOTES_SECTION in text else None
+    have = NOTES_SECTION + re.split(r'(?m)^## ', have, 1)[0].rstrip('\n') + '\n' if have is not None else None
+    if have != wanted:
+        return [f'{path.relative_to(root).as_posix()}: "{NOTES_SECTION}" differs from {LEDGER}; run py idl/compat_published.py --write-notes']
+    return []
 
 
 def published_versions(root):
@@ -485,7 +637,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0], epilog=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--gen', type=Path, help='a built idl/gen generator')
+    parser.add_argument('--write-notes', action='store_true', help="rewrite the next notes' removal section")
     args = parser.parse_args(argv)
+    if args.write_notes:
+        print(write_notes(ROOT).relative_to(ROOT).as_posix())
+        return 0
     with tempfile.TemporaryDirectory(prefix='oa-compat-gen-') as built:
         gen = args.gen
         if gen is None:

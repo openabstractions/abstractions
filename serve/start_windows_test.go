@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -25,7 +26,7 @@ func (w presenterErrorWriter) Write([]byte) (int, error) { return 0, w.err }
 func TestInstalledPresenterUsesSelectedSiblingAndGuardedShell(t *testing.T) {
 	root := t.TempDir()
 	server := filepath.Join(root, "openabstractions.exe")
-	panel := filepath.Join(root, presenterImage)
+	panel := filepath.Join(root, oasetup.PresenterImage)
 	if err := os.WriteFile(panel, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +53,11 @@ func TestInstalledPresenterUsesSelectedSiblingAndGuardedShell(t *testing.T) {
 			case "output-error":
 				output = presenterErrorWriter{io.ErrClosedPipe}
 			}
-			err := activateWindowsPresenter(t.Context(), selected, func() (string, error) { return filepath.Join(root, "openabstractionsw.exe"), nil }, stat,
+			err := oasetup.ActivateWindowsPresenter(t.Context(), selected, func() (string, error) { return filepath.Join(root, "openabstractionsw.exe"), nil }, stat,
 				func(image, dir string, args ...string) error {
 					calls = append(calls, append([]string{image, dir}, args...))
 					if mode == "noshell" {
-						return errNoShell
+						return oasetup.ErrNoShell
 					}
 					if mode == "launch-invalid-handle" {
 						return windows.ERROR_INVALID_HANDLE
@@ -85,7 +86,7 @@ func TestInstalledPresenterUsesSelectedSiblingAndGuardedShell(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "noshell":
-				if !errors.Is(err, errNoShell) || !strings.Contains(err.Error(), "deferred") {
+				if !errors.Is(err, oasetup.ErrNoShell) || !strings.Contains(err.Error(), "deferred") {
 					t.Fatal(err)
 				}
 			default:
@@ -99,17 +100,17 @@ func TestInstalledPresenterUsesSelectedSiblingAndGuardedShell(t *testing.T) {
 
 func TestPresenterInstallerCommandRetainsScopeAndRefusesExtraArguments(t *testing.T) {
 	for _, scope := range []string{"user", "machine"} {
-		request, err := serviceArguments([]string{"start-presenter", "--" + scope})
-		if err != nil || request.command != "start-presenter" || request.scope != scope {
+		request, err := oasetup.ServiceArguments([]string{"start-presenter", "--" + scope})
+		if err != nil || request.Command != "start-presenter" || request.Scope != scope {
 			t.Fatal(request, err)
 		}
-		command, loggedScope := installerAction(request)
+		command, loggedScope := oasetup.InstallerAction(request)
 		if command != "start-presenter --"+scope || loggedScope != scope {
 			t.Fatal(command, loggedScope)
 		}
 	}
 	for _, args := range [][]string{{"start-presenter"}, {"start-presenter", "--other"}, {"start-presenter", "--user", "foreign.exe"}} {
-		if _, err := serviceArguments(args); err == nil {
+		if _, err := oasetup.ServiceArguments(args); err == nil {
 			t.Fatal("accepted arbitrary presenter command", args)
 		}
 	}
@@ -152,7 +153,7 @@ func TestWindowsActivationUsesOnlyOwnedInstalledPaths(t *testing.T) {
 			}
 			refusal := func() error { return nil }
 			if mode == "upgrading" {
-				refusal = func() error { return upgradeRefusal(errUpgradeInProgress) }
+				refusal = func() error { return oasetup.UpgradeRefusal(oasetup.ErrUpgradeInProgress) }
 			}
 			instance := "OpenAbstractionsSupervisor_123"
 			if mode == "context-missing" {
@@ -173,7 +174,7 @@ func TestWindowsActivationUsesOnlyOwnedInstalledPaths(t *testing.T) {
 				},
 				shellLaunch: func(image, dir string, args ...string) error {
 					if mode == "noshell" {
-						return errNoShell
+						return oasetup.ErrNoShell
 					}
 					shelled = append(shelled, append([]string{image, dir}, args...))
 					return nil
@@ -193,8 +194,8 @@ func TestWindowsActivationUsesOnlyOwnedInstalledPaths(t *testing.T) {
 				return
 			case "upgrading":
 				// The exclusion refuses before the service manager or the host is asked.
-				var exit *exitError
-				if !errors.As(err, &exit) || exit.code != 1 || len(commands)+len(launched) != 0 {
+				var exit *oasetup.ExitError
+				if !errors.As(err, &exit) || exit.Code != 1 || len(commands)+len(launched) != 0 {
 					t.Fatal(err, commands, launched)
 				}
 				return
@@ -211,8 +212,8 @@ func TestWindowsActivationUsesOnlyOwnedInstalledPaths(t *testing.T) {
 				}
 				return
 			case "noshell":
-				var exit *exitError
-				if !errors.As(err, &exit) || exit.code != exitVirtualizedProfile || !strings.Contains(err.Error(), "virtualized_caller_no_shell") || len(launched)+len(shelled) != 0 {
+				var exit *oasetup.ExitError
+				if !errors.As(err, &exit) || exit.Code != oasetup.ExitVirtualizedProfile || !strings.Contains(err.Error(), "virtualized_caller_no_shell") || len(launched)+len(shelled) != 0 {
 					t.Fatal(err, commands, launched, shelled)
 				}
 				return
@@ -245,7 +246,7 @@ func TestSupervisorActivationPreservesStrictNativeLookupErrors(t *testing.T) {
 		{"wrapped-missing-context", fmt.Errorf("unrelated observation: %w", os.ErrNotExist), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			name, reason, err := supervisorForActivation(func() (string, error) { return "", tc.err })
+			name, reason, err := oasetup.SupervisorForActivation(func() (string, error) { return "", tc.err })
 			if tc.fallback {
 				if err != nil || name != "" || reason != "per-user service lookup denied (Windows error 5)" {
 					t.Fatal(name, reason, err)
@@ -274,7 +275,7 @@ func TestDeniedServiceActivationRetainsOwnedLaunchGuards(t *testing.T) {
 				instance, reason := "OpenAbstractionsSupervisor_123", ""
 				if stage == "lookup" {
 					var err error
-					instance, reason, err = supervisorForActivation(func() (string, error) {
+					instance, reason, err = oasetup.SupervisorForActivation(func() (string, error) {
 						return "", fmt.Errorf("current supervisor instance query: %w", windows.ERROR_ACCESS_DENIED)
 					})
 					if err != nil {
@@ -285,7 +286,7 @@ func TestDeniedServiceActivationRetainsOwnedLaunchGuards(t *testing.T) {
 					executable: func() (string, error) { return filepath.Join(root, "openabstractions.exe"), nil }, stat: os.Stat,
 					refusal: func() error {
 						if guard == "upgrade" {
-							return upgradeRefusal(errUpgradeInProgress)
+							return oasetup.UpgradeRefusal(oasetup.ErrUpgradeInProgress)
 						}
 						return nil
 					},
@@ -314,7 +315,7 @@ func TestDeniedServiceActivationRetainsOwnedLaunchGuards(t *testing.T) {
 					},
 					shellLaunch: func(image, dir string, args ...string) error {
 						if guard == "no-shell" {
-							return errNoShell
+							return oasetup.ErrNoShell
 						}
 						if image != twin || dir != root || !reflect.DeepEqual(args, []string{"serve", "supervisor"}) {
 							t.Fatal(image, dir, args)
@@ -328,7 +329,7 @@ func TestDeniedServiceActivationRetainsOwnedLaunchGuards(t *testing.T) {
 					a.stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
 				}
 				if stage == "lookup" && guard == "other-scm" {
-					_, _, err := supervisorForActivation(func() (string, error) {
+					_, _, err := oasetup.SupervisorForActivation(func() (string, error) {
 						return "", fmt.Errorf("current supervisor instance query: %w", windows.ERROR_INVALID_HANDLE)
 					})
 					if err == nil {
@@ -377,5 +378,73 @@ func TestLaunchDetachedDoesNotWait(t *testing.T) {
 			t.Fatal("detached program never started")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// On an installation for everyone the service host runs no presenter. A
+// start there brings up this session's presenter when none runs; a start
+// beside a running presenter, or on an installation for one person whose
+// supervisor keeps the presenter, starts none.
+func TestStartBringsUpThePresenterOnAnInstallationForEveryone(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		instance string
+		alive    bool
+		want     int
+	}{
+		{"for everyone, none running", "OpenAbstractionsHost_1a2b", false, 1},
+		{"for everyone, one running", "OpenAbstractionsHost_1a2b", true, 0},
+		{"for one person", "", false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			started := 0
+			presenterAfterStart(t.Context(), io.Discard, io.Discard, func() (string, error) { return c.instance, nil },
+				func() bool { return c.alive }, func(context.Context, io.Writer) error { started++; return nil })
+			if started != c.want {
+				t.Fatalf("%d presenter starts, want %d", started, c.want)
+			}
+		})
+	}
+}
+
+func TestStartHandsThePresenterToADetachedStart(t *testing.T) {
+	ctx := t.Context()
+	limit := startReadinessLimit
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+		limit = time.Until(deadline)
+	}
+	self := filepath.Join(t.TempDir(), "openabstractions.exe")
+	var image string
+	var args, env []string
+	activate := func(ctx context.Context, _ io.Writer) error {
+		return handOffPresenter(ctx, func() (string, error) { return self, nil }, func(i string, a, e []string) error {
+			image, args, env = i, a, e
+			return nil
+		})
+	}
+	var out, diag bytes.Buffer
+	err := presenterAfterStart(ctx, &out, &diag, func() (string, error) { return "OAService_1", nil }, func() bool { return false }, activate)
+	if err != nil || image != self || len(args) != 3 || args[0] != "start" || args[1] != "--timeout" {
+		t.Fatal(err, image, args)
+	}
+	budget, err := time.ParseDuration(args[2])
+	if err != nil || budget <= 0 || budget > limit {
+		t.Fatal(args[2], err)
+	}
+	if !reflect.DeepEqual(env, []string{presenterDispatchVariable + "=1"}) {
+		t.Fatal(env)
+	}
+}
+
+func TestPresenterDispatchMarkIsNotInherited(t *testing.T) {
+	t.Setenv(presenterDispatchVariable, "1")
+	if !takePresenterDispatch() {
+		t.Fatal("mark not read")
+	}
+	if _, ok := os.LookupEnv(presenterDispatchVariable); ok {
+		t.Fatal("mark stays in the environment children inherit")
 	}
 }

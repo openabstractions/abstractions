@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +55,19 @@ func (r *runtimeRights) writeConnectActivityKeys(origin string, rules []rwire.Po
 	return digest
 }
 
+// absentRules counts the rules of rules that the policy holds no live answer
+// for: the ones a Connect write adds. A rule whose answer cannot be read
+// counts as absent.
+func (r *runtimeRights) absentRules(ctx context.Context, rules []rwire.PolicyRule) int {
+	n := 0
+	for _, rule := range rules {
+		if r.policy.ReadRuleContext(ctx, rule.Subject, rule.Action, rule.Resource).Outcome != rwire.RuleReadOutcomeFound {
+			n++
+		}
+	}
+	return n
+}
+
 func (r *runtimeRights) retireAppConnectRules(ctx context.Context, name, program string) error {
 	removed, err := r.policy.RemoveConnectRules(ctx, name, "", r.self(), ctx.Err)
 	if err != nil {
@@ -85,7 +100,7 @@ func connectLegacyRequest(catalog *rights.DefinitionCatalog, name string, reques
 		return resource, resource == rights.ResourceAccount
 	case grants.ApplicationReceiveAction:
 		return resource, name != "" && resource == "app:"+name
-	case ActionApplicationManage, grants.ApplicationMessageFullToolsAction,
+	case ActionApplicationManage, grants.ApplicationMessageFullToolsAction, grants.ApplicationMessageInterruptAction,
 		"abstraction.facade/provider.manage", "abstraction.facade/remote.serve",
 		"abstraction.credentials/holder.manage", "abstraction.config/user.replace":
 		return "", false
@@ -101,6 +116,44 @@ func connectLegacyRequest(catalog *rights.DefinitionCatalog, name string, reques
 	return resource, grants.FirstUseTier(action, resource, facts) != asks.TierAdministrative
 }
 
+// withOwnName adds the app's receiver name to the requests of a Connect the
+// person made for own, the subject the Connect writes the app's program's
+// rules for, when no permit holds the name or own's permit holds it. The name
+// permit is then written in the same rights edit as the requests and under
+// the same image pin, and the edit's receipt holds it: a Connect that
+// replaces an earlier receipt carries the name with it, and a standing
+// permit of own's is kept as it is. A name another subject holds is left to
+// that permit.
+func (g *applicationV3Gateway) withOwnName(ctx context.Context, name string, requests []registration.RequestedPermission, own rwire.Subject) []registration.RequestedPermission {
+	resource := "app:" + name
+	for _, r := range requests {
+		var declared string
+		if r.Action == grants.ApplicationReceiveAction && json.Unmarshal([]byte(r.Resource), &declared) == nil && declared == resource {
+			return requests
+		}
+	}
+	// A policy that does not know the receiver right holds no name, and the
+	// requests go ahead without it.
+	known, err := g.policy.policy.Catalogue()
+	if err != nil || !slices.Contains(known, grants.ApplicationReceiveAction) {
+		slog.Warn("applications: Connect writes no name: the rights catalogue does not hold the receiver right", "app", name, "error", err)
+		return requests
+	}
+	holder, held, err := g.policy.policy.ExclusiveHolder(ctx, g.directory.owner, grants.ApplicationReceiveAction, resource)
+	if err != nil {
+		slog.Warn("applications: Connect could not read the name's holder; the name waits for the next Connect", "app", name, "error", err)
+		return requests
+	}
+	if held && (holder.Account != own.Account || !identity.SameSubjectProgram(holder.Program, own.Program)) {
+		return requests
+	}
+	encoded, err := json.Marshal(resource)
+	if err != nil {
+		return requests
+	}
+	return append(slices.Clone(requests), registration.RequestedPermission{Action: grants.ApplicationReceiveAction, Resource: string(encoded)})
+}
+
 // connectRuleFor reports whether Connect writes a request's rule for p. A
 // receiver name is exclusive and belongs to the registered program, so the
 // declared agent host gets every rule except that one.
@@ -109,10 +162,19 @@ func connectRuleFor(action string, p appConnectProgram) bool {
 }
 
 type appConnectProgram struct {
-	file *heldApplicationManifest
+	file *oasetup.HeldApplicationManifest
 	src  applicationV3Source
 	pin  rights.ConnectProgram
 	host bool
+}
+
+// facts are the proven facts of the held program file.
+func (p appConnectProgram) facts() identity.ProgramFacts {
+	var f *os.File
+	if p.file != nil {
+		f = p.file.File
+	}
+	return identity.FactsOfHeldFile(f, p.src.Program, p.src.Code, p.src.Proof)
 }
 
 func (g *applicationV3Gateway) connectManifest(ctx context.Context, who rwire.Subject, request applications.ChangeRequest, authorize func() error) applications.ConnectResult {
@@ -121,8 +183,12 @@ func (g *applicationV3Gateway) connectManifest(ctx context.Context, who rwire.Su
 		d.authorized(ctx, who, ActionApplicationManage, "account") != fwire.ApplicationOutcomeApplied {
 		return applications.ConnectResult{Outcome: applications.ConnectOutcomeForbidden, Reason: "caller"}
 	}
-	if cleared, ok := d.clearRemoval(ctx, request.Application, request.ExpectedRevision); ok {
-		return cleared
+	// Only the person's own Connect takes a removal back. An Allow carried
+	// out later finds no registration and connects nothing.
+	if _, answer := ctx.Value(connectAnswerKey{}).(connectAnswer); !answer {
+		if cleared, ok := d.clearRemoval(ctx, request.Application, request.ExpectedRevision); ok {
+			return cleared
+		}
 	}
 	return g.applyManifestConnect(context.WithValue(ctx, connectPersonKey{}, true), request, authorize, nil)
 }
@@ -150,10 +216,12 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		return applications.ConnectResult{Outcome: outcome, Revision: request.ExpectedRevision, Reason: reason}
 	}
 	d := g.directory
-	if !providerName.MatchString(request.Application) || !agentHex(request.ExpectedRevision, 24) {
+	if !providerName.MatchString(request.Application) || !oasetup.AgentHex(request.ExpectedRevision, 24) {
 		return out(applications.ConnectOutcomeInvalid, "registration")
 	}
 	name, revision := request.Application, request.ExpectedRevision
+	answer, answered := ctx.Value(connectAnswerKey{}).(connectAnswer)
+	answered = answered && previous == nil && deferred == nil
 	var bindings *runtimeHostBindings
 	var epoch uint64
 	if recovery := g.policy.rightsRecovery; recovery != nil && recovery.bindings != nil {
@@ -180,6 +248,21 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 			e, ok := d.v3.entries[name]
 			if !ok || e.Revision != revision || e.State != "enabled" || !e.servesApplication(name) {
 				return errConnectRevision
+			}
+			// An answer counts for the manifest its question showed, read
+			// again right before the rights are written.
+			if answered && answer.digest != "" && d.v3.files[name].Digest != answer.digest {
+				return errConnectRevision
+			}
+			// An answer the person's Remove came after connects nothing.
+			if answered {
+				all, err := d.v3.readRemovals(ctx)
+				if err != nil {
+					return err
+				}
+				if slices.ContainsFunc(all.Removals, func(r applicationRemoval) bool { return r.Application == name }) {
+					return errConnectRevision
+				}
 			}
 			if bindings != nil {
 				bindings.connectMu.RLock()
@@ -208,7 +291,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		return out(applications.ConnectOutcomeUnavailable, "image")
 	}
 	defer held.Close()
-	raw, _ := applicationV3RetainedManifest(held.Bytes)
+	raw, _ := oasetup.ApplicationV3RetainedManifest(held.Bytes)
 	manifest, err := registration.DecodeManifest(raw)
 	if err != nil {
 		return out(applications.ConnectOutcomeUnavailable, "manifest")
@@ -249,7 +332,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	if err != nil {
 		return out(applications.ConnectOutcomeUnavailable, "image")
 	}
-	if heldSigned(held) {
+	if oasetup.HeldSigned(held) {
 		native.pin.Code, native.pin.Proof = held.Code, held.Proof
 	} else if previous == nil && deferred == nil {
 		// An unsigned image over a pin that records its maker waits for the
@@ -278,7 +361,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		}
 	}
 	programs := []appConnectProgram{native}
-	panel, err := parseApplicationPanel(held.Panel, name, held.Bytes)
+	panel, err := oasetup.ParseApplicationPanel(held.Panel, name, held.Bytes)
 	if err != nil {
 		return out(applications.ConnectOutcomeUnavailable, "panel_manifest")
 	}
@@ -308,6 +391,21 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	if g.asks != nil {
 		facts = g.asks.tierFacts
 	}
+	// Permits saved under a former version path of an installed package
+	// follow the package to its address before the Connect writes its own.
+	if carry := d.carryPackagePermits; carry != nil {
+		carry(ctx)
+	}
+	if previous == nil && deferred == nil && connectByPerson(ctx) {
+		var own rwire.Subject
+		err := whilePackageUnknown(ctx, func() (err error) {
+			own, err = policy.ConnectSubject(d.owner, native.facts())
+			return err
+		})
+		if err == nil {
+			requests = g.withOwnName(ctx, name, requests, own)
+		}
+	}
 	var rules []rwire.PolicyRule
 	var pins []rights.ConnectProgram
 	for _, request := range requests {
@@ -319,7 +417,17 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 			if !connectRuleFor(request.Action, p) {
 				continue
 			}
-			subject := policy.ConnectSubject(d.owner, p.src.Program, p.src.Code, p.src.Proof)
+			var subject rwire.Subject
+			err := whilePackageUnknown(ctx, func() (err error) {
+				subject, err = policy.ConnectSubject(d.owner, p.facts())
+				return err
+			})
+			if err != nil {
+				// The program's address is not known now: this Connect
+				// writes nothing and the next one reads again.
+				slog.Warn("applications: Connect could not read the program's package; nothing was written", "app", name, "program", p.src.Program, "error", err)
+				return out(applications.ConnectOutcomeUnavailable, "package")
+			}
 			rules = append(rules, rwire.PolicyRule{Subject: subject, Action: request.Action, Resource: resource, Permit: true})
 			pins = append(pins, p.pin)
 		}
@@ -349,6 +457,28 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	// inference decision does, within the caller's budget.
 	var added []rwire.PolicyRule
 	var settled error
+	// Rules that join an earlier Connect join its Undo before they are
+	// written: their keys and the joining line are in the activity history
+	// first, so an Undo at any moment after the write takes them back. Each
+	// key names this receipt and removes only a rule that carries it.
+	joined := false
+	if deferred != nil && deferred.Held > 0 && len(rules) != 0 {
+		origin := name + "/" + receipt
+		digest := g.policy.writeConnectActivityKeys(origin, rules)
+		if digest == "" {
+			slog.Warn("applications: the keys of the rules that join Connect were not written; its Undo takes back only the rules it recorded", "app", name)
+		} else {
+			title := d.displayTitleOf(fwire.ApplicationDescriptor{Name: name, Title: manifest.Title, Program: program})
+			if title == "" {
+				title = name
+			}
+			g.policy.writeActivity(grants.ConnectActivityAddEvent, "Connected "+title+" to its model host", map[string]string{
+				"app": name, "program": program, "line": receipt, "count": strconv.Itoa(g.policy.absentRules(ctx, rules)),
+				grants.ConnectActivityOrigin: origin, grants.ConnectActivityDigest: digest,
+			})
+		}
+		joined = true
+	}
 	for first := true; ; first = false {
 		var wait *inferenceRightsWait
 		if recovery := g.policy.rightsRecovery; recovery != nil {
@@ -374,7 +504,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		if deferred != nil {
 			added, err = policy.ExtendConnectRules(edit, name, receipt, deferred.Held, rules, pins, g.policy.self(), admit, holdRevision)
 		} else {
-			if answer, ok := ctx.Value(connectAnswerKey{}).(connectAnswer); ok && previous == nil {
+			if answered && len(rules) != 0 {
 				added, err = policy.WriteAnsweredConnectRules(edit, name, receipt, rules, pins, g.policy.self(), answer.id, answer.retained, admit, holdRevision)
 			} else {
 				if previous == nil && !connectByPerson(ctx) {
@@ -398,9 +528,13 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	if errors.Is(err, rights.ErrConnectWithdrawn) {
 		return out(applications.ConnectOutcomeConflict, "withdrawn")
 	}
-	if err == nil && len(added) != 0 {
+	if err == nil && len(added) != 0 && !joined {
 		origin := name + "/" + receipt
-		event, message := grants.ConnectActivityEvent, "Connected "+manifest.Title
+		title := d.displayTitleOf(fwire.ApplicationDescriptor{Name: name, Title: manifest.Title, Program: program})
+		if title == "" {
+			title = name
+		}
+		event, message := grants.ConnectActivityEvent, "Connected "+title
 		attrs := map[string]string{
 			"app": name, "program": program, "line": receipt, "count": strconv.Itoa(len(added)),
 			grants.ConnectActivityOrigin: origin,
@@ -409,10 +543,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		switch {
 		case previous != nil:
 			attrs["migration"] = "true"
-			message = "Kept what " + manifest.Title + " could do before the update"
-		case deferred != nil && deferred.Held > 0:
-			// The rules join the Connect's own Undo.
-			event, message = grants.ConnectActivityAddEvent, "Connected "+manifest.Title+" to its model host"
+			message = "Kept what " + title + " could do before the update"
 		}
 		g.policy.writeActivity(event, message, attrs)
 	}
@@ -435,7 +566,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		// unsigned program's pin moves to the held image also when the act
 		// wrote no rules. A background apply of deferred rules moves
 		// nothing.
-		if !heldSigned(held) && connectByPerson(ctx) {
+		if !oasetup.HeldSigned(held) && connectByPerson(ctx) {
 			if _, err := policy.PinConnectedImage(ctx, native.pin, authorize); err != nil {
 				if g.report != nil {
 					g.report(fmt.Errorf("applications: pinning the connected image of %s: %w", name, err))
@@ -444,7 +575,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 			}
 		}
 		if pinned := policy.PinOf(ctx, rwire.Subject{Account: d.owner, Program: program}); strings.EqualFold(pinned.Digest, native.pin.SHA256) {
-			g.asks.retireChangedProgram(program, native.pin.SHA256)
+			g.asks.retireChangedProgram(ctx, program, native.pin.SHA256)
 		}
 	}
 	if previous == nil {

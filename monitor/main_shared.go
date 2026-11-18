@@ -7,7 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os/exec"
@@ -48,7 +48,7 @@ func reportWebView2Availability(out io.Writer, available func() bool) int {
 func mint() string {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
-		log.Fatal(err)
+		panelFatal(err)
 	}
 	return hex.EncodeToString(b)
 }
@@ -75,7 +75,7 @@ func guard(key string, next http.HandlerFunc) http.HandlerFunc {
 			if cause == "" {
 				cause = "http_" + strconv.Itoa(rec.status)
 			}
-			log.Printf("panel: page=%s call=%s %s status=%d cause=%s", r.URL.Path, r.Method, r.URL.Path, rec.status, cause)
+			slog.Warn("a Panel request failed", "component", "panel", "page", r.URL.Path, "method", r.Method, "status", rec.status, "cause", cause)
 		}
 	}
 }

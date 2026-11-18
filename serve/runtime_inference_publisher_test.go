@@ -150,6 +150,7 @@ func newPublisherRuntime(t *testing.T) *publisherRuntime {
 		return map[string]string{"Authorization": "Bearer fixture"}, nil
 	})
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), firstUseActions)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

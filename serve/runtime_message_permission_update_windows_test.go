@@ -21,7 +21,7 @@ func TestMessagePermissionUpdatedPartyAsksAfresh(t *testing.T) {
 	f, client, operator := messagePermissionFixture(t)
 	ctx := f.run.ctx
 	intent := messagePermissionIntent("other-agent", "before-update")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -44,10 +44,11 @@ func TestMessagePermissionUpdatedPartyAsksAfresh(t *testing.T) {
 	if err != nil || fresh.Outcome != askswire.PermissionOutcomePending || fresh.Answer == nil || fresh.Answer.ID == first.Answer.ID {
 		t.Fatal("updated party did not get a fresh question", fresh, err)
 	}
-	// The original key names the old parties; the gateway renews the key on
-	// this conflict, so the agent's same idempotency_key reaches the fresh one.
-	if same, err := client.RequestContext(ctx, intent); err != nil || same.Outcome != askswire.PermissionOutcomeConflict {
-		t.Fatal("old key did not report its changed parties", same, err)
+	// The superseded Allow's occurrence is released with no tombstone. The
+	// original key then reaches the one fresh question, and the person sees
+	// one question.
+	if same, err := client.WithContext(ctx).Request(intent); err != nil || same.Outcome != askswire.PermissionOutcomePending || same.Answer == nil || same.Answer.ID != fresh.Answer.ID {
+		t.Fatal("old key did not reach the fresh question", same, fresh.Answer, err)
 	}
 }
 
@@ -128,7 +129,7 @@ func TestMessagePermissionSavedRuleSurvivesConnectorUpdate(t *testing.T) {
 	}
 	// The saved rule still permits: a fresh request asks nothing, and
 	// Prepare to the receiver's live chat succeeds.
-	again, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "after-update"))
+	again, err := client.WithContext(ctx).Request(messagePermissionIntent("other-agent", "after-update"))
 	if err != nil || again.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal("saved rule lost on update", again, err)
 	}

@@ -25,7 +25,15 @@
       "version": "0.9.0",
       "min_core": "0.9.0",
       "core_below": "0.9.1",
-      "title": "OpenCode"
+      "title": "OpenCode",
+      "agent_host": {
+        "program": "Programs/@opencode-aidesktop/OpenCode.exe",
+        "uninstall_key": "d074f30d-5f88-5885-b075-be1348cc7676",
+        "programs": [
+          "opencode.exe",
+          "opencode"
+        ]
+      }
     },
     {
       "upgrade_code": "{BAAABF68-5FF6-5ED0-8742-7BDF0223D0FB}",
@@ -34,7 +42,14 @@
       "min_core": "0.9.0",
       "core_below": "0.9.1",
       "title": "Claude",
-      "earlier_copy": true
+      "earlier_copy": true,
+      "agent_host": {
+        "program": "app/claude.exe",
+        "package_family": "Claude_pzs8sxrjxfjjc",
+        "programs": [
+          "claude"
+        ]
+      }
     },
     {
       "upgrade_code": "{746FC953-DDD3-5F2A-983D-DCC39A4A4CF2}",
@@ -43,13 +58,20 @@
       "min_core": "0.9.0",
       "core_below": "0.9.1",
       "title": "Codex",
-      "earlier_copy": true
+      "earlier_copy": true,
+      "agent_host": {
+        "program": "app/resources/codex.exe",
+        "package_family": "OpenAI.Codex_2p2nqsd0c76g0",
+        "programs": [
+          "codex"
+        ]
+      }
     }
   ],
   "release_admission": {
     "schema": 1,
     "version": "0.9.0",
-    "scope_sha256": "e44fbaf696fac2f52a09b7efb9a167eea80ae1a4599b798fe7e0c0dc12325304",
+    "scope_sha256": "3959772e10a8014446d0fec308e3f35c74842226156840d1fc0e068fcf59223a",
     "delivery_accepted": false,
     "outcomes": {
       "adopters": [],
@@ -132,6 +154,6 @@
       ]
     },
     "selections": [],
-    "capsule_sha256": "95612b0003080c3ebfe6279ab81e58158e39585b937176cbd313a98cd1102ba7"
+    "capsule_sha256": "fed0bdb750eb4463231b55b30f6731e76d08454d831828c15eb7bc6f189662fd"
   }
 }

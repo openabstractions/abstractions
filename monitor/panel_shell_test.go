@@ -96,7 +96,7 @@ func TestNavigationKeepsEveryChoiceVisible(t *testing.T) {
 	for _, m := range labels.FindAllStringSubmatchIndex(nav, -1) {
 		choices = append(choices, nav[m[2]:m[3]])
 	}
-	if strings.Join(choices, ",") != "Apps,Activity,Downloads,Device,Permissions,Models,Storage,Services,Logs,Paired PCs,Credentials,Settings" {
+	if strings.Join(choices, ",") != "Apps,Catalog,Activity,Downloads,Device,Permissions,Models,Storage,Services,Logs,Paired PCs,Credentials,Settings" {
 		t.Fatalf("visible choices %v", choices)
 	}
 	// One separator, after Get started and before Models (P-J1a).
@@ -128,7 +128,7 @@ func TestNavigationKeepsEveryChoiceVisible(t *testing.T) {
 // Each task item also answers at a task-named path, and keeps the Panel key.
 func TestTaskPathsRedirectToTheirPages(t *testing.T) {
 	handler := (&servicePanel{}).handler("panel-test-key")
-	for alias, target := range map[string]string{"/apps": "/", "/catalog": "/", "/questions": "/rights", "/models": "/inference", "/activity": "/work", "/device": "/card", "/get-started": "/setup", "/logging": "/settings", "/identity": "/settings", "/permissions": "/rights", "/providers": "/registry"} {
+	for alias, target := range map[string]string{"/apps": "/", "/questions": "/rights", "/models": "/inference", "/activity": "/work", "/device": "/card", "/get-started": "/setup", "/logging": "/settings", "/identity": "/settings", "/permissions": "/rights", "/providers": "/registry"} {
 		req := httptest.NewRequest("GET", alias+"?k=panel-test-key", nil)
 		req.Host = "127.0.0.1"
 		got := httptest.NewRecorder()
@@ -220,12 +220,12 @@ func TestNavJSONFollowsTheShellContract(t *testing.T) {
 			t.Errorf("item %s badge present = %v", id, has)
 		}
 	}
-	if strings.Join(ids, ",") != "status,work,downloads,card,rights,inference,storage,registry,logs,machines,credentials,settings" {
+	if strings.Join(ids, ",") != "status,catalog,work,downloads,card,rights,inference,storage,registry,logs,machines,credentials,settings" {
 		t.Fatalf("order %v", ids)
 	}
 	var view navJSON
 	_ = json.Unmarshal(got.Body.Bytes(), &view)
-	if view.Selected != "status" || view.Items[4].Badge == nil || *view.Items[4].Badge != 3 || view.Items[5].Group != "more" || view.Items[4].Group != "main" {
+	if view.Selected != "status" || view.Items[5].Badge == nil || *view.Items[5].Badge != 3 || view.Items[6].Group != "more" || view.Items[5].Group != "main" {
 		t.Fatalf("view %+v", view)
 	}
 	if err := json.Unmarshal(get("/panel/nav.json?path=/questions", key).Body.Bytes(), &view); err != nil || view.Selected != "rights" {
@@ -241,7 +241,7 @@ func TestNavJSONFollowsTheShellContract(t *testing.T) {
 		if len(view.Items) != len(panelNavItems) {
 			t.Errorf("waiting %d known %v: items %+v", none.n, none.ok, view.Items)
 		}
-		badge := view.Items[4].Badge
+		badge := view.Items[5].Badge
 		if none.ok && none.n >= 0 {
 			if badge == nil || *badge != none.n {
 				t.Errorf("known count %d lost: %+v", none.n, badge)
@@ -284,7 +284,7 @@ func TestNativeShellLeavesNavigationAndTitleToTheHost(t *testing.T) {
 	if doc := panelPage(httptest.NewRequest("GET", "/x?k="+key+"&platform=windows&skin=web", nil), key, "card", "", cardPage); !strings.Contains(doc, `data-skin="web"`) {
 		t.Error("the screenshot tool cannot name the web skin")
 	}
-	head := oaPageHead("card", "Device", "This device's graphics card and sleep.")
+	head := oaPageHead("card", "Device", "This PC's graphics card and sleep.")
 	native := nativeFragment(head + "<p>rest</p>")
 	if strings.Contains(native, "<h1") || !strings.Contains(native, `<div class="oa-pagehead-title">Device</div>`) {
 		t.Errorf("a page head in the native shell: %s", native)
@@ -339,19 +339,19 @@ func TestHelpFloatLeavesRoomForTheLastRow(t *testing.T) {
 // status line; navigation rows with a chevron; expanders; a status line
 // that starts loading; one-sentence empty states; tables in their wrapper.
 func TestComponentsCarryTheirStructure(t *testing.T) {
-	fragment := oaPageHead("card", "Device", "This device's graphics card and sleep.") +
-		oaGroup("awake", "Keeping this device awake", "Apps keeping this device from sleeping.",
+	fragment := oaPageHead("card", "Device", "This PC's graphics card and sleep.") +
+		oaGroup("awake", "Keeping this PC awake", "Apps keeping this PC from sleeping.",
 			oaRow("Keep awake while downloading", "", `<input type="checkbox" class="switch" id="keep">`, "keep-status"),
 			oaRowNav("Graphics card details", "Who uses it now.", "/card#holders"),
 			oaExpander("Technical details", oaStatus("tech-status")+`<button id="read">Read again</button>`),
-			oaEmpty("No app keeps this device awake."),
+			oaEmpty("No app keeps this PC awake."),
 			oaTable("awake-table", "App", "Since"),
 		)
 	for _, want := range []string{`<header class="oa-pagehead"><span class="oa-pagehead-tile oa-icon-card">`, `<h1 class="oa-pagehead-title">Device</h1>`,
-		`<section id="awake" class="oa-group"><h2>Keeping this device awake</h2><p class="oa-caption">`, `<div class="oa-row">`,
+		`<section id="awake" class="oa-group"><h2>Keeping this PC awake</h2><p class="oa-caption">`, `<div class="oa-row">`,
 		`<p class="oa-status" id="keep-status" role="status"`, `<a class="oa-row oa-row-nav" href="/card#holders">`, `class="oa-row-chevron"`,
 		`<details class="oa-expander"><summary>Technical details<span class="oa-row-chevron" aria-hidden="true"></span></summary>`, `id="tech-status" role="status" aria-live="polite" data-state="loading" aria-busy="true">Loading…`,
-		`<p class="oa-empty">No app keeps this device awake.</p>`, `<div class="oa-table"><table id="awake-table"><thead><tr><th>App</th><th>Since</th>`} {
+		`<p class="oa-empty">No app keeps this PC awake.</p>`, `<div class="oa-table"><table id="awake-table"><thead><tr><th>App</th><th>Since</th>`} {
 		if !strings.Contains(fragment, want) {
 			t.Errorf("components lack %s", want)
 		}
@@ -503,7 +503,7 @@ func TestSearchIndexHoldsPageAndSectionTitles(t *testing.T) {
 		}
 		return out
 	}
-	if !slices.Contains(titles("rights"), "Apps") || !slices.Contains(titles("card"), "Keeping this device awake") || !slices.Contains(titles("settings"), "About") {
+	if !slices.Contains(titles("rights"), "Apps") || !slices.Contains(titles("card"), "Keeping this PC awake") || !slices.Contains(titles("settings"), "About") {
 		t.Fatalf("sections %v", sections)
 	}
 	if slices.Contains(titles("setup"), "Installing") {

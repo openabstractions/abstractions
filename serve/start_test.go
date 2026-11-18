@@ -3,16 +3,19 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	identity "github.com/openabstractions/abstraction-identity"
 )
 
@@ -35,22 +38,22 @@ func TestStartLifecycle(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 			defer cancel()
 			refusal := errors.New("refused")
-			h := startHooks{guard: func() error {
+			h := oasetup.StartHooks{Guard: func() error {
 				if mode == "refused" {
 					return refusal
 				}
 				return nil
-			}, activate: func(ctx context.Context) error {
+			}, Activate: func(ctx context.Context) error {
 				calls++
 				if mode == "failure" {
 					return refusal
 				}
 				return nil
-			}, ready: func(ctx context.Context) (bool, error) {
+			}, Ready: func(ctx context.Context) (bool, error) {
 				probes++
 				return mode == "already" || mode == "activate" && probes > 1, nil
 			}}
-			err := startInstalled(ctx, h)
+			err := oasetup.StartInstalled(ctx, h)
 			switch mode {
 			case "already":
 				if err != nil || calls != 0 {
@@ -82,13 +85,13 @@ func TestStartLifecycle(t *testing.T) {
 // typed upgrade-in-progress refusal. Its other failures exit 5
 // (TestStartOtherFailureExitsFailed).
 func TestStartUpgradeRefusalKeepsExitStatus(t *testing.T) {
-	refusal := &exitError{code: exitUpgradeInProgress, err: errors.New("an upgrade of this installation is in progress")}
-	h := startHooks{guard: func() error { return nil },
-		activate: func(context.Context) error { return refusal },
-		ready:    func(context.Context) (bool, error) { return false, nil }}
-	err := startInstalled(context.Background(), h)
-	if got := exitStatus(err); got != exitUpgradeInProgress {
-		t.Fatalf("start refusal exit status %d, want %d: %v", got, exitUpgradeInProgress, err)
+	refusal := &oasetup.ExitError{Code: oasetup.ExitUpgradeInProgress, Err: errors.New("an upgrade of this installation is in progress")}
+	h := oasetup.StartHooks{Guard: func() error { return nil },
+		Activate: func(context.Context) error { return refusal },
+		Ready:    func(context.Context) (bool, error) { return false, nil }}
+	err := oasetup.StartInstalled(context.Background(), h)
+	if got := exitStatus(err); got != oasetup.ExitUpgradeInProgress {
+		t.Fatalf("start refusal exit status %d, want %d: %v", got, oasetup.ExitUpgradeInProgress, err)
 	}
 	if got := exitStatus(errors.New("start readiness failed")); got != 1 {
 		t.Fatalf("other start failure exit status %d, want 1", got)
@@ -139,15 +142,15 @@ func TestStartReadyRequiresAllRuntimeContracts(t *testing.T) {
 	for _, count := range []int{2, 3, 4, 5} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			options, _ := isolatedRuntime(t)
-			var candidates []resolution.Candidate
+			var candidates []resolverhost.Candidate
 			for _, item := range all[:count] {
-				candidates = append(candidates, resolution.Candidate{Ready: true, Reference: wire.ServiceReference{Provider: "fixture", Capability: item[0], Contract: item[1], Transport: "oa-framed-local@1", Endpoint: options.endpoint, Scope: wire.ScopeLocal}})
+				candidates = append(candidates, resolverhost.Candidate{Ready: true, Reference: wire.ServiceReference{Provider: "fixture", Capability: item[0], Contract: item[1], Transport: "oa-framed-local@1", Endpoint: options.endpoint, Scope: wire.ScopeLocal}})
 			}
-			catalog, err := resolution.New(candidates)
+			catalog, err := resolverhost.New(candidates)
 			if err != nil {
 				t.Fatal(err)
 			}
-			host, err := resolution.Listen(options.endpoint, catalog, func(*identity.Peer, wire.ServiceReference) bool { return true })
+			host, err := resolverhost.Listen(options.endpoint, catalog, func(*identity.Peer, wire.ServiceReference) bool { return true })
 			if !proven && errors.Is(err, identity.ErrNotProven) {
 				assertListenersReleased(t, options)
 				t.Skip("contract-readiness fixture requires Program proof; Unix startup refusal is checked separately")
@@ -194,12 +197,12 @@ func TestStartReadyRequiresAllRuntimeContracts(t *testing.T) {
 func TestStartEndsWhenTheStartedRuntimeExits(t *testing.T) {
 	exited := make(chan error, 1)
 	probes := 0
-	h := startHooks{guard: func() error { return nil },
-		activate: func(context.Context) error { exited <- errors.New("exit status 5"); return nil },
-		exited:   exited,
-		ready:    func(context.Context) (bool, error) { probes++; return false, nil }}
-	err := startInstalled(context.Background(), h)
-	if err == nil || !strings.Contains(err.Error(), startFailed) || !strings.Contains(err.Error(), "exited before it was ready: exit status 5") {
+	h := oasetup.StartHooks{Guard: func() error { return nil },
+		Activate: func(context.Context) error { exited <- errors.New("exit status 5"); return nil },
+		Exited:   exited,
+		Ready:    func(context.Context) (bool, error) { probes++; return false, nil }}
+	err := oasetup.StartInstalled(context.Background(), h)
+	if err == nil || !strings.Contains(err.Error(), oasetup.StartFailed) || !strings.Contains(err.Error(), "exited before it was ready: exit status 5") {
 		t.Fatalf("start after the runtime exited: %v", err)
 	}
 	if probes > 3 {
@@ -211,18 +214,18 @@ func TestStartEndsAtTheReadinessLimitWhenTheRuntimeLivesUnready(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	probes := 0
-	h := startHooks{guard: func() error { return nil },
-		activate: func(context.Context) error { return nil },
-		exited:   make(chan error),
-		ready: func(context.Context) (bool, error) {
+	h := oasetup.StartHooks{Guard: func() error { return nil },
+		Activate: func(context.Context) error { return nil },
+		Exited:   make(chan error),
+		Ready: func(context.Context) (bool, error) {
 			probes++
 			if probes == 3 {
 				cancel() // the readiness limit ends
 			}
 			return false, nil
 		}}
-	err := startInstalled(ctx, h)
-	if err == nil || !strings.Contains(err.Error(), startFailed+": the runtime was not ready within the start limit") {
+	err := oasetup.StartInstalled(ctx, h)
+	if err == nil || !strings.Contains(err.Error(), oasetup.StartFailed+": the runtime was not ready within the start limit") {
 		t.Fatalf("start of a runtime that never gets ready: %v", err)
 	}
 }
@@ -230,11 +233,109 @@ func TestStartEndsAtTheReadinessLimitWhenTheRuntimeLivesUnready(t *testing.T) {
 func TestStartedRuntimeThatIsAlreadyServedIsReady(t *testing.T) {
 	exited := make(chan error, 1)
 	probes := 0
-	h := startHooks{guard: func() error { return nil },
-		activate: func(context.Context) error { exited <- nil; return nil },
-		exited:   exited,
-		ready:    func(context.Context) (bool, error) { probes++; return probes > 2, nil }}
-	if err := startInstalled(context.Background(), h); err != nil {
+	h := oasetup.StartHooks{Guard: func() error { return nil },
+		Activate: func(context.Context) error { exited <- nil; return nil },
+		Exited:   exited,
+		Ready:    func(context.Context) (bool, error) { probes++; return probes > 2, nil }}
+	if err := oasetup.StartInstalled(context.Background(), h); err != nil {
 		t.Fatalf("a second supervisor's exit with the runtime served: %v", err)
+	}
+}
+
+// A supervisor that ends with status 0 while the runtime does not answer
+// ends the start after one more look, well within its limit.
+func TestStartAfterASupervisorEndsWithStatus0LooksOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Until(testWaitDeadline(t)))
+	defer cancel()
+	exited := make(chan error, 1)
+	probes := 0
+	h := oasetup.StartHooks{Guard: func() error { return nil },
+		Activate: func(context.Context) error { exited <- nil; return nil },
+		Exited:   exited,
+		Ready:    func(context.Context) (bool, error) { probes++; return false, nil }}
+	err := oasetup.StartInstalled(ctx, h)
+	if err == nil || !strings.Contains(err.Error(), oasetup.StartFailed+": the started runtime exited before it was ready: exit status 0") {
+		t.Fatalf("start after a supervisor ended with status 0: %v", err)
+	}
+	if probes > 3 {
+		t.Fatalf("start probed %d times after the supervisor ended", probes)
+	}
+}
+
+// Several apps start OpenAbstractions at one moment: one supervisor runs, and
+// every start answers ready when its runtime does.
+func TestFourStartsAtOnceAllAnswerReady(t *testing.T) {
+	if !statusTransportProvesProgram(t) {
+		t.Skip("the Unix fixture cannot prove Program; startup refuses before readiness")
+	}
+	shortClaimWaits(t)
+	o, _ := isolatedRuntime(t)
+	claimPath := filepath.Join(t.TempDir(), "supervisor")
+	claim := func() (string, error) { return claimPath, nil }
+	ctx, cancel := context.WithDeadline(t.Context(), testWaitDeadline(t))
+	defer cancel()
+	stopHosts, endHosts := context.WithCancel(context.Background())
+	defer endHosts()
+	const starts = 4
+	var launches atomic.Int32
+	losersGone := make(chan struct{})
+	var losers atomic.Int32
+	hosts := make(chan error, starts)
+	plan := hostPlan{
+		claim: func(ctx context.Context) (func(), error) { return claimExclusive(ctx, claimPath, hostClaimWait) },
+		start: func(ctx context.Context) (runtimeChild, error) {
+			launches.Add(1)
+			// The runtime comes up only after every other supervisor ended.
+			select {
+			case <-losersGone:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			run := startInProcessRuntime(ctx, o)
+			select {
+			case <-run.ready:
+				return &inProcessChild{run: run}, nil
+			case err := <-run.done:
+				return nil, err
+			}
+		},
+	}
+	results := make(chan error, starts)
+	for range starts {
+		go func() {
+			exited := make(chan error, 1)
+			h := oasetup.StartHooks{Guard: func() error { return nil },
+				Activate: func(context.Context) error {
+					go func() {
+						err := plan.run(stopHosts)
+						if err == nil && stopHosts.Err() == nil {
+							if losers.Add(1) == starts-1 {
+								close(losersGone)
+							}
+						}
+						exited <- err
+						hosts <- err
+					}()
+					return nil
+				},
+				Exited:     exited,
+				Ready:      func(ctx context.Context) (bool, error) { return startReady(ctx, o.endpoint) },
+				Supervised: supervisorClaimHeld(claim)}
+			results <- oasetup.StartInstalled(ctx, h)
+		}()
+	}
+	for range starts {
+		if err := <-results; err != nil {
+			t.Fatalf("a start at the same moment: %v", err)
+		}
+	}
+	if n := launches.Load(); n != 1 {
+		t.Fatalf("%d supervisors started a runtime, want 1", n)
+	}
+	endHosts()
+	for range starts {
+		if err := <-hosts; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

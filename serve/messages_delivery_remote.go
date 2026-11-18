@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -22,7 +23,7 @@ func (s *messageStore) readDeliveryByID(ctx context.Context, id string) (*messag
 		return nil, "", err
 	}
 	var ref messageIDPointer
-	if err = messageStoredJSON(raw, &ref); err != nil || ref.Profile != "messages-id@1" || ref.ID != id || !agentHex(ref.Key, 32) || !agentHex(ref.Token, 24) {
+	if err = messageStoredJSON(raw, &ref); err != nil || ref.Profile != "messages-id@1" || ref.ID != id || !oasetup.AgentHex(ref.Key, 32) || !oasetup.AgentHex(ref.Token, 24) {
 		return nil, "", errors.New("messages: invalid delivery id pointer")
 	}
 	record, err := s.recordForPointer(ctx, messagePointer{Key: ref.Key, Token: ref.Token})

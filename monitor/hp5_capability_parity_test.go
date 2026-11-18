@@ -42,7 +42,7 @@ func TestHP5CredentialsPanelAndPublicClientShareRevisionsAndRefusals(t *testing.
 	const name = "hp5-parity"
 	registration := cwire.Registration{Name: name, Kind: "bearer", Scope: cwire.Scope{
 		Targets: []string{"huggingface.co"}, Consumers: []string{"abstraction.download/http-execution@1"}}, Secret: []byte(secret)}
-	stored, err := holder.Store(ctx, "", registration)
+	stored, err := holder.WithContext(ctx).Store("", registration)
 	if err != nil || stored.Outcome != cwire.StoreOutcomeStored || stored.Revision == "" {
 		t.Fatalf("direct Store: %+v %v", stored, err)
 	}
@@ -59,11 +59,11 @@ func TestHP5CredentialsPanelAndPublicClientShareRevisionsAndRefusals(t *testing.
 	if rotated.Outcome != cwire.RotateOutcomeRotated || rotated.Revision == "" || rotated.Revision == stored.Revision || bytes.Contains(rotatedResponse.Body.Bytes(), []byte(secret)) {
 		t.Fatalf("Panel Rotate: %+v, body %s", rotated, rotatedResponse.Body.Bytes())
 	}
-	directPage, err := holder.List(ctx, "", 32)
+	directPage, err := holder.WithContext(ctx).List("", 32)
 	if err != nil || directPage.Outcome != cwire.PageOutcomePage || len(directPage.Records) != 1 || directPage.Records[0].Revision != rotated.Revision {
 		t.Fatalf("direct List after Panel Rotate: %+v %v", directPage, err)
 	}
-	revoked, err := holder.Revoke(ctx, rotated.Revision, name)
+	revoked, err := holder.WithContext(ctx).Revoke(rotated.Revision, name)
 	if err != nil || revoked.Outcome != cwire.RevokeOutcomeRevoked {
 		t.Fatalf("direct Revoke: %+v %v", revoked, err)
 	}
@@ -85,7 +85,7 @@ func TestHP5CredentialsPanelAndPublicClientShareRevisionsAndRefusals(t *testing.
 	if err := policy.Set(caller, credentials.ActionRead, credentials.ResourceAccount, false); err != nil {
 		t.Fatal(err)
 	}
-	deniedDirect, err := holder.List(ctx, "", 32)
+	deniedDirect, err := holder.WithContext(ctx).List("", 32)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestHP5CredentialsPanelAndPublicClientShareRevisionsAndRefusals(t *testing.
 		t.Fatal(err)
 	}
 	registration.Name = "hp5-direct-denied"
-	deniedEditDirect, err := holder.Store(ctx, "", registration)
+	deniedEditDirect, err := holder.WithContext(ctx).Store("", registration)
 	if err != nil {
 		t.Fatal(err)
 	}

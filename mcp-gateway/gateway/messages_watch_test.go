@@ -21,7 +21,7 @@ type watchFixture struct {
 func (b *watchFixture) MessagesWatch(_ context.Context, in MessagesWatchInput) (MessagesWatchResult, error) {
 	b.calls++
 	b.input = in
-	return MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "r", PendingUntilUnixMs: 2000, AwaitedReplies: new(int64(2)), Wake: "0002", OldestWake: "0001"}, WatchMetadata: WatchMetadata{Context: "native-11111111111111111111111111111111", AsksWake: "0003", OldestAsksWake: "0002", AnswerableAsks: new(int64(4)), WaitingAsks: new(int64(1)), WaitingAsksWake: "0001", PeerFullTools: b.peerChoice, ReplyOnlySender: b.replySender}}, nil
+	return MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "r", PendingUntilUnixMs: 2000, AwaitedReplies: new(int64(2)), Wake: "0002", OldestWake: "0001"}, WatchMetadata: WatchMetadata{Context: "native-11111111111111111111111111111111", PeerFullTools: b.peerChoice, ReplyOnlySender: b.replySender}}, nil
 }
 
 func TestMessagesNativeWatchSchemaAndDedicatedInventory(t *testing.T) {
@@ -46,8 +46,7 @@ func TestMessagesNativeWatchSchemaAndDedicatedInventory(t *testing.T) {
 	}
 	var watch map[string]any
 	if err := json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &watch); err != nil ||
-		len(watch) != 13 || watch["awaited_replies"] != float64(2) || watch["outcome"] != "page" || watch["revision"] != "r" ||
-		watch["answerable_asks"] != float64(4) || watch["waiting_asks"] != float64(1) || watch["waiting_asks_wake"] != "0001" || watch["asks_wake"] != "0003" || watch["oldest_asks_wake"] != "0002" ||
+		len(watch) != 8 || watch["awaited_replies"] != float64(2) || watch["outcome"] != "page" || watch["revision"] != "r" ||
 		watch["context"] != "native-11111111111111111111111111111111" ||
 		watch["pending_until_unix_ms"] != float64(2000) || watch["reply_until_unix_ms"] != float64(0) || watch["wake"] != "0002" || watch["oldest_wake"] != "0001" {
 		t.Fatalf("watch projection changed: %v (%v)", watch, err)
@@ -77,7 +76,7 @@ func TestMessagesNativeWatchSchemaAndDedicatedInventory(t *testing.T) {
 			if len(schema.AnyOf) != 2 {
 				t.Fatalf("watch tools/list must distinguish success and permission results: %s", raw)
 			}
-			for _, field := range []string{"unread", "pending_questions", "oldest_unread_unix_ms", "newest_unread_unix_ms", "awaited_replies", "oldest_wake", "answerable_asks", "oldest_asks_wake", "waiting_asks", "waiting_asks_wake", "peer_full_tools", "reply_only_sender"} {
+			for _, field := range []string{"unread", "pending_questions", "oldest_unread_unix_ms", "newest_unread_unix_ms", "awaited_replies", "oldest_wake", "peer_full_tools", "reply_only_sender"} {
 				if _, present := schema.AnyOf[0].Properties[field]; !present {
 					t.Fatalf("watch tools/list omits approved summary %s: %s", field, raw)
 				}

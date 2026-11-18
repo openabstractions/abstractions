@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -19,8 +20,8 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 )
 
@@ -377,7 +378,7 @@ func TestManagedJobRootSharesTheProviderDefaultAndKeepsOverrides(t *testing.T) {
 	for _, name := range []string{"LOCALAPPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE"} {
 		t.Setenv(name, "")
 	}
-	_, wantErr := runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	_, wantErr := oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 	if _, err := managedJobRoot(""); wantErr == nil || err == nil || err.Error() != wantErr.Error() {
 		t.Fatalf("invalid default error %v; prior state error %v", err, wantErr)
 	}
@@ -391,7 +392,7 @@ func TestManagedJobRootValidatesPlatformBeforeSelectingProviderDefault(t *testin
 		t.Run(platform, func(t *testing.T) {
 			calls := 0
 			got, err := managedJobRootFrom("", func() (string, error) {
-				return runtimeStateDir(platform, getenv, home)
+				return oasetup.RuntimeStateDir(platform, getenv, home)
 			}, func() string {
 				calls++
 				return filepath.Join(root, "nonempty-provider-store")
@@ -406,7 +407,7 @@ func TestManagedJobRootValidatesPlatformBeforeSelectingProviderDefault(t *testin
 func TestRuntimeStateLocation(t *testing.T) {
 	base := privatetest.Dir(t)
 	for _, platform := range []string{"windows", "linux", "darwin"} {
-		got, err := runtimeStateDir(platform, func(string) string { return base }, func() (string, error) { return base, nil })
+		got, err := oasetup.RuntimeStateDir(platform, func(string) string { return base }, func() (string, error) { return base, nil })
 		want := filepath.Join(base, "openabstractions", "runtime-v1")
 		if platform == "darwin" {
 			want = filepath.Join(base, "Library", "Application Support", "openabstractions", "runtime-v1")
@@ -416,11 +417,11 @@ func TestRuntimeStateLocation(t *testing.T) {
 		}
 	}
 	for _, platform := range []string{"windows", "linux", "darwin", "unknown"} {
-		if _, err := runtimeStateDir(platform, func(string) string { return "relative" }, func() (string, error) { return "relative", nil }); err == nil {
+		if _, err := oasetup.RuntimeStateDir(platform, func(string) string { return "relative" }, func() (string, error) { return "relative", nil }); err == nil {
 			t.Fatalf("accepted relative state for %s", platform)
 		}
 	}
-	got, err := runtimeStateDir("linux", func(string) string { return "" }, func() (string, error) { return base, nil })
+	got, err := oasetup.RuntimeStateDir("linux", func(string) string { return "" }, func() (string, error) { return base, nil })
 	if err != nil || got != filepath.Join(base, ".local", "share", "openabstractions", "runtime-v1") {
 		t.Fatalf("Linux default: %q %v", got, err)
 	}

@@ -32,7 +32,7 @@ func TestSetupOwnDownloadCarriesPlanContentAndRehostsUnpinnedOnce(t *testing.T) 
 		if model.ID != "download-result" || digest != want {
 			t.Fatalf("observed evidence supplied the pin: %s %s", model.ID, digest)
 		}
-		args := modelHostHostArgs(root.Store, model.ID, "engine", "provider", plan.EngineArgs, "coding", digest)
+		args := modelHostHostArgs(root.Store, model.ID, plan.EngineArgs, "coding", digest)
 		i := slices.Index(args, "--content")
 		if i < 0 || args[i+1] != want {
 			t.Fatalf("download's command lost the plan pin: %v", args)
@@ -48,7 +48,7 @@ func TestSetupOwnDownloadCarriesPlanContentAndRehostsUnpinnedOnce(t *testing.T) 
 	if writes != 1 {
 		t.Fatalf("already-hosted own download was hosted %d times", writes)
 	}
-	adopted := modelHostHostArgs("external", "adopted", "engine", "provider", plan.EngineArgs, "coding", want)
+	adopted := modelHostHostArgs("external", "adopted", plan.EngineArgs, "coding", want)
 	if pin := slices.Index(adopted, "--content"); pin < 0 || adopted[pin+1] != want {
 		t.Fatalf("adopted copy lost the reviewed content pin: %v", adopted)
 	}

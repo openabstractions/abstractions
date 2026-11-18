@@ -27,7 +27,7 @@ type check struct {
 	Pass   bool   `json:"pass"`
 	Detail string `json:"detail,omitempty"`
 	// Unbuilt names the release a deferred check waits for
-	// (done/JOURNEY-SCOPE.md); it reports as expected unbuilt, not FAIL.
+	// (decisions/JOURNEY-SCOPE.md); it reports as expected unbuilt, not FAIL.
 	Unbuilt string `json:"unbuilt,omitempty"`
 	// Pending names the branch whose fix this check waits for; while the
 	// checkout under test lacks that branch (-unmerged), a failure reports
@@ -99,7 +99,7 @@ func (c check) waitsFor() string {
 }
 
 // deferred records a check the architect deferred to a later release
-// (done/JOURNEY-SCOPE.md). It stays in the report as "expected unbuilt
+// (decisions/JOURNEY-SCOPE.md). It stays in the report as "expected unbuilt
 // (<release>)" and never fails the journey; its detail says whether OA built
 // it, refused it with a sentence, or refused it bare. A bare refusal is the
 // RIGHTS-FLOW bug that the journey's own refusal checks report.
@@ -189,6 +189,7 @@ func registerTimed(order int, name string, budget func(*options) time.Duration, 
 
 func main() {
 	var o options
+	parallel := flag.Int("parallel", 1, "how many journeys run side by side; journeys that use the graphics card or the archive volume run alone")
 	only := flag.String("only", "", "comma-separated journeys to run (default: all of "+names()+")")
 	out := flag.String("out", "", "write the JSON results to this file")
 	flag.StringVar(&o.bin, "bin", "", "folder holding gateway.test.exe and the journey helpers (journey-image.exe, oa-journey-chat.exe, oa-journey-app.exe, oa-journey-picture.exe)")
@@ -296,11 +297,13 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	var results []result
+	var picked []journey
 	for _, j := range journeys {
-		if len(selected) > 0 && !selected[j.name] {
-			continue
+		if len(selected) == 0 || selected[j.name] {
+			picked = append(picked, j)
 		}
+	}
+	runOne := func(j journey) result {
 		r := result{Journey: j.name, Checks: []check{}, Attempt: *receiptAttempt}
 		if o.installedMessaging != nil {
 			r.Images = o.installedMessaging
@@ -315,7 +318,7 @@ func main() {
 		if j.budget != nil {
 			budget = j.budget(&jo)
 		}
-		logf("budget %s", budget)
+		logf("%s budget %s", j.name, budget)
 		e, err := startJourneyEnv(ctx, j.name, &jo, &r, logf)
 		if err != nil {
 			logf("%s did not start: %v", j.name, err)
@@ -338,7 +341,9 @@ func main() {
 		}
 		r.Seconds = time.Since(start).Seconds()
 		r.finish()
-		results = append(results, r)
+		return r
+	}
+	results := runJourneys(picked, *parallel, runOne, func(r result) {
 		fmt.Println(summaryLine(r))
 		for _, c := range r.Checks {
 			mark := "ok  "
@@ -351,7 +356,7 @@ func main() {
 			}
 			fmt.Printf("    %s %s %s\n", mark, c.Name, clip(c.Detail, 400))
 		}
-	}
+	})
 	removeLocalCache(o.work, logf)
 	raw, _ := json.MarshalIndent(results, "", "  ")
 	if *out != "" {
@@ -380,10 +385,11 @@ func startJourneyEnv(ctx context.Context, name string, o *options, r *result, lo
 			return nil, err
 		}
 	}
-	// The rights playground accepts only a runtime named rights-playground-*.
+	// A journey whose program accepts only a runtime of a given name prefix
+	// declares it in isolatedRuntimes.
 	isolated := ""
-	if name == asksAgentJourney {
-		isolated = playgroundIsolatedPrefix + newID()[:16]
+	if prefix := isolatedRuntimes[name]; prefix != "" {
+		isolated = prefix + newID()[:16]
 	}
 	e, err := startEnv(ctx, o.bin, o.runtimeTools, o.work, isolated, logf, o.installedMessaging)
 	if err != nil {
@@ -391,6 +397,10 @@ func startJourneyEnv(ctx context.Context, name string, o *options, r *result, lo
 	}
 	return e, err
 }
+
+// isolatedRuntimes names, per journey, the prefix its isolated runtime's name
+// takes.
+var isolatedRuntimes = map[string]string{}
 
 // removeFixtureHome deletes the temporary fixture home. It holds no link or
 // junction; a file a stopped child still holds stays for the temporary

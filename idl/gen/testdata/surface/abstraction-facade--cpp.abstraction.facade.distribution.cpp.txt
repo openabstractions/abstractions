@@ -1,0 +1,59 @@
+using Raw = std::string
+class Refusal : public std::runtime_error
+  const char* word
+  std::size_t offset
+struct SetupSigner
+  std::string subject
+  std::string sha1
+  std::string sha256
+  std::string issuer
+struct PinnedSetup
+  std::string name
+  std::string url
+  std::string sha256
+  std::int64_t bytes
+  SetupSigner signer
+struct PinnedModule
+  std::string module
+  std::string version
+  std::string sum
+  std::string gomodsum
+struct PinnedAsset
+  std::string name
+  std::string kind
+  std::string url
+  std::string sha256
+  std::int64_t bytes
+  std::string package
+  std::string version
+  std::string surface
+struct CorePin
+  std::int32_t schema
+  std::string version
+  std::string release
+  PinnedSetup setup
+  std::vector<PinnedModule> modules
+  std::vector<PinnedAsset> assets
+inline std::string encode(const CorePin& v)
+inline CorePin decode(std::string_view data)
+T from_json(std::string_view data)
+inline std::string to_json(const CorePin& v)
+inline CorePin from_json<CorePin>(std::string_view data)
+inline std::string to_json(const PinnedSetup& v)
+inline PinnedSetup from_json<PinnedSetup>(std::string_view data)
+inline std::string to_json(const SetupSigner& v)
+inline SetupSigner from_json<SetupSigner>(std::string_view data)
+inline std::string to_json(const PinnedModule& v)
+inline PinnedModule from_json<PinnedModule>(std::string_view data)
+inline std::string to_json(const PinnedAsset& v)
+inline PinnedAsset from_json<PinnedAsset>(std::string_view data)
+inline std::string encode_core_pin(const CorePin& v)
+inline CorePin decode_core_pin(std::string_view in)
+inline std::string encode_pinned_setup(const PinnedSetup& v)
+inline PinnedSetup decode_pinned_setup(std::string_view in)
+inline std::string encode_setup_signer(const SetupSigner& v)
+inline SetupSigner decode_setup_signer(std::string_view in)
+inline std::string encode_pinned_module(const PinnedModule& v)
+inline PinnedModule decode_pinned_module(std::string_view in)
+inline std::string encode_pinned_asset(const PinnedAsset& v)
+inline PinnedAsset decode_pinned_asset(std::string_view in)

@@ -86,14 +86,6 @@ func InstallArchive(ctx context.Context, a Artifact, zipPath, destination string
 	if err != nil {
 		return fmt.Errorf("setup archive: ZIP: %w", err)
 	}
-	if a.InstallIdentity == "tn" {
-		// The pinned upstream archive uses ./ for its root. Normalize only
-		// this fixed package before the ordinary member checks.
-		reader.File = normalizedArchiveMembers(a, reader.File)
-		if err := shortBatchFolder(filepath.Join(destination, "e")); err != nil {
-			return err
-		}
-	}
 	if err := validateMembers(reader.File, a.PeakBytes); err != nil {
 		return err
 	}
@@ -107,9 +99,6 @@ func InstallArchive(ctx context.Context, a Artifact, zipPath, destination string
 		return err
 	}
 	prefix := "." + filepath.Base(destination) + ".stage-"
-	if a.InstallIdentity == "tn" {
-		prefix = ".s-"
-	}
 	stage, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return err
@@ -132,25 +121,9 @@ func InstallArchive(ctx context.Context, a Artifact, zipPath, destination string
 	if same, err := identity.SameFile(filepath.Dir(stage), parent); err != nil || !same {
 		return errors.New("setup archive: staging directory escaped destination parent")
 	}
-	extractRoot := stage
-	if a.InstallIdentity == "tn" {
-		extractRoot = filepath.Join(stage, "e")
-		if err := shortBatchFolder(extractRoot); err != nil {
-			return err
-		}
-	}
-	files, dirs, err := extractMembers(ctx, reader.File, extractRoot, a.PeakBytes)
+	files, dirs, err := extractMembers(ctx, reader.File, stage, a.PeakBytes)
 	if err != nil {
 		return err
-	}
-	if a.InstallIdentity == "tn" {
-		for i := range files {
-			files[i].Path = "e/" + files[i].Path
-		}
-		for i := range dirs {
-			dirs[i] = "e/" + dirs[i]
-		}
-		dirs = append(dirs, "e")
 	}
 	if err := writeArchiveReceipt(stage, a, input.Name(), files, dirs); err != nil {
 		return err

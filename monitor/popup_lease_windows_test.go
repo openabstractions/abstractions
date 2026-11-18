@@ -15,6 +15,7 @@ import (
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	leasewire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/presenter"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/probe"
@@ -266,7 +267,7 @@ func TestPresenterRetriesHoldNoticeWithSameRequest(t *testing.T) {
 	}
 	original := postPresenterNotice
 	t.Cleanup(func() { postPresenterNotice = original })
-	var requests []askclient.NotificationRequest
+	var requests []asksapi.NotificationRequest
 	postPresenterNotice = func(_ context.Context, n presenterNotice) error {
 		requests = append(requests, presenterNoticeRequest(n, time.Now()))
 		if len(requests) == 1 {
@@ -337,8 +338,11 @@ func automaticQuestionFacts(t *testing.T) map[string]map[string]string {
 			"purposes": "Ask you questions: To check with you"},
 		asks.SelfRegisteredNoRequestsKey: {"program": program, "title": "Reader"},
 		asks.AgentEnrollmentKey:          {"program": program, "title": "Reader"},
-		asks.AgentUpdateKey:              {"members": "Claude integration and OpenCode", "membersmore": "", "memberslast": "", "code": code},
-		asks.SystemSecurityLogKey:        {"code": code, "until": until},
+		asks.ConnectKey: {"program": program, "title": "Reader", "name": "reader", "requests": "Ask you questions",
+			"purposes": "Ask you questions: To check with you"},
+		asks.CredentialsFileStoreKey: {"program": program},
+		asks.AgentUpdateKey:          {"members": "Claude integration and OpenCode", "membersmore": "", "memberslast": "", "code": code},
+		asks.SystemSecurityLogKey:    {"code": code, "until": until},
 		asks.ApplicationCommandOnceKey: {"program": program, "operation": "Open ComfyUI", "operationmore": "", "command": "open",
 			"code": code, "until": until},
 		asks.RightsChangeKey: {"requester": "OpenCode", "change": "send tasks to Claude", "program": program,

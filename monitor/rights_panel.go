@@ -39,6 +39,15 @@ func grantVerb(action string) string {
 	return action
 }
 
+// personPhrase is the shared words a set question reads for action, with
+// resource standing for the rule's own; the action itself when none exist.
+func personPhrase(action, resource string) string {
+	if words, ok := grants.PersonWords(action, resource); ok {
+		return words
+	}
+	return action
+}
+
 // rightsActionPlain names every rights action a plain phrase, for the Status
 // page's "Show rules" list and its second list of actions no rule names yet
 // (task 2026-09-23, third first-time-visitor walkthrough: the list otherwise
@@ -118,6 +127,31 @@ var rightsActionPlain = map[string]string{
 	"abstraction.asks/question.ask":      "ask you questions",
 	"abstraction.asks/question.answer":   "answer questions",
 	"abstraction.asks/notification.post": "send you notifications",
+	// The actions below take the set question's shared words.
+	"abstraction.download/operation.restart":            personPhrase("abstraction.download/operation.restart", ""),
+	"abstraction.download/operator.read":                personPhrase("abstraction.download/operator.read", ""),
+	"abstraction.download/partial.delete":               personPhrase("abstraction.download/partial.delete", ""),
+	"abstraction.download/schedule.raise":               personPhrase("abstraction.download/schedule.raise", ""),
+	"abstraction.storage/holds.manage":                  personPhrase("abstraction.storage/holds.manage", ""),
+	"abstraction.storage/operator.read":                 personPhrase("abstraction.storage/operator.read", ""),
+	"abstraction.router/resident.load":                  personPhrase("abstraction.router/resident.load", ""),
+	"abstraction.router/resident.unload":                personPhrase("abstraction.router/resident.unload", ""),
+	"abstraction.resource/lend":                         personPhrase("abstraction.resource/lend", ""),
+	"abstraction.facade/remote.serve":                   personPhrase("abstraction.facade/remote.serve", ""),
+	"abstraction.facade/application.message_full_tools": personPhrase("abstraction.facade/application.message_full_tools", ""),
+	"abstraction.facade/application.message_interrupt":  personPhrase("abstraction.facade/application.message_interrupt", ""),
+	"abstraction.facade/application.message_retain":     personPhrase("abstraction.facade/application.message_retain", ""),
+	"abstraction.facade/application.message_start":      personPhrase("abstraction.facade/application.message_start", ""),
+	"abstraction.facade/application.message":            "send messages to other apps",
+	"abstraction.facade/application.receive":            "receive messages under a name",
+	"abstraction.facade/command.read":                   personPhrase("abstraction.facade/command.read", "app:another app"),
+	"abstraction.facade/command.reveal":                 personPhrase("abstraction.facade/command.reveal", "app:another app"),
+	"abstraction.facade/command.propose":                personPhrase("abstraction.facade/command.propose", "app:another app"),
+	"abstraction.facade/command.edit":                   personPhrase("abstraction.facade/command.edit", "app:another app"),
+	"abstraction.facade/command.commit":                 personPhrase("abstraction.facade/command.commit", "app:another app"),
+	"abstraction.facade/command.spend":                  personPhrase("abstraction.facade/command.spend", "app:another app"),
+	"abstraction.facade/command.destroy":                personPhrase("abstraction.facade/command.destroy", "app:another app"),
+	"abstraction.facade/command.send":                   personPhrase("abstraction.facade/command.send", "app:another app"),
 }
 
 // rightsEdit is one conditional policy change the person made in the panel.
@@ -378,7 +412,7 @@ func (e rightsEdit) valid() bool {
 	case "set":
 		return target && rightsProgram(e.Program) && e.lifetimeValid() && (e.Why == "" || rightsText(e.Why, 256))
 	case "revoke":
-		// A paired computer's permit is revoked by its pinned subject from the
+		// A paired PC's permit is revoked by its pinned subject from the
 		// Activity row it woke a conversation in (VISION 2026-10-31); only the
 		// person's question grants it, so the Panel sets none.
 		return target && (rightsProgram(e.Program) || remote.ValidSubjectProgram(e.Program)) && !e.Permit && e.TTLMS == 0 && e.Why == ""
@@ -504,7 +538,7 @@ func (p *servicePanel) rights(w http.ResponseWriter, r *http.Request) {
 			panelError(w, err)
 			return
 		}
-		page, err := holder.List(ctx, r.URL.Query().Get("cursor"), 32)
+		page, err := holder.WithContext(ctx).List(r.URL.Query().Get("cursor"), 32)
 		if err != nil {
 			panelError(w, err)
 			return
@@ -587,17 +621,26 @@ func (p *servicePanel) rights(w http.ResponseWriter, r *http.Request) {
 		panelJSON(w, view)
 		return
 	}
-	var result any
-	switch edit.Edit {
-	case "set":
-		rule := rightsclient.PolicyRule{Subject: subject, Action: edit.Action, Resource: edit.Resource, Permit: edit.Permit}
-		if edit.TTLMS != 0 || edit.Why != "" {
-			result, err = operator.SetRuleForContext(ctx, edit.Revision, rule, time.Duration(edit.TTLMS)*time.Millisecond, edit.Why)
-		} else {
-			result, err = operator.SetRuleContext(ctx, edit.Revision, rule)
+	helper, paired := pairedHelper(ctx, edit.Account, edit.Program, edit.Action)
+	write := func(revision string, subject rightsclient.Subject) (rwire.PolicyEdit, error) {
+		switch edit.Edit {
+		case "set":
+			rule := rightsclient.PolicyRule{Subject: subject, Action: edit.Action, Resource: edit.Resource, Permit: edit.Permit}
+			if edit.TTLMS != 0 || edit.Why != "" {
+				return operator.SetRuleForContext(ctx, revision, rule, time.Duration(edit.TTLMS)*time.Millisecond, edit.Why)
+			}
+			return operator.SetRuleContext(ctx, revision, rule)
+		default:
+			return operator.RevokeRuleContext(ctx, revision, subject, edit.Action, edit.Resource)
 		}
-	case "revoke":
-		result, err = operator.RevokeRuleContext(ctx, edit.Revision, subject, edit.Action, edit.Resource)
+	}
+	result, err := write(edit.Revision, subject)
+	if err == nil && paired && result.Outcome == rwire.PolicyEditOutcomeApplied {
+		// The row is one app: the helper takes the same answer.
+		var second rwire.PolicyEdit
+		if second, err = write(result.Revision, rightsclient.Subject{Account: edit.Account, Program: helper}); err == nil {
+			result.Revision = second.Revision
+		}
 	}
 	if err != nil {
 		panelError(w, err)
@@ -617,6 +660,10 @@ func (p *servicePanel) editSelectorRights(ctx context.Context, w http.ResponseWr
 	subject := rightsclient.Subject{Account: edit.Account, Program: edit.Program}
 	p.logAction(ctx, "rights."+edit.Edit, map[string]string{"rights.revision": edit.Revision, "rights.action": edit.Action, "rights.profile": edit.ResourceProfile})
 	var result rwire.SelectorEdit
+	helper, paired := "", false
+	if edit.Edit != "remove_bundle" && edit.BundleRef == "" {
+		helper, paired = pairedHelper(ctx, edit.Account, edit.Program, edit.Action)
+	}
 	if edit.Edit == "remove_bundle" {
 		result, err = operator.RemoveBundleContext(ctx, edit.Revision, subject, edit.BundleOriginID)
 	} else {
@@ -633,6 +680,19 @@ func (p *servicePanel) editSelectorRights(ctx context.Context, w http.ResponseWr
 				result, err = operator.SetSelectorRuleContext(ctx, edit.Revision, rwire.SelectorRule{Subject: subject, Selection: selection, Permit: edit.Permit}, time.Duration(edit.TTLMS)*time.Millisecond, edit.Why)
 			} else {
 				result, err = operator.RemoveSelectorRuleContext(ctx, edit.Revision, subject, selection)
+			}
+			if err == nil && paired && result.Outcome == rwire.PolicyEditOutcomeApplied {
+				// The row is one app: the helper takes the same answer.
+				also := rightsclient.Subject{Account: edit.Account, Program: helper}
+				var second rwire.SelectorEdit
+				if edit.Edit == "set" {
+					second, err = operator.SetSelectorRuleContext(ctx, result.Revision, rwire.SelectorRule{Subject: also, Selection: selection, Permit: edit.Permit}, time.Duration(edit.TTLMS)*time.Millisecond, edit.Why)
+				} else {
+					second, err = operator.RemoveSelectorRuleContext(ctx, result.Revision, also, selection)
+				}
+				if err == nil {
+					result.Revision = second.Revision
+				}
 			}
 		}
 	}

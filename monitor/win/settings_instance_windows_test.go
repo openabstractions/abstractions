@@ -129,18 +129,38 @@ func TestSettingsInstanceHandsPageToOpenWindow(t *testing.T) {
 			opened <- w
 		})
 	}()
-	w := <-opened
-	defer func() { w.Do(w.Close); <-done }()
+	w := receiveInTime(t, opened, "the window to open")
+	defer func() { w.Do(w.Close); receiveInTime(t, done, "the window to close") }()
 	for _, page := range []string{"questions", "no-such-page"} {
 		_, forwarded, err := claimSettingsInstance(key, page)
 		if err != nil || !forwarded {
 			t.Fatalf("%s: forwarded=%v err=%v", page, forwarded, err)
 		}
 	}
-	if got := <-handed; got != "oa://panel/rights?k=key" {
+	if got := receiveInTime(t, handed, "the questions page"); got != "oa://panel/rights?k=key" {
 		t.Fatalf("questions: %q", got)
 	}
-	if got := <-handed; got != "" {
+	if got := receiveInTime(t, handed, "the unknown page"); got != "" {
 		t.Fatalf("unknown page navigated to %q", got)
+	}
+}
+
+// receiveInTime takes one value from c. A forwarded page whose message timed
+// out never arrives; the wait then fails the test before its deadline.
+func receiveInTime[T any](t *testing.T, c <-chan T, what string) T {
+	t.Helper()
+	var expired <-chan time.Time
+	if deadline, ok := t.Deadline(); ok {
+		timer := time.NewTimer(time.Until(deadline) * 9 / 10)
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case v := <-c:
+		return v
+	case <-expired:
+		t.Fatalf("no answer for %s before the test's deadline", what)
+		var zero T
+		return zero
 	}
 }

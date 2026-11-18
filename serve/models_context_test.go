@@ -5,11 +5,13 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
+	modelservice "github.com/openabstractions/abstraction-model/go/service"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -30,7 +32,7 @@ func (f fakeTypedContext) ReadTypedContext(context.Context, []string) (configwir
 // whole engine context divided by its slots. Qwen3.6 35B on a machine whose
 // memory is unknown runs its trained 262144 tokens in one slot (ruling BB).
 func TestHostedContextsReportOneConversation(t *testing.T) {
-	entries := codeCatalogue(context.Background())
+	entries := codeCatalogue(context.Background(), nil)
 	if len(entries) == 0 {
 		t.Fatal("no curated code entry")
 	}
@@ -50,7 +52,7 @@ func TestHostedContextsReportOneConversation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			choice := modelContextChoice(func() (typedContextReader, error) { return tc.choice, nil })
-			read := hostedContexts(models, entries, planConversationContext(func() int64 { return tc.pool }, choice))
+			read := hostedContexts(models, entries, chatCatalogue(context.Background(), nil), planConversationContext(func(ctx context.Context) modelservice.Catalogue { return chatCatalogue(ctx, nil) }, func() int64 { return tc.pool }, choice))
 			got := read(context.Background(), []string{"qwen3.6-35b-a3b", "unpinned"})
 			if got["qwen3.6-35b-a3b"] != tc.want || len(got) != 1 {
 				t.Fatalf("contexts %v, want qwen at %d only", got, tc.want)
@@ -94,4 +96,29 @@ func TestModelHostContextReadIsQuietForItsOwnRegistration(t *testing.T) {
 		t.Fatalf("model host read %s after Keep", d.Outcome)
 	}
 	var _ host.QuietDecider = r
+}
+
+// A pinned variant the coding ranking leaves out reports the person's chosen
+// size before its load, as the model host plans it at the load.
+func TestAPinnedVariantReportsTheChosenContextBeforeItsLoad(t *testing.T) {
+	file := func(name, hex string) []modelservice.OfferFile {
+		return []modelservice.OfferFile{{Name: name, Digest: "sha256:" + strings.Repeat(hex, 64), Size: 1 << 30}}
+	}
+	catalogue := modelservice.NewCatalogue("chat-test", "1.0.0", []modelservice.Offer{
+		{Model: "base", Chat: true, MaxContext: 262144, Files: file("Base-35B-Q8_0.gguf", "a")},
+		{Model: "variant", Chat: true, MaxContext: 262144, BaseModel: "base", Files: file("Base-35B-Q4_K_M.gguf", "b")},
+	})
+	variant, ok := catalogue.Entry("sha256:"+strings.Repeat("b", 64), 1<<30)
+	if !ok {
+		t.Fatal("the variant has no catalogue entry")
+	}
+	models := []hostedModel{{Name: "variant", Store: "hf", Object: "weights", Content: variant.Digest + ":" + strconv.FormatInt(variant.DownloadBytes, 10)}}
+	choice := modelContextChoice(func() (typedContextReader, error) {
+		return fakeTypedContext{values: map[string]string{variant.Family: "65536"}}, nil
+	})
+	contexts := planConversationContext(func(context.Context) modelservice.Catalogue { return catalogue }, func() int64 { return 0 }, choice)
+	got := hostedContexts(models, nil, catalogue, contexts)(t.Context(), []string{"variant"})
+	if got["variant"] != 65536 {
+		t.Fatalf("contexts %v, want the variant at the chosen 65536", got)
+	}
 }

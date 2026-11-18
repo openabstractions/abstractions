@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,7 +57,7 @@ func (f *presenterFake) supervision(t *testing.T, image string, ticks int, cance
 // popup (the presenter's poll and present are monitor's tray presenter
 // tests).
 func TestSupervisorKeepsSessionPresenterRunning(t *testing.T) {
-	image := filepath.Join(t.TempDir(), presenterImage)
+	image := filepath.Join(t.TempDir(), oasetup.PresenterImage)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := &presenterFake{}
@@ -72,7 +73,7 @@ func TestSupervisorKeepsSessionPresenterRunning(t *testing.T) {
 	if len(f.launches) != 2 || !slices.Equal(f.launches[0], want) || !slices.Equal(f.launches[1], want) {
 		t.Fatal("presenter not started, or not restarted after it exited", f.launches)
 	}
-	if filepath.Base(f.launches[0][0]) == legacyPresenterImage {
+	if filepath.Base(f.launches[0][0]) == oasetup.LegacyPresenterImage {
 		t.Fatal("the supervisor started the Panel")
 	}
 }
@@ -83,7 +84,7 @@ func TestSupervisorBacksOffAPresenterThatKeepsExiting(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := &presenterFake{}
-	s := f.supervision(t, filepath.Join(t.TempDir(), presenterImage), 6, cancel, func(int) {
+	s := f.supervision(t, filepath.Join(t.TempDir(), oasetup.PresenterImage), 6, cancel, func(int) {
 		f.mu.Lock()
 		f.running = false
 		f.mu.Unlock()
@@ -101,11 +102,11 @@ func TestSupervisorStartsThePresenterWhenTheDesktopReturns(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := &presenterFake{}
-	s := f.supervision(t, filepath.Join(t.TempDir(), presenterImage), 9, cancel, nil)
+	s := f.supervision(t, filepath.Join(t.TempDir(), oasetup.PresenterImage), 9, cancel, nil)
 	attempts, launch := 0, s.launch
 	s.launch = func(image, dir string, args ...string) error {
 		if attempts++; attempts <= 7 {
-			return errNoShell
+			return oasetup.ErrNoShell
 		}
 		return launch(image, dir, args...)
 	}
@@ -131,7 +132,7 @@ func TestSupervisorStartsNoPresenterWithoutImageOrDuringUpgrade(t *testing.T) {
 	for _, mode := range []string{"absent", "upgrade"} {
 		ctx, cancel := context.WithCancel(context.Background())
 		f := &presenterFake{}
-		s := f.supervision(t, filepath.Join(t.TempDir(), presenterImage), 3, cancel, nil)
+		s := f.supervision(t, filepath.Join(t.TempDir(), oasetup.PresenterImage), 3, cancel, nil)
 		if mode == "absent" {
 			s.image = func() (string, error) { return "", os.ErrNotExist }
 		} else {
@@ -149,7 +150,7 @@ func TestSupervisorStartsNoPresenterWithoutImageOrDuringUpgrade(t *testing.T) {
 // An elevated desktop shell is logged once when the supervisor finds it and
 // once when the shell is unelevated again, never on every check.
 func TestSupervisorLogsAnElevatedShellOnce(t *testing.T) {
-	image := filepath.Join(t.TempDir(), presenterImage)
+	image := filepath.Join(t.TempDir(), oasetup.PresenterImage)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := &presenterFake{}
@@ -159,7 +160,7 @@ func TestSupervisorLogsAnElevatedShellOnce(t *testing.T) {
 	s.launch = func(image, dir string, args ...string) error {
 		attempts++
 		if attempts <= 4 {
-			return fmt.Errorf("%w: %w", errNoShell, errShellElevated)
+			return fmt.Errorf("%w: %w", oasetup.ErrNoShell, oasetup.ErrShellElevated)
 		}
 		return launch(image, dir, args...)
 	}

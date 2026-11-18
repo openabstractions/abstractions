@@ -92,7 +92,8 @@ pub mod connection_state
   pub const TURNED_OFF: &str
   pub const NOT_TURNED_ON: &str
   pub const APP_MISSING: &str
-  pub const ALL: [&str; 8]
+  pub const WAITING_FOR_YOU: &str
+  pub const ALL: [&str; 9]
 pub mod connected_by
   pub const YOUR_INSTALL: &str
   pub const INSTALL: &str
@@ -253,6 +254,7 @@ pub struct OwnRegistration
   revision: ::std::string::String
   state: OwnRegistrationState
   keep: ::std::option::Option<OwnRegistrationKeep>
+  providers: ::std::vec::Vec<OAImported2>
 pub struct OwnRegistrationPage
   outcome: Outcome
   cursor: ::std::string::String
@@ -273,24 +275,24 @@ pub struct OpenResult
   handle: ::std::string::String
 pub struct DescribeResult
   outcome: Outcome
-  answer: ::std::option::Option<OAImported2>
+  answer: ::std::option::Option<OAImported3>
   reason: ::std::string::String
 pub struct CommandsResult
   outcome: Outcome
-  answer: ::std::option::Option<OAImported3>
+  answer: ::std::option::Option<OAImported4>
   reason: ::std::string::String
 pub struct CallResult
   outcome: Outcome
-  answer: ::std::option::Option<OAImported4>
+  answer: ::std::option::Option<OAImported5>
   reason: ::std::string::String
 pub struct CallWithDetailResult
   outcome: Outcome
-  answer: ::std::option::Option<OAImported4>
+  answer: ::std::option::Option<OAImported5>
   reason: ::std::string::String
   detail: ::std::string::String
 pub struct ActivationConfiguration
-  expected: OAImported5
-  activation: ::std::option::Option<OAImported6>
+  expected: OAImported6
+  activation: ::std::option::Option<OAImported7>
 pub struct LocalHostDeclaration
   base: ::std::string::String
   profiles: ::std::vec::Vec<::std::string::String>
@@ -310,27 +312,23 @@ pub struct LocalHostObservation
   cursor: ::std::string::String
   host: ::std::option::Option<LocalHost>
   reason: ::std::string::String
-pub struct FormerStartProfile
-  name: ::std::string::String
-  chat_settings_wake: bool
-  receives_before_chat_named: bool
 pub struct Integration
   name: ::std::string::String
   title: ::std::string::String
   signer: ::std::string::String
   self_registers: bool
-  helper_images: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
   download: ::std::string::String
   core_min: ::std::string::String
   core_below: ::std::string::String
   labels: ::std::vec::Vec<::std::string::String>
-  former_start_profile: ::std::option::Option<FormerStartProfile>
+  application: ::std::string::String
+  replaces: ::std::vec::Vec<::std::string::String>
 pub struct Integrations
   integrations: ::std::vec::Vec<Integration>
 pub struct ModelOfferDownloadPlan
   outcome: Outcome
   reason: ::std::string::String
-  offer: ::std::option::Option<OAImported7>
+  offer: ::std::option::Option<OAImported8>
   total_size: ::std::option::Option<i64>
   token: ::std::string::String
 pub struct ModelOfferRow
@@ -353,6 +351,7 @@ pub struct ApplicationConnection
   connected_by: ::std::option::Option<::std::string::String>
   integration_version: ::std::string::String
   app_version: ::std::string::String
+  host: ::std::string::String
 pub struct ApplicationConnectionPage
   outcome: Outcome
   cursor: ::std::string::String
@@ -406,26 +405,26 @@ pub trait Applications
   fn find_agent_update(&self, request: AgentUpdateRequest) -> ::std::result::Result<AgentUpdateResult, Self::Error>
   fn prepare_agent_update(&self, request: AgentUpdateRequest) -> ::std::result::Result<AgentUpdateResult, Self::Error>
   fn commit_agent_update(&self, intent: ::std::string::String) -> ::std::result::Result<AgentUpdateResult, Self::Error>
-  fn set_activation(&self, request: ActivationConfiguration) -> ::std::result::Result<OAImported8, Self::Error>
-  fn reconcile_activation(&self, expected: OAImported5) -> ::std::result::Result<OAImported8, Self::Error>
-  fn confirm_receiver_start(&self, recipe_digest: ::std::string::String) -> ::std::result::Result<OAImported8, Self::Error>
+  fn set_activation(&self, request: ActivationConfiguration) -> ::std::result::Result<OAImported9, Self::Error>
+  fn reconcile_activation(&self, expected: OAImported6) -> ::std::result::Result<OAImported9, Self::Error>
+  fn confirm_receiver_start(&self, recipe_digest: ::std::string::String) -> ::std::result::Result<OAImported9, Self::Error>
   fn read_agent_enrollment(&self, application: ::std::string::String) -> ::std::result::Result<AgentEnrollmentResult, Self::Error>
   fn set_agent_enrollment(&self, request: AgentEnrollmentRequest) -> ::std::result::Result<AgentEnrollmentResult, Self::Error>
   fn register(&self, request: RegisterRequest) -> ::std::result::Result<Change, Self::Error>
-  fn ask_confirmation(&self, application: ::std::string::String) -> ::std::result::Result<OAImported8, Self::Error>
+  fn ask_confirmation(&self, application: ::std::string::String) -> ::std::result::Result<OAImported9, Self::Error>
   fn remove(&self, request: ChangeRequest) -> ::std::result::Result<Change, Self::Error>
-  fn announce(&self, key: ::std::string::String, presence: OAImported9) -> ::std::result::Result<OAImported8, Self::Error>
-  fn withdraw(&self, application: ::std::string::String, instance: ::std::string::String) -> ::std::result::Result<OAImported8, Self::Error>
-  fn hold(&self, application: ::std::string::String, instance: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OAImported8, Self::Error>
+  fn announce(&self, key: ::std::string::String, presence: OAImported10) -> ::std::result::Result<OAImported9, Self::Error>
+  fn withdraw(&self, application: ::std::string::String, instance: ::std::string::String) -> ::std::result::Result<OAImported9, Self::Error>
+  fn hold(&self, application: ::std::string::String, instance: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OAImported9, Self::Error>
   fn observe(&self, query: Query) -> ::std::result::Result<Page, Self::Error>
   fn observe_own(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OwnRegistrationPage, Self::Error>
   fn activate(&self, key: ::std::string::String, request: ActivateRequest) -> ::std::result::Result<ActivationResult, Self::Error>
-  fn describe(&self, query: OAImported10) -> ::std::result::Result<DescribeResult, Self::Error>
+  fn describe(&self, query: OAImported11) -> ::std::result::Result<DescribeResult, Self::Error>
   fn open(&self, key: ::std::string::String, request: OpenRequest) -> ::std::result::Result<OpenResult, Self::Error>
-  fn describe_open(&self, query: OAImported11) -> ::std::result::Result<DescribeResult, Self::Error>
-  fn commands(&self, query: OAImported12) -> ::std::result::Result<CommandsResult, Self::Error>
-  fn call(&self, key: ::std::string::String, call: OAImported13) -> ::std::result::Result<CallResult, Self::Error>
-  fn call_with_detail(&self, key: ::std::string::String, call: OAImported13) -> ::std::result::Result<CallWithDetailResult, Self::Error>
+  fn describe_open(&self, query: OAImported12) -> ::std::result::Result<DescribeResult, Self::Error>
+  fn commands(&self, query: OAImported13) -> ::std::result::Result<CommandsResult, Self::Error>
+  fn call(&self, key: ::std::string::String, call: OAImported14) -> ::std::result::Result<CallResult, Self::Error>
+  fn call_with_detail(&self, key: ::std::string::String, call: OAImported14) -> ::std::result::Result<CallWithDetailResult, Self::Error>
   fn read_sign_in_start(&self) -> ::std::result::Result<SignInStartResult, Self::Error>
   fn request_setup(&self, setup_use: ::std::string::String) -> ::std::result::Result<SetupResult, Self::Error>
   fn receive_setup_request(&self, after: ::std::string::String) -> ::std::result::Result<SetupRequestRead, Self::Error>
@@ -440,8 +439,8 @@ pub trait ApplicationsOperator
   type Error
   fn list_model_offers(&self, cursor: ::std::string::String) -> ::std::result::Result<ModelOfferPage, Self::Error>
   fn read_model_offer(&self, provider: ::std::string::String, model: ::std::string::String, engine: ::std::string::String) -> ::std::result::Result<ModelOfferDownloadPlan, Self::Error>
-  fn reserve_offer_download(&self, plan: ::std::string::String, key: ::std::string::String) -> ::std::result::Result<OAImported14, Self::Error>
-  fn expect_connect(&self, expectation: ConnectExpectation) -> ::std::result::Result<OAImported8, Self::Error>
+  fn reserve_offer_download(&self, plan: ::std::string::String, key: ::std::string::String) -> ::std::result::Result<OAImported15, Self::Error>
+  fn expect_connect(&self, expectation: ConnectExpectation) -> ::std::result::Result<OAImported9, Self::Error>
   fn connect(&self, request: ChangeRequest) -> ::std::result::Result<ConnectResult, Self::Error>
   fn remove_for_person(&self, request: ChangeRequest) -> ::std::result::Result<Change, Self::Error>
   fn removals_for_person(&self, cursor: ::std::string::String) -> ::std::result::Result<RemovalPage, Self::Error>
@@ -549,8 +548,6 @@ pub fn encode_local_host_document(v: &LocalHost) -> ::std::result::Result<::std:
 pub fn decode_local_host_document(data: &[u8]) -> ::std::result::Result<LocalHost, Refusal>
 pub fn encode_local_host_observation_document(v: &LocalHostObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_local_host_observation_document(data: &[u8]) -> ::std::result::Result<LocalHostObservation, Refusal>
-pub fn encode_former_start_profile_document(v: &FormerStartProfile) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
-pub fn decode_former_start_profile_document(data: &[u8]) -> ::std::result::Result<FormerStartProfile, Refusal>
 pub fn encode_integration_document(v: &Integration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_integration_document(data: &[u8]) -> ::std::result::Result<Integration, Refusal>
 pub fn encode_integrations_document(v: &Integrations) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -712,9 +709,6 @@ pub mod internal
   pub fn decode_local_host_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LocalHostObservation, usize), super::Refusal>
   pub fn check_local_host_observation(v: &super::LocalHostObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_local_host_observation_at(v: &super::LocalHostObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
-  pub fn decode_former_start_profile_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::FormerStartProfile, usize), super::Refusal>
-  pub fn check_former_start_profile(v: &super::FormerStartProfile, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
-  pub fn encode_former_start_profile_at(v: &super::FormerStartProfile, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_integration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Integration, usize), super::Refusal>
   pub fn check_integration(v: &super::Integration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_integration_at(v: &super::Integration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

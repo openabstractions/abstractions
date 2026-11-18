@@ -3,9 +3,12 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -25,11 +28,19 @@ func messagesDiscoveryFixture(t *testing.T) *messagesObserveRun {
 
 func messagesDiscoveryAgent(t *testing.T, f *messagesObserveRun, name, title string, enrolled bool) {
 	t.Helper()
+	messagesDiscoveryAgentAt(t, f, name, title, enrolled, filepath.Join(t.TempDir(), name+".exe"))
+}
+
+// messagesDiscoveryAgentAt is messagesDiscoveryAgent with its image at image.
+func messagesDiscoveryAgentAt(t *testing.T, f *messagesObserveRun, name, title string, enrolled bool, image string) {
+	t.Helper()
 	raw, err := os.ReadFile(f.otherProgram)
 	if err != nil {
 		t.Fatal(err)
 	}
-	image := filepath.Join(t.TempDir(), name+".exe")
+	if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(image, raw, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +71,9 @@ func TestMessagesDiscoveryBeforePermissionDisclosesOnlyEligibleNames(t *testing.
 	if err != nil || page.Outcome != msg.OutcomePage || len(page.Inboxes) != 0 || len(page.NeedsPermission) != 2 {
 		t.Fatal(page, err)
 	}
-	if page.NeedsPermission[0] != (msg.AgentApplication{Program: "app:other-agent", Title: "Fixture agent"}) || page.NeedsPermission[1] != (msg.AgentApplication{Program: "app:third-agent", Title: "Third agent"}) {
+	// The fixture registers every enrolled agent as "Fixture agent": a shared
+	// title is listed with its program's file name, as the person reads it.
+	if page.NeedsPermission[0] != (msg.AgentApplication{Program: "app:other-agent", Title: "Fixture agent (observer-peer)"}) || page.NeedsPermission[1] != (msg.AgentApplication{Program: "app:third-agent", Title: "Third agent"}) {
 		t.Fatal(page.NeedsPermission)
 	}
 	raw := string(msg.EncodeInboxPage(&page))
@@ -263,5 +276,43 @@ func TestMessagesDiscoveryEmptyListsPreservePrepareOutcomes(t *testing.T) {
 		if err != nil || len(entries) != 0 {
 			t.Fatal("Prepare accepted a message", name, entries, err)
 		}
+	}
+}
+
+func TestTheAgentNamesReadOpensNoConversation(t *testing.T) {
+	f := messagesDiscoveryFixture(t)
+	messagesDiscoveryAgent(t, f, "permitted-agent", "Permitted agent", true)
+	messagesDiscoveryAgent(t, f, "asking-agent", "Asking agent", true)
+	messagesDiscoveryAgent(t, f, "unenrolled-agent", "Hidden unenrolled", false)
+	messagesDiscoveryAgent(t, f, "denied-agent", "Hidden denied", true)
+	policy := f.reader.host.messageRights.policy
+	for target, allowed := range map[string]bool{"app:permitted-agent": true, "app:denied-agent": false, "app:other-agent": false} {
+		if err := policy.Set(f.self, ActionApplicationMessage, target, allowed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.run.d.refreshMessageParties(f.run.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var warmed atomic.Int32
+	f.run.d.messageAttachWarm = func(ctx context.Context, _ []string) bool {
+		warmed.Add(1)
+		<-ctx.Done()
+		return false
+	}
+	out, err := f.reader.AgentApplicationsList()
+	if err != nil || out.Outcome != msg.OutcomePage {
+		t.Fatal(out, err)
+	}
+	var titles []string
+	for _, agent := range out.AgentApplications {
+		titles = append(titles, agent.Program+"="+agent.Title)
+	}
+	slices.Sort(titles)
+	if strings.Join(titles, ",") != "app:asking-agent=Asking agent,app:permitted-agent=Permitted agent" {
+		t.Fatalf("agent_applications = %v", out.AgentApplications)
+	}
+	if n := warmed.Load(); n != 0 {
+		t.Fatalf("the names read ran discovery %d times", n)
 	}
 }

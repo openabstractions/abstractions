@@ -3,11 +3,9 @@
 package setup
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"unsafe"
 
@@ -16,7 +14,6 @@ import (
 )
 
 const oaUpgradeCode = "{CEEF6550-5E44-4E83-8E18-A855C9D941CA}"
-const modelHostFeatureID = "ModelHost"
 
 const (
 	msiSuccess     = 0
@@ -31,7 +28,6 @@ var msi = windows.NewLazySystemDLL("msi.dll")
 var enumRelated = msi.NewProc("MsiEnumRelatedProductsW")
 var productInfo = msi.NewProc("MsiGetProductInfoW")
 var queryFeature = msi.NewProc("MsiQueryFeatureStateW")
-var configureFeature = msi.NewProc("MsiConfigureFeatureW")
 
 func querySelectionProviderFeature() (FeatureStatus, string, error) {
 	return queryEngineFeature(SelectionEngine)
@@ -41,7 +37,14 @@ func queryEngineFeature(engine AppID) (FeatureStatus, string, error) {
 	if !featureEngine(engine) {
 		return FeatureStatus{}, "", errors.New("unknown installed engine feature")
 	}
-	return queryAdapter(engineProgram(engine), engineFeatureTitle(engine))
+	if runtime.GOARCH != "amd64" {
+		return queryAdapter(engineProgram(engine), engineFeatureTitle(engine))
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return FeatureStatus{}, "", err
+	}
+	return engineAdapterPresence(program, engine, engineProgram(engine), engineFeatureTitle(engine)), "", nil
 }
 
 // queryAdapter reads an adapter every x64 core installs by its program in
@@ -57,51 +60,7 @@ func queryAdapter(providerBinary, title string) (FeatureStatus, string, error) {
 	return adapterPresence(program, providerBinary, title), "", nil
 }
 
-func queryModelHostFeature() (FeatureStatus, string, error) {
-	program, err := os.Executable()
-	if err != nil {
-		return FeatureStatus{}, "", err
-	}
-	return modelHostFeatureAt(program, nil)
-}
-
-// modelHostFeatureAt reads the ModelHost feature of the core product
-// installed where program runs from, and that product's code.
-func modelHostFeatureAt(program string, core CoreProduct) (FeatureStatus, string, error) {
-	if runtime.GOARCH != "amd64" {
-		return FeatureStatus{Reason: "The OpenAbstractions ModelHost feature requires Windows x64", Unsupported: true}, "", nil
-	}
-	tools, ok := InstalledTools(program)
-	if !ok {
-		return FeatureStatus{Reason: "Open the installed OpenAbstractions Panel to add the llama.cpp feature"}, "", nil
-	}
-	if core == nil {
-		core = windowsInstallerProduct
-	}
-	selected, state, err := core(filepath.Dir(tools), modelHostFeatureID)
-	if err != nil {
-		return FeatureStatus{}, "", err
-	}
-	if selected == "" {
-		return FeatureStatus{Reason: "Install the current OpenAbstractions core package before adding ModelHost"}, "", nil
-	}
-	switch state {
-	case FeatureAbsent:
-		return FeatureStatus{Available: true, Reason: "Add the optional ModelHost feature to this OpenAbstractions installation"}, selected, nil
-	case FeatureLocal:
-		info, err := os.Lstat(filepath.Join(tools, "modelhostd.exe"))
-		if err != nil || !info.Mode().IsRegular() {
-			return FeatureStatus{Available: true, Reason: "Repair the ModelHost feature; its provider program is missing"}, selected, nil
-		}
-		return FeatureStatus{Available: true, Installed: true}, selected, nil
-	case FeatureUnknown:
-		return FeatureStatus{Reason: "Update the OpenAbstractions core package to one with ModelHost"}, selected, nil
-	default:
-		return FeatureStatus{Available: true, Reason: "The ModelHost feature must be installed locally"}, selected, nil
-	}
-}
-
-// windowsInstallerProduct is the CoreProduct of this computer's Windows
+// windowsInstallerProduct is the CoreProduct of this PC's Windows
 // Installer: the OA product whose install location is root.
 func windowsInstallerProduct(root, featureID string) (string, FeatureState, error) {
 	products, err := relatedProducts(oaUpgradeCode)
@@ -135,33 +94,6 @@ func windowsInstallerProduct(root, featureID string) (string, FeatureState, erro
 	default:
 		return selected, FeatureElsewhere, nil
 	}
-}
-
-func addModelHostFeature(ctx context.Context) (FeatureStatus, error) {
-	status, product, err := queryModelHostFeature()
-	if err != nil || status.Installed {
-		return status, err
-	}
-	if !status.Available || product == "" {
-		return status, errors.New(status.Reason)
-	}
-	if err := ctx.Err(); err != nil {
-		return status, err
-	}
-	productText, _ := windows.UTF16PtrFromString(product)
-	featureText, _ := windows.UTF16PtrFromString(modelHostFeatureID)
-	code, _, _ := configureFeature.Call(uintptr(unsafe.Pointer(productText)), uintptr(unsafe.Pointer(featureText)), msiLocal)
-	after, _, inspectErr := queryModelHostFeature()
-	if inspectErr != nil {
-		return FeatureStatus{}, inspectErr
-	}
-	if after.Installed {
-		return after, nil
-	}
-	if code != msiSuccess {
-		return after, fmt.Errorf("Windows Installer did not add ModelHost (code %d): %s", code, after.Reason)
-	}
-	return after, fmt.Errorf("Windows Installer returned success but ModelHost is not installed: %s", after.Reason)
 }
 
 // relatedProductAt is MsiEnumRelatedProductsW: the product code at index

@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	"io"
-	"iter"
 	"log"
 	"os"
 	"path/filepath"
@@ -24,7 +24,7 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
+	acceptancewire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/chatlifetime"
 )
@@ -40,6 +40,12 @@ const (
 	maxHandleRecordBytes  = 64 << 10
 	maxRequestRecordBytes = 4 << 10
 )
+
+// runtimeCallMargin is the time one runtime call takes to come back beyond
+// the wait it declares, on a busy machine. The generated clients fill no
+// limit of their own; the gateway's own follow of a video ends a call the
+// runtime took and never answered after it, and tries again.
+var runtimeCallMargin = 10 * time.Second
 
 type OA struct {
 	machine  *facade.Machine
@@ -67,7 +73,7 @@ type OA struct {
 	imageReader func(context.Context) (contentReader, error)
 	imageWriter func(context.Context) (contentWriter, error)
 	// permissionAt replaces the Asks permission service in tests.
-	permissionAt func(context.Context) (permissionQuestionObserver, error)
+	permissionAt func(context.Context) (*askswire.PermissionApplicationClient, error)
 }
 
 // NewOA binds all calls to the identity that OA observes for this executable.
@@ -87,12 +93,14 @@ func (o *OA) Models(ctx context.Context, in ModelsInput) (ModelsOutput, error) {
 	if err != nil {
 		return ModelsOutput{}, err
 	}
-	snapshot, err := c.ModelsContext(ctx, in.Fresh)
+	snapshot, err := c.WithContext(ctx).Models(in.Fresh)
 	if err != nil {
 		return ModelsOutput{}, err
 	}
 	models := modelsFrom(snapshot.Models)
-	o.listModelRoutes(ctx, c.HostsContext, models, snapshot.Models)
+	o.listModelRoutes(ctx, func(ctx context.Context, fresh bool) (routerwire.HostsSnapshot, error) {
+		return c.WithContext(ctx).Hosts(fresh)
+	}, models, snapshot.Models)
 	models = append(models, o.setupNeeded(ctx, models)...)
 	return ModelsOutput{ObservedUnixMS: time.Now().UnixMilli(), Models: models}, nil
 }
@@ -175,9 +183,8 @@ func plainAliases(aliases []string) []string {
 
 // servedFrom names the stores whose copy of family a servable local alias
 // serves, from the router's engine associations (Family.Objects), when
-// held lists a copy in another store that no engine here serves: the R34
-// live test's Qwen3.6 35B held in huggingface (22.85 GB) and in Setup's
-// store, served from Setup's store alone (D10). It is nil when every held
+// held lists a copy in another store that no engine here serves: a model
+// held in huggingface and in Setup's store, served from Setup's store alone (D10). It is nil when every held
 // copy is served, or when no engine association names a store.
 func servedFrom(family routerwire.Family, held []string) []string {
 	servable := map[string]bool{}
@@ -271,11 +278,7 @@ func (o *OA) completeOnce(ctx context.Context, in CompleteInput) (CompleteOutput
 		if out, ok, err := o.resumeChat3(ctx, in.OperationID, *in.Cursor); ok {
 			return out, err
 		}
-		c, err := o.machine.ResolveInferenceChatV2(ctx, facade.Requirements{Scope: facade.ScopeAny})
-		if err != nil {
-			return CompleteOutput{}, err
-		}
-		return waitCompletion(ctx, c, in.OperationID, *in.Cursor)
+		return CompleteOutput{}, errors.New("gateway: operation_id names no operation this computer holds")
 	}
 	if in.Cursor != nil {
 		return CompleteOutput{}, errors.New("gateway: cursor requires operation_id")
@@ -300,191 +303,10 @@ func (o *OA) completeOnce(ctx context.Context, in CompleteInput) (CompleteOutput
 		return o.followEphemeralChat3(ctx, call.client, *call.request)
 	}
 	modern, err := o.machine.ResolveInferenceChatV3(ctx, facade.Requirements{Scope: scope})
-	if err == nil {
-		return o.completeWithChat3(ctx, modern, in)
-	}
-	var refusal *facade.ResolutionError
-	if !errors.As(err, &refusal) {
-		return CompleteOutput{}, err
-	}
-	status, known := refusal.Refusal()
-	if !known || status != facade.ResolutionStatusIncompatible {
-		return CompleteOutput{}, err
-	}
-	// An older runtime's definite version refusal occurs before Start. Keep
-	// the legacy one-exchange admission for that compatible fallback.
-	c, err := o.machine.ResolveInferenceChatV2(ctx, facade.Requirements{Scope: scope})
 	if err != nil {
 		return CompleteOutput{}, err
 	}
-	request := inferenceclient.RequestV2{Target: inferenceclient.Target{Model: in.Model},
-		Content: inferenceclient.RequestContent{Messages: []inferenceclient.Message{{Role: inferenceclient.RoleUser, Parts: []inferenceclient.Part{{Kind: inferenceclient.PartKindText, Text: in.Prompt}}}}}}
-	if in.Hosting == "hosted" {
-		request.Content.Guarantees, request.Content.Credential = []inferenceclient.RequestGuarantee{inferenceclient.RequestGuaranteeHostedAllowed}, in.Credential
-	} else {
-		request.Content.Guarantees = []inferenceclient.RequestGuarantee{inferenceclient.RequestGuaranteeLocalOnly}
-	}
-	if in.MaxOutput > 0 {
-		request.Content.Options = &inferenceclient.Options{MaxOutput: in.MaxOutput}
-	}
-	admission, err := c.Start(ctx, request)
-	if err != nil {
-		return CompleteOutput{}, err
-	}
-	if admission.Outcome != inferenceclient.StartOutcomeAccepted {
-		return CompleteOutput{State: "ended", Outcome: admission.Outcome.String(), Reason: admission.Reason, StopReason: inferenceclient.StopReasonNoStop.String(),
-			Message: o.plainRefusal(ctx, admission.Reason, in.Model, "chat")}, nil
-	}
-	return waitCompletion(ctx, c, admission.Operation, 0)
-}
-
-// waitCompletion observes an existing operation under the native caller binding.
-// Ending this wait preserves accepted work; explicit Cancel remains separate.
-func waitCompletion(ctx context.Context, c *inferenceclient.ChatV2, operation string, cursor int64) (CompleteOutput, error) {
-	until, bounded := followUntil(ctx)
-	started := time.Now()
-	pending, ended, received, observationFailed := false, false, false, false
-	stream := func(yield func(inferenceclient.Delta, error) bool) {
-		for {
-			line, done, total := progressLine("Working", 0, 0, "", time.Since(started))
-			reportProgress(ctx, line, done, total)
-			wait, more := observeWait(until, bounded, inferenceclient.PageWait)
-			if !more {
-				pending = true
-				yield(inferenceclient.Delta{Kind: inferenceclient.DeltaKindEnd, End: &inferenceclient.Reply{Outcome: inferenceclient.ReplyOutcomeCompleted}}, nil)
-				return
-			}
-			page, err := c.Observe(ctx, operation, cursor, inferenceclient.PageDeltas, inferenceclient.PageBytes, wait.Milliseconds())
-			if err != nil {
-				observationFailed = true
-				if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-					pending = true
-					// A local folding sentinel retains bounded text already read.
-					// It is never emitted as a native operation delta.
-					yield(inferenceclient.Delta{Kind: inferenceclient.DeltaKindEnd, End: &inferenceclient.Reply{Outcome: inferenceclient.ReplyOutcomeCompleted}}, nil)
-				} else {
-					yield(inferenceclient.Delta{}, err)
-				}
-				return
-			}
-			if page.Outcome != inferenceclient.PageOutcomePage {
-				observationFailed = true
-				if page.Outcome == inferenceclient.PageOutcomeGap {
-					yield(inferenceclient.Delta{}, inferenceclient.ErrGap)
-				} else {
-					yield(inferenceclient.Delta{}, &inferenceclient.PageRefusal{Outcome: page.Outcome})
-				}
-				return
-			}
-			received = received || len(page.Deltas) > 0
-			for _, delta := range page.Deltas {
-				if delta.Kind == inferenceclient.DeltaKindEnd {
-					ended = true
-				}
-				if !yield(delta, nil) {
-					return
-				}
-			}
-			cursor = page.Next
-			if page.AtEnd {
-				ended = true
-				return
-			}
-		}
-	}
-	reply, err := foldCompletion(stream)
-	if err != nil {
-		if received && !observationFailed && !ended && ctx.Err() == nil {
-			cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			//unchecked: preserve the bounded local folding failure after best-effort cleanup
-			c.Cancel(cancelCtx, operation)
-			cancel()
-		}
-		return CompleteOutput{}, err
-	}
-	var text strings.Builder
-	for _, part := range reply.Message.Parts {
-		if part.Kind == inferenceclient.PartKindText {
-			if text.Len()+len(part.Text) > maxCompletionBytes {
-				return CompleteOutput{}, errors.New("gateway: inference result exceeds 262144-byte bound")
-			}
-			//unchecked: strings.Builder.WriteString never returns a non-nil error
-			text.WriteString(part.Text)
-		}
-	}
-	out := CompleteOutput{OperationID: operation, Cursor: cursor, State: "ended", Outcome: reply.Outcome.String(), Reason: reply.Reason, Text: text.String(), Host: reply.Host, Model: reply.Model, StopReason: reply.StopReason.String(), Message: revokedCredentialSentence(reply.Reason)}
-	if pending {
-		line, _, _ := progressLine("Working", 0, 0, "", time.Since(started))
-		out.State, out.Outcome, out.Message, out.StopReason = "working", "pending", line+".", ""
-	}
-	return out, nil
-}
-
-type partFields struct {
-	digest, mediaType, callID, name bool
-}
-
-// foldCompletion applies bounds before retaining each streamed delta. Ending
-// the range on an error also ends Chat.Stream, whose deferred cleanup cancels
-// an accepted operation that has not reached its terminal delta.
-func foldCompletion(stream iter.Seq2[inferenceclient.Delta, error]) (inferenceclient.Reply, error) {
-	var fold inferenceclient.Fold
-	parts := make(map[int64]partFields)
-	contentBytes, metadataBytes := 0, 0
-	add := func(total *int, amount, limit int) bool {
-		if amount < 0 || amount > limit-*total {
-			return false
-		}
-		*total += amount
-		return true
-	}
-	for delta, err := range stream {
-		if err != nil {
-			return inferenceclient.Reply{}, err
-		}
-		if delta.Kind == inferenceclient.DeltaKindPart && delta.Part != nil {
-			fields, known := parts[delta.Index]
-			if !known {
-				if len(parts) >= maxCompletionParts {
-					return inferenceclient.Reply{}, errors.New("gateway: inference result exceeds 256-part bound")
-				}
-				if !add(&metadataBytes, len(delta.Part.Kind.String()), maxCompletionMetadata) {
-					return inferenceclient.Reply{}, errors.New("gateway: inference result metadata exceeds 65536-byte bound")
-				}
-			}
-			if !add(&contentBytes, len(delta.Part.Text)+len(delta.Part.Arguments), maxCompletionBytes) {
-				return inferenceclient.Reply{}, errors.New("gateway: inference result exceeds 262144-byte bound")
-			}
-			for _, field := range []struct {
-				value string
-				set   *bool
-			}{{delta.Part.Digest, &fields.digest}, {delta.Part.MediaType, &fields.mediaType}, {delta.Part.CallID, &fields.callID}, {delta.Part.Name, &fields.name}} {
-				if !*field.set && field.value != "" {
-					if !add(&metadataBytes, len(field.value), maxCompletionMetadata) {
-						return inferenceclient.Reply{}, errors.New("gateway: inference result metadata exceeds 65536-byte bound")
-					}
-					*field.set = true
-				}
-			}
-			parts[delta.Index] = fields
-		}
-		if delta.Kind == inferenceclient.DeltaKindEnd && delta.End != nil {
-			end := delta.End
-			finalBytes := len(end.Outcome.String()) + len(end.Reason) + len(end.StopReason.String()) + len(end.Host) + len(end.Model)
-			if end.Cost != nil {
-				finalBytes += len(end.Cost.Currency)
-			}
-			if !add(&metadataBytes, finalBytes, maxCompletionMetadata) {
-				return inferenceclient.Reply{}, errors.New("gateway: inference result metadata exceeds 65536-byte bound")
-			}
-		}
-		fold.Add(delta)
-	}
-	reply, ok := fold.Reply()
-	if !ok {
-		return inferenceclient.Reply{}, inferenceclient.ErrInconsistent
-	}
-	return reply, nil
+	return o.completeWithChat3(ctx, modern, in)
 }
 
 // credentialName is the credentials provider's one name rule.
@@ -493,7 +315,7 @@ func credentialName(value string) bool { return credentials.ValidName(value) }
 type handleRecord struct {
 	Version  int                    `json:"version"`
 	Schema   string                 `json:"schema"`
-	Binding  facade.JobsBinding     `json:"binding"`
+	Binding  savedJobBinding        `json:"binding"`
 	Identity facade.RequestIdentity `json:"identity"`
 	// LocalVideo marks a local video job, whose clip the gateway saves when
 	// it ends (video_watch.go).
@@ -666,11 +488,11 @@ func (o *OA) submitOnce(ctx context.Context, in JobSubmitInput) (JobSubmitOutput
 
 func (o *OA) firstSubmit(ctx context.Context, requestPath, digest string, in JobSubmitInput) (JobSubmitOutput, error) {
 	need := facade.Requirements{Scope: facade.ScopeLocal, Guarantees: []string{inference.RecoverableUpstreamGuarantee}}
-	jobs, err := o.machine.ResolveJobAcceptance(ctx, need)
+	jobs, err := o.machine.ResolveService(ctx, facade.JobAcceptanceContract, need)
 	if err != nil {
 		return JobSubmitOutput{}, err
 	}
-	history, err := jobs.GetHistoryWindow(ctx)
+	history, err := acceptancewire.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		return JobSubmitOutput{}, err
 	}
@@ -683,7 +505,7 @@ func (o *OA) firstSubmit(ctx context.Context, requestPath, digest string, in Job
 		return JobSubmitOutput{}, err
 	}
 	id := facade.RequestIdentity{Key: "mcp-" + base64.RawURLEncoding.EncodeToString(keyBytes), HistoryEpoch: history.HistoryEpoch}
-	rec := handleRecord{Version: handleRecordVersion, Schema: jobSchema, Binding: jobs.Binding(), Identity: id,
+	rec := handleRecord{Version: handleRecordVersion, Schema: jobSchema, Binding: savedJobBindingOf(jobs, need.Guarantees, history), Identity: id,
 		LocalVideo: in.Profile == profileWord(jobwire.ProfileVideo) && in.Hosting == "local"}
 	if err := o.save(ctx, handle, rec); err != nil {
 		return JobSubmitOutput{}, fmt.Errorf("gateway: persist recovery handle before submit: %w", err)
@@ -792,9 +614,9 @@ func jobSpec(in JobSubmitInput) []byte {
 	return jobwire.Encode(&jobwire.Document{Request: &request})
 }
 
-func (o *OA) submitWith(ctx context.Context, jobs *facade.JobsClient, handle string, id facade.RequestIdentity, in JobSubmitInput) (JobSubmitOutput, error) {
+func (o *OA) submitWith(ctx context.Context, jobs facade.Binding, handle string, id facade.RequestIdentity, in JobSubmitInput) (JobSubmitOutput, error) {
 	submission := facade.Submission{Identity: id, Kind: inference.InferenceJobKind, Spec: jobSpec(in), RequiredGuarantees: []string{inference.RecoverableUpstreamGuarantee}, Label: "MCP inference"}
-	accepted, submitErr := jobs.Submit(ctx, submission)
+	accepted, submitErr := acceptancewire.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).Submit(submission)
 	out := JobSubmitOutput{Handle: handle, Outcome: accepted.Outcome.String(), Reason: accepted.Reason}
 	if submitErr != nil {
 		out.Outcome, out.Reason = "unknown", "submission reply unavailable; use the handle to reconcile"
@@ -873,17 +695,32 @@ func jobReasonSentence(text string) string {
 	return startFailedSentence(text)
 }
 
-func (o *OA) restored(ctx context.Context, in JobHandleInput) (*facade.JobsClient, handleRecord, error) {
+// restored binds the job service a handle record saved, under the
+// installation's identity, without asking the resolver again. A job service
+// that now answers for another logical owner is refused: reconciling the
+// handle's job there would seal it, and a resubmit would run it twice.
+func (o *OA) restored(ctx context.Context, in JobHandleInput) (facade.Binding, handleRecord, error) {
 	rec, err := o.load(in.Handle)
 	if err != nil {
-		return nil, handleRecord{}, err
+		return facade.Binding{}, handleRecord{}, err
 	}
-	jobs, err := o.machine.RestoreJobs(ctx, rec.Binding)
-	return jobs, rec, err
+	jobs, err := o.machine.RestoreBinding(ctx, rec.Binding.Contract, rec.Binding.reference())
+	if err != nil {
+		return facade.Binding{}, handleRecord{}, err
+	}
+	window, err := acceptancewire.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
+	if err != nil {
+		return facade.Binding{}, handleRecord{}, err
+	}
+	if window.LogicalOwner != rec.Binding.LogicalOwner {
+		return facade.Binding{}, handleRecord{}, fmt.Errorf("gateway: the job of handle %s was accepted by %q, and the job service now answers as %q; it is not submitted again",
+			in.Handle, rec.Binding.LogicalOwner, window.LogicalOwner)
+	}
+	return jobs, rec, nil
 }
 
 type observedJob struct {
-	jobs       *facade.JobsClient
+	jobs       facade.Binding
 	identity   facade.RequestIdentity
 	result     facade.ObservationResult
 	localVideo bool
@@ -894,7 +731,7 @@ func (o *OA) observeJob(ctx context.Context, in JobHandleInput) (observedJob, er
 	if err != nil {
 		return observedJob{}, err
 	}
-	observed, err := jobs.ObserveWork(ctx, rec.Identity)
+	observed, err := acceptancewire.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ObserveWork(rec.Identity)
 	if err != nil {
 		return observedJob{}, err
 	}
@@ -955,11 +792,17 @@ func (o *OA) followRead(ctx context.Context, in JobHandleInput, after string, wa
 	if o.followAt != nil {
 		return o.followAt(ctx, in, after, waitMS)
 	}
+	// One read ends when the runtime held it for its wait and one call
+	// more: the generated clients fill no limit, and the gateway's own
+	// follow of a video has no caller's deadline. A caller's earlier
+	// deadline ends it first.
+	ctx, done := context.WithTimeout(ctx, time.Duration(max(waitMS, 0))*time.Millisecond+runtimeCallMargin)
+	defer done()
 	jobs, rec, err := o.restored(ctx, in)
 	if err != nil {
 		return JobStatusOutput{}, nil, "", false, err
 	}
-	page, err := jobs.FollowWork(ctx, rec.Identity, after, waitMS)
+	page, err := acceptancewire.NewOperationControlClient(jobs.Transport()).WithContext(ctx).FollowWork(rec.Identity, after, waitMS)
 	if err != nil {
 		return JobStatusOutput{}, nil, "", false, err
 	}
@@ -1015,7 +858,7 @@ func (o *OA) statusOf(ctx context.Context, job observedJob) (JobStatusOutput, *j
 	if s.State != facade.WorkStateComplete {
 		return out, nil, nil
 	}
-	read, err := job.jobs.ReadResult(ctx, job.identity, 0, maxResultBytes)
+	read, err := acceptancewire.NewOperationControlClient(job.jobs.Transport()).WithContext(ctx).ReadResult(job.identity, 0, maxResultBytes)
 	if err != nil {
 		return JobStatusOutput{}, nil, err
 	}
@@ -1122,7 +965,7 @@ func (o *OA) Cancel(ctx context.Context, in JobHandleInput) (JobCancelOutput, er
 	if err != nil {
 		return JobCancelOutput{}, err
 	}
-	result, err := jobs.CancelWork(ctx, rec.Identity)
+	result, err := acceptancewire.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).CancelWork(rec.Identity)
 	if err != nil {
 		return JobCancelOutput{}, err
 	}

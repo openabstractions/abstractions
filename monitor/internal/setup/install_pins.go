@@ -37,9 +37,13 @@ func parseInstallPins(data []byte) ([]KnownInstallPin, error) {
 	}
 	type folder struct{ component, identity, version string }
 	seen := map[folder]string{}
+	var known []KnownInstallPin
 	for i, pin := range record.Pins {
-		if pin.ComponentID != "comfyui-app" && !product.SetupEngineComponent(pin.ComponentID) {
-			return nil, fmt.Errorf("install pin %d names unknown component %q", i, pin.ComponentID)
+		// The record keeps the pins of components this build no longer
+		// carries; they are left out, so nothing is offered or recovered
+		// for them.
+		if !product.SetupEngineComponent(pin.ComponentID) {
+			continue
 		}
 		if err := pin.Artifact.validate(); err != nil {
 			return nil, fmt.Errorf("install pin %d: %w", i, err)
@@ -54,8 +58,9 @@ func parseInstallPins(data []byte) ([]KnownInstallPin, error) {
 			return nil, fmt.Errorf("install pin %d reuses version %q of %s for different bytes", i, pin.Artifact.Version, pin.ComponentID)
 		}
 		seen[key] = pin.Artifact.SHA256
+		known = append(known, pin)
 	}
-	return record.Pins, nil
+	return known, nil
 }
 
 // previousInstallPins returns the recorded pins for this target that differ

@@ -110,6 +110,13 @@ func declaredProgram(ctx context.Context) (Program, error) {
 	return Program{}, ErrNotFound
 }
 
+// bundleFolder finds the folder of the bundle registered for id whose
+// program carries signer; tests replace it.
+var bundleFolder = func(ctx context.Context, id, program, signer string) (string, bool) {
+	root, err := packaged.SignedBundleRoot(ctx, id, program, signer)
+	return root, err == nil
+}
+
 // packageRegistrations reads a package family's registered packages.
 var packageRegistrations = packaged.Registrations
 
@@ -132,7 +139,7 @@ func declaredPlace(ctx context.Context, agent *registration.AgentHost) (path, in
 		}
 		return "", "", ErrUnavailable
 	case agent.BundleID != "":
-		root, ok := bundleFolder(ctx, agent.BundleID)
+		root, ok := bundleFolder(ctx, agent.BundleID, agent.Program, agent.Signer)
 		if !ok {
 			return "", "", nil
 		}

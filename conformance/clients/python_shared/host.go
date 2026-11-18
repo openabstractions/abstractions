@@ -5,7 +5,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	runtimehost "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/listen"
 

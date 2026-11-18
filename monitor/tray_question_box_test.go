@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,7 +28,7 @@ func TestABoxFirstUsePopupNamesTheAppAndItsFolder(t *testing.T) {
 	record := firstUseFixture("boxed", "box:opencode", "abstraction.model/lookup", "hf")
 	record.Asker = display.Name()
 	permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: "box:opencode", Action: "abstraction.model/lookup", Resource: "hf"}}}
-	retained := &askclient.CatalogueContent{Slots: display.Slots(), Permission: permission}
+	retained := &asksapi.CatalogueContent{Slots: display.Slots(), Permission: permission}
 	view := trayQuestionViewForContent(record, trayPublisher{Prompt: true}, permission, "", retained)
 	if !strings.HasPrefix(view.Instruction, "Allow OpenCode to ") || strings.Contains(view.Instruction, "box:") {
 		t.Fatalf("heading %q", view.Instruction)
@@ -65,7 +67,7 @@ func TestABoxFolderPopupNamesTheAppTheFolderAndWhereItApplies(t *testing.T) {
 	slots["box"], slots["folder"] = popupTestBox, folder
 	record := askclient.RecordMetadata{ID: "folder", Asker: "openabstractions.exe", Key: asks.BoxFolderChangeKey, About: folder,
 		Text: "openabstractions.exe asks to let " + popupTestBox + " change files in " + folder, Asked: "2026-11-23T09:00:00Z", Options: []string{"allow", "refuse"}}
-	view := trayQuestionViewForContent(record, trayPublisher{Prompt: true}, nil, `C:\Program Files\OpenAbstractions\openabstractions.exe`, &askclient.CatalogueContent{Slots: slots})
+	view := trayQuestionViewForContent(record, trayPublisher{Prompt: true}, nil, `C:\Program Files\OpenAbstractions\openabstractions.exe`, &asksapi.CatalogueContent{Slots: slots})
 	if want := "Allow OpenCode to change files in " + filepath.Join("Documents", "notes") + "?"; view.Instruction != want {
 		t.Fatalf("heading %q, want %q", view.Instruction, want)
 	}
@@ -91,7 +93,7 @@ func TestABoxFolderPopupNamesTheAppTheFolderAndWhereItApplies(t *testing.T) {
 func TestActivityNamesABoxByItsPinnedDisplay(t *testing.T) {
 	display := popupBoxDisplay(filepath.Join(t.TempDir(), "site"))
 	permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: "box:opencode", Action: "abstraction.model/lookup", Resource: "hf"}}}
-	content := askclient.AnswerContent{Content: &askclient.CatalogueContent{Slots: display.Slots(), Permission: permission}}
+	content := asksapi.AnswerContent{Content: &asksapi.CatalogueContent{Slots: display.Slots(), Permission: permission}}
 	content.Answer.ID, content.Answer.Key, content.Answer.Option, content.Answer.Asker = "boxed", asks.FirstUseKey, "allow", display.Name()
 	event := answerEvent(content, &programTitler{})
 	if event.App != "OpenCode in site" || !strings.HasPrefix(event.What, "OpenCode wants to ") {

@@ -21,7 +21,7 @@ import (
 func TestUpgradeCarriesCodexChatSettingsWake(t *testing.T) {
 	app, panel := exampleHostUnlimitedDocuments(t)
 	f := newExampleWakeFlowOf(t, "", app, panel)
-	f.run.d.panelProof = func(context.Context, string) bool { return true }
+	f.run.d.panelProof = func(context.Context, string) error { return nil }
 	r := f.policy
 	sender := rwire.Subject{Account: f.actor.Account, Program: f.actor.Program}
 	current := messageStartResource(exampleIntegrationApp)

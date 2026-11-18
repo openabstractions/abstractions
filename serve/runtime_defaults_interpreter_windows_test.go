@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,7 @@ func TestAStrippedRenamedPythonChildReceivesNoAccountDefault(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !samePrograms(subject.Program, program) || subject.Account != r.owner {
+		if !oasetup.SamePrograms(subject.Program, program) || subject.Account != r.owner {
 			t.Fatalf("the child bound as %+v, want %s of %s", subject, program, r.owner)
 		}
 		ctx := rights.WithBoundPeer(t.Context(), peer)

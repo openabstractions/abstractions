@@ -87,8 +87,7 @@ func (d *applicationDirectory) keptImageStands(ctx context.Context, name string,
 }
 
 func keptPublisher(source applicationV3Source) string {
-	publisher, _ := identity.PublisherSubject(source.Program, source.Code, source.Proof)
-	return publisher
+	return heldPublisherAddress(source.Program, source.Code, source.Proof)
 }
 
 // permitKeptHolds writes abstraction.resource/hold on card:0 and memory for a

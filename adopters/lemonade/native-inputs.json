@@ -10,7 +10,7 @@
   },
   "oa_delta": {
     "file": "oa-native.patch",
-    "sha256": "135e1380eeba3e6f5a62d062b43b950983605ac431469bb2de8fe83e9a6c40c8",
+    "sha256": "75d8d13d4600ae98fbe732a8d6846b27586589201d3bcb53ff1615b1ba1f0b74",
     "expected_commit_identity": null,
     "expected_tree": "e113edb90f068ede58f1eed7a52abac78117c7b8",
     "files_changed": 34,
@@ -165,7 +165,7 @@
     "parallel": 1
   },
   "package_identity": {
-    "product_name": "Lemonade (OA build)",
+    "product_name": "Lemonade (OpenAbstractions build)",
     "manufacturer": "Open Abstractions",
     "scope": "perUser",
     "upgrade_code": "12AEAA56-CA1A-55B2-9836-7D4EBAB5344D",

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path"
@@ -136,7 +137,8 @@ them or none. Rules the program already holds are left out.
   --ttl DURATION         expire the rule after DURATION (default: no expiry)
   --revision REV         apply only at this policy revision
   --for BUNDLE           downloads or inference, instead of --action/--resource
-  --registry LIST        grant --for downloads: registries (default hf,ollama)
+  --registry LIST        grant --for downloads: registries (default: the
+                         registered download sources)
   --host LIST            grant --for inference: hosts (required)
   --output LIST          grant --for inference: output profiles, image, video
                          and speech, the program may write and read back;
@@ -381,21 +383,21 @@ func subjectOf(s rights.Subject) *probeSubject {
 }
 
 func rightsCommand(args []string, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, rightsUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "rights: a command is required", "openabstractions rights --help")
+		return oasetup.CommandMistake(diagnostics, "rights: a command is required", "openabstractions rights --help")
 	}
 	switch args[0] {
 	case "list", "grant", "revoke", "read", "decide", "register-action", "retire-action", "defaults", "requests":
 	default:
-		return commandMistake(diagnostics, fmt.Sprintf("rights: no command called %q", args[0]), "openabstractions rights --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("rights: no command called %q", args[0]), "openabstractions rights --help")
 	}
 	sub := args[0]
 	subUsage := rightsSubUsage(sub)
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, subUsage)
 		return err
 	}
@@ -430,7 +432,7 @@ func rightsCommand(args []string, output, diagnostics io.Writer) error {
 	flags.BoolVar(&long, "long", false, "list: print each rule's real account and full program path")
 	var bundle, registries, hosts, outputs, credentialNames string
 	flags.StringVar(&bundle, "for", "", "grant a bundle: downloads or inference")
-	flags.StringVar(&registries, "registry", "hf,ollama", "registries a downloads bundle may look up")
+	flags.StringVar(&registries, "registry", "", "registries a downloads bundle may look up (default: the registered download sources)")
 	flags.StringVar(&hosts, "host", "", "inference hosts an inference bundle may complete on")
 	flags.StringVar(&outputs, "output", "", "output profiles an inference bundle may write and read back")
 	flags.StringVar(&credentialNames, "credential", "", "credential names a bundle may have applied")
@@ -518,6 +520,9 @@ func rightsCommand(args []string, output, diagnostics io.Writer) error {
 		selection := grants.For{Credentials: splitList(credentialNames), Hosts: splitList(hosts), Outputs: splitList(outputs)}
 		if bundle == grants.Downloads {
 			selection.Registries = splitList(registries)
+			if registries == "" {
+				selection.Registries = downloadRegistryNames()
+			}
 		}
 		var err error
 		if bundleRules, err = grants.Rules(bundle, selection); err != nil {
@@ -535,7 +540,7 @@ func rightsCommand(args []string, output, diagnostics io.Writer) error {
 	if rule.account == "" {
 		_, account, err := principal()
 		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: account unavailable: %w", command, err)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: account unavailable: %w", command, err)}
 		}
 		rule.account = account
 	}
@@ -699,7 +704,9 @@ func rightsActionEdit(machine *client.Machine, source endpointSource, call func(
 func resolveOperator(machine *client.Machine, source endpointSource, call func() (context.Context, context.CancelFunc), command string) (*rights.Operator, error) {
 	ctx, cancel := call()
 	defer cancel()
-	operator, err := machine.ResolveRightsOperator(ctx, local)
+	operator, err := whileNotReady(ctx, func(ctx context.Context) (*rights.Operator, error) {
+		return machine.ResolveRightsOperator(ctx, local)
+	})
 	if err != nil {
 		return nil, notResolved(command, source, err)
 	}
@@ -715,7 +722,7 @@ func rightsList(machine *client.Machine, source endpointSource, call func() (con
 	page, err := operator.ListPolicyContext(ctx, cursor, limit)
 	cancel()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	reply := rightsReply{Command: command, Outcome: page.Outcome.String(), Revision: page.Revision, Catalog: page.Catalog, Next: page.Next, Complete: page.Complete}
 	for _, r := range page.Rules {
@@ -813,7 +820,7 @@ func rightsEdit(machine *client.Machine, source endpointSource, call func() (con
 	before, err := operator.ReadRuleContext(ctx, subject, rule.action, rule.resource)
 	cancel()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	if before.Outcome == rightswire.RuleReadOutcomeForbidden || before.Outcome == rightswire.RuleReadOutcomeUnavailable {
 		return rightsPrint(output, asJSON, rightsReply{Command: command, Outcome: before.Outcome.String()}, rightsOperatorRefusal(command, before.Outcome.String(), "reading the rule"))
@@ -883,7 +890,9 @@ func readRule(machine *client.Machine, source endpointSource, call func() (conte
 	reply := rightsReply{Command: command, Subject: subjectOf(subject), Action: rule.action, Resource: rule.resource}
 	ctx, cancel := call()
 	defer cancel()
-	operator, err := machine.ResolveRightsOperator(ctx, local)
+	operator, err := whileNotReady(ctx, func(ctx context.Context) (*rights.Operator, error) {
+		return machine.ResolveRightsOperator(ctx, local)
+	})
 	if err != nil {
 		var resolution *client.ResolutionError
 		if errors.As(err, &resolution) {
@@ -893,7 +902,7 @@ func readRule(machine *client.Machine, source endpointSource, call func() (conte
 	}
 	read, err := operator.ReadRuleContext(ctx, subject, rule.action, rule.resource)
 	if err != nil {
-		return reply, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return reply, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	reply.Outcome, reply.Revision = read.Outcome.String(), read.Revision
 	if read.Record != nil {
@@ -953,7 +962,7 @@ func rightsDecide(machine *client.Machine, source endpointSource, call func() (c
 	}
 	cancel()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	reply := rightsReply{Command: command, Outcome: decision.Outcome.String(), Revision: decision.PolicyRevision, Subject: subjectOf(subject), Action: rule.action, Resource: rule.resource}
 	if rule.program != "" {

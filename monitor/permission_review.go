@@ -153,7 +153,7 @@ func (p *servicePanel) permissionReviewSource() permissionReviewSources {
 			if err != nil {
 				return iclient.HostList{}, err
 			}
-			return op.Hosts(ctx)
+			return op.WithContext(ctx).Hosts()
 		},
 		HostLabel: func(ctx context.Context, host iclient.HostEntry) string {
 			if title, ok := p.programTitler(ctx).title(host.DeclaredBy); ok {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,9 +12,9 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 )
 
-// The full-tools question names the receiving app as its requester, the
-// sending app in the heading, and the sender's chat by its title in quotes in
-// the body and details only. An untitled chat reads as one of its chats.
+// The full-tools question comes from the sending app: its window and
+// requester name Claude, the heading asks whether Claude may give OpenCode
+// work, and the sender's chat stands in the details only.
 func TestFullToolsQuestionNamesTheChat(t *testing.T) {
 	root := t.TempDir()
 	previous := agentConnectorRoot
@@ -30,15 +32,15 @@ func TestFullToolsQuestionNamesTheChat(t *testing.T) {
 	})
 	record := firstUseFixture("full-tools", receiver, grants.ApplicationMessageFullToolsAction, resource)
 	for _, c := range []struct{ title, body, from string }{
-		{"Release 0.9.1", "for tasks that Claude sends from the chat “Release 0.9.1”, also while you are away.", "Tasks from: Claude, chat “Release 0.9.1”"},
-		{"", "for tasks that Claude sends from one of its chats, also while you are away.", "Tasks from: Claude, one of its chats"},
+		{"Release 0.9.1", "OpenCode can then read and change files and run commands for Claude's tasks, also while you are away. You can turn this off in OpenAbstractions.", "Tasks from: Claude, chat “Release 0.9.1”"},
+		{"", "OpenCode can then read and change files and run commands for Claude's tasks, also while you are away. You can turn this off in OpenAbstractions.", "Tasks from: Claude, one of its chats"},
 	} {
 		slots := map[string]string{"chat.sender": "Claude"}
 		if c.title != "" {
 			slots["chat.title"] = c.title
 		}
-		view := trayQuestionViewForContent(record, trayPublisher{}.forPrompt(names), permission, "", &askclient.CatalogueContent{Slots: slots, Permission: permission})
-		if view.Permission == nil || view.Instruction != "Allow OpenCode to work on tasks from Claude?" || view.Permission.Requester != "OpenCode" {
+		view := trayQuestionViewForContent(record, trayPublisher{}.forPrompt(names), permission, "", &asksapi.CatalogueContent{Slots: slots, Permission: permission})
+		if view.Permission == nil || view.Instruction != "Let Claude give OpenCode work?" || view.Permission.Requester != "Claude" || view.Title != "Claude" {
 			t.Fatalf("heading %q requester %+v", view.Instruction, view.Permission)
 		}
 		if !strings.Contains(view.Permission.Scope, c.body) || !strings.Contains(view.Details, c.from) {

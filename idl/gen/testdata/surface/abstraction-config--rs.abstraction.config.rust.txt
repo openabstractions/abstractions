@@ -69,7 +69,8 @@ pub enum ReadOutcome
 pub mod ignored_field_reason
   pub const UNKNOWN_KEY: &str
   pub const INVALID_NAME: &str
-  pub const ALL: [&str; 2]
+  pub const DAMAGED: &str
+  pub const ALL: [&str; 3]
 pub enum ReplaceOutcome
   Applied
   Conflict
@@ -270,6 +271,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait ConfigReader
   type Error
   fn read(&self, overrides: RunOverrides) -> ::std::result::Result<Snapshot, Self::Error>
@@ -289,7 +294,7 @@ pub trait ConfigObserver
 pub struct ConfigObserverClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_pages(&self, overrides: RunOverrides, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservation,CallError<T::Error>>> + '_
+  pub fn observe_pages(&self, overrides: RunOverrides, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservation,ListError<CallError<T::Error>,ConfigObservation>>> + '_
 pub trait ConfigReaderV2
   type Error
   fn read(&self, names: ::std::vec::Vec<::std::string::String>) -> ::std::result::Result<ReadResult, Self::Error>
@@ -311,8 +316,8 @@ pub trait ConfigObserverV2
 pub struct ConfigObserverV2Client<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservationV2,CallError<T::Error>>> + '_
-  pub fn observe_keys_pages(&self, names: ::std::vec::Vec<::std::string::String>, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservationV2,CallError<T::Error>>> + '_
+  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservationV2,ListError<CallError<T::Error>,ConfigObservationV2>>> + '_
+  pub fn observe_keys_pages(&self, names: ::std::vec::Vec<::std::string::String>, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ConfigObservationV2,ListError<CallError<T::Error>,ConfigObservationV2>>> + '_
 pub const CONFIG_CATALOGUE_JSON: &str
 pub fn validate_config_value(v: &Value) -> ::std::result::Result<(),Refusal> { if !((v.kind.as_str() == "unlimited" || v.kind.as_str() == "boolean" || v.kind.as_str() == "integer" || v.kind.as_str() == "bytes" || v.kind.as_str() == "duration" || v.kind.as_str() == "text" || v.kind.as_str() == "choice" || v.kind.as_str() == "text_list" || v.kind.as_str() == "text_map") && (v.kind.as_str() == "boolean" || !v.boolean) && (v.kind.as_str() == "integer" || v.integer == 0) && (v.kind.as_str() == "bytes" || v.bytes == 0) && (v.kind.as_str() == "duration" || v.duration_ms == 0) && (v.kind.as_str() == "text" || v.text.is_empty()) && (v.kind.as_str() == "choice" || v.choice.is_empty()) && (v.kind.as_str() == "text_list" || v.text_list.is_empty()) && (v.kind.as_str() == "text_map" || v.text_map.is_empty())) { return Err(Refusal{word:"bad_value",offset:0}); }
 pub fn config_key_descriptors() -> ::std::vec::Vec<KeyDescriptor>

@@ -10938,6 +10938,54 @@ function _serviceCheck(kind, value, depth = 0) {
   if (!valid) throw new Refusal("wrong_type", 0);
 }
 
+export class ListRestart extends Error {
+  constructor(service, method) { super(`${service} ${method}: the list restarts after a gap`); this.name = "ListRestart"; this.service = service; this.method = method; }
+}
+export class ListRefusal extends Error {
+  constructor(service, method, outcome, page) { super(`${service} ${method}: list refused: ${outcome}`); this.name = "ListRefusal"; this.service = service; this.method = method; this.outcome = outcome; this.page = page; }
+}
+class _ListItems {
+  // A follower (follow true) reads an observation: pages answers whose outcome
+  // is in pages from cursor, never ends by itself, keeps a repeated cursor and
+  // asks again after a call's error.
+  constructor(read, service, method, pages, items, next, end, cursor = "", gap = "gap", follow = false) {
+    this._read = read; this._service = service; this._method = method; this._pages = pages; this._itemsName = items; this._next = next; this._end = end;
+    this._gap = gap; this._follow = follow;
+    this._cursor = cursor; this._held = false; this._items = []; this._at = 0; this._last = false; this._done = false; this._tail = Promise.resolve();
+    this._restarted = false; this._stalled = null;
+  }
+  [Symbol.asyncIterator]() { return this; }
+  next() { const step = this._tail.then(() => this._step()); this._tail = step.catch(() => {}); return step; }
+  async return() { this._done = true; return { done: true, value: undefined }; }
+  async _step() {
+    for (;;) {
+      if (this._at < this._items.length) { this._held = true; return { done: false, value: this._items[this._at++] }; }
+      if (this._done || this._last) { this._done = true; return { done: true, value: undefined }; }
+      if (this._stalled !== null) { this._done = true; throw new ListRefusal(this._service, this._method, "stalled", this._stalled); }
+      let page;
+      try { page = await this._read(this._cursor); } catch (e) { this._done = !this._follow; throw e; }
+      if (page.outcome === this._gap) {
+        if (this._restarted) { this._done = true; throw new ListRefusal(this._service, this._method, "stalled", page); }
+        this._restarted = true; this._cursor = "";
+        if (this._held) { this._held = false; throw new ListRestart(this._service, this._method); }
+        continue;
+      }
+      if (!this._pages.includes(page.outcome)) { this._done = true; throw new ListRefusal(this._service, this._method, page.outcome, page); }
+      const asked = this._cursor;
+      this._items = this._itemsName === null ? [page] : page[this._itemsName]; this._at = 0; this._cursor = page[this._next]; this._restarted = false;
+      this._last = !this._follow && (this._cursor === "" || (this._end !== null && page[this._end] === true));
+      if (!this._follow && !this._last && this._cursor === asked) this._stalled = page;
+    }
+  }
+}
+async function _listAll(items) {
+  let out = [];
+  for (;;) {
+    try { for await (const item of items) out.push(item); return out; }
+    catch (e) { if (!(e instanceof ListRestart)) throw e; out = []; }
+  }
+}
+
 const _serviceRecords = Object.create(null);
 _serviceRecords["Request"] = [["op","string","never"],["name","string","absent"],["rights","list<string>","zero"],["secret","string","absent"],["token","string","absent"],["right","string","absent"],["why","string","absent"],["app","string","absent"],["admin","string","absent"],];
 _serviceRecords["AppMetadata"] = [["id","string","never"],["name","string","never"],["rights","list<string>","never"],["registered","string","never"],];
@@ -11084,19 +11132,44 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-// The frame is encoded once. Its arguments were checked before encoding;
-// the receiver decodes them.
+// identity's ipc_client_max_frame: no client binding sends a larger request in
+// one frame, and a request in parts never carries timeout_ms.
+const _serviceClientMaxFrame = 2097152;
+let _serviceTimed;
+// The bytes the depth-zero writer puts in place of a request's closing LF and }
+// when it carries timeout_ms, up to the value, and the closing bytes. The
+// writer puts timeout_ms last and ends it with 0, LF, and }.
+function _serviceTimedParts() {
+  if (_serviceTimed === undefined) {
+    const empty = new TextEncoder().encode("{}");
+    const plain = _serviceRequest("a.b/c@1", "M", empty);
+    const timed = _serviceRequest("a.b/c@1", "M", empty, 0n);
+    const cut = plain.length - 2, at = timed.length - 3;
+    let same = cut >= 0 && plain[cut] === 0x0a && plain[cut+1] === 0x7d &&
+      timed[at] === 0x30 && timed[at+1] === 0x0a && timed[at+2] === 0x7d;
+    for (let i = 0; same && i < cut; i++) same = plain[i] === timed[i];
+    if (!same) throw new Refusal("malformed", Math.max(0,at));
+    _serviceTimed = [timed.slice(cut, at), timed.slice(at+1)];
+  }
+  return _serviceTimed;
+}
+// The frame is encoded once and is the frame that is sent. Its arguments were
+// checked before encoding; the receiver decodes them. A transport that reads
+// timeout_ms gets the timed form only for a request that fits one frame.
 function _serviceExchange(transport, service, method, argumentsBytes) {
   const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
-  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  // The generated depth-zero writer ends its last member with 0, LF, and }.
-  const at = timed.length - 3;
-  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
-    throw new Refusal("malformed", Math.max(0,at));
-  }
-  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+  const [insert, tail] = _serviceTimedParts();
+  const max = transport.maxFrame;
+  const limit = Number.isInteger(max) && max > 0 && max <= _serviceClientMaxFrame ? max : _serviceClientMaxFrame;
+  if (frame.length + insert.length + 10 > limit) return transport.exchangeFrame(frame);
+  const cut = frame.length - tail.length;
+  if (cut < 0 || frame[cut] !== tail[0] || frame[cut+1] !== tail[1]) throw new Refusal("malformed", Math.max(0,cut));
+  const head = new Uint8Array(cut + insert.length);
+  head.set(frame.subarray(0,cut));
+  head.set(insert, cut);
+  return timedExchange.call(transport, frame, head, tail);
 }
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
@@ -11111,8 +11184,18 @@ function _serviceResponse(frame, service, method) {
   return reply.payload;
 }
 
+// The transport with its own time limit widened by waitMs, the time the
+// receiver may hold this call's reply, when it offers withCallWait as a facade
+// Binding does; any other transport is unchanged.
+function _withCallWait(transport, waitMs) {
+  const widen = transport?.withCallWait;
+  return typeof widen === "function" && waitMs > 0 ? widen.call(transport, waitMs) : transport;
+}
+
 export class AuthorizationClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async decideForAtLeastRevision(subject, action, resource, atLeastRevision) {
     const _args = newOAAuthorizationDecideForAtLeastRevisionArguments();
@@ -11139,6 +11222,26 @@ export class AuthorizationClient {
     const _result = _serviceDecode(readOAAuthorizationListActionDescriptionsResult, _reply, 1);
     return _result.value;
   }
+  // listActionDescriptionsPages gives every page of ListActionDescriptions whole, in order, from the first page.
+  // A gap before any page starts the list again silently. A gap after pages reports
+  // ListRestart, and the next step gives the list again from its first page: drop
+  // what this reading gave. Another outcome ends the list with ListRefusal, and a
+  // call's error ends it unchanged. A page whose next cursor is the one just asked
+  // for, or a gap directly after a restart, ends it with ListRefusal "stalled".
+  // The client's deadline and cancel apply; the helper adds no time and no limit.
+  listActionDescriptionsPages(limit) { return new _ListItems((_listCursor) => this.listActionDescriptions(_listCursor, limit), "abstraction.rights/authorization@1", "ListActionDescriptions", ["page"], null, "next", "complete"); }
+  // listActionDescriptionsItems gives the items of every page of ListActionDescriptions in order, from the first page.
+  // It holds one page. A gap before any item starts the list again silently.
+  // A gap after items reports ListRestart, and the next step gives the list again
+  // from its first item: drop what this reading gave. Another outcome ends the list
+  // with ListRefusal, and a call's error ends it unchanged. A page whose next cursor
+  // is the one just asked for, or a gap directly after a restart, ends it with
+  // ListRefusal "stalled". The client's deadline and cancel apply; the helper adds
+  // no time and no limit.
+  listActionDescriptionsItems(limit) { return new _ListItems((_listCursor) => this.listActionDescriptions(_listCursor, limit), "abstraction.rights/authorization@1", "ListActionDescriptions", ["page"], "actions", "next", "complete"); }
+  // listActionDescriptionsAll returns every item of one complete reading of ListActionDescriptions. A gap discards
+  // what it read and starts again.
+  async listActionDescriptionsAll(limit) { return _listAll(this.listActionDescriptionsItems(limit)); }
 
   async decide(action, resource) {
     const _args = newOAAuthorizationDecideArguments();
@@ -11169,6 +11272,8 @@ export const AuthorizationService = Object.freeze({wireName:"abstraction.rights/
 
 export class AuthorizationOperatorClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async observePolicy(after, waitMs) {
     const _args = newOAAuthorizationOperatorObservePolicyArguments();
@@ -11176,7 +11281,7 @@ export class AuthorizationOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAAuthorizationOperatorObservePolicyArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorObservePolicyArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ObservePolicy", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.rights/operator@1", "ObservePolicy", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ObservePolicy");
     const _result = _serviceDecode(readOAAuthorizationOperatorObservePolicyResult, _reply, 1);
     return _result.value;
@@ -11385,7 +11490,7 @@ export class AuthorizationOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAAuthorizationOperatorRequestChangeArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRequestChangeArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RequestChange", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.rights/operator@1", "RequestChange", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RequestChange");
     const _result = _serviceDecode(readOAAuthorizationOperatorRequestChangeResult, _reply, 1);
     return _result.value;
@@ -11397,7 +11502,7 @@ export class AuthorizationOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAAuthorizationOperatorObserveChangeRequestArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorObserveChangeRequestArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ObserveChangeRequest", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.rights/operator@1", "ObserveChangeRequest", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ObserveChangeRequest");
     const _result = _serviceDecode(readOAAuthorizationOperatorObserveChangeRequestResult, _reply, 1);
     return _result.value;
@@ -11419,7 +11524,7 @@ export class AuthorizationOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAAuthorizationOperatorRequestSetRulesArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRequestSetRulesArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RequestSetRules", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.rights/operator@1", "RequestSetRules", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RequestSetRules");
     const _result = _serviceDecode(readOAAuthorizationOperatorRequestSetRulesResult, _reply, 1);
     return _result.value;
@@ -11452,6 +11557,8 @@ export const AuthorizationOperatorService = Object.freeze({wireName:"abstraction
 
 export class SelectorAuthorizationClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async listPermissionDefinitions(cursor, limit) {
     const _args = newOASelectorAuthorizationListPermissionDefinitionsArguments();
@@ -11464,6 +11571,26 @@ export class SelectorAuthorizationClient {
     const _result = _serviceDecode(readOASelectorAuthorizationListPermissionDefinitionsResult, _reply, 1);
     return _result.value;
   }
+  // listPermissionDefinitionsPages gives every page of ListPermissionDefinitions whole, in order, from the first page.
+  // A gap before any page starts the list again silently. A gap after pages reports
+  // ListRestart, and the next step gives the list again from its first page: drop
+  // what this reading gave. Another outcome ends the list with ListRefusal, and a
+  // call's error ends it unchanged. A page whose next cursor is the one just asked
+  // for, or a gap directly after a restart, ends it with ListRefusal "stalled".
+  // The client's deadline and cancel apply; the helper adds no time and no limit.
+  listPermissionDefinitionsPages(limit) { return new _ListItems((_listCursor) => this.listPermissionDefinitions(_listCursor, limit), "abstraction.rights/authorization@2", "ListPermissionDefinitions", ["page"], null, "next", "complete"); }
+  // listPermissionDefinitionsItems gives the items of every page of ListPermissionDefinitions in order, from the first page.
+  // It holds one page. A gap before any item starts the list again silently.
+  // A gap after items reports ListRestart, and the next step gives the list again
+  // from its first item: drop what this reading gave. Another outcome ends the list
+  // with ListRefusal, and a call's error ends it unchanged. A page whose next cursor
+  // is the one just asked for, or a gap directly after a restart, ends it with
+  // ListRefusal "stalled". The client's deadline and cancel apply; the helper adds
+  // no time and no limit.
+  listPermissionDefinitionsItems(limit) { return new _ListItems((_listCursor) => this.listPermissionDefinitions(_listCursor, limit), "abstraction.rights/authorization@2", "ListPermissionDefinitions", ["page"], "definitions", "next", "complete"); }
+  // listPermissionDefinitionsAll returns every item of one complete reading of ListPermissionDefinitions. A gap discards
+  // what it read and starts again.
+  async listPermissionDefinitionsAll(limit) { return _listAll(this.listPermissionDefinitionsItems(limit)); }
 
   async listPermissionBundles(cursor, limit) {
     const _args = newOASelectorAuthorizationListPermissionBundlesArguments();
@@ -11476,6 +11603,26 @@ export class SelectorAuthorizationClient {
     const _result = _serviceDecode(readOASelectorAuthorizationListPermissionBundlesResult, _reply, 1);
     return _result.value;
   }
+  // listPermissionBundlesPages gives every page of ListPermissionBundles whole, in order, from the first page.
+  // A gap before any page starts the list again silently. A gap after pages reports
+  // ListRestart, and the next step gives the list again from its first page: drop
+  // what this reading gave. Another outcome ends the list with ListRefusal, and a
+  // call's error ends it unchanged. A page whose next cursor is the one just asked
+  // for, or a gap directly after a restart, ends it with ListRefusal "stalled".
+  // The client's deadline and cancel apply; the helper adds no time and no limit.
+  listPermissionBundlesPages(limit) { return new _ListItems((_listCursor) => this.listPermissionBundles(_listCursor, limit), "abstraction.rights/authorization@2", "ListPermissionBundles", ["page"], null, "next", "complete"); }
+  // listPermissionBundlesItems gives the items of every page of ListPermissionBundles in order, from the first page.
+  // It holds one page. A gap before any item starts the list again silently.
+  // A gap after items reports ListRestart, and the next step gives the list again
+  // from its first item: drop what this reading gave. Another outcome ends the list
+  // with ListRefusal, and a call's error ends it unchanged. A page whose next cursor
+  // is the one just asked for, or a gap directly after a restart, ends it with
+  // ListRefusal "stalled". The client's deadline and cancel apply; the helper adds
+  // no time and no limit.
+  listPermissionBundlesItems(limit) { return new _ListItems((_listCursor) => this.listPermissionBundles(_listCursor, limit), "abstraction.rights/authorization@2", "ListPermissionBundles", ["page"], "bundles", "next", "complete"); }
+  // listPermissionBundlesAll returns every item of one complete reading of ListPermissionBundles. A gap discards
+  // what it read and starts again.
+  async listPermissionBundlesAll(limit) { return _listAll(this.listPermissionBundlesItems(limit)); }
 
   async checkBatch(request) {
     const _args = newOASelectorAuthorizationCheckBatchArguments();
@@ -11516,6 +11663,8 @@ export const SelectorAuthorizationService = Object.freeze({wireName:"abstraction
 
 export class SelectorAuthorizationOperatorClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async editSelectorRules(edit) {
     const _args = newOASelectorAuthorizationOperatorEditSelectorRulesArguments();
@@ -11539,6 +11688,26 @@ export class SelectorAuthorizationOperatorClient {
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorListSelectorRulesResult, _reply, 1);
     return _result.value;
   }
+  // listSelectorRulesPages gives every page of ListSelectorRules whole, in order, from the first page.
+  // A gap before any page starts the list again silently. A gap after pages reports
+  // ListRestart, and the next step gives the list again from its first page: drop
+  // what this reading gave. Another outcome ends the list with ListRefusal, and a
+  // call's error ends it unchanged. A page whose next cursor is the one just asked
+  // for, or a gap directly after a restart, ends it with ListRefusal "stalled".
+  // The client's deadline and cancel apply; the helper adds no time and no limit.
+  listSelectorRulesPages(limit) { return new _ListItems((_listCursor) => this.listSelectorRules(_listCursor, limit), "abstraction.rights/operator@2", "ListSelectorRules", ["page"], null, "next", "complete"); }
+  // listSelectorRulesItems gives the items of every page of ListSelectorRules in order, from the first page.
+  // It holds one page. A gap before any item starts the list again silently.
+  // A gap after items reports ListRestart, and the next step gives the list again
+  // from its first item: drop what this reading gave. Another outcome ends the list
+  // with ListRefusal, and a call's error ends it unchanged. A page whose next cursor
+  // is the one just asked for, or a gap directly after a restart, ends it with
+  // ListRefusal "stalled". The client's deadline and cancel apply; the helper adds
+  // no time and no limit.
+  listSelectorRulesItems(limit) { return new _ListItems((_listCursor) => this.listSelectorRules(_listCursor, limit), "abstraction.rights/operator@2", "ListSelectorRules", ["page"], "records", "next", "complete"); }
+  // listSelectorRulesAll returns every item of one complete reading of ListSelectorRules. A gap discards
+  // what it read and starts again.
+  async listSelectorRulesAll(limit) { return _listAll(this.listSelectorRulesItems(limit)); }
 
   async readSelectorRule(subject, selection) {
     const _args = newOASelectorAuthorizationOperatorReadSelectorRuleArguments();

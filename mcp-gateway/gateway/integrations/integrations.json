@@ -3,51 +3,22 @@
     {
       "name": "claude",
       "title": "Claude",
-      "signer": "openabstractions-release",
-      "helper_images": {
-        "darwin": "oa-claude-integration",
-        "linux": "oa-claude-integration",
-        "windows": "oa-claude-integration.exe"
-      },
-      "labels": [
-        "claude",
-        "Claude Code",
-        "claude code"
-      ],
-      "former_start_profile": {
-        "name": "claude-v1",
-        "receives_before_chat_named": true
-      }
+      "download": "https://claude.com/download",
+      "application": "oa-claude-integration"
     },
     {
       "name": "codex",
       "title": "Codex",
-      "signer": "openabstractions-release",
-      "helper_images": {
-        "darwin": "oa-codex-integration",
-        "linux": "oa-codex-integration",
-        "windows": "oa-codex-integration.exe"
-      },
-      "labels": [
-        "codex"
-      ],
-      "former_start_profile": {
-        "name": "codex-v1",
-        "chat_settings_wake": true
-      }
+      "download": "https://chatgpt.com/download/",
+      "application": "oa-codex-integration"
     },
     {
       "name": "opencode",
       "title": "OpenCode",
-      "signer": "openabstractions-release",
       "self_registers": true,
-      "helper_images": {
-        "darwin": "oa-opencode-integration",
-        "linux": "oa-opencode-integration",
-        "windows": "oa-opencode-integration.exe"
-      },
-      "labels": [
-        "opencode"
+      "application": "oa-opencode-integration",
+      "replaces": [
+        "{8E0B8005-0E00-5720-9556-E5B984F15A96}"
       ]
     }
   ]

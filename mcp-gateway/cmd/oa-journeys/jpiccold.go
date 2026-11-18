@@ -39,7 +39,7 @@ func picColdBudget(o *options) time.Duration {
 }
 
 func runPicCold(ctx context.Context, e *env, o *options, r *result) {
-	if !r.check("a chat model on this computer to hold the card", o.chatModel != "", "journeys.py --chat-model names none") {
+	if !coldJourneyRuns(e, o, r) {
 		return
 	}
 	busy, err := gpuHolders(ctx, nil, e.logf)

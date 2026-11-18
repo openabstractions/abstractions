@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,7 +10,6 @@ import (
 	"os"
 	"time"
 
-	asks "github.com/openabstractions/abstraction-asks/go/client"
 	facade "github.com/openabstractions/abstraction-facade/go"
 )
 
@@ -18,7 +19,7 @@ import (
 func notify() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	binding, err := facade.Discover().ResolveService(ctx, "abstraction.asks/notification@1", facade.Requirements{Scope: facade.ScopeLocal})
+	notifications, err := facade.Discover().ResolveAsksNotification(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return err
 	}
@@ -29,12 +30,12 @@ func notify() error {
 	now := time.Now()
 	body := "Question Fixture finished its check."
 	tag := "question-fixture"
-	q := asks.NotificationRequest{
-		RequestRef: asks.RequestRef{Key: "question-fixture-" + hex.EncodeToString(raw), ReplayUntilMs: now.Add(time.Hour).UnixMilli()},
-		Title:      "Check finished", Body: body, Tag: tag, Actions: []asks.NotificationAction{},
-		ExpiresMs: now.Add(time.Hour).UnixMilli(), Delivery: asks.NotificationDeliveryNow,
+	q := asksapi.NotificationRequest{
+		RequestRef: asksapi.RequestRef{Key: "question-fixture-" + hex.EncodeToString(raw), ReplayUntilMs: now.Add(time.Hour).UnixMilli()},
+		Title:      "Check finished", Body: body, Tag: tag, Actions: []asksapi.NotificationAction{},
+		ExpiresMs: now.Add(time.Hour).UnixMilli(), Delivery: asksapi.NotificationDeliveryNow,
 	}
-	out, err := asks.NewNotificationWithTransport(binding.Transport()).PostContext(ctx, q)
+	out, err := notifications.WithContext(ctx).Post(q)
 	if err != nil {
 		return err
 	}

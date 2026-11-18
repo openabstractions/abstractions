@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	model "github.com/openabstractions/abstraction-model/go/client"
+	model "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 // Fit's ranked answer keeps its order, marks the first entry that fits or is

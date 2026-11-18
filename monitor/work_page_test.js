@@ -26,7 +26,8 @@ const script = goConst('activity_messages_page.go', 'messageActivityScript') +
  goConst('work_page.go', 'requestSelectionScript') + goConst('work_page.go', 'workScript');
 
 assert(!/Refresh|Next page/.test(markup), 'Activity updates live: no Refresh or Next page button');
-assert(markup.includes('"What ran, how fast, and who allowed it."'), 'the page caption');
+assert(markup.includes('oaPageHead("work", "Activity", "")'), 'the title needs no caption');
+assert(!/oaGroup\("(timeline|week-by-app|activity-more|model-requests)"/.test(markup), 'the lists carry no headings');
 assert(markup.includes('oaExpander("Detailed log", loggingSection)'), 'the detailed log sits behind an expander');
 assert(markup.indexOf('"timeline"') < markup.indexOf('"account-work"'), 'the timeline comes first');
 assert(!/Download a file|id="submit"/.test(workGo), 'no download form on Activity');
@@ -165,6 +166,7 @@ const context = {
   }
   if (path.startsWith('/activity/messages?cursor=')) return reply({outcome:'page',events:[],next:'',atEnd:true});
   if (path === '/activity/messages/loops') return reply({outcome:'page',revision:'fixture',replies:6,pairs:[]});
+  if (path === '/activity/agent-exit-agents') return reply({agents:[{name:'claude',title:'Claude'},{name:'codex',title:'Codex'}]});
   if (path.startsWith('/activity/agent-exits?')) {
    const params=new URLSearchParams(path.split('?')[1]),agent=params.get('agent');
    assert(Object.hasOwn(agentRuns,agent),'combined display reads only exact agent scopes');
@@ -191,7 +193,9 @@ context.window = context;
 vm.runInNewContext(plain, context);
 vm.runInNewContext(goConst('service_page.go', 'serviceCommonScript') + script + goConst('logging_page.go', 'loggingScript'), context);
 
-const rows = () => element('timeline-table').tbody.children.map(tr => tr.children.map(td => td.children.length && td.children[0].tagName === 'DIV' ? td.children[0].textContent : td.textContent));
+// rows are the timeline's events; the folded model request lines are
+// checked on their own below.
+const rows = () => element('timeline-table').tbody.children.filter(tr => !(tr.parts && / used /.test(tr.parts.what.textContent))).map(tr => tr.children.map(td => td.children.length && td.children[0].tagName === 'DIV' ? td.children[0].textContent : td.textContent));
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
 // changed answers the page's open follow with sections and lets it read them.
 const changed = async (sections) => {
@@ -246,14 +250,14 @@ const changed = async (sections) => {
  assert.deepStrictEqual(element('range').children.map(b => b.textContent), ['Today', 'This week', 'All']);
  element('range').children[1].onclick();
  assert.strictEqual(rows().length, 4);
- assert(!rows().some(x => x[2].startsWith('Model call')), 'model calls are listed once, under Model requests');
- assert.strictEqual(element('range-status').textContent, 'Showing this week: 4 events.');
+ assert(!rows().some(x => x[2].startsWith('Model call')), 'model calls are listed once per app and model');
+ assert(/^Showing this week: \d+ events\.$/.test(element('range-status').textContent));
  assert(rows().some(x => x[3] === 'Large, chosen') && rows().some(x => x[3] === 'Kept'), 'the person\'s own answers are listed');
  // Painter: its own answer and its call, and its quiet last hour reads one
  // sentence.
  element('app-filter').value = painter; element('app-filter').onchange();
  assert.deepStrictEqual(rows().map(x => x[2]), ['Asked: “Which size?”']);
- assert.strictEqual(element('range-status').textContent, 'Showing Painter: 1 event.');
+ assert.strictEqual(element('range-status').textContent, 'Showing Painter: 2 events.');
  element('range').children[0].onclick();
  assert.strictEqual(element('timeline-empty').hidden, painterToday);
  if (!painterToday) assert.strictEqual(element('timeline-empty').textContent, 'Nothing happened with Painter today.');
@@ -385,7 +389,7 @@ const changed = async (sections) => {
 
  // A chat permission Setup wrote is one timeline row with Undo (CONV-U1);
  // Undo removes exactly that rule and the row goes with it.
- const setupWhat = 'Setup let it use the coding model on this computer';
+ const setupWhat = 'Setup let it use the coding model on this PC';
  const undo = { program: coder, action: 'abstraction.inference/complete', resource: 'host:modelhost' };
  grantsPage.events = [{ at: now - 60e3, app: 'Coder', program: coder, what: setupWhat, outcome: 'Allowed', undo }];
  const RealDate = Date;
@@ -444,7 +448,9 @@ const changed = async (sections) => {
   {Sequence:103,UnixMs:now-700,Route:'native',Program:coder,Host:'online-provider',Model:'C:\\private\\0123456789abcdef0123456789abcdef.gguf',Outcome:'unavailable',Reason:'upstream:stream'},
   {Entry:{Sequence:104,UnixMs:now-600,Route:'native',Program:coder,Host:'local',Model:'local-model',Outcome:'completed'},PreferredModel:'cloud-model',UnavailableHosts:['cloud'],Selection:'preferred_route_unavailable',Placement:'local'},
   {Entry:{Sequence:105,UnixMs:now-500,Route:'native',Program:coder,Host:'cloud',Model:'hosted-model',Outcome:'completed'},Placement:'hosted'},
+  {Entry:{Sequence:106,UnixMs:now-400,Route:'native',Program:coder,Host:'cloud',Model:'priced-model',Outcome:'completed'},Placement:'hosted',Cost:{Micros:12500,Currency:'USD'}},
   {Entry:{Sequence:106,UnixMs:now-400,Route:'native',Program:coder,Host:'local',Model:'fast-model',Outcome:'completed',TokensIn:2300,TokensOut:410,WallMs:10000},Placement:'local'},
+  {Entry:{Sequence:109,UnixMs:now-350,Route:'native',Program:coder,Host:'plan',Model:'plan-model',Outcome:'completed'},Placement:'hosted',CostBasis:'subscription'},
   {Entry:{Sequence:107,UnixMs:now-300,Route:'native',Program:coder,Host:'local',Model:'picture-model',Outcome:'completed',Images:4,WallMs:24000},Placement:'local'},
   {Entry:{Sequence:108,Route:'native',Outcome:'completed'}},
  ],Next:12,AtEnd:true};
@@ -457,15 +463,25 @@ const changed = async (sections) => {
  assert(actual.some(row=>row[4]==='Not permitted'&&!row[1].includes('·')),'a refusal stays visible without an invented model');
  assert(actual.some(row=>row[1].includes('Unnamed model')&&row[4]==='Unavailable'),'a hash-only model stays honest');
  assert(actual.some(row=>row[1].endsWith('Hosted model, online')),'a hosted model reads as online');
- assert(actual.some(row=>row[1].endsWith('Fast model')&&row[2]==='Read about 1,725 words, wrote about 308'&&row[3]==='About 31 words a second'),'what it read and wrote, and how fast');
- assert(actual.some(row=>row[2]==='4 pictures'&&row[3]==='6 seconds each'),'pictures read as pictures and seconds each');
+ assert(actual.some(row=>row[1].endsWith('Fast model')&&row[2]==='Read about 1,725 words, wrote about 308 · About 31 words a second'),'what it read and wrote, and how fast');
+ assert(actual.some(row=>row[2]==='4 pictures · 6 seconds each'),'pictures read as pictures and seconds each');
  assert(!actual.flat().some(text=>text.includes('0123456789abcdef')||text.includes('claim.exe')||text==='Caller computer'),'raw identities stay out of ordinary labels');
- // A torn record (no time, no app) is left out with one plain line; the
+  // Costs: a model on this PC is free, an online model without a
+ // reported price reads No price, and a priced one shows its price; the
+ // sums add the priced one and name the unpriced one.
+ assert(actual.some(row=>row[1].endsWith('Qwen3')&&row[3]==='Free'),'a local model reads Free');
+ assert(actual.some(row=>row[1].endsWith('Hosted model, online')&&row[3]==='No price'),'an unpriced online model reads No price');
+ assert(actual.some(row=>row[3].includes('0.0125')),'a priced online model shows its price');
+ assert(actual.some(row=>row[1].endsWith('Plan model, online')&&row[3]==='Subscription, not counted'),'a flat-plan request is not counted');
+ const paid=element('paid-line').textContent;
+ assert(!element('paid').hidden&&paid.startsWith('Today ')&&paid.includes('0.0125')&&paid.includes('No price: Hosted model'),'the sums add the priced request and name the unpriced model: '+paid);
+// A torn record (no time, no app) is left out with one plain line; the
  // rest of the page still draws.
  assert.strictEqual(element('request-damaged').hidden,false);
  assert.strictEqual(element('request-damaged').textContent,'One record could not be read and is left out.');
  assert(actual.length>=7,'the readable records all show');
- assert.strictEqual(element('week-group').hidden,false,'This week by app shows');
+ const used=element('timeline-table').tbody.children.filter(tr=>/ used /.test(tr.parts.what.textContent));
+ assert(used.some(tr=>/ used Hosted model$/.test(tr.parts.what.textContent)&&/ online · No price/.test(tr.parts.cap.textContent)),'requests fold into one line per app and model with place and cost');
  assert(element('request-details').textContent.includes('policy:declined'),'exact refusal reason remains inspectable');
  assert(!calls.some(path=>path.startsWith('/inference/hosts')||path.startsWith('/registry/view')),'current configuration is never used to guess past execution placement');
  element('request-outcome').value='not_permitted';element('request-outcome').onchange();

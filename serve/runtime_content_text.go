@@ -298,6 +298,67 @@ func (g *gatewayStage) Commit(ctx context.Context) (string, func(), inference.Co
 	return "", nil, inference.ContentUnavailable
 }
 
+// requestPieces is the inference host's store of the lists and long parts
+// of a chat@4 Start that arrives in parts: each in
+// its own sealed stage of the text store, written and admitted as the caller,
+// as the gateway stores a chat body's. A program the store may not take
+// text from is refused for good (inference.ErrPieceRefused); a program whose
+// stored texts fill its share, and a full disk, are no such refusal: they
+// say what the gateway says (inference.ErrPieceNoRoom). Nil when the runtime
+// keeps no chat text.
+func (c *runtimeContent) requestPieces() inference.PieceStore {
+	if c == nil || c.text == nil {
+		return nil
+	}
+	return func(ctx context.Context, subject inference.Subject) (inference.PieceStage, error) {
+		stage, outcome, reason := c.stageInput(ctx, subject, textProfile, nil)
+		switch outcome {
+		case inference.ContentResolved:
+			return requestPiece{stage.(*gatewayStage)}, nil
+		case inference.ContentForbidden:
+			return nil, fmt.Errorf("%w: %s", inference.ErrPieceRefused, reason)
+		}
+		if !c.text.roomInTable(subject) {
+			return nil, fmt.Errorf("%w: %w: %w", inference.ErrPieceNoRoom, gateway.ErrStoreRefused, errTextTableFull)
+		}
+		return nil, fmt.Errorf("%w: the text store answered %s", inference.ErrPieceStore, outcome)
+	}
+}
+
+// requestPiece is one sealed stage as the inference host's PieceStage.
+type requestPiece struct{ g *gatewayStage }
+
+func (p requestPiece) Discard() { p.g.Discard() }
+
+func (p requestPiece) Write(b []byte) (int, error) {
+	n, err := p.g.Write(b)
+	if errors.Is(err, gateway.ErrStoreRefused) {
+		err = fmt.Errorf("%w: %w", inference.ErrPieceNoRoom, err)
+	}
+	return n, err
+}
+
+// Commit names the piece and holds it for the request. A request that
+// ends unused gives up its hold and takes the piece with it, unless the
+// object was there before or another request holds or names it.
+func (p requestPiece) Commit(ctx context.Context) (string, func(unused bool), error) {
+	digest, release, outcome := p.g.Commit(ctx)
+	switch {
+	case outcome == inference.ContentResolved:
+		return digest, func(unused bool) {
+			release()
+			if unused {
+				p.g.t.dropFresh()
+			}
+		}, nil
+	case p.g.Refused() != nil:
+		return "", nil, fmt.Errorf("%w: %w", inference.ErrPieceNoRoom, p.g.Refused())
+	case outcome == inference.ContentForbidden:
+		return "", nil, fmt.Errorf("%w: the text store answered %s", inference.ErrPieceRefused, outcome)
+	}
+	return "", nil, fmt.Errorf("%w: the text store answered %s", inference.ErrPieceStore, outcome)
+}
+
 // pairedStorage is the storage reader and writer a paired key is served: the
 // runtime's one writer, for the key's own subject, under the same floor,
 // budget and request records as a local app. Nil while the runtime stores no

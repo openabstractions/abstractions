@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
@@ -98,37 +97,34 @@ func TestMessageAllowPreparationFailureRetainsAnswer(t *testing.T) {
 	logs := &capturedLogs{}
 	a.useLogs(logs)
 	intent := messagePermissionIntent("other-agent", "direct-preflight-fails")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
 	id := first.Answer.ID
+	restore := failMetaHolderRefresh(f, 1)
 	if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
 		t.Fatal(out, err)
 	}
-	revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restore := failMetaHolderRefresh(f, 1)
-	checked := false
-	edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, id, func() error { checked = true; return nil })
+	flight := waitAllowFlight(t, a, id)
 	restore()
-	if err == nil || edit.Outcome != rwire.PolicyEditOutcomeUnavailable || checked {
-		t.Fatal("preparation failure reached an operator save or release check", edit, err, checked)
+	if flight.outcome != allowWaiting && flight.outcome != allowSaved {
+		t.Fatalf("completion %+v", flight)
 	}
 	if record, found, err := a.book.ApplicationRecord(id); err != nil || !found || record.Option != "allow" {
 		t.Fatal("preparation failure changed the answer", record, found, err)
 	}
-	if applied, err := a.rights.policy.AppliedFirstUseAllow(id); err != nil || applied || len(logs.records) != 0 {
-		t.Fatal("preparation failure wrote a receipt or release row", applied, err, logs.records)
+	if len(logs.records) != 0 {
+		t.Fatal("preparation failure wrote a release row", logs.records)
+	}
+	if flight := waitAllowFlight(t, a, id); flight.outcome != allowSaved {
+		t.Fatalf("the kept Allow did not save on the next wake: %+v", flight)
 	}
 }
 
-// Owner 2026-11-09: the person allowed Claude to message OpenCode four times
-// and every save failed, while each answer stood as "allow". An Allow that
-// is not saved is released: the requester reads not permitted, and its next
-// request, under the same key, asks the person afresh.
+// The person allowed one app to message another and the save could not be
+// evaluated: the Allow is kept, the app's requests read unavailable and ask
+// nothing new, and the app's request after the store reads again saves it.
 func TestMessageAllowNotSavedIsReleasedAndAskedAfresh(t *testing.T) {
 	f, client, operator := messagePermissionFixture(t)
 	ctx := f.run.ctx
@@ -136,54 +132,34 @@ func TestMessageAllowNotSavedIsReleasedAndAskedAfresh(t *testing.T) {
 	logs := &capturedLogs{}
 	a.useLogs(logs)
 	intent := messagePermissionIntent("other-agent", "save-fails")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
+	policy := a.rights.policy
+	refresh := policy.RefreshMetaHolder
+	policy.RefreshMetaHolder = func(context.Context) error { return errors.New("messages: target preparation unavailable") }
 	if out, err := operator.AnswerPermissionIfPendingContext(ctx, first.Answer.ID, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
 		t.Fatal(out, err)
 	}
-	revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if flight := waitAllowFlight(t, a, first.Answer.ID); flight.outcome != allowWaiting {
+		t.Fatalf("completion %+v", flight)
 	}
-	edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, first.Answer.ID, refusePinnedMessageSaveOnce())
-	if edit.Outcome != rwire.PolicyEditOutcomeUnavailable || !errors.Is(err, fixtureMessageSaveRefused) {
-		t.Fatal("the pinned refusal did not prove a failed save", edit, err)
+	if _, found, err := a.book.ApplicationRecord(first.Answer.ID); err != nil || !found {
+		t.Fatal("the waiting Allow was lost", found, err)
 	}
-	if applied, err := a.rights.policy.AppliedFirstUseAllow(first.Answer.ID); err != nil || applied {
-		t.Fatal("the pinned refusal wrote a receipt", applied, err)
+	if again, err := client.WithContext(ctx).Request(intent); err == nil && again.Answer != nil && again.Answer.ID != first.Answer.ID {
+		t.Fatal("a fresh question while the Allow waits", again)
 	}
-	if _, found, err := a.book.ApplicationRecord(first.Answer.ID); err != nil || found {
-		t.Fatal("the unsaved Allow still stands", found, err)
+	if len(logs.records) != 0 {
+		t.Fatal("a waiting Allow wrote a not-saved record", logs.records)
 	}
-	if got := a.rights.policy.Decide(f.self, ActionApplicationMessage, "app:other-agent"); got.Outcome == rwire.DecisionOutcomePermitted {
-		t.Fatal("unsaved Allow permits", got)
+	policy.RefreshMetaHolder = refresh
+	if again, err := client.WithContext(ctx).Request(intent); err != nil || again.Outcome != askswire.PermissionOutcomeAnswered || again.Answer == nil || again.Answer.ID != first.Answer.ID {
+		t.Fatal("the app's request did not complete the kept Allow", again, err)
 	}
-	again, err := client.RequestContext(ctx, intent)
-	if err != nil || again.Outcome != askswire.PermissionOutcomePending || again.Answer == nil || again.Answer.ID == first.Answer.ID {
-		t.Fatal("the same key did not ask afresh", again, err)
-	}
-	if len(logs.records) != 1 {
-		t.Fatal("not-saved records", logs.records)
-	}
-	attrs := logs.records[0].Attrs
-	if attrs["question.id"] != first.Answer.ID || attrs["question.outcome"] != "not_applied" || attrs["permission.error"] != fixtureMessageSaveRefused.ErrorClass() {
-		t.Fatal("not-saved record", attrs)
-	}
-	// The fresh question saves normally.
-	if out, err := operator.AnswerPermissionIfPendingContext(ctx, again.Answer.ID, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-		t.Fatal(out, err)
-	}
-	revision, _, err = a.rights.policy.SelectorSnapshotContext(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, again.Answer.ID, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatal(edit, err)
-	}
-	if _, found, err := a.book.ApplicationRecord(again.Answer.ID); err != nil || !found {
-		t.Fatal("a saved Allow was released", found, err)
+	if saved, err := policy.AppliedFirstUseAllow(first.Answer.ID); err != nil || !saved {
+		t.Fatal("the kept Allow has no receipt after the app's request", saved, err)
 	}
 }
 
@@ -212,7 +188,7 @@ func TestSavedMessageAllowStaysWhenALaterSaveFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, first.Answer.ID, refusePinnedMessageSaveOnce())
-	if edit.Outcome != rwire.PolicyEditOutcomeUnavailable || !errors.Is(err, fixtureMessageSaveRefused) {
+	if edit.Outcome == rwire.PolicyEditOutcomeApplied || !errors.Is(err, fixtureMessageSaveRefused) {
 		t.Fatal("the injected failure did not fail", edit)
 	}
 	if _, found, err := a.book.ApplicationRecord(first.Answer.ID); err != nil || !found {
@@ -220,106 +196,6 @@ func TestSavedMessageAllowStaysWhenALaterSaveFails(t *testing.T) {
 	}
 	if got := a.rights.policy.Decide(f.self, ActionApplicationMessage, "app:other-agent"); got.Outcome != rwire.DecisionOutcomePermitted {
 		t.Fatal("the saved permission was lost", got)
-	}
-}
-
-func TestMessageAllowReleaseRechecksOperatorAfterBookWait(t *testing.T) {
-	f, client, operator := messagePermissionFixture(t)
-	ctx, cancel := testWaitContext(t, f.run.ctx)
-	defer cancel()
-	a := f.run.f.a
-	first, err := requestPastBudget(t, ctx, client, messagePermissionIntent("other-agent", "release-operator-check"))
-	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
-		t.Fatal(first, err)
-	}
-	id := first.Answer.ID
-	if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-		t.Fatal(out, err)
-	}
-	revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pinned, release := make(chan struct{}), make(chan struct{})
-	releasePin := sync.OnceFunc(func() { close(release) })
-	defer releasePin()
-	pinDone := make(chan error, 1)
-	var admitted atomic.Bool
-	admitted.Store(true)
-	type result struct {
-		edit   rwire.SelectorEdit
-		err    error
-		checks int
-	}
-	done := make(chan result, 1)
-	go func() {
-		checks := 0
-		edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, id, func() error {
-			checks++
-			if checks == 1 {
-				return fixtureMessageSaveRefused
-			}
-			if !admitted.Load() {
-				return errors.New("fixture operator admission ended")
-			}
-			if checks == 2 {
-				// Place a real Book pin between the outer release check
-				// and the conditional release that checks again.
-				go func() {
-					found, err := a.book.WithApplicationRecordContext(ctx, id, func(asks.Record, string, []string) error {
-						close(pinned)
-						select {
-						case <-release:
-							return nil
-						case <-ctx.Done():
-							return ctx.Err()
-						}
-					})
-					if err == nil && !found {
-						err = errors.New("fixture pin lost the answer")
-					}
-					pinDone <- err
-				}()
-				select {
-				case <-pinned:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			}
-			return nil
-		})
-		done <- result{edit, err, checks}
-	}()
-	select {
-	case <-pinned:
-	case result := <-done:
-		t.Fatal("save returned before the release wait", result)
-	case <-ctx.Done():
-		t.Fatal("release did not reach its outer operator check")
-	}
-	admitted.Store(false)
-	releasePin()
-	select {
-	case err := <-pinDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("the fixture Book pin did not exit")
-	}
-	select {
-	case result := <-done:
-		if result.edit.Outcome != rwire.PolicyEditOutcomeUnavailable || !errors.Is(result.err, fixtureMessageSaveRefused) || result.checks != 3 {
-			t.Fatal("save and release operator checks", result.edit, result.err, result.checks)
-		}
-	case <-ctx.Done():
-		t.Fatal("operator recheck did not finish")
-	}
-	if record, found, err := a.book.ApplicationRecord(id); err != nil || !found || record.Option != "allow" {
-		t.Fatal("release removed the answer after operator admission ended", record, found, err)
-	}
-	if applied, err := a.rights.policy.AppliedFirstUseAllow(id); err != nil || applied {
-		t.Fatal("a refused save wrote a receipt", applied, err)
 	}
 }
 
@@ -429,141 +305,5 @@ func TestTypedSaveKeepsARecordItNeverSaves(t *testing.T) {
 	}
 	if _, found, err := a.book.ApplicationRecord(record.ID); err != nil || !found {
 		t.Fatal("the typed save released a record it never saves", found, err)
-	}
-}
-
-// An Allow whose save fails again within the hour stays released, and the
-// app's next request reads unavailable instead of asking the person again
-// until the hour passes (security review 2026-11-09).
-func TestUnsavedAllowReasksOncePerHour(t *testing.T) {
-	now := time.Now()
-	saved := unsavedReasks
-	unsavedReasks = &unsavedReaskBook{items: map[string]unsavedReask{}, now: func() time.Time { return now }}
-	defer func() { unsavedReasks = saved }()
-	f, client, operator := messagePermissionFixture(t)
-	ctx := f.run.ctx
-	a := f.run.f.a
-	intent := messagePermissionIntent("other-agent", "save-fails-twice")
-	failOnce := func(id string) {
-		t.Helper()
-		if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-			t.Fatal(out, err)
-		}
-		revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, id, refusePinnedMessageSaveOnce()); edit.Outcome != rwire.PolicyEditOutcomeUnavailable || !errors.Is(err, fixtureMessageSaveRefused) {
-			t.Fatal(edit, err)
-		}
-		if _, found, err := a.book.ApplicationRecord(id); err != nil || found {
-			t.Fatal("the unsaved Allow still stands", found, err)
-		}
-	}
-	first, err := client.RequestContext(ctx, intent)
-	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
-		t.Fatal(first, err)
-	}
-	failOnce(first.Answer.ID)
-	again, err := client.RequestContext(ctx, intent)
-	if err != nil || again.Outcome != askswire.PermissionOutcomePending || again.Answer == nil {
-		t.Fatal("the first failed save did not re-ask", again, err)
-	}
-	failOnce(again.Answer.ID)
-	held, err := client.RequestContext(ctx, intent)
-	if err != nil || held.Outcome != askswire.PermissionOutcomeUnavailable {
-		t.Fatal("a second failed save within the hour re-asked", held, err)
-	}
-	now = now.Add(unsavedReaskInterval)
-	later, err := client.RequestContext(ctx, intent)
-	if err != nil || later.Outcome != askswire.PermissionOutcomePending || later.Answer == nil {
-		t.Fatal("no re-ask after the hour", later, err)
-	}
-}
-
-// A saved Allow clears its bound: after fail, re-ask and a successful save, a
-// later failed save of the same target re-asks once again (review 2026-11-09).
-func TestUnsavedAllowSavedClearsReaskBound(t *testing.T) {
-	now := time.Now()
-	saved := unsavedReasks
-	unsavedReasks = &unsavedReaskBook{items: map[string]unsavedReask{}, now: func() time.Time { return now }}
-	defer func() { unsavedReasks = saved }()
-	f, client, operator := messagePermissionFixture(t)
-	ctx := f.run.ctx
-	a := f.run.f.a
-	intent := messagePermissionIntent("other-agent", "save-fails-then-saves")
-	allow := func(id string, fail bool) rwire.SelectorEdit {
-		t.Helper()
-		if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-			t.Fatal(out, err)
-		}
-		revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		authorize := func() error { return nil }
-		if fail {
-			authorize = refusePinnedMessageSaveOnce()
-		}
-		edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, id, authorize)
-		if fail && !errors.Is(err, fixtureMessageSaveRefused) || !fail && err != nil {
-			t.Fatal(edit, err)
-		}
-		return edit
-	}
-	first, err := client.RequestContext(ctx, intent)
-	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
-		t.Fatal(first, err)
-	}
-	record, _, err := a.book.ApplicationRecord(first.Answer.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := unsavedRecordKey(record)
-	allow(first.Answer.ID, true)
-	again, err := client.RequestContext(ctx, intent)
-	if err != nil || again.Outcome != askswire.PermissionOutcomePending || again.Answer == nil {
-		t.Fatal("the failed save did not re-ask", again, err)
-	}
-	if edit := allow(again.Answer.ID, false); edit.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatal("the re-asked Allow was not saved", edit)
-	}
-	if unsavedReasks.held(key) {
-		t.Fatal("a saved Allow left its re-ask bound")
-	}
-	// The person revokes it later and the next save fails: it re-asks once.
-	unsavedReasks.released(key)
-	if unsavedReasks.held(key) {
-		t.Fatal("a failed save after a saved Allow suppressed its re-ask")
-	}
-}
-
-// The first-use path keys its bound by PermissionRequest, which names the app:
-// a spent re-ask for one app leaves another app's first use asking.
-func TestUnsavedFirstUseBoundIsPerApp(t *testing.T) {
-	now := time.Now()
-	saved := unsavedReasks
-	unsavedReasks = &unsavedReaskBook{items: map[string]unsavedReask{}, now: func() time.Time { return now }}
-	defer func() { unsavedReasks = saved }()
-	request := func(program string) asks.PermissionRequest {
-		t.Helper()
-		p, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: "owner", Program: program, Action: "files.read", Resource: "documents"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	one, other := request(`C:\Apps\one.exe`), request(`C:\Apps\other.exe`)
-	// releaseUnsavedAllow keys the legacy record; admit keys the request.
-	if unsavedRecordKey(asks.Record{Permission: &one}) != unsavedTargetKey(one) {
-		t.Fatal("record and first-use keys differ")
-	}
-	unsavedReasks.released(unsavedTargetKey(one))
-	unsavedReasks.released(unsavedTargetKey(one))
-	if !unsavedReasks.held(unsavedTargetKey(one)) {
-		t.Fatal("the first-use re-ask was not bounded")
-	}
-	if unsavedReasks.held(unsavedTargetKey(other)) {
-		t.Fatal("one app's spent re-ask held another app's first use")
 	}
 }

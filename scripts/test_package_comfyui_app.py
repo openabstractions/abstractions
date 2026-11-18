@@ -810,8 +810,7 @@ class LocalRefreshRecoveryAdmissionTests(unittest.TestCase):
             home = backend/'standalone-env';home.mkdir()
             (home/'python.exe').write_bytes(b'inert interpreter')
             names = {'__init__.py','oa_connect.py','oa_interpreter.py','oa_helper.py','oa_relay.py',
-                     'oa_nodes/__init__.py','oa_client/abstraction/ipc/__init__.py','web/oa_connect.js',
-                     'oa_atomic/abstraction_cas.py'}
+                     'oa_nodes/__init__.py','oa_client/abstraction/ipc/__init__.py','web/oa_connect.js'}
             expected = {}
             for name in names:
                 path = node/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'inert wrapper')
@@ -1226,23 +1225,13 @@ BACKEND_UPSTREAM_FIXTURE = zlib.decompress(base64.b64decode(
 ))
 
 class SourceGitIsolationTests(unittest.TestCase):
-    def test_public_launcher_bootstrap_uses_only_projected_canonical_inputs(self):
-        canonical=Path(__file__).resolve().parents[1]
+    def test_public_launcher_bootstrap_uses_only_the_launcher_and_its_helper(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary).resolve();source=root/'adopters/comfyui';source.mkdir(parents=True)
-            (source/'oa_atomic').mkdir()
             script=source/app.LAUNCHER_NAME;script.write_bytes(app.LAUNCHER_SOURCE.read_bytes())
             (source/'oa_interpreter.py').write_bytes(app._launcher_inputs()['oa_interpreter.py'])
-            atomic=source/'oa_atomic/abstraction_cas.py'
-            atomic.write_bytes(app._launcher_inputs()['oa_atomic/abstraction_cas.py'])
-            (source/'_oa_atomic_file.LICENSE').write_bytes((canonical/'LICENSE').read_bytes())
             with mock.patch.object(app,'__file__',str(root/'scripts/package_comfyui_app.py')),mock.patch.object(app,'LAUNCHER_SOURCE',script):
-                inputs=app._launcher_inputs()
-                self.assertEqual(inputs['oa_atomic/abstraction_cas.py'],atomic.read_bytes())
-                atomic.unlink()
-                with self.assertRaisesRegex(ValueError,'plain source'):app._launcher_inputs()
-                atomic.write_bytes(b'foreign CAS')
-                with self.assertRaisesRegex(ValueError,'selected CAS'):app._launcher_inputs()
+                self.assertEqual(set(app._launcher_inputs()),{app.LAUNCHER_NAME,'oa_interpreter.py'})
 
     def test_helper_validation_binds_the_exact_consumed_read(self):
         original=Path.read_bytes
@@ -1273,9 +1262,6 @@ class SourceGitIsolationTests(unittest.TestCase):
                 shutil.copyfile(canonical,helper)
                 inputs=app._stage_launcher(stage)
                 self.assertEqual((stage/'oa_interpreter.py').read_bytes(),canonical.read_bytes())
-                atomic = app._launcher_inputs()['oa_atomic/abstraction_cas.py']
-                self.assertEqual((stage/'oa_atomic/abstraction_cas.py').read_bytes(),atomic)
-                self.assertEqual((stage/'_oa_atomic_file.LICENSE').read_bytes(),(Path(__file__).resolve().parents[1]/'LICENSE').read_bytes())
                 with self.assertRaisesRegex(ValueError,'collides'):app._stage_launcher(stage)
                 (stage/'oa_interpreter.py').write_bytes(b'changed stage')
                 with self.assertRaisesRegex(ValueError,'differs'):app._check_launcher(stage,inputs)
@@ -2174,14 +2160,10 @@ class BackendRecipeTests(unittest.TestCase):
         self.assertEqual(helper,launcher_source.with_name('oa_interpreter.py').read_bytes())
         helper_pin=json.loads(tree['manifest.json'])['oa_launcher']['interpreter']
         self.assertEqual(helper_pin,dict(name='ComfyUI/oa_interpreter.py',bytes=len(helper),sha256=hashlib.sha256(helper).hexdigest()))
-        atomic=tree['ComfyUI/oa_atomic/abstraction_cas.py']
-        self.assertEqual(atomic,app._launcher_inputs()['oa_atomic/abstraction_cas.py'])
-        self.assertEqual(runtime['ComfyUI/oa_atomic/abstraction_cas.py'],
-                         dict(bytes=len(atomic),sha256=hashlib.sha256(atomic).hexdigest()))
+        self.assertNotIn('ComfyUI/oa_atomic/abstraction_cas.py',tree)
         self.assertEqual(set(json.loads(tree['manifest.json'])['oa_launcher']),{'name','bytes','sha256','interpreter'})
         with zipfile.ZipFile(out/'backend-source.zip') as archive:
             self.assertEqual(archive.read('OA-Backend-Source/oa_interpreter.py'),helper)
-            self.assertEqual(archive.read('OA-Backend-Source/oa_atomic/abstraction_cas.py'),atomic)
             self.assertIn('OA-Backend-Source/archive-tool/7z2605-src.tar.xz', archive.namelist())
             self.assertIn('OA-Backend-Source/archive-tool/notices/DOC/License.txt', archive.namelist())
             self.assertNotIn('OA-Backend-Source/archive-tool/7zr.exe', archive.namelist())

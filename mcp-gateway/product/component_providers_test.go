@@ -30,17 +30,18 @@ func TestShippedProgramNeedsAShippedProgramAndItsOwnName(t *testing.T) {
 		{filepath.Join(machine, exe("inventoryd")), "oa-setup-chat-467d9c6e43391a07c5853578", true},
 		{filepath.Join(machine, exe("inventoryd")), "oa-setup-chat-", false},
 		{filepath.Join(machine, exe("inventoryd")), "oa-setup-chat-XYZ", false},
-		{filepath.Join(machine, exe("modelhostd")), ModelHost, true},
-		{filepath.Join(machine, exe("pytorchd")), Diffusers, true},
-		{filepath.Join(machine, exe("pytorchd")), DiffusersModelsHost, true},
-		{filepath.Join(machine, exe("lemonaded")), Lemonade, true},
-		{filepath.Join(machine, exe("thenoise-provider")), TheNoise, true},
+		// The model host and pytorchd left the product; an engine package's
+		// own root gives its provider standing.
+		{filepath.Join(machine, exe("modelhostd")), ModelHost, false},
+		{filepath.Join(machine, exe("pytorchd")), Diffusers, false},
+		{filepath.Join(machine, exe("pytorchd")), DiffusersModelsHost, false},
+		{filepath.Join(machine, exe("lemonaded")), "lemonade-image", true},
 		{filepath.Join(machine, exe("residencyd")), Residency, true},
 		{filepath.Join(machine, exe("modelhostd")), Residency, false},
 		// A shipped program under a name it does not ship.
 		{filepath.Join(machine, exe("inventoryd")), "localai", false},
 		{filepath.Join(machine, exe("openabstractions")), "localai", false},
-		{filepath.Join(machine, exe("modelhostd")), Lemonade, false},
+		{filepath.Join(machine, exe("modelhostd")), "lemonade-image", false},
 		// The right name on a program outside the installation.
 		{filepath.Join(elsewhere, exe("modelhostd")), ModelHost, false},
 		{exe("modelhostd"), ModelHost, false},
@@ -52,11 +53,11 @@ func TestShippedProgramNeedsAShippedProgramAndItsOwnName(t *testing.T) {
 	}
 }
 
-// Every engine name the product states and every declaration the installer
-// places is in the table under its own program.
+// Every engine name the product states for a core component and every
+// declaration the installer places is in the table under its own program.
 func TestComponentTableCoversShippedDeclarations(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "tools")
-	for _, name := range []string{ModelHost, Diffusers, DiffusersModelsHost, Lemonade, TheNoise} {
+	for _, name := range []string{"lemonade-image"} {
 		found := false
 		for _, c := range ProviderComponents() {
 			found = found || slices.Contains(c.Names, name) && ShipsProvider(filepath.Join(root, exe(c.Program)), name)
@@ -125,7 +126,7 @@ func TestDeclarerComponentResolvesByIdentity(t *testing.T) {
 		program, original, want string
 	}{
 		{filepath.Join(machine, exe(panelName)), "", "oa:panel"},
-		{filepath.Join(machine, exe("modelhostd")), "", "oa:modelhost"},
+		{filepath.Join(machine, exe("modelhostd")), "", ""},
 		{filepath.Join(machine, exe("openabstractions")), "", "oa:cli"},
 		{filepath.Join(machine, exe("openabstractions-mcp")), "", "oa:mcp"},
 		{filepath.Join(user, exe(panelName)), "Abstraction Panel.exe", "oa:panel"},
@@ -144,14 +145,13 @@ func TestDeclarerComponentResolvesByIdentity(t *testing.T) {
 		program, name, component string
 		want                     bool
 	}{
-		{pytorch, Diffusers, "oa:panel", true},
-		{filepath.Join(machine, exe("thenoise-provider")), TheNoise, "oa:panel", true},
-		{modelhost, ModelHost, "oa:panel", true},
-		{pytorch, DiffusersModelsHost, "oa:panel", true},
+		{pytorch, Diffusers, "oa:panel", false},
+		{modelhost, ModelHost, "oa:panel", false},
+		{pytorch, DiffusersModelsHost, "oa:panel", false},
 		{filepath.Join(machine, exe("residencyd")), Residency, "oa:panel", true},
 		{filepath.Join(machine, exe("residencyd")), Residency, "oa:cli", false},
 		{modelhost, Residency, "oa:panel", false},
-		{modelhost, ModelHost, "oa:presenter", true},
+		{modelhost, ModelHost, "oa:presenter", false},
 		{filepath.Join(machine, exe("residencyd")), Residency, "oa:presenter", true},
 		{pytorch, Diffusers, "oa:presenter", false},
 		{pytorch, DiffusersModelsHost, "oa:presenter", false},
@@ -159,7 +159,7 @@ func TestDeclarerComponentResolvesByIdentity(t *testing.T) {
 		{modelhost, ModelHost, "oa:cli", false},
 		{pytorch, Diffusers, "oa:cli", false},
 		{pytorch, Diffusers, "oa:mcp", false},
-		{filepath.Join(machine, exe("lemonaded")), Lemonade, "oa:panel", false},
+		{filepath.Join(machine, exe("lemonaded")), "lemonade-image", "oa:panel", false},
 		{pytorch, Diffusers, "", false},
 	} {
 		if got := ListsDeclarer(row.program, row.name, row.component); got != row.want {

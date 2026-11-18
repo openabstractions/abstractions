@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
@@ -111,7 +114,7 @@ func TestRegistrationCompletesOnAllow(t *testing.T) {
 		t.Fatal("the own-registration wait ended without the registration:", err)
 	}
 	e, f, ok := run.entry()
-	if !ok || e.State != "enabled" || !samePrograms(f.Source.Program, run.subject.Program) {
+	if !ok || e.State != "enabled" || !oasetup.SamePrograms(f.Source.Program, run.subject.Program) {
 		t.Fatalf("the allowed registration: %+v %+v", e, f.Source)
 	}
 	if run.d.pending.count() != 0 {
@@ -181,6 +184,13 @@ func TestRegistrationHeldForNameDroppedOnRestart(t *testing.T) {
 // image changed, drops the request and moves the own-registration cursor.
 func TestRegistrationHeldForNameDroppedWhenApplyFails(t *testing.T) {
 	run, question, held := newNamePendingRun(t)
+	policy := run.f.a.rights.policy
+	var askedChanged atomic.Int32
+	raise := policy.AskChangedProgram
+	policy.AskChangedProgram = func(ctx context.Context, subject rwire.Subject, approved string, now rights.AppImage) bool {
+		askedChanged.Add(1)
+		return raise == nil || raise(ctx, subject, approved, now)
+	}
 	writeUnsignedImage(t, run.program, "ComfyUI", true)
 	answer(t, run.f, question, "allow")
 	snapshot, err := run.f.a.rights.policy.OperatorSnapshot()
@@ -200,6 +210,10 @@ func TestRegistrationHeldForNameDroppedWhenApplyFails(t *testing.T) {
 	}
 	if run.d.pending.drops(run.program) != 1 {
 		t.Fatal("the failed apply did not move the program's own-registration cursor")
+	}
+	// The person is asked about the changed program.
+	if askedChanged.Load() == 0 {
+		t.Fatal("the changed program raised no changed-program question")
 	}
 }
 
@@ -226,7 +240,7 @@ func newOperatorNamePendingRun(t *testing.T) (*unsignedRun, string, string, *pen
 		t.Fatalf("the operator's registration asked %d questions", len(asked))
 	}
 	held := run.d.pending.get(updated, "comfyui")
-	if held == nil || held.via != "operator" || !samePrograms(held.subject.Program, run.f.panel.Program) {
+	if held == nil || held.via != "operator" || !oasetup.SamePrograms(held.subject.Program, run.f.panel.Program) {
 		t.Fatalf("the operator's registration was not held as the operator's: %+v", held)
 	}
 	return run, updated, asked[0], held

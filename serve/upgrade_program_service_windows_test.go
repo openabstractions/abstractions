@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,33 +15,33 @@ func TestRollbackRestartProvesTheImageTheServiceNames(t *testing.T) {
 	if err := os.MkdirAll(tools, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	held := &heldUpgradeRuntime{}
+	held := &oasetup.HeldUpgradeRuntime{}
 	for _, program := range []struct {
 		name string
-		into *heldUpgradeProgram
-	}{{upgradeConsoleProgram, &held.console}, {windowlessName, &held.supervisor}} {
+		into *oasetup.HeldUpgradeProgram
+	}{{oasetup.UpgradeConsoleProgram, &held.Console}, {oasetup.WindowlessName, &held.Supervisor}} {
 		file, err := os.Create(filepath.Join(tools, program.name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { file.Close() })
-		program.into.file = file
+		program.into.File = file
 	}
 	for _, c := range []struct{ shape, image string }{
-		{"0.9.1 template", upgradeConsoleProgram},
-		{"0.9.0 template", windowlessName},
+		{"0.9.1 template", oasetup.UpgradeConsoleProgram},
+		{"0.9.0 template", oasetup.WindowlessName},
 	} {
-		command := hostServiceCommand(filepath.Join(tools, c.image))
-		image := registeredSupervisorImage(tools, command)
+		command := oasetup.HostServiceCommand(filepath.Join(tools, c.image))
+		image := oasetup.RegisteredSupervisorImage(tools, command)
 		if image != c.image {
 			t.Fatalf("%s: registered image = %q, want %q", c.shape, image, c.image)
 		}
-		service := heldUpgradeService{programs: held, command: command, image: image}
-		if got := filepath.Base(service.serviceProgram().file.Name()); got != c.image {
+		service := oasetup.HeldUpgradeService{Programs: held, Command: command, Image: image}
+		if got := filepath.Base(service.ServiceProgram().File.Name()); got != c.image {
 			t.Fatalf("%s: the service process is proved as %s, want %s", c.shape, got, c.image)
 		}
 	}
-	if image := registeredSupervisorImage(tools, hostServiceCommand(filepath.Join(tools, "other.exe"))); image != "" {
+	if image := oasetup.RegisteredSupervisorImage(tools, oasetup.HostServiceCommand(filepath.Join(tools, "other.exe"))); image != "" {
 		t.Fatalf("a registration naming another program matched %q", image)
 	}
 }

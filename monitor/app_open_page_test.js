@@ -1,8 +1,6 @@
 // Run with node monitor/app_open_page_test.js. Open reaches an app in one
-// press from the Apps list and from Setup's Open ComfyUI: the Apps row of an
-// app with an activation recipe carries Open, which opens the app's page
-// with open=1, and the app page opens the app once on arrival with that flag
-// and drops it from the address. No browser or service starts.
+// press from Setup's Open ComfyUI: the app page opened with open=1 opens the
+// app once on arrival and drops the flag from the address. No browser or service starts.
 require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const {assertPanelRules,}=require('./static/panel_rules.js');
@@ -40,40 +38,5 @@ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r)
   assert.equal(el('app-open-status').textContent,'ComfyUI is open.');
   assert(el('app-open').disabled&&el('app-open').textContent==='Running');
  }
- // An Apps row whose app has an activation recipe carries Open; a row
- // without one stays a plain link to its page.
- {
-  const {node,el}=fakes();
-  const registry={outcome:'page',cursor:'c1',entries:[
-   {name:'comfyui',role:'application',title:'ComfyUI',application:{Descriptor:{Name:'comfyui',Title:'ComfyUI',Activation:{Verb:'open'}},Instances:[]}},
-   {name:'notes',role:'application',title:'Notes',application:{Descriptor:{Name:'notes',Title:'Notes'},Instances:[]}}]};
-  const location={search:'?k=key'};
-  const context={console,URLSearchParams,AbortController,location,setTimeout(){return 0},clearTimeout(){},
-   document:{getElementById:el,createElement:node,documentElement:{dataset:{}},visibilityState:'visible',addEventListener(){}},
-   fetch:async(path)=>{
-    if(path==='/runtime')return {ok:true,json:async()=>({capabilities:[]})};
-    if(path==='/apps/pending')return {ok:true,json:async()=>({outcome:'page',entries:[]})};
-    if(path.startsWith('/apps/registrations?')){const q=new URLSearchParams(path.split('?')[1]);if(q.get('wait_ms')!=='0')return new Promise(()=>{});return {ok:true,json:async()=>q.get('source')==='providers'?{outcome:'page',cursor:'p1',entries:[]}:registry}}
-    throw Error('unexpected '+path);
-   }};
-  context.window=context;vm.createContext(context);
-  vm.runInContext(plain,context);
-  vm.runInContext(constant('service_page.go','serviceCommonScript')+constant('service_page.go','appsPageScript'),context);
-  await context.appsArrived;
-  const [comfy,notes]=el('apps').children;
-  assert.equal(comfy.label.textContent,'ComfyUI');assert.equal(comfy.open.textContent,'Open');assert.equal(comfy.open.hidden,false);
-  assert.equal(comfy.link.href,'/app/comfyui?k=key');
-  comfy.open.onclick();
-  assert.equal(location.href,'/app/comfyui?k=key&open=1','Open opens the app page, which opens the app');
-  assert.equal(notes.open,undefined,'an app OpenAbstractions cannot open has no Open');assert.equal(notes.href,'/app/notes?k=key');
-  // A running app shows Running in its caption and no second Open.
-  registry.entries[0].application.Instances=[{}];context.renderApps();
-  assert.strictEqual(el('apps').children[0],comfy,'the row stays the same element');assert.equal(comfy.open.hidden,true);assert.equal(comfy.caption.textContent,'Running');
-  registry.entries[0].application.Instances=[];context.renderApps();
-  // The section's status line, as oaStatus renders it.
-  el('apps-status').tagName='P';el('apps-status').className='oa-status';el('apps-status').setAttribute('role','status');
-  assertPanelRules({tagName:'MAIN',children:[{tagName:'SECTION',children:[el('apps-status'),el('apps')]}]},'Apps',{allowClasses:allowlistedClasses('status')});
-  context.appsRun.abort();
- }
- console.log('PASS: Open from the Apps list and on arrival with open=1');
+ console.log('PASS: Open on arrival with open=1');
 })().catch(e=>{console.error(e);process.exitCode=1});

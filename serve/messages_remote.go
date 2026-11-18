@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net"
 	"path/filepath"
 	"sort"
@@ -45,7 +46,7 @@ func messageSenderLabel(actor messageActor) string {
 	}
 	label := nativeMessageHeader(actor.Remote.PeerLabel)
 	if label == "" {
-		label = "Paired computer"
+		label = "Paired PC"
 	}
 	return label + " (unverified program claim " + fmt.Sprintf("%q", nativeMessageHeader(actor.Remote.ProgramLabel)) + ")"
 }
@@ -304,9 +305,9 @@ func (h *applicationsHost) reconcileRemoteMessage(ctx context.Context, key strin
 	if pairState == msg.DeliveryObservationOutcomeUnavailable {
 		return state, false, errors.New("messages: current pairing unavailable")
 	}
-	targetCurrent := target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled && record.Actor.Remote.ReceiverKey == image.Key
+	targetCurrent := target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled
 	if targetCurrent {
-		receiverCounts, err := h.messages.inboxProgramCounts(ctx, record.Actor.Account, image.Program, request.Context, record.Receiver)
+		receiverCounts, err := h.messages.remoteReceiverCurrent(ctx, record, image.Program, image.Key, request.Context)
 		if err != nil {
 			return state, false, errors.New("messages: remote target unavailable")
 		}
@@ -533,10 +534,10 @@ func (r *messagesReceiver) sendPairedMessageWithChat(instance, contextName strin
 			return msg.SendResult{Outcome: msg.OutcomeForbidden}
 		}
 		question, qkey, err = r.host.messages.readByID(r.ctx, ref.MessageID)
-		if err != nil || question == nil || question.Actor.Account != actor.Account || question.Actor.Remote == nil || question.Actor.Remote.PeerKey != request.PeerKey || question.Actor.Remote.ReceiverKey != info.Image.Key {
+		if err != nil || question == nil || question.Actor.Account != actor.Account || question.Actor.Remote == nil || question.Actor.Remote.PeerKey != request.PeerKey {
 			return msg.SendResult{Outcome: msg.OutcomeForbidden}
 		}
-		if answerer, e := r.host.messages.inboxProgramCounts(r.ctx, actor.Account, actor.Program, contextName, question.Receiver); e != nil {
+		if answerer, e := r.host.messages.remoteReceiverCurrent(r.ctx, question, actor.Program, info.Image.Key, contextName); e != nil {
 			return msg.SendResult{Outcome: msg.OutcomeUnavailable}
 		} else if !answerer {
 			return msg.SendResult{Outcome: msg.OutcomeForbidden}
@@ -845,4 +846,20 @@ func messageRemoteInboxPage(rows []msg.Inbox, scope, cursor string) msg.InboxPag
 		page.Cursor = digest + "." + fmt.Sprint(end)
 	}
 	return page
+}
+
+// remoteReceiverCurrent reports whether a paired PC's record still
+// reaches program, the receiving app's current image with key imageKey, in
+// inbox. A record for that program needs the image it was accepted for. A
+// record for another program reaches it only when program's chat holds an
+// inbox minted for that program, which only a carry of the app's chats
+// writes.
+func (s *messageStore) remoteReceiverCurrent(ctx context.Context, record *messageRecord, program, imageKey, inbox string) (bool, error) {
+	if record.Actor.Remote == nil {
+		return false, nil
+	}
+	if oasetup.SamePrograms(record.Receiver, program) {
+		return record.Actor.Remote.ReceiverKey == imageKey, nil
+	}
+	return s.inboxProgramCounts(ctx, record.Actor.Account, program, inbox, record.Receiver)
 }

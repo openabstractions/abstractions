@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,7 +49,7 @@ func TestOpenCodeDeclarationRegistersThroughTheRegistry(t *testing.T) {
 	}
 	run, subject, program := newPanelRun(t)
 	useCatalogueDecoder(t, run.d)
-	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+	if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); out.Outcome != legacy.ApplicationOutcomeApplied {

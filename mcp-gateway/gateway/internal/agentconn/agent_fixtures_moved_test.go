@@ -10,7 +10,6 @@ import (
 	"io"
 	"sync"
 
-	waitwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/responderwait"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
 )
@@ -89,39 +88,3 @@ func (b *lockedBuffer) Bytes() []byte {
 	defer b.mu.Unlock()
 	return append([]byte(nil), b.buf.Bytes()...)
 }
-
-type asksSignal struct {
-	ctx     context.Context
-	change  <-chan struct{}
-	advance func()
-}
-
-func (s asksSignal) Observe(cursor string, waitMs int64) (waitwire.WaitingChange, error) {
-	switch {
-	case cursor == "" && waitMs == 0:
-		return waitwire.WaitingChange{Outcome: waitwire.OutcomePage, Next: "r1"}, nil
-	case cursor == "r1" && waitMs == asksObserveMaxMs:
-		select {
-		case <-s.change:
-			s.advance()
-			return waitwire.WaitingChange{Outcome: waitwire.OutcomePage, Next: "r2"}, nil
-		case <-s.ctx.Done():
-			return waitwire.WaitingChange{}, s.ctx.Err()
-		}
-	case cursor == "r2" && waitMs == asksObserveMaxMs:
-		<-s.ctx.Done()
-		return waitwire.WaitingChange{}, s.ctx.Err()
-	default:
-		return waitwire.WaitingChange{}, fmt.Errorf("unexpected Observe cursor/budget %q/%d", cursor, waitMs)
-	}
-}
-
-func (asksSignal) ListWaiting(string, int64) (waitwire.WaitingPage, error) {
-	return waitwire.WaitingPage{Outcome: waitwire.OutcomePage, Complete: true}, nil
-}
-
-type asksFixtureSession struct {
-	*fixtureResponderObserveSession
-}
-
-func (asksFixtureSession) parkedBinding() error { return nil }

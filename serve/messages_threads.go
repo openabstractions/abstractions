@@ -37,6 +37,9 @@ type messageChat struct {
 type messageThreadPeer struct {
 	Program, Context string
 	At               int64
+	// Sent is when the peer chat last sent a message to this chat; zero
+	// when it never did since the field was recorded.
+	Sent int64 `json:",omitempty"`
 }
 
 type messageThreadIndex struct {
@@ -70,16 +73,20 @@ func (s *messageStore) noteThread(ctx context.Context, account string, a, b mess
 		return err
 	}
 	var errs []error
+	// a sent to b: b's row for a records the send.
 	for _, side := range [][2]messageChat{{a, b}, {b, a}} {
 		own, peer := side[0], side[1]
+		sent := own == b
 		errs = append(errs, cas.ChangeLimitContext(ctx, s.threadPath(account, own), messageThreadLimit, func(raw []byte) ([]byte, error) {
 			index := readMessageThreads(raw)
 			kept := []messageThreadPeer{{Program: peer.Program, Context: peer.Context, At: at}}
+			if sent {
+				kept[0].Sent = at
+			}
 			for _, row := range index.Peers {
 				if row.Program == peer.Program && row.Context == peer.Context {
-					if row.At > at {
-						kept[0].At = row.At
-					}
+					kept[0].At = max(kept[0].At, row.At)
+					kept[0].Sent = max(kept[0].Sent, row.Sent)
 					continue
 				}
 				kept = append(kept, row)

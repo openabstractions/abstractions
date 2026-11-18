@@ -17,6 +17,7 @@ import (
 // revision label names the configured apps in order.
 func TestBoxOwnTakesTheProvenDeclarationsInOrder(t *testing.T) {
 	p, err := rightspolicy.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{grants.ApplicationMessageRetainAction})
+	closePolicyAtCleanup(t, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +50,7 @@ func TestBoxOwnTakesTheProvenDeclarationsInOrder(t *testing.T) {
 // log line, and the runtime still configures the other apps (fail open).
 func TestBoxOwnSkipsADeclarationNameOutsideTheBoxGrammar(t *testing.T) {
 	p, err := rightspolicy.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{grants.ApplicationMessageRetainAction})
+	closePolicyAtCleanup(t, p)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,12 +14,14 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	download "github.com/openabstractions/abstraction-download/go"
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
+	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 	"github.com/openabstractions/abstraction-storage/go/layout"
@@ -27,12 +29,21 @@ import (
 
 const explicitDownloadAccessAvailable = runtime.GOOS == "windows" || runtime.GOOS == "linux"
 
+// downloadRootFlags executes downloads at root under a runtime endpoint of
+// the test's own. The download executor names its resource service from it;
+// these tests never reach that service.
+func downloadRootFlags(root string) runtimeFlags {
+	return runtimeFlags{jobRoot: root, executeDownloads: true, endpoint: listen.Endpoint(fmt.Sprintf("download-root-%d-%d", os.Getpid(), downloadRootSeq.Add(1)))}
+}
+
+var downloadRootSeq atomic.Int64
+
 func TestConfiguredDownloadExecutorCreatesPrivateMissingFolders(t *testing.T) {
 	if !explicitDownloadAccessAvailable {
 		t.Skip("the local effective ACL owner is not available on this platform")
 	}
 	root := filepath.Join(t.TempDir(), "explicit jobs")
-	options := runtimeFlags{jobRoot: root, executeDownloads: true}
+	options := downloadRootFlags(root)
 	executor, err := configuredDownloadExecutor(t.Context(), options, false, func(err error) { t.Error(err) })
 	if err != nil || executor == nil {
 		t.Fatalf("configure missing root: %v", err)
@@ -98,7 +109,7 @@ func TestConfiguredDownloadExecutorKeepsSafeExistingFolders(t *testing.T) {
 		t.Skip("this process's ordinary child permissions allow other writers")
 	}
 
-	options := runtimeFlags{jobRoot: root, executeDownloads: true}
+	options := downloadRootFlags(root)
 	executor, err := configuredDownloadExecutor(t.Context(), options, false, func(err error) { t.Error(err) })
 	if err != nil || executor == nil {
 		t.Fatalf("configure existing safe root: %v", err)
@@ -152,7 +163,7 @@ func TestConfiguredDownloadExecutorRefusesInvalidAcceptanceBeforeCreatingAnythin
 	if err := os.WriteFile(invalid, retained, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	options := runtimeFlags{jobRoot: root, executeDownloads: true}
+	options := downloadRootFlags(root)
 	executor, err := configuredDownloadExecutor(t.Context(), options, false, func(err error) { t.Error(err) })
 	if executor != nil || err == nil || err.Error() != "OpenAbstractions couldn't check this jobs folder: "+invalid {
 		t.Fatalf("configured invalid acceptance: %v, %v", executor, err)
@@ -212,7 +223,7 @@ func TestConfiguredDownloadExecutorRefusesExplicitMacRootsWithoutEffects(t *test
 					}
 				})
 			}
-			options := runtimeFlags{jobRoot: root, executeDownloads: true}
+			options := downloadRootFlags(root)
 			executor, err := configuredDownloadExecutor(t.Context(), options, false, func(err error) {
 				t.Errorf("refusal entered later startup work: %v", err)
 			})
@@ -294,7 +305,7 @@ func observeDownloadRootFixture(t *testing.T, parent string) map[string]download
 
 func TestConfiguredDownloadExecutorKeepsManagedStartup(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "managed jobs")
-	options := runtimeFlags{jobRoot: root, executeDownloads: true}
+	options := downloadRootFlags(root)
 	executor, err := configuredDownloadExecutor(t.Context(), options, true, func(err error) { t.Error(err) })
 	if err != nil || executor == nil {
 		t.Fatalf("configure managed jobs: %v", err)
@@ -314,7 +325,7 @@ func TestManagedDownloadFilesKeepOwnerOnlyWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := runtimeFlags{jobRoot: root, executeDownloads: true}
+	options := downloadRootFlags(root)
 	executor, err := configuredDownloadExecutor(t.Context(), options, true, func(err error) { t.Error(err) })
 	if err != nil {
 		t.Fatal(err)

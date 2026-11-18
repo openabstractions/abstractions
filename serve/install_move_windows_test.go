@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,10 +32,7 @@ import (
 // those files. It returns both folders and the shipped-image record.
 func movedInstall(t *testing.T) (machine, user, record string) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +43,7 @@ func movedInstall(t *testing.T) (machine, user, record string) {
 	digest := sha256.Sum256(data)
 	images := map[string]string{}
 	for _, dir := range []string{machine, user} {
-		if err := os.MkdirAll(filepath.Join(dir, installationDeclarationsDir), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, oasetup.InstallationDeclarationsDir), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"openabstractions.exe", "provider.exe", "picture.exe", "inventory.exe"} {
@@ -103,7 +101,7 @@ func testInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T, trust func
 	t.Cleanup(func() { p.Close() })
 	var logged []string
 	p.report = func(err error) { logged = append(logged, err.Error()) }
-	p.installation = filepath.Join(machine, installationDeclarationsDir)
+	p.installation = filepath.Join(machine, oasetup.InstallationDeclarationsDir)
 
 	registry3WriteLegacy(t, p.dir, registry3LegacyFile("modelhost", filepath.Join(machine, "provider.exe")))
 	pytorch := registry3LegacyFile("pytorch-image", filepath.Join(machine, "picture.exe"))
@@ -113,7 +111,7 @@ func testInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T, trust func
 	registry3WriteLegacy(t, p.dir, registry3LegacyFile("oa-setup-picture", filepath.Join(user, "inventory.exe")))
 	shipped := registry3InventoryFile("local-stores", "inventory.exe")
 	for _, dir := range []string{machine, user} {
-		registry3WriteLegacyRaw(t, filepath.Join(dir, installationDeclarationsDir), shipped)
+		registry3WriteLegacyRaw(t, filepath.Join(dir, oasetup.InstallationDeclarationsDir), shipped)
 	}
 	if err := p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
@@ -155,7 +153,7 @@ func testInstallMoveRepairsDeclarationsAndRegistrations(t *testing.T, trust func
 	}
 
 	removeInstall(t, machine)
-	p.installation = filepath.Join(user, installationDeclarationsDir)
+	p.installation = filepath.Join(user, oasetup.InstallationDeclarationsDir)
 	p.observeShippedImage = func(ctx context.Context, program string, prior *applicationV3Source) (registration.Verification, *applicationV3Source, func() error, func() error) {
 		return observeShippedRegistrationImageAt(ctx, program, prior, filepath.Join(user, "openabstractions.exe"), record)
 	}
@@ -272,7 +270,7 @@ func installMoveDeclarations(t *testing.T, p *runtimeProviders) map[string]provi
 // folder, and only to a file there with product standing.
 func TestInstallMoveRule(t *testing.T) {
 	machine, user, _ := movedInstall(t)
-	p := &runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}
+	p := &runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}
 	m, ok := p.installMove()
 	if !ok {
 		t.Fatal("per-user runtime has no repair rule")
@@ -296,7 +294,7 @@ func TestInstallMoveRule(t *testing.T) {
 	if _, ok := m.path(gone); ok {
 		t.Fatal("moved into a per-user file without the runtime's signer")
 	}
-	dev := &runtimeProviders{installation: filepath.Join(t.TempDir(), installationDeclarationsDir)}
+	dev := &runtimeProviders{installation: filepath.Join(t.TempDir(), oasetup.InstallationDeclarationsDir)}
 	if _, ok := dev.installMove(); ok {
 		t.Fatal("a runtime outside OA's install folders repairs records")
 	}
@@ -326,7 +324,7 @@ func TestInstallMoveCarriesRightsRules(t *testing.T) {
 	set(other, "store:other", true)
 	removeInstall(t, machine)
 
-	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -381,7 +379,7 @@ func TestInstallMoveKeepsBoundHostPermitAtItsOriginalSubject(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeInstall(t, machine)
-	move, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	move, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -411,19 +409,6 @@ func registry3WriteLegacyRaw(t *testing.T, dir string, file providerFile) {
 	}
 }
 
-func registry3Programs(t *testing.T, d *applicationDirectory) []string {
-	t.Helper()
-	rows, _, _, _, _, err := d.programRegistrations(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, row.Spec.Program)
-	}
-	return out
-}
-
 // A start over a store of 500 rules, 200 of them on a moved tool, carries
 // every moved rule well inside the runtime's 20-second readiness window, and
 // a second start carries nothing.
@@ -449,7 +434,7 @@ func TestInstallMoveCarriesManyRulesQuickly(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeInstall(t, machine)
-	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -525,7 +510,7 @@ func TestInstallMoveCarriesBlockOverAllowOnOneTarget(t *testing.T) {
 		rwire.PolicyRule{Subject: a, Action: ActionInventoryProvide, Resource: "store:2"})
 	removeInstall(t, machine)
 	removeInstall(t, second)
-	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -573,7 +558,7 @@ func TestInstallMoveCarriesBoundConnectWithItsOriginalHost(t *testing.T) {
 	t.Cleanup(func() { _ = logs.Close() })
 	r.useLogs(logs)
 	removeInstall(t, machine)
-	move, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	move, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}

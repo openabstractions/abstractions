@@ -54,7 +54,7 @@ func TestReplyOnlyPromotionAllowsOneThreadFor24Hours(t *testing.T) {
 	// wake starts one reply-only turn that reads a note from senderChat.
 	wake := func(wake, senderChat string) {
 		t.Helper()
-		b.replyOnly.End()
+		b.replyOnly.End("")
 		ticket, err := state.Reserve(ctx, wake)
 		if err != nil || ticket == "" {
 			t.Fatal(ticket, err)
@@ -139,7 +139,7 @@ func TestReplyOnlyPromotionAllowsOneThreadFor24Hours(t *testing.T) {
 		t.Fatal("a paired sender's turn was promoted")
 	}
 	// A turn no peer message started has nothing to ask.
-	b.replyOnly.End()
+	b.replyOnly.End("")
 	if got := ask(); got != "not_reply_only" {
 		t.Fatal(got)
 	}

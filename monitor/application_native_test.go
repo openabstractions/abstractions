@@ -19,8 +19,7 @@ func intakePanel(t *testing.T, apps setupApplications, manifest string) (*servic
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
-		appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
+	p := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 	return p, request
 }
 
@@ -36,10 +35,7 @@ func TestAnInstallersRequestConnectsTheAppWithoutAQuestion(t *testing.T) {
 	if apps.registers != 1 || apps.entries["example"].Title != "OpenCode with OA" {
 		t.Fatalf("not connected: %+v", apps.entries)
 	}
-	if reads := p.appReadRules.(*applicationReadFake); len(reads.allowed) != 0 {
-		t.Fatalf("the installer asked the Panel to write a permission: %+v", reads.allowed)
-	}
-	if len(p.appRequests.recorded()) != 0 || len(p.appActivity.lines()) != 0 {
+	if len(p.appActivity.lines()) != 0 {
 		t.Fatal("a connected app waits or reports")
 	}
 }
@@ -56,16 +52,14 @@ func TestTheSameProgramAskingAgainUpdatesSilently(t *testing.T) {
 	if err := p.applyApplicationRequest(context.Background(), again); err != nil {
 		t.Fatal(err)
 	}
-	if apps.entries["example"].Title != "Example 2" || apps.removes != 0 || len(p.appRequests.recorded()) != 0 {
+	if apps.entries["example"].Title != "Example 2" || apps.removes != 0 {
 		t.Fatalf("same program: %+v removes=%d", apps.entries, apps.removes)
 	}
 }
 
 // Another program under a connected name meets conflict: the connected
-// entry is untouched, and the newcomer waits in Apps as Not connected with
-// the title it would replace. Connect replaces only on the click, through
-// the existing replace, and only the entry the row named.
-func TestAnotherProgramUnderAConnectedNameWaitsAndConnectReplacesOnTheClick(t *testing.T) {
+// entry is untouched.
+func TestAnotherProgramUnderAConnectedNameLeavesTheEntry(t *testing.T) {
 	connected := fwire.ApplicationDescriptor{Name: "example", Program: filepath.Join(t.TempDir(), "first.exe"), Title: "First"}
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{"example": connected}}
 	p, request := intakePanel(t, apps, manifestText(applicationTestProgram(t), "Newcomer"))
@@ -75,31 +69,26 @@ func TestAnotherProgramUnderAConnectedNameWaitsAndConnectReplacesOnTheClick(t *t
 	if apps.entries["example"] != connected || apps.removes != 0 {
 		t.Fatal("the conflict changed the connected entry")
 	}
-	h := p.handler(applicationTestKey)
-	rows := pendingRows(t, h)
-	if len(rows) != 1 || rows[0].Title != "Newcomer" || rows[0].Replaces != "First" || rows[0].Shown != applicationDigest(&connected) {
-		t.Fatalf("Not connected row: %+v", rows)
+}
+
+// A refused installer registration names its cause in Activity.
+func TestARefusedRegistrationIsListedInActivity(t *testing.T) {
+	connected := fwire.ApplicationDescriptor{Name: "example", Program: filepath.Join(t.TempDir(), "first.exe"), Title: "First"}
+	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{"example": connected}}
+	p, request := intakePanel(t, apps, manifestText(applicationTestProgram(t), "Newcomer"))
+	if err := p.applyApplicationRequest(context.Background(), request); !errors.Is(err, errApplicationNotChanged) {
+		t.Fatal("conflict reported as", err)
 	}
-	// Listing and reading the row change nothing.
-	if apps.entries["example"] != connected || apps.removes != 0 {
-		t.Fatal("listing replaced the entry")
-	}
-	stale := connectRow(t, h, pendingApplication{Name: rows[0].Name, Digest: rows[0].Digest})
-	if stale.Code != 409 || apps.entries["example"] != connected {
-		t.Fatalf("a Connect that did not see the replaced entry replaced it: %d %s", stale.Code, stale.Body.String())
-	}
-	if rec := connectRow(t, h, rows[0]); rec.Code != 200 || !strings.Contains(rec.Body.String(), "Newcomer is connected") {
-		t.Fatalf("Connect: %d %s", rec.Code, rec.Body.String())
-	}
-	if apps.entries["example"].Title != "Newcomer" || len(pendingRows(t, h)) != 0 {
-		t.Fatalf("not replaced: %+v", apps.entries)
+	lines := p.appActivity.lines()
+	if len(lines) != 1 || lines[0].App != "Newcomer" || lines[0].What != "Its installer asked to connect it" ||
+		lines[0].Outcome != "Couldn't connect: another program is connected under this name; the entry was kept" {
+		t.Fatalf("Activity: %+v", lines)
 	}
 }
 
 // The same path holding another image meets conflict "identity": the entry
-// stays as it is, and the refused request waits in Apps as Not connected
-// with the title it would replace, so Connect can replace the entry.
-func TestTheSamePathWithAnotherImageWaitsAsNotConnected(t *testing.T) {
+// stays as it is.
+func TestTheSamePathWithAnotherImageLeavesTheEntry(t *testing.T) {
 	program := applicationTestProgram(t)
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
 	p, request := intakePanel(t, apps, manifestText(program, "Example"))
@@ -115,25 +104,21 @@ func TestTheSamePathWithAnotherImageWaitsAsNotConnected(t *testing.T) {
 	if apps.entries["example"] != connected {
 		t.Fatal("the conflict changed the entry")
 	}
-	rows := pendingRows(t, p.handler(applicationTestKey))
-	if len(rows) != 1 || rows[0].Title != "Example 2" || rows[0].Replaces != "Example" {
-		t.Fatalf("the refused same-path request does not wait in Apps: %+v", rows)
-	}
 }
 
 // A title that reads as OpenAbstractions is refused with no question: it is
-// not registered, waits in no row, and Activity names the refusal.
+// not registered, and Activity names the refusal.
 func TestAReservedTitleIsRefusedAndListedInActivity(t *testing.T) {
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
 	p, request := intakePanel(t, apps, manifestText(applicationTestProgram(t), "Open Abstractions"))
 	if err := p.applyApplicationRequest(context.Background(), request); !errors.Is(err, errApplicationNotChanged) {
 		t.Fatal(err)
 	}
-	if apps.registers != 0 || len(p.appRequests.recorded()) != 0 {
-		t.Fatal("a reserved title was registered or waits")
+	if apps.registers != 0 {
+		t.Fatal("a reserved title was registered")
 	}
 	lines := p.appActivity.lines()
-	if len(lines) != 1 || lines[0].Outcome != "Not connected: the title is a name OpenAbstractions uses for itself" || lines[0].At == 0 {
+	if len(lines) != 1 || lines[0].Outcome != "Couldn't connect: the title is a name OpenAbstractions uses for itself" || lines[0].At == 0 {
 		t.Fatalf("Activity: %+v", lines)
 	}
 	rec := applicationCall(t, p.handler(applicationTestKey), "GET", "/activity/app-requests", "")
@@ -142,18 +127,12 @@ func TestAReservedTitleIsRefusedAndListedInActivity(t *testing.T) {
 	}
 }
 
-// With the runtime unreachable, the request waits in Apps as Not connected.
+// With the runtime unreachable, the request is not connected.
 func TestAnUnreachableRuntimeLeavesTheAppNotConnected(t *testing.T) {
 	apps := unreachableDirectory{&applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}}
 	p, request := intakePanel(t, apps, manifestText(applicationTestProgram(t), "Example"))
 	if err := p.applyApplicationRequest(context.Background(), request); !errors.Is(err, errApplicationNotChanged) {
 		t.Fatal(err)
-	}
-	if recorded := p.appRequests.recorded(); recorded["example"] != request.manifest {
-		t.Fatalf("not recorded: %+v", recorded)
-	}
-	if reads := p.appReadRules.(*applicationReadFake); len(reads.allowed) != 0 {
-		t.Fatalf("the failed request fell back to the Panel's writer: %+v", reads.allowed)
 	}
 }
 
@@ -161,14 +140,9 @@ func TestAnUnreachableRuntimeLeavesTheAppNotConnected(t *testing.T) {
 // Activity lists it; an entry another program holds stays, silently.
 func TestAnUninstallerRemovesOnlyItsOwnProgramsEntry(t *testing.T) {
 	program := applicationTestProgram(t)
-	manifest := writeApplicationManifest(t, manifestText(program, "Example"))
 	foreign := fwire.ApplicationDescriptor{Name: "example", Program: filepath.Join(t.TempDir(), "foreign.exe"), Title: "Foreign"}
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{"example": foreign}}
-	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
-		appRequests: applicationRequestsFor(t, map[string]string{"example": manifest}), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
-	if err := p.appRequests.record("example", manifest); err != nil {
-		t.Fatal(err)
-	}
+	p := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 	// The uninstaller's record named its manifest's program at intake.
 	removal := applicationStart{remove: "example", recorded: program}
 	if err := p.applyApplicationRequest(context.Background(), removal); !errors.Is(err, errApplicationNotChanged) {
@@ -177,9 +151,6 @@ func TestAnUninstallerRemovesOnlyItsOwnProgramsEntry(t *testing.T) {
 	if apps.removes != 0 || apps.entries["example"] != foreign || len(p.appActivity.lines()) != 0 {
 		t.Fatal("another program's entry was removed or reported")
 	}
-	if p.appRequests.recorded()["example"] != manifest {
-		t.Fatal("another program's entry cleared the waiting request")
-	}
 	apps.entries["example"] = fwire.ApplicationDescriptor{Name: "example", Program: program, Title: "Example"}
 	if err := p.applyApplicationRequest(context.Background(), removal); err != nil {
 		t.Fatal(err)
@@ -187,11 +158,8 @@ func TestAnUninstallerRemovesOnlyItsOwnProgramsEntry(t *testing.T) {
 	if _, ok := apps.entries["example"]; ok {
 		t.Fatal("its own entry was kept")
 	}
-	if apps.removes != 1 || len(p.appRequests.recorded()) != 0 {
-		t.Fatal("the confirmed removal did not clear the waiting request")
-	}
-	if reads := p.appReadRules.(*applicationReadFake); len(reads.allowed) != 0 {
-		t.Fatalf("the uninstaller asked the Panel to write a permission: %+v", reads.allowed)
+	if apps.removes != 1 {
+		t.Fatal("the confirmed removal removed nothing")
 	}
 	if lines := p.appActivity.lines(); len(lines) != 1 || lines[0].App != "Example" || lines[0].What != "Its uninstaller removed it" || lines[0].Outcome != "Removed" {
 		t.Fatalf("Activity: %+v", lines)
@@ -215,28 +183,18 @@ func TestAnUninstallerCannotConfirmAnUnlistedEntry(t *testing.T) {
 	}{{name: "hidden", present: true}, {name: "absent"}} {
 		t.Run(test.name, func(t *testing.T) {
 			program := applicationTestProgram(t)
-			manifest := writeApplicationManifest(t, manifestText(program, "Example"))
 			entry := fwire.ApplicationDescriptor{Name: name, Program: program, Title: "Internal example"}
 			apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
 			if test.present {
 				apps.entries[name] = entry
 			}
-			reads := &applicationReadFake{}
-			p := &servicePanel{setupApps: unlistedApplicationDirectory{apps}, appReadRules: reads,
-				appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
-			if err := p.appRequests.record(name, manifest); err != nil {
-				t.Fatal(err)
-			}
-
+			p := &servicePanel{setupApps: unlistedApplicationDirectory{apps}, appRequests: applicationRequestsFor(t), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
 			err := p.applyApplicationRequest(t.Context(), applicationStart{remove: name, recorded: program})
 			if !errors.Is(err, errApplicationNotChanged) || err.Error() != errApplicationNotChanged.Error()+": "+name+": "+want {
 				t.Fatalf("removal: %v", err)
 			}
-			if got, present := apps.entries[name]; present != test.present || (present && got != entry) || apps.removes != 0 || len(reads.allowed) != 0 {
+			if got, present := apps.entries[name]; present != test.present || (present && got != entry) || apps.removes != 0 {
 				t.Fatal("the unconfirmed removal touched the entry or its permissions")
-			}
-			if p.appRequests.recorded()[name] != manifest {
-				t.Fatal("the waiting request was cleared or changed")
 			}
 			rec := applicationCall(t, p.handler(applicationTestKey), "GET", "/activity/app-requests", "")
 			page := decodePanel[activityPage](t, rec.Code, rec.Body.Bytes())
@@ -264,4 +222,18 @@ func (unreachableDirectory) Observe(context.Context, string, int64) (fwire.Appli
 
 func (unreachableDirectory) Register(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
 	return fwire.ApplicationChange{}, errUnreachableRuntime
+}
+
+// An installer's request for an app the person removed registers nothing and
+// Activity says the person removed it.
+func TestAnInstallersRequestForARemovedAppSaysYouRemovedIt(t *testing.T) {
+	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}, removed: map[string]bool{"example": true}}
+	p, request := intakePanel(t, apps, manifestText(applicationTestProgram(t), "Example"))
+	if err := p.applyApplicationRequest(context.Background(), request); !errors.Is(err, errApplicationNotChanged) {
+		t.Fatal("a removed app reported as", err)
+	}
+	lines := p.appActivity.lines()
+	if len(apps.entries) != 0 || len(lines) != 1 || lines[0].Outcome != "Couldn't connect: "+removedIntakeLine {
+		t.Fatalf("entries %+v, Activity %+v", apps.entries, lines)
+	}
 }

@@ -149,7 +149,7 @@ func TestMenuMistakesDoNotClaimPermissionPending(t *testing.T) {
 
 func TestReadRefusalRetainsTypedOutcome(t *testing.T) {
 	f, _ := fixtureFor("alpha")
-	err := readWithClient(context.Background(), &readerReply{result: wire.SecretReadResult{Outcome: wire.SecretReadOutcomeForbidden}}, f, io.Discard)
+	err := readWithClient(&readerReply{result: wire.SecretReadResult{Outcome: wire.SecretReadOutcomeForbidden}}, f, io.Discard)
 	var refused *readRefusalError
 	if !errors.As(err, &refused) || refused.Outcome != wire.SecretReadOutcomeForbidden {
 		t.Fatal("reader lost its typed refusal")

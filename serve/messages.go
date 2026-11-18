@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"strings"
 	"time"
@@ -83,7 +84,7 @@ func (r *messagesReceiver) InboxOpenChatWithPredecessor(instance, sourceContext,
 // runtime's own fixed inbox errors by their text, which holds no private
 // data, and any other cause by its type alone.
 func nativeInboxCauseName(cause error) string {
-	for _, known := range []error{errNativeInboxEvidenceExpired, errNativeInboxEnrollmentDeferred, errNativeInboxSourceRetired, errNativeInboxChatsMoving, errNativeInboxClaimRetired} {
+	for _, known := range []error{errNativeInboxEvidenceExpired, errNativeInboxEnrollmentDeferred, errNativeInboxSourceRetired, errNativeInboxChatsMoving, errNativeInboxClaimRetired, errAgentImageFollowing, errAgentEnrollmentMoving} {
 		if errors.Is(cause, known) {
 			return known.Error()
 		}
@@ -161,9 +162,19 @@ func (r *messagesReceiver) InboxesList(query msg.InboxQuery) (result msg.InboxPa
 		return r.pairedInboxes(query), nil
 	}
 	if query.Receiver != "" {
-		return messageEmptyInboxes(msg.OutcomeInvalid), nil
+		if _, valid := messageApplicationResource(query.Receiver); !valid {
+			return messageEmptyInboxes(msg.OutcomeInvalid), nil
+		}
+		return r.disclosedInboxes(r.inboxesListOf(query.Cursor, query.Receiver)), nil
 	}
 	return r.disclosedInboxes(r.inboxesList(query.Cursor)), nil
+}
+
+func (r *messagesReceiver) AgentApplicationsList() (msg.AgentApplications, error) {
+	if r.remote != nil || r.selectedPeer != "" {
+		return msg.AgentApplications{Outcome: msg.OutcomeForbidden, AgentApplications: []msg.AgentApplication{}}, nil
+	}
+	return r.agentApplicationsRead(), nil
 }
 
 func (r *messagesReceiver) owner(instance, contextName string) (messageActor, rights.Subject, applicationAgentAdmission, bool) {
@@ -209,6 +220,7 @@ func (r *messagesReceiver) SendChat(instance, sourceContext string, request msg.
 		return nil
 	})
 	if err != nil {
+		messageRefused("send", "chat_source", msg.OutcomeUnavailable, err)
 		return msg.SendResult{Outcome: msg.OutcomeUnavailable}, nil
 	}
 	if !owned {
@@ -255,6 +267,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	store := r.host.messages
 	if store == nil || r.host.messageRights == nil {
 		result.Outcome = msg.OutcomeUnavailable
+		messageRefused("send", "store", result.Outcome, nil)
 		return result, nil
 	}
 	if replay, found := store.lookupReceipt(r.ctx, actor, request); found {
@@ -290,6 +303,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	targetResult := r.host.directory.currentAgentEnrollmentImage(r.ctx, strings.TrimPrefix(request.To, "app:"), &receiver)
 	if targetResult.Enrollment == nil {
 		result.Outcome = msg.OutcomeUnavailable
+		messageRefused("send", "receiver_enrollment", result.Outcome, fmt.Errorf("%v %s: %w", targetResult.Outcome, targetResult.Reason, messageContextCause(r.ctx)))
 		if request.Kind == msg.KindReply && targetResult.Outcome == applications.OutcomeUnknown {
 			// A reply to an asker whose app is gone says so at once.
 			result.Reason = string(msg.UndeliveredReasonReceiverRemoved)
@@ -310,6 +324,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 		question, questionKey, err = store.readByID(r.ctx, request.ReplyTo)
 		if err != nil {
 			result.Outcome = msg.OutcomeUnavailable
+			messageRefused("send", "question_read", result.Outcome, err)
 			return result, nil
 		}
 		if question == nil || question.Actor.Account != actor.Account {
@@ -318,6 +333,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 		original, e := decodeRetainedMessageRequest(question.Spec)
 		if e != nil {
 			result.Outcome = msg.OutcomeUnavailable
+			messageRefused("send", "question_decode", result.Outcome, e)
 			return result, nil
 		}
 		if original.Context != sourceContext || request.To != "app:"+question.Actor.Application || request.Context != question.Actor.returnContext() {
@@ -326,11 +342,13 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 		answerer, e := store.inboxProgramCounts(r.ctx, actor.Account, actor.Program, sourceContext, question.Receiver)
 		if e != nil {
 			result.Outcome = msg.OutcomeUnavailable
+			messageRefused("send", "answerer_programs", result.Outcome, e)
 			return result, nil
 		}
 		asker, e := store.inboxProgramCounts(r.ctx, actor.Account, receiver.Program, request.Context, question.Actor.Program)
 		if e != nil {
 			result.Outcome = msg.OutcomeUnavailable
+			messageRefused("send", "asker_programs", result.Outcome, e)
 			return result, nil
 		}
 		if !answerer || !asker {
@@ -358,6 +376,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 		peer, e := r.call.Peer()
 		if e != nil || r.host.messageRights.firstUse == nil {
 			result.Outcome = msg.OutcomeUnavailable
+			messageRefused("send", "first_use_question", result.Outcome, e)
 			result.Refusal = messageRightsRefusal(decision)
 			return result, nil
 		}
@@ -371,6 +390,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	if !held && decision.Outcome != rights.DecisionOutcomePermitted {
 		if decision.Outcome == rights.DecisionOutcomeUnavailable || decision.Outcome == rights.DecisionOutcomeNotGranted {
 			result.Outcome = msg.OutcomeUnavailable
+			messageRefused("send", "message_permit", result.Outcome, fmt.Errorf("decision %v: %w", decision.Outcome, messageContextCause(r.ctx)))
 		}
 		result.Refusal = messageRightsRefusal(decision)
 		return result, nil
@@ -396,6 +416,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 			row, err := store.launcherDeliveryTarget(r.ctx, actor.Account, receiver.Program, request.Context)
 			if err != nil {
 				result.Outcome = msg.OutcomeUnavailable
+				messageRefused("send", "launcher_chat", result.Outcome, err)
 				if errors.Is(err, errMessageChatRetired) {
 					result.Reason = "session_unknown"
 					if mayLearnRetired() {
@@ -411,6 +432,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 			known, found, err := r.host.messageChatKnown(r.ctx, actor, strings.TrimPrefix(request.To, "app:"), request.Context, !held)
 			if err != nil {
 				result.Outcome = msg.OutcomeUnavailable
+				messageRefused("send", "chat_known", result.Outcome, err)
 				if errors.Is(err, errMessageChatArchived) {
 					result.Reason = "session_unknown"
 					if mayLearnRetired() {
@@ -431,8 +453,8 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	if !messageSendTargetEligible(actor, senderInfo, target, receiver) {
 		same, err := r.host.messageSameAppInProjectAfterDiscovery(r.ctx, actor, strings.TrimPrefix(request.To, "app:"), receiver.Program, request.Context)
 		if err != nil {
-			log.Printf("messages: the projects of %s chats are unread: %v", request.To, err)
 			result.Outcome = msg.OutcomeUnavailable
+			messageRefused("send", "chat_projects", result.Outcome, err)
 			return result, nil
 		}
 		if !same {
@@ -458,6 +480,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	})
 	if err != nil {
 		result.Outcome = msg.OutcomeUnknown
+		messageRefused("send", "chat_owner", result.Outcome, err)
 	} else if !allowed {
 		result.Outcome = msg.OutcomeForbidden
 	}
@@ -549,7 +572,7 @@ func messageOwnContext(actor messageActor, contextName string) bool {
 // Prepare and Send share the native image/actor exclusion. Listing one's own
 // inbox supplies observation only and never makes it a send destination.
 func messageSendTargetEligible(actor messageActor, sender applicationAgentAdmission, target applications.AgentEnrollment, receiver applicationAgentImage) bool {
-	return target.State == applications.AgentEnrollmentStateEnrolled && receiver.Program != "" && receiver.Key != sender.Image.Key && !samePrograms(actor.Program, receiver.Program)
+	return target.State == applications.AgentEnrollmentStateEnrolled && receiver.Program != "" && receiver.Key != sender.Image.Key && !oasetup.SamePrograms(actor.Program, receiver.Program)
 }
 
 func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, after, revision string, waitMs int64) (msg.Page, error) {
@@ -613,6 +636,7 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 				if !ok {
 					watchErr = errors.New("messages: native inbox ownership ended")
 				} else {
+					r.host.directory.reconnectServed(r.ctx, instance, contextName)
 					stopWatching, watchErr = r.watchMessages(actor)
 				}
 				if watchErr != nil {
@@ -631,8 +655,36 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 	// it. A gap page carries the live page and is answered as an ok page is.
 	if page.Outcome == msg.OutcomePage || page.Outcome == msg.OutcomeGap {
 		r.host.messages.markAnswered(r.ctx, handed.account, handed.program, handed.context, page.Cursor, handed.owner)
+		actor, _, _, ok := r.owner(instance, contextName)
+		if ok {
+			r.host.directory.reconnectServed(r.ctx, instance, contextName)
+		}
+		if ok && len(page.Messages) > 0 {
+			// A process that reads a page can read: its chat's waiting
+			// keys are offered to it again.
+			r.host.messages.wakeOffers.read(messageWakeBinding(actor), messageOwnerProcessOf(handed.owner))
+		}
+		if ok && handsPeerMessage(page, actor.Application, actor.Context) {
+			// A turn that has read a message from anyone but this chat
+			// answers no approval on the person's start.
+			r.host.directory.personTurns.end(actor.Application, actor.Context)
+		}
 	}
 	return page, nil
+}
+
+// handsPeerMessage reports whether page carries a message a peer sent: any
+// message but a delivery report that did not come from this very chat,
+// contextName of application, on this PC. Another chat of the same
+// app is a peer, and so is a paired PC, whatever label it claims.
+func handsPeerMessage(page msg.Page, application, contextName string) bool {
+	for _, m := range page.Messages {
+		h := m.Header
+		if h.Delivery == nil && h.From != "" && (h.From != "app:"+application || h.FromContext != contextName || h.RemoteOrigin != nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // messageHandedPage is the incoming bodies one body snapshot persisted for
@@ -668,7 +720,16 @@ func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, com
 		r.reportMessageError("incoming queue", err)
 		return page, nil
 	}
-	permitted := map[string]string{}
+	// A woken turn reads the waiting messages of its own level; any other turn reads every level. A
+	// chat whose program keeps its own tools runs every woken turn at full
+	// level.
+	only := store.wokenLevel(r.ctx, actor)
+	if only != nil && !*only && !r.host.holdsReplyOnly(r.ctx, actor.Application) {
+		full := true
+		only = &full
+	}
+	permitted, levels := map[string]string{}, map[string]bool{}
+	senderLevels := messageLevelMemo{}
 	for _, ref := range refs {
 		record, e := store.readRecord(r.ctx, ref.Key)
 		if e != nil {
@@ -684,6 +745,9 @@ func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, com
 		}
 		if allowed {
 			permitted[ref.Key] = ref.Token
+			if only != nil {
+				levels[ref.Key] = senderLevels.of(r.ctx, r.host, record, actor)
+			}
 		}
 	}
 	outgoing, e := store.messageEventCandidates(r.ctx, actor, store.stateEventCheckFor(actor))
@@ -721,7 +785,7 @@ func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, com
 	owned, e := r.host.directory.withNativeMessageOwner(r.ctx, r.call, instance, contextName, nil, func(row *nativeInbox) error {
 		owner := messageDeliveryOwner(row.session, row.instance, row.process)
 		var refs []messagePointer
-		page, refs = store.deliveryPage(r.ctx, actor.Account, actor.Program, contextName, owner, after, commit, permitted, outgoing)
+		page, refs = store.deliveryRun(r.ctx, actor.Account, actor.Program, contextName, owner, after, commit, permitted, outgoing, levels, only)
 		*handed = messageHandedPage{account: actor.Account, program: actor.Program, context: contextName, owner: owner, refs: refs}
 		return nil
 	})

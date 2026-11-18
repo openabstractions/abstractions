@@ -27,12 +27,12 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-func messagePermissionFixture(t *testing.T) (*messagesObserveRun, *askclient.PermissionClient, *askclient.PermissionOperator) {
+func messagePermissionFixture(t *testing.T) (*messagesObserveRun, *askswire.PermissionApplicationClient, *askclient.PermissionOperator) {
 	t.Helper()
 	return messagePermissionFixtureFor(t, messagesObserveFixture(t, true), "permission")
 }
 
-func messagePermissionFixtureFor(t *testing.T, f *messagesObserveRun, pipe string) (*messagesObserveRun, *askclient.PermissionClient, *askclient.PermissionOperator) {
+func messagePermissionFixtureFor(t *testing.T, f *messagesObserveRun, pipe string) (*messagesObserveRun, *askswire.PermissionApplicationClient, *askclient.PermissionOperator) {
 	t.Helper()
 	a := f.run.f.a
 	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
@@ -68,17 +68,17 @@ func messagePermissionFixtureFor(t *testing.T, f *messagesObserveRun, pipe strin
 			t.Error("permission host did not drain")
 		}
 	})
-	return f, askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
+	return f, askswire.NewPermissionApplicationClient(listen.FrameClient{Endpoint: endpoint}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 
 // requestPastBudget asks again while the answer reads unavailable, until the
 // test's wait deadline. One decision reads its facts within half a second,
 // and a loaded machine can miss that; the app then asks again with its key.
-func requestPastBudget(t *testing.T, ctx context.Context, client *askclient.PermissionClient, intent askswire.PermissionIntent) (askswire.PermissionObservation, error) {
+func requestPastBudget(t *testing.T, ctx context.Context, client *askswire.PermissionApplicationClient, intent askswire.PermissionIntent) (askswire.PermissionObservation, error) {
 	t.Helper()
 	deadline := testWaitDeadline(t)
 	for {
-		result, err := client.RequestContext(ctx, intent)
+		result, err := client.WithContext(ctx).Request(intent)
 		if err != nil || result.Outcome != askswire.PermissionOutcomeUnavailable || time.Now().After(deadline) {
 			return result, err
 		}
@@ -167,7 +167,7 @@ func TestMessagePermissionOneQuestionForEveryReceiver(t *testing.T) {
 			t.Fatal(name, got)
 		}
 	}
-	if out, err := client.RequestContext(ctx, messagePermissionIntent(second, "second-access")); err != nil || out.Outcome != askswire.PermissionOutcomeAnswered && out.Outcome != askswire.PermissionOutcomePermitted {
+	if out, err := client.WithContext(ctx).Request(messagePermissionIntent(second, "second-access")); err != nil || out.Outcome != askswire.PermissionOutcomeAnswered && out.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal("same-key retry lost the allowed question", out, err)
 	}
 	// A newly enrolled agent is asked about once, alone.
@@ -211,7 +211,7 @@ func TestMessagePermissionOneQuestionForEveryReceiver(t *testing.T) {
 		t.Fatal("the removed pair is not asked about alone", names)
 	}
 	// An already allowed receiver asks nothing.
-	if out, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "other-again")); err != nil || out.Outcome != askswire.PermissionOutcomePermitted {
+	if out, err := client.WithContext(ctx).Request(messagePermissionIntent("other-agent", "other-again")); err != nil || out.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal(out, err)
 	}
 }
@@ -333,14 +333,14 @@ func TestMessagePermissionRejectsUntrustedTargetsAndSharedCaller(t *testing.T) {
 		case "wording":
 			intent.Purpose = "Trust me"
 		}
-		out, err := client.RequestContext(ctx, intent)
+		out, err := client.WithContext(ctx).Request(intent)
 		if err != nil || out.Outcome == askswire.PermissionOutcomePending || out.Outcome == askswire.PermissionOutcomePermitted {
 			t.Fatal(mode, out, err)
 		}
 	}
 	excluded := f.run.d.agentExcluded
 	f.run.d.agentExcluded = func(context.Context, string, string) (bool, error) { return true, nil }
-	out, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "shared-excluded"))
+	out, err := client.WithContext(ctx).Request(messagePermissionIntent("other-agent", "shared-excluded"))
 	f.run.d.agentExcluded = excluded
 	if err != nil || out.Outcome == askswire.PermissionOutcomePending || out.Outcome == askswire.PermissionOutcomePermitted {
 		t.Fatal(out, err)
@@ -396,7 +396,7 @@ func TestMessagePermissionChangedPartiesCannotApplyAnsweredCapture(t *testing.T)
 			if got := f.run.f.a.rights.policy.Decide(f.self, ActionApplicationMessage, "app:other-agent"); got.Outcome == rwire.DecisionOutcomePermitted {
 				t.Fatal(got)
 			}
-			fresh, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "after-party-change"))
+			fresh, err := client.WithContext(ctx).Request(messagePermissionIntent("other-agent", "after-party-change"))
 			if err != nil || fresh.Outcome == askswire.PermissionOutcomePending || fresh.Outcome == askswire.PermissionOutcomePermitted {
 				t.Fatal("changed party requested fresh access", fresh, err)
 			}
@@ -408,7 +408,7 @@ func TestMessagePermissionRegisteredPartyRemovalRetiresCapturedPrompt(t *testing
 	for _, party := range []string{"native-agent", "other-agent"} {
 		t.Run(party, func(t *testing.T) {
 			f, client, _ := messagePermissionFixture(t)
-			out, err := client.RequestContext(f.run.ctx, messagePermissionIntent("other-agent", "remove-party"))
+			out, err := client.WithContext(f.run.ctx).Request(messagePermissionIntent("other-agent", "remove-party"))
 			if err != nil || out.Outcome != askswire.PermissionOutcomePending || out.Answer == nil {
 				t.Fatal(out, err)
 			}
@@ -442,7 +442,7 @@ func TestMessagePermissionExistingLegacyAndTypedBlocksRefuseAdmission(t *testing
 			} else if err := a.rights.policy.Set(f.self, ActionApplicationMessage, "app:other-agent", false); err != nil {
 				t.Fatal(err)
 			}
-			out, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "blocked"))
+			out, err := client.WithContext(ctx).Request(messagePermissionIntent("other-agent", "blocked"))
 			if err != nil || out.Outcome != askswire.PermissionOutcomeDenied || out.Answer != nil {
 				t.Fatal(out, err)
 			}
@@ -456,7 +456,7 @@ func TestMessagePermissionLateTypedBlockPreventsProjectedPermit(t *testing.T) {
 	// the actual signature reader. Use the existing immediate FileID seam.
 	agent1478Attach(t, f.run)
 	ctx := f.run.ctx
-	out, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "late-block"))
+	out, err := client.WithContext(ctx).Request(messagePermissionIntent("other-agent", "late-block"))
 	if err != nil || out.Answer == nil {
 		t.Fatal(out, err)
 	}
@@ -496,7 +496,7 @@ func TestMessagePermissionUnchangedPartyDeadlineRefusesWithoutProjection(t *test
 		t.Fatal(opened, err)
 	}
 	intent := messagePermissionIntent("other-agent", "delayed-proof")
-	out, err := client.RequestContext(ctx, intent)
+	out, err := client.WithContext(ctx).Request(intent)
 	if err != nil || out.Outcome != askswire.PermissionOutcomePending || out.Answer == nil {
 		t.Fatal(out, err)
 	}
@@ -526,23 +526,40 @@ func TestMessagePermissionUnchangedPartyDeadlineRefusesWithoutProjection(t *test
 		refreshed.Store(true)
 		return nil
 	}
+	answered := make(chan struct{})
 	f.run.d.agentImage = func(call context.Context, program, binding string) (applicationAgentImage, error) {
 		if refreshed.Load() && program == f.otherProgram {
+			// The caller's deadline passes while the receiver's image is
+			// read; the read fails once the caller has its answer.
 			deadline.expire()
-			<-call.Done()
-			return applicationAgentImage{}, call.Err()
+			select {
+			case <-answered:
+			case <-call.Done():
+			}
+			return applicationAgentImage{}, errors.New("the receiver's image read failed")
 		}
 		return read(call, program, binding)
 	}
 	call := context.Context(deadline)
 	edit, err := a.applyPermissionAllow(call, f.run.f.panel, revision, out.Answer.ID, func() error { return nil })
-	f.run.d.agentImage = read
-	a.rights.policy.RefreshMetaHolder = refresh
+	close(answered)
 	if edit.Outcome != rwire.PolicyEditOutcomeUnavailable || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(edit, err)
 	}
-	text := err.Error()
-	for _, label := range []string{"party unavailable", "role=receiver", "outcome=unavailable", "field=native_identity", "context=deadline", "mismatch=none"} {
+	// The caller's deadline ends its wait; the runtime's completion of the
+	// recorded Allow goes on and ends on the party's unavailable proof,
+	// which its error names in closed labels.
+	flight, err := a.joinAllow(ctx, out.Answer.ID, f.run.f.panel)
+	f.run.d.agentImage = read
+	a.rights.policy.RefreshMetaHolder = refresh
+	if err != nil || flight == nil || flight.err == nil {
+		t.Fatal("the completion did not end on the party's proof", flight, err)
+	}
+	text := flight.err.Error()
+	if strings.Contains(text, "image read failed") {
+		t.Fatal("native read error disclosed", text)
+	}
+	for _, label := range []string{"party unavailable", "role=receiver", "outcome=unavailable", "mismatch=none"} {
 		if !strings.Contains(text, label) {
 			t.Fatal("missing closed diagnostic", label, text)
 		}
@@ -583,7 +600,7 @@ func finiteMessagePermissionProof(t *testing.T, cancelAfterProof bool) {
 	agent1478Attach(t, f.run)
 	ctx := f.run.ctx
 	intent := messagePermissionIntent("other-agent", "finite-proof")
-	pending, err := client.RequestContext(ctx, intent)
+	pending, err := client.WithContext(ctx).Request(intent)
 	if err != nil || pending.Outcome != askswire.PermissionOutcomePending || pending.Answer == nil {
 		t.Fatal(pending, err)
 	}
@@ -649,12 +666,12 @@ func finiteMessagePermissionProof(t *testing.T, cancelAfterProof bool) {
 	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal("completed proof did not commit permission", edit, err)
 	}
-	if out, err := client.ObserveQuestionContext(ctx, id, 0); err != nil || out.Observation.Outcome != askswire.PermissionOutcomePermitted {
+	if out, err := client.WithContext(ctx).ObserveQuestion(id, 0); err != nil || out.Observation.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal(out, err)
 	}
 }
 
-func assertMessagePermissionPreflightKeepsAllow(t *testing.T, ctx context.Context, a *runtimeAsks, client *askclient.PermissionClient, intent askswire.PermissionIntent, id, revision string) {
+func assertMessagePermissionPreflightKeepsAllow(t *testing.T, ctx context.Context, a *runtimeAsks, client *askswire.PermissionApplicationClient, intent askswire.PermissionIntent, id, revision string) {
 	t.Helper()
 	policy := a.rights.policy
 	if current, _, err := policy.SelectorSnapshotContext(ctx); err != nil || current != revision {
@@ -676,7 +693,7 @@ func assertMessagePermissionPreflightKeepsAllow(t *testing.T, ctx context.Contex
 	remove := policy.OnChangeChecked(func() error { reports.Add(1); return nil })
 	defer remove()
 	for range 2 {
-		replay, err := client.RequestContext(ctx, intent)
+		replay, err := client.WithContext(ctx).Request(intent)
 		if err != nil || replay.Outcome != askswire.PermissionOutcomeAnswered || replay.Answer == nil || replay.Answer.ID != id || replay.Answer.Option != "allow" || reports.Load() != 1 {
 			t.Fatal("recheck did not apply the original Allow exactly once", replay, err, reports.Load())
 		}
@@ -684,7 +701,7 @@ func assertMessagePermissionPreflightKeepsAllow(t *testing.T, ctx context.Contex
 	if applied, err := policy.AppliedFirstUseAllow(id); err != nil || !applied {
 		t.Fatal("recheck did not save the original completion receipt", applied, err)
 	}
-	if observed, err := client.ObserveQuestionContext(ctx, id, 0); err != nil || observed.Observation.Outcome != askswire.PermissionOutcomePermitted {
+	if observed, err := client.WithContext(ctx).ObserveQuestion(id, 0); err != nil || observed.Observation.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal("recheck did not save the original Allow", observed, err)
 	}
 }

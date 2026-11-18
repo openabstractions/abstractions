@@ -12,9 +12,8 @@ import (
 // (installer/apps/app.wxs, HKCU\Software\OpenAbstractions\Applications\<name>,
 // value manifest). The record says where the manifest lies; the manifest is
 // read and checked as the registration page reads it. Any process of this
-// account can write the record, so Apps' waiting rows use it only inside the
-// package's own folder (setupAppFolder) or for Setup's recorded program
-// (trustedInstalledManifest).
+// account can write the record; an uninstaller's removal still requires the
+// entry's program to match (uninstallerProgram).
 func installedApplicationManifest(name string) (string, bool) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\OpenAbstractions\Applications\`+name, registry.QUERY_VALUE)
 	if err != nil {
@@ -29,9 +28,8 @@ func installedApplicationManifest(name string) (string, bool) {
 }
 
 // installedApplicationRecords reads every manifest record Setup packages
-// wrote for this account, name to manifest file, for the registrations
-// waiting in Apps (application_pending.go). Each manifest is read and checked
-// again before it is shown or registered.
+// wrote for this account, name to manifest file. An uninstaller's removal
+// reads the program its record names (removalRecordedProgram).
 func installedApplicationRecords() map[string]string {
 	found := map[string]string{}
 	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\OpenAbstractions\Applications`, registry.ENUMERATE_SUB_KEYS)

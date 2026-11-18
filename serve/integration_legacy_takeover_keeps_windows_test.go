@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	"errors"
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -19,6 +20,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -57,6 +59,13 @@ func TestStoppedTakeoverWaitsForUnreadableAnswers(t *testing.T) {
 	for _, step := range []string{"removed", "registered"} {
 		t.Run(step, func(t *testing.T) { legacyHelperTakeover(t, step, "answers unreadable") })
 	}
+}
+
+// A takeover stopped after the registration whose next start reads an
+// installed image other than the one discovery admitted keeps its note and
+// finishes at the start after, as a failed read does.
+func TestStoppedTakeoverWaitsForTheAdmittedImage(t *testing.T) {
+	legacyHelperTakeover(t, "registered", "image replaced")
 }
 
 // While takeovers.json cannot be read, a freshly installed helper still
@@ -134,7 +143,7 @@ func legacyHelperTakeover(t *testing.T, stopAt, between string) {
 			return
 		}
 		old := perAccountHelper(t, helper)
-		if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+		if err := privatedir.Ensure(filepath.Dir(old)); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(old, []byte("0.9.0 per-account helper"), 0o600); err != nil {
@@ -278,6 +287,35 @@ func legacyHelperTakeover(t *testing.T, stopAt, between string) {
 			}
 			reopenTakeoverRun(t, run)
 		}
+		if between == "image replaced" {
+			// The installed image is read with another file key than the
+			// registration admitted; the carry waits with its note.
+			installed := identity.NormalizeSubjectProgram(filepath.Join(root, claude, claude+".exe"))
+			read := run.d.agentImage
+			if read == nil {
+				read = readApplicationAgentImage
+			}
+			run.d.agentImage = func(ctx context.Context, program, binding string) (applicationAgentImage, error) {
+				image, err := read(ctx, program, binding)
+				if identity.NormalizeSubjectProgram(program) == installed {
+					image.Key += "-replaced"
+				}
+				return image, err
+			}
+			run.d.discoverIntegrations(run.ctx)
+			if _, err := os.Stat(filepath.Join(run.d.dir, takeoverNotesFile)); err != nil {
+				t.Fatalf("the takeover note went while another image was read: %v", err)
+			}
+			if !run.d.lock(run.ctx) {
+				t.Fatal("lock")
+			}
+			marks, _, err := run.d.readSelfMarksAtDescriptorLocked(run.ctx)
+			run.d.unlock()
+			if err == nil && marks[claude].Kind == "agent" {
+				t.Fatal("the enrollment was carried to an image discovery did not admit")
+			}
+			reopenTakeoverRun(t, run)
+		}
 		run.d.discoverIntegrations(run.ctx)
 	}
 	if raw := selfRegisteredBytes(t, run); raw != nil {
@@ -294,7 +332,7 @@ func legacyHelperTakeover(t *testing.T, stopAt, between string) {
 		t.Fatalf("a second carry changed self-registered.json:\n%s\n%s", settled, again)
 	}
 	installed := filepath.Join(root, claude, claude+".exe")
-	if _, f, ok := agentEntryAndFile(run, claude); !ok || !samePrograms(f.Source.Program, installed) {
+	if _, f, ok := agentEntryAndFile(run, claude); !ok || !oasetup.SamePrograms(f.Source.Program, installed) {
 		t.Fatalf("the installed helper did not take over: %v %+v", ok, f.Source)
 	}
 	if kept != nil {
@@ -313,7 +351,7 @@ func legacyHelperTakeover(t *testing.T, stopAt, between string) {
 			t.Fatalf("the note wrote the reset Connect back: %+v", m.Agent)
 		}
 	}
-	if between != "" && between != "answers unreadable" && between != "notes unreadable" && between != "notes set aside" {
+	if between != "" && between != "answers unreadable" && between != "notes unreadable" && between != "notes set aside" && between != "image replaced" {
 		if state := agentEnrollmentState(t, run, claude); state == applications.AgentEnrollmentStateEnrolled {
 			t.Fatal("the stopped takeover brought back a Connect the person turned off")
 		}
@@ -375,7 +413,7 @@ func agentEntryAndFile(run *unsignedRun, name string) (applicationV3Registration
 // runs before, and runs one discovery pass.
 func discoverClaudeHelper(t *testing.T, before func(run *unsignedRun, helper string), stop func(*unsignedRun)) (*unsignedRun, string) {
 	const helper = "oa-claude-integration"
-	source := privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration")
+	source := privateInput(t, "..", "adopters", "claude", "manifest")
 	run, root := newIntegrationRun(t)
 	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{ApplicationLogs: true})
 	if err != nil {

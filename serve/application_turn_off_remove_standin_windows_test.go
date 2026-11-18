@@ -13,7 +13,7 @@ import (
 // "ok" writes "removed" and ends with 0, "fail" writes a cause and more
 // than 2 KiB of further lines to stderr and ends with 1, "hang" writes its process id and never ends.
 func connectionRemoveStandIn() {
-	self, err := os.Executable()
+	self, err := testProgramPath()
 	if err != nil {
 		os.Exit(3)
 	}

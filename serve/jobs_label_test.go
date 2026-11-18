@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"testing"
@@ -72,7 +73,7 @@ func TestJobsListAndShowPrintTheLabel(t *testing.T) {
 func TestDownloadLabelUsage(t *testing.T) {
 	for _, label := range []string{"two\nlines", "tab\tinside", strings.Repeat("x", acceptanceprovider.MaxLabelBytes+1)} {
 		var out bytes.Buffer
-		assertExit(t, downloadCommand([]string{"--label", label, "http://example.invalid/a"}, &out, io.Discard), exitUsage, "--label "+label)
+		assertExit(t, downloadCommand([]string{"--label", label, "http://example.invalid/a"}, &out, io.Discard), oasetup.ExitUsage, "--label "+label)
 		if out.Len() != 0 {
 			t.Fatalf("--label %q wrote %q", label, out.String())
 		}

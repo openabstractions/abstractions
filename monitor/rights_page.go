@@ -185,9 +185,9 @@ function questionRule(r){
  if(!r.rule)return r.partialError?'\nThe answer was recorded, but the permission needs review: '+r.partialError:'';
  const what=(r.rule.Permit?'allow ':'block ')+rulePhrase(rightsActionPlainCache,r.rule.Action)+(r.paired?' and '+rulePhrase(rightsActionPlainCache,r.paired.Action):'')+' on '+rightsTargetLabel(r.rule.Resource)+' for '+rightsAppName(r.rule.Subject.Program);
  if(r.edit&&r.edit.Outcome==='applied'&&(!r.paired||(r.pairedEdit&&r.pairedEdit.Outcome==='applied')))return '\nPermission saved: '+what+' (asked at first use).';
- if(r.partialError)return '\nThe answer was recorded, but the permission may not have been saved: '+what+'. '+r.partialError+' List the questions and choose Retry saving permission.';
+ if(r.partialError)return '\nThe answer was recorded, but the permission may not have been saved: '+what+'. '+r.partialError+' List the questions and choose Try saving permission again.';
  if(r.ruleOutcome==='changed'){const setupRule=r.rule.Action==='abstraction.credentials/apply';return '\nThe permission was not saved: '+what+'. '+keptRuleText(setupRule?(r.rule.Permit?'Finish setup':''):'Retry')}
- return '\nThe permission was not saved ('+(r.edit?r.edit.Outcome:r.ruleOutcome||'no decision')+'): '+what+'. List the questions and choose Retry saving permission.';
+ return '\nThe permission was not saved ('+(r.edit?r.edit.Outcome:r.ruleOutcome||'no decision')+'): '+what+'. List the questions and choose Try saving permission again.';
 }
 const ruleStateText={written:'Permission saved.',not_written:'Permission not saved.',delegated:delegatedAnswerText};
 // questionAct's own reply used to say "... List again to refresh." while
@@ -248,7 +248,7 @@ async function questionsPass(){
    const lines=s.line.split('\n'),status=(q.Option?'Answered: '+answered:'Waiting for your answer')+(state?' · '+(state==='changed'?'Permission not saved. '+keptRuleText((p.nativePrompts||{})[q.ID]?(q.Option==='allow'?'Finish setup':''):'Retry'):ruleStateText[state]||'Permission state: '+state):'');
    const providerSetupRow=(p.nativePrompts||{})[q.ID]&&q.Option==='allow',finishProvider=providerSetupRow&&state!=='written';
    const controls=[];if(providerSetupRow){const b=document.createElement('button');b.textContent=finishProvider?'Finish setup':'Check setup';b.onclick=()=>questionAct({action:'finish_provider',id:q.ID});controls.push(b)}else if(!q.Option)for(const c of choices){const b=document.createElement('button');b.textContent=c.label;b.onclick=()=>questionAct({action:'answer',id:q.ID,option:c.option});controls.push(b)}
-   if((state==='not_written'||state==='changed')&&!(p.nativePrompts||{})[q.ID]){const retry=document.createElement('button');retry.textContent='Retry saving permission';retry.onclick=()=>questionAct({action:'rule',id:q.ID});controls.push(retry)}
+   if((state==='not_written'||state==='changed')&&!(p.nativePrompts||{})[q.ID]){const retry=document.createElement('button');retry.textContent='Try saving permission again';retry.onclick=()=>questionAct({action:'rule',id:q.ID});controls.push(retry)}
    if((p.nativePrompts||{})[q.ID])lines.push('Finish setup in the native OpenAbstractions permission prompt.');
    if(!providerSetupRow){const dismiss=document.createElement('button');dismiss.textContent='Dismiss';dismiss.onclick=()=>questionAct({action:'retire',id:q.ID});controls.push(dismiss)}
    const raw=details||s.raw;
@@ -335,8 +335,10 @@ function ruleText(r){return (r.Permit?'allow ':'block ')+rulePhrase(rightsAction
 function rightsReadbackMatches(listed,reply,edit,context={}){
  if(!listed||!Array.isArray(listed.rules)||!listed.revision||listed.revision!==reply.Revision)return false;
  const valid=r=>r&&r.Subject&&typeof r.Subject.Account==='string'&&typeof r.Subject.Program==='string'&&typeof r.Action==='string'&&typeof r.Resource==='string'&&typeof r.Permit==='boolean'&&(r.Selector==null||(r.Selector.Permission&&typeof r.Selector.Permission.Action==='string'&&typeof r.Selector.Permission.ResourceProfile==='string'&&typeof r.Selector.Scope==='string'&&typeof r.Selector.Target==='string'));
- const subject=r=>valid(r)&&r.Subject.Account===edit.account&&r.Subject.Program===edit.program;
  const expected=Array.isArray(reply.Current)?reply.Current:reply.Current?[reply.Current]:[];
+ const addressed=expected[0]&&expected[0].Subject&&typeof expected[0].Subject.Program==='string'&&/^(publisher|msix):/.test(expected[0].Subject.Program)?expected[0].Subject.Program:'';
+ const savedProgram=addressed||edit.program;
+ const subject=r=>valid(r)&&r.Subject.Account===edit.account&&r.Subject.Program===savedProgram;
  if(!expected.every(valid)||!listed.rules.every(valid))return false;
  const selectorKey=s=>s&&s.Permission&&JSON.stringify([s.Permission.Action,s.Permission.ResourceProfile,s.Scope,s.Name||'',s.Target,s.Origin?.ID||'',s.Origin?.BundleRef||'',s.Origin?.Digest||'']);
  const same=(a,b)=>a.Subject.Account===b.Subject.Account&&a.Subject.Program===b.Subject.Program&&a.Action===b.Action&&a.Resource===b.Resource&&a.Permit===b.Permit&&(a.Expires||'')===(b.Expires||'')&&selectorKey(a.Selector)===selectorKey(b.Selector);
@@ -726,7 +728,7 @@ async function assistantsPass(){try{const p=await call('/rights/assistant');assi
  assistantChooser.rebuild();if(p.candidates.length&&el('assistant-program-select').value==='__other__'){el('assistant-program-select').value=p.candidates[0];el('assistant-program-select').onchange()}assistantWarning();assistantReady()}catch(e){assistantSnapshot=null;assistantsShown='';assistantWarning();assistantReady();fail('assistant-status',e)}}
 el('assistant-program-select').addEventListener('change',()=>{assistantWarning();assistantReady()});el('assistant-program').oninput=()=>{assistantWarning();assistantReady()};el('assistant-confirm').onchange=assistantReady;
 el('assistant-form').onsubmit=async e=>{e.preventDefault();if(!assistantSnapshot||!el('assistant-confirm').checked)return;try{const r=await call('/rights/assistant',{action:'enroll',program:el('assistant-program').value,revision:assistantSnapshot.revision,confirm:true});el('assistant-confirm').checked=false;await loadAssistants();show('assistant-status',r.message)}catch(err){fail('assistant-status',err)}};
-const answeredStateText={in_force:'',changed:' This permission changed since.',ended:' '+delegatedAnswerText,refused:''};
+const answeredStateText={in_force:'',undone:' Undone.',changed:' This permission changed since.',ended:' '+delegatedAnswerText,refused:''};
 let answeredChain=Promise.resolve();
 function loadAnswered(){const run=answeredChain.then(answeredPass);answeredChain=run.catch(()=>{});return run}
 function answeredRow(){const undo=document.createElement('button');undo.textContent='Undo';const box=rightsItem({label:'',controls:[undo]});box.undo=undo;undo.onclick=async()=>{try{const r=await call('/rights/answered',{id:box.answerId});await loadAnswered();show('answered-status',r.message)}catch(e){fail('answered-status',e)}};return box}

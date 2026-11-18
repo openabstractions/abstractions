@@ -6,7 +6,8 @@
 // Prints RTT lines for start, an observe of a retained delta, and the first
 // part of a stream.
 import {Binding} from '../../../openabstractions-flat/abstraction-facade/javascript/index.js';
-import {Chat, DeltaKind, PartKind, RequestGuarantee, Role} from '../../../openabstractions-flat/abstraction-inference/javascript/index.js';
+import * as chat1 from './chat1.mjs';
+import {ChatClient, DeltaKind, PartKind, RequestGuarantee, Role} from '../../../openabstractions-flat/abstraction-inference/javascript/index.js';
 import {PipeTestConnector} from '../js_services/pipe_connector.mjs';
 
 const [endpoint, model, count] = process.argv.slice(2);
@@ -14,7 +15,7 @@ if (!endpoint || !model || !count) {
   console.log('js_rtt.mjs <service endpoint> <model> <calls>');
   process.exit(endpoint === '--help' ? 0 : 2);
 }
-const chat = new Chat(new Binding(new PipeTestConnector(), endpoint, {timeout: 10000}));
+const chat = new ChatClient(new Binding(new PipeTestConnector(), endpoint, {timeout: 10000}));
 const request = {
   model, messages: [{role: Role.User, parts: [{kind: PartKind.Text, text: 'rtt', digest: '', mediaType: '', callId: '', name: '', arguments: ''}]}],
   tools: [], options: null, extensions: {}, requiredExtensions: [], guarantees: [RequestGuarantee.LocalOnly], credential: '',
@@ -30,7 +31,7 @@ for (let i = 0; i < Number(count); i++) {
   observes.push(performance.now() - began);
   await chat.cancel(admission.operation);
   began = performance.now();
-  for await (const delta of chat.stream(request)) {
+  for await (const delta of chat1.stream(chat, request)) {
     if (delta.kind === DeltaKind.Part) { firsts.push(performance.now() - began); break; }
   }
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"os/user"
@@ -16,7 +17,6 @@ import (
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
-	credclient "github.com/openabstractions/abstraction-credentials/go/client"
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -171,20 +171,20 @@ func credentialsCommand(args []string, stdin io.Reader, output, diagnostics io.W
 }
 
 func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, diagnostics io.Writer, installation credentialInstallation) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, credentialsUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "credentials: a command is required", "openabstractions credentials --help")
+		return oasetup.CommandMistake(diagnostics, "credentials: a command is required", "openabstractions credentials --help")
 	}
 	switch args[0] {
 	case "add", "list", "rotate", "revoke", "allow", "audit", "backend":
 	default:
-		return commandMistake(diagnostics, fmt.Sprintf("credentials: no command called %q", args[0]), "openabstractions credentials --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("credentials: no command called %q", args[0]), "openabstractions credentials --help")
 	}
 	command := "credentials " + args[0]
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, credentialsUsage)
 		return err
 	}
@@ -269,30 +269,38 @@ func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, 
 		w := newWaiting(options.budget)
 		defer w.stop()
 		var write credentialWrite
-		if holder == nil {
-			call, done, wait := w.unlockCall()
-			result, err := cwire.NewManagerClient(manager.WithContext(call)).Store("", reg, wait)
-			done()
-			if err != nil {
-				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		// A yes to the Linux file store question writes the choice the
+		// runtime reads at its next call; the write is made once more.
+		for {
+			if holder == nil {
+				call, done, wait := w.unlockCall()
+				result, err := cwire.NewManagerClient(manager.WithContext(call)).Store("", reg, wait)
+				done()
+				if err != nil {
+					return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+				}
+				write = credentialWrite{result.Outcome.String(), result.Revision, storeReason(result.AvailabilityCause, result.UnlockPrompt, result.RetryAfterMs) + waitsForYou(result.Refusal), result.Current}
+			} else {
+				call, done := w.call()
+				result, err := holder.WithContext(call).Store("", reg)
+				done()
+				if err != nil {
+					return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+				}
+				write = credentialWrite{result.Outcome.String(), result.Revision, "", result.Current}
 			}
-			write = credentialWrite{result.Outcome.String(), result.Revision, storeReason(result.AvailabilityCause, result.UnlockPrompt, result.RetryAfterMs), result.Current}
-		} else {
-			call, done := w.call()
-			result, err := holder.Store(call, "", reg)
-			done()
-			if err != nil {
-				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			if write.outcome == "stored" {
+				break
 			}
-			write = credentialWrite{result.Outcome.String(), result.Revision, "", result.Current}
-		}
-		if write.outcome != "stored" {
-			return refusal(command, write.outcome, write.reason)
+			chosen, reason := chooseLinuxFileStore(output, diagnostics, write.outcome, write.reason, *stateDir)
+			if !chosen {
+				return refusal(command, write.outcome, reason)
+			}
 		}
 		if len(programs) != 0 {
 			account, err := user.Current()
 			if err != nil {
-				return &exitError{exitNotResolved, fmt.Errorf("%s: account unavailable: %w", command, err)}
+				return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: account unavailable: %w", command, err)}
 			}
 			for _, p := range programs {
 				if err := setApplyRuleOn(selected.machine, selected.source, w, command, account.Uid, name, p, true); err != nil {
@@ -303,7 +311,7 @@ func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, 
 		return credentialReport(output, options.asJSON, write.current, fmt.Sprintf("stored %s revision %s", name, write.revision))
 	case "rotate", "revoke":
 		var selected credentialWriteRuntime
-		var holder *credclient.Holder
+		var holder *cwire.HolderClient
 		var err error
 		w := newWaiting(options.budget)
 		defer w.stop()
@@ -316,7 +324,7 @@ func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, 
 			if bindErr != nil {
 				return notResolved(command, selected.source, bindErr)
 			}
-			holder = credclient.NewHolderWithTransport(binding.Transport())
+			holder = cwire.NewHolderClient(binding.Transport())
 		} else {
 			machine, source, selectErr := options.machine(diagnostics, command, credentialsUsage)
 			if selectErr != nil {
@@ -333,10 +341,10 @@ func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, 
 		}
 		if args[0] == "revoke" {
 			call, done := w.call()
-			result, err := holder.Revoke(call, current.Revision, name)
+			result, err := holder.WithContext(call).Revoke(current.Revision, name)
 			done()
 			if err != nil {
-				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+				return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 			}
 			if result.Outcome != cwire.RevokeOutcomeRevoked {
 				return refusal(command, result.Outcome.String(), "")
@@ -370,16 +378,16 @@ func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, 
 			result, err := cwire.NewManagerClient(credentialManagerTransport(manager).WithContext(call)).Rotate(current.Revision, rotation, wait)
 			done()
 			if err != nil {
-				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+				return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 			}
-			write = credentialWrite{result.Outcome.String(), result.Revision, storeReason(result.AvailabilityCause, result.UnlockPrompt, result.RetryAfterMs), result.Current}
+			write = credentialWrite{result.Outcome.String(), result.Revision, storeReason(result.AvailabilityCause, result.UnlockPrompt, result.RetryAfterMs) + waitsForYou(result.Refusal), result.Current}
 		} else {
 			// A runtime that predates manager@1 serves holder@1.
 			call, done := w.call()
-			result, err := holder.Rotate(call, current.Revision, rotation)
+			result, err := holder.WithContext(call).Rotate(current.Revision, rotation)
 			done()
 			if err != nil {
-				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+				return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 			}
 			write = credentialWrite{result.Outcome.String(), result.Revision, "", result.Current}
 		}
@@ -435,10 +443,10 @@ func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, 
 		cursor := ""
 		for {
 			call, done := w.call()
-			page, err := holder.Audit(call, cursor, 256)
+			page, err := holder.WithContext(call).Audit(cursor, 256)
 			done()
 			if err != nil {
-				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+				return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 			}
 			if page.Outcome != cwire.PageOutcomePage {
 				return refusal(command, page.Outcome.String(), "")
@@ -468,7 +476,7 @@ func credentialsCommandWithInstallation(args []string, stdin io.Reader, output, 
 	return nil
 }
 
-func resolveHolder(options serviceOptions, diagnostics io.Writer, command string) (*credclient.Holder, *waiting, error) {
+func resolveHolder(options serviceOptions, diagnostics io.Writer, command string) (*cwire.HolderClient, *waiting, error) {
 	machine, source, err := options.machine(diagnostics, command, credentialsUsage)
 	if err != nil {
 		return nil, nil, err
@@ -482,7 +490,7 @@ func resolveHolder(options serviceOptions, diagnostics io.Writer, command string
 	return holder, w, nil
 }
 
-func resolveCredentialHolder(machine *client.Machine, source endpointSource, command string, w *waiting) (*credclient.Holder, error) {
+func resolveCredentialHolder(machine *client.Machine, source endpointSource, command string, w *waiting) (*cwire.HolderClient, error) {
 	call, done := w.call()
 	holder, err := machine.ResolveCredentialsHolder(call, client.Requirements{})
 	done()
@@ -599,7 +607,7 @@ func (r credentialWriteRuntime) firstBinding(w *waiting, contract string) (clien
 	return r.resolveBinding(call, contract)
 }
 
-func (r credentialWriteRuntime) storeRoute(command string, w *waiting) (listen.FrameClient, *credclient.Holder, error) {
+func (r credentialWriteRuntime) storeRoute(command string, w *waiting) (listen.FrameClient, *cwire.HolderClient, error) {
 	manager, err := r.firstBinding(w, managerContract)
 	if err == nil {
 		return credentialManagerTransport(manager), nil, nil
@@ -611,7 +619,7 @@ func (r credentialWriteRuntime) storeRoute(command string, w *waiting) (listen.F
 	if err != nil {
 		return listen.FrameClient{}, nil, notResolved(command, r.source, err)
 	}
-	return listen.FrameClient{}, credclient.NewHolderWithTransport(holder.Transport()), nil
+	return listen.FrameClient{}, cwire.NewHolderClient(holder.Transport()), nil
 }
 
 // Only an authenticated resolver's incompatible result can select holder@1.
@@ -662,16 +670,16 @@ func storeReason(cause *cwire.AvailabilityCause, prompt bool, retryAfterMs *int6
 	return "the credential store is locked; unlock it and run the command again"
 }
 
-func listCredentials(w *waiting, holder *credclient.Holder, command string) ([]cwire.Metadata, cwire.Limits, error) {
+func listCredentials(w *waiting, holder *cwire.HolderClient, command string) ([]cwire.Metadata, cwire.Limits, error) {
 	var records []cwire.Metadata
 	var limits cwire.Limits
 	cursor := ""
 	for {
 		call, done := w.call()
-		page, err := holder.List(call, cursor, 64)
+		page, err := holder.WithContext(call).List(cursor, 64)
 		done()
 		if err != nil {
-			return nil, limits, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			return nil, limits, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 		}
 		if page.Outcome != cwire.PageOutcomePage {
 			return nil, limits, refusal(command, page.Outcome.String(), "")
@@ -684,7 +692,7 @@ func listCredentials(w *waiting, holder *credclient.Holder, command string) ([]c
 	}
 }
 
-func findCredential(w *waiting, holder *credclient.Holder, command, name string) (cwire.Metadata, error) {
+func findCredential(w *waiting, holder *cwire.HolderClient, command, name string) (cwire.Metadata, error) {
 	records, _, err := listCredentials(w, holder, command)
 	if err != nil {
 		return cwire.Metadata{}, err
@@ -716,7 +724,7 @@ func absolutePrograms(diagnostics io.Writer, command, usage string, paths []stri
 func setApplyRule(options serviceOptions, w *waiting, diagnostics io.Writer, command, name, program string, permit bool) error {
 	account, err := user.Current()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: account unavailable: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: account unavailable: %w", command, err)}
 	}
 	machine, source, err := options.machine(diagnostics, command, credentialsUsage)
 	if err != nil {
@@ -790,7 +798,7 @@ func credentialsBackend(output, diagnostics io.Writer, choice, state string) err
 	guardState := state
 	if state == "" {
 		// The default state is the account's; a view private to a package must not write it.
-		if err := refuseVirtualizedProfile(command, bootstrap.CurrentProfileView); err != nil {
+		if err := oasetup.RefuseVirtualizedProfile(command, bootstrap.CurrentProfileView); err != nil {
 			return err
 		}
 		var err error
@@ -823,4 +831,13 @@ func credentialReport(output io.Writer, asJSON bool, value any, text string) err
 	}
 	_, err := fmt.Fprintln(output, text)
 	return err
+}
+
+// waitsForYou says that a change waits for the person's answer to the
+// question the refusal names, or "" when it names none.
+func waitsForYou(detail *rightswire.RefusalDetail) string {
+	if detail == nil || detail.Question == "" || detail.Decision != rightswire.RefusalDecisionPersonOnly {
+		return ""
+	}
+	return "answer the question on this PC's screen, then run the same command again (question " + detail.Question + ")"
 }

@@ -86,7 +86,7 @@
       "model": "flux2-klein-4b-compact",
       "title": "FLUX.2 Klein 4B compact",
       "recommended": true,
-      "caption": "Recommended for this computer",
+      "caption": "Recommended for this PC",
       "journal": "model-pytorch-compact.json",
       "download_bytes": 8270932042
     },

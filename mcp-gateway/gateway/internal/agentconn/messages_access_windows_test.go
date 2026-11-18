@@ -39,7 +39,7 @@ var messagesAccessEndpoints atomic.Uint64
 // This fixture uses the real native permission receiver, generated client,
 // Book replay/coalescing and Rights receipt owner. Native-image classification
 // is covered by serve's fresh bootstrap tests; these captures are inert inputs.
-func newMessageAccessFixture(t *testing.T, roots ...string) (*asks.Book, *rights.DecisionPolicy, *askclient.PermissionClient, *askclient.PermissionOperator, *atomic.Int64) {
+func newMessageAccessFixture(t *testing.T, roots ...string) (*asks.Book, *rights.DecisionPolicy, *askswire.PermissionApplicationClient, *askclient.PermissionOperator, *atomic.Int64) {
 	t.Helper()
 	ctx := context.Background()
 	root := t.TempDir()
@@ -128,7 +128,7 @@ func newMessageAccessFixture(t *testing.T, roots ...string) (*asks.Book, *rights
 			t.Error("permission fixture did not drain")
 		}
 	})
-	client := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint})
+	client := askswire.NewPermissionApplicationClient(listen.FrameClient{Endpoint: endpoint})
 	operator := askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint})
 	return book, policy, client, operator, &captureRevision
 }
@@ -139,7 +139,7 @@ func TestMessagesAccessSameBackendReconciliationAndFreshReview(t *testing.T) {
 	lostReply := true
 	lostID := ""
 	backend := &messagesBackend{contextName: "same-native-context", requestAccess: func(ctx context.Context, intent askswire.PermissionIntent) (askswire.PermissionObservation, error) {
-		out, err := client.RequestContext(ctx, intent)
+		out, err := client.WithContext(ctx).Request(intent)
 		if err == nil && lostReply && out.Answer != nil {
 			lostReply = false
 			lostID = out.Answer.ID
@@ -234,23 +234,50 @@ func TestMessagesAccessSameBackendReconciliationAndFreshReview(t *testing.T) {
 	}
 }
 
+// countedMessagePermission counts the permission@1 calls the backend sends
+// through the generated client and passes each on to the live service.
 type countedMessagePermission struct {
-	*askclient.PermissionClient
+	live      *askswire.PermissionApplicationClient
 	requests  atomic.Int64
 	observes  atomic.Int64
 	onObserve func(context.Context)
 }
 
-func (p *countedMessagePermission) RequestContext(ctx context.Context, intent askswire.PermissionIntent) (askswire.PermissionObservation, error) {
-	p.requests.Add(1)
-	return p.PermissionClient.RequestContext(ctx, intent)
+// countedCall is one call under its caller's context.
+type countedCall struct {
+	*countedMessagePermission
+	ctx context.Context
 }
-func (p *countedMessagePermission) ObserveContext(ctx context.Context, key string, wait int64) (askswire.PermissionObservation, error) {
-	p.observes.Add(1)
-	if p.onObserve != nil {
-		p.onObserve(ctx)
+
+func (p *countedMessagePermission) client() *askswire.PermissionApplicationClient {
+	return askswire.NewPermissionApplicationClient(&askswire.PermissionApplicationDispatcher{HandlerFor: func(ctx context.Context) askswire.PermissionApplication {
+		return countedCall{p, ctx}
+	}})
+}
+
+func (c countedCall) Request(intent askswire.PermissionIntent) (askswire.PermissionObservation, error) {
+	c.requests.Add(1)
+	return c.live.WithContext(c.ctx).Request(intent)
+}
+func (c countedCall) Observe(key string, wait int64) (askswire.PermissionObservation, error) {
+	c.observes.Add(1)
+	if c.onObserve != nil {
+		c.onObserve(c.ctx)
 	}
-	return p.PermissionClient.ObserveContext(ctx, key, wait)
+	return c.live.WithContext(c.ctx).Observe(key, wait)
+}
+func (c countedCall) ObserveQuestion(id string, wait int64) (askswire.PendingQuestion, error) {
+	return c.live.WithContext(c.ctx).ObserveQuestion(id, wait)
+}
+func (c countedCall) ObserveOwnQuestions(cursor string, wait int64, question string) (askswire.OwnQuestionPage, error) {
+	return c.live.WithContext(c.ctx).ObserveOwnQuestions(cursor, wait, question)
+}
+
+// requestOver is a requestAccess seam over the generated client.
+func requestOver(client *askswire.PermissionApplicationClient) func(context.Context, askswire.PermissionIntent) (askswire.PermissionObservation, error) {
+	return func(ctx context.Context, intent askswire.PermissionIntent) (askswire.PermissionObservation, error) {
+		return client.WithContext(ctx).Request(intent)
+	}
 }
 
 func TestMessagesAccessUsesCallerDeadlineAfterRequest(t *testing.T) {
@@ -259,12 +286,12 @@ func TestMessagesAccessUsesCallerDeadlineAfterRequest(t *testing.T) {
 	defer cancel()
 	callerDeadline, _ := ctx.Deadline()
 	var admissionDeadline time.Time
-	counted := &countedMessagePermission{PermissionClient: client}
+	counted := &countedMessagePermission{live: client}
 	backend := &messagesBackend{
 		contextName: "caller-budget",
-		permission: func(ctx context.Context) (messagePermissionClient, error) {
+		permission: func(ctx context.Context) (*askswire.PermissionApplicationClient, error) {
 			admissionDeadline, _ = ctx.Deadline()
-			return counted, nil
+			return counted.client(), nil
 		},
 	}
 	started := time.Now()
@@ -289,7 +316,7 @@ func TestMessagesAccessAlreadyPermittedStillConfirmsLiveInbox(t *testing.T) {
 			// machine outlasted a fixed two seconds.
 			ctx, cancel := fixture.TestContext(t)
 			defer cancel()
-			prime := &messagesBackend{contextName: "prior-consent", requestAccess: client.RequestContext}
+			prime := &messagesBackend{contextName: "prior-consent", requestAccess: requestOver(client)}
 			first, err := prime.MessagesRequestAccess(ctx, gateway.MessagesAccessInput{Receiver: "Claude", IdempotencyKey: "prior-person-consent"})
 			if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 				t.Fatal(first, err)
@@ -311,8 +338,8 @@ func TestMessagesAccessAlreadyPermittedStillConfirmsLiveInbox(t *testing.T) {
 			if live {
 				p.page.Inboxes = []msgwire.Inbox{{Program: "app:oa-claude-integration", Context: "opaque-live-context", Revision: "r"}}
 			}
-			counted := &countedMessagePermission{PermissionClient: client}
-			b := &messagesBackend{contextName: "new-active-call", permission: func(context.Context) (messagePermissionClient, error) { return counted, nil }, native: func(context.Context) (nativeMessages, error) {
+			counted := &countedMessagePermission{live: client}
+			b := &messagesBackend{contextName: "new-active-call", permission: func(context.Context) (*askswire.PermissionApplicationClient, error) { return counted.client(), nil }, native: func(context.Context) (nativeMessages, error) {
 				return msgwire.NewMessagesClient(&msgwire.MessagesDispatcher{Handler: p}), nil
 			}}
 			b.checkAccess = func(ctx context.Context, receiver string) (askswire.PermissionObservation, error) {
@@ -374,13 +401,13 @@ func TestMessagesAccessAllowPersistsAndPrepareUsesSameTarget(t *testing.T) {
 			book, policy, permission, person, _ := newMessageAccessFixture(t, root)
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			counted := &countedMessagePermission{PermissionClient: permission}
-			prime := &messagesBackend{contextName: "opencode-chat", requestAccess: permission.RequestContext}
+			counted := &countedMessagePermission{live: permission}
+			prime := &messagesBackend{contextName: "opencode-chat", requestAccess: requestOver(permission)}
 			// Exercise the real post-admission wait once, with no answer
 			// arriving until the initial caller has already received pending.
 			// The caller's deadline is the wait (IPC-D1).
 			if tc.receiver == "OpenCode" {
-				prime.permission = func(context.Context) (messagePermissionClient, error) { return counted, nil }
+				prime.permission = func(context.Context) (*askswire.PermissionApplicationClient, error) { return counted.client(), nil }
 			}
 			in := gateway.MessagesAccessInput{Receiver: tc.receiver, IdempotencyKey: "person-message-claude"}
 			started := time.Now()
@@ -421,7 +448,7 @@ func TestMessagesAccessAllowPersistsAndPrepareUsesSameTarget(t *testing.T) {
 			probe.permitted = func(target string) bool {
 				return persisted.Decide(effect.Subject, grants.ApplicationMessageAction, target).Outcome == rwire.DecisionOutcomePermitted
 			}
-			backend := &messagesBackend{contextName: "opencode-chat", instance: "kept-open-code", permission: func(context.Context) (messagePermissionClient, error) { return counted, nil },
+			backend := &messagesBackend{contextName: "opencode-chat", instance: "kept-open-code", permission: func(context.Context) (*askswire.PermissionApplicationClient, error) { return counted.client(), nil },
 				native: func(context.Context) (nativeMessages, error) {
 					return msgwire.NewMessagesClient(&msgwire.MessagesDispatcher{Handler: probe}), nil
 				}}

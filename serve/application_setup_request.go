@@ -279,6 +279,7 @@ func (d *applicationDirectory) programTitle(ctx context.Context, subject rights.
 		image.Release != nil && image.Release.Authenticated {
 		return "", false
 	}
+	d.refreshMarkedPublishers(ctx, nil)
 	if d.lock(ctx) {
 		defer d.unlock()
 		title, _, current := d.setupTitleLocked(ctx, subject, modality)
@@ -337,7 +338,7 @@ func (d *applicationDirectory) setupTitleLocked(ctx context.Context, subject rig
 		if !declared && captured == nil {
 			continue
 		}
-		if title := strings.TrimSpace(descriptor.Title); title != "" {
+		if title := d.titledDisplayLocked(descriptor); title != "" {
 			return truncateTitle(title), declared, captured
 		}
 		return truncateTitle(name), declared, captured

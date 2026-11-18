@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"testing"
 	"time"
@@ -121,15 +122,15 @@ func TestQuestionsAnswerPreservesDecisionAndUncertainReply(t *testing.T) {
 		return askswire.OperatorDecision{}, errors.New("connection ended")
 	}
 	_, err = answerQuestion(context.Background(), operator, "q1", "once")
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUncertain || !strings.Contains(err.Error(), "repeat this same id and option") {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitUncertain || !strings.Contains(err.Error(), "repeat this same id and option") {
 		t.Fatalf("uncertain answer %v", err)
 	}
 	operator.answer = func(_, _ string) (askswire.OperatorDecision, error) {
 		return askswire.OperatorDecision{Outcome: askswire.OperatorDecisionOutcomeConflict}, nil
 	}
 	_, err = answerQuestion(context.Background(), operator, "q1", "refuse")
-	if !errors.As(err, &exit) || exit.code != exitRefusedCall {
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitRefusedCall {
 		t.Fatalf("conflicting answer %v", err)
 	}
 }
@@ -138,8 +139,8 @@ func TestQuestionsRejectsMalformedAnswerBeforeResolution(t *testing.T) {
 	for _, args := range [][]string{{"answer"}, {"answer", "id", "once", "extra"}, {"answer", "id\n", "once"}, {"pending", "extra"}} {
 		var output, diagnostics bytes.Buffer
 		err := questionsCommand(withRuntimeProgram(t, args), &output, &diagnostics)
-		var exit *exitError
-		if !errors.As(err, &exit) || exit.code != exitUsage {
+		var exit *oasetup.ExitError
+		if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 			t.Fatalf("%v: got %v", args, err)
 		}
 	}
@@ -151,8 +152,8 @@ func TestQuestionsFirstUseAnswerStaysWithRuleWritingPanel(t *testing.T) {
 		t.Fatalf("ordinary application question: %v", err)
 	}
 	err := answerableQuestion(records, "first", "allow")
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitRefusedCall || !strings.Contains(err.Error(), "Panel") {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitRefusedCall || !strings.Contains(err.Error(), "Panel") {
 		t.Fatalf("first-use answer %v", err)
 	}
 }
@@ -163,8 +164,8 @@ func TestQuestionsFirstUseAnswerStaysWithRuleWritingPanel(t *testing.T) {
 func TestQuestionsSystemAccessOnceStaysWithThePrompt(t *testing.T) {
 	records := []askswire.RecordMetadata{{ID: "system", Key: asks.SystemSecurityLogKey}}
 	err := answerableQuestion(records, "system", "once")
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitRefusedCall || !strings.Contains(err.Error(), "prompt") {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitRefusedCall || !strings.Contains(err.Error(), "prompt") {
 		t.Fatalf("system-access once on the command line: %v", err)
 	}
 	for _, option := range []string{"refuse", "never"} {
@@ -187,7 +188,7 @@ func TestQuestionsCommandAnswersThroughRuntimeOperator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	question := askclient.ApplicationQuestion{RequestKey: "questions-cli-integration", Key: "download.reach",
+	question := askswire.ApplicationQuestion{RequestKey: "questions-cli-integration", Key: "download.reach",
 		Slots: map[string]string{"host": "example.com"}}
 	admitted, err := app.AskContext(ctx, question)
 	if err != nil || admitted.Outcome.String() != "pending" || admitted.Answer == nil {

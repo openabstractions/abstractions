@@ -4,22 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 
 	config "github.com/openabstractions/abstraction-config/go"
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
-	configclient "github.com/openabstractions/abstraction-config/go/client"
 	configservice "github.com/openabstractions/abstraction-config/go/service"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"github.com/openabstractions/abstraction-provider-kit/go/configwatch"
 )
 
 // appSettingKeySpelling matches the setting half of an app's own key,
@@ -154,12 +156,12 @@ func configureRuntimeTypedConfig(options *host.Options, applications *applicatio
 	}
 }
 
-func runtimeConfigClient(options runtimeFlags) (*configclient.Client, error) {
+func runtimeConfigClient(options runtimeFlags) (*configwatch.Settings, error) {
 	transport, err := runtimeConfigTransport(options)
 	if err != nil {
 		return nil, err
 	}
-	return configclient.NewWithTransport(transport), nil
+	return configwatch.New(transport), nil
 }
 
 func runtimeConfigTransport(options runtimeFlags) (listen.FrameClient, error) {
@@ -175,8 +177,11 @@ func runtimeConfigTransport(options runtimeFlags) (listen.FrameClient, error) {
 }
 
 // runtimeSelfTransport reaches one of this runtime's own services at
-// endpoint, expecting this program under this account as the server. An XPC
-// endpoint answers only a client that names its server.
+// endpoint, expecting this process, running this program under this account,
+// as the server. The program is named as the system reports it, with every
+// link resolved, and the process pins this instance, so the runtime still
+// reaches itself after a package update replaced its file. An XPC endpoint
+// answers only a client that names its server.
 func runtimeSelfTransport(endpoint string) (listen.FrameClient, error) {
 	who, _, err := principal()
 	if err != nil {
@@ -186,7 +191,19 @@ func runtimeSelfTransport(endpoint string) (listen.FrameClient, error) {
 	if err != nil {
 		return listen.FrameClient{}, err
 	}
-	expected := listen.ServerExpectation{Principal: who, Program: filepath.Clean(program)}
+	program = filepath.Clean(program)
+	if runtime.GOOS != "windows" {
+		if resolved, err := filepath.EvalSymlinks(program); err == nil {
+			program = resolved
+		} else {
+			slog.Warn("runtime: own program links could not be resolved; expecting it as written", "program", program, "error", err)
+		}
+	}
+	self, err := identity.SelfProcess()
+	if err != nil {
+		return listen.FrameClient{}, err
+	}
+	expected := listen.ServerExpectation{Principal: who, Program: identity.CanonicalProgramPath(program), Process: &self}
 	return listen.FrameClient{Endpoint: endpoint, Server: &expected}, nil
 }
 

@@ -47,6 +47,7 @@ func buildModelbridged(t *testing.T) string {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build modelbridged: %v\n%s", err, out)
 	}
+	signBuilt(t, target)
 	return target
 }
 
@@ -149,10 +150,7 @@ func TestLiveLendTheSmallestGGUFToLMStudio(t *testing.T) {
 	if out, err := runProvider(t, append(add, endpoint...)...); err != nil {
 		t.Fatalf("provider add local-stores: %v\n%s", err, out)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	bridge := []string{"add", "modelbridge", "--program", modelbridged, "--provider-endpoint", fmt.Sprintf("live-lend-bridge-%d", stamp),
 		"--contract", storageLending, "--arg", "serve", "--arg", "--endpoint", "--arg", providerEndpointToken,
 		"--arg", "--state", "--arg", providerState, "--arg", "--runtime-program", "--arg", self}
@@ -202,7 +200,7 @@ func TestLiveLendTheSmallestGGUFToLMStudio(t *testing.T) {
 	var smallest candidate
 	continuation := ""
 	for pages := 0; pages < 512; pages++ {
-		page, err := inventory.List(call, continuation, 256)
+		page, err := inventory.WithContext(call).List(continuation, 256)
 		if err != nil {
 			t.Fatalf("inventory list: %v", err)
 		}

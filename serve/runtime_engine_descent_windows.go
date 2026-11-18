@@ -104,7 +104,7 @@ func earlierEngineParent(parent *identity.Peer, child identity.Process, account 
 	if err != nil {
 		return identity.Process{}, err
 	}
-	if process.PID == child.PID || !process.StartTime.Before(child.StartTime) {
+	if process.PID == child.PID || !identity.CreatedAfter(child, process) {
 		return identity.Process{}, identity.ErrNoLauncher
 	}
 	return process, nil

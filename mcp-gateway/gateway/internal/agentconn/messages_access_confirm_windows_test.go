@@ -38,7 +38,7 @@ func TestMessagesAccessAllowWithinWaitReadsAllowed(t *testing.T) {
 	var checks atomic.Int64
 	var questionID atomic.Value
 	inboxes := new(gapThenListedInboxes)
-	backend := &messagesBackend{contextName: "active-native-call", permission: func(context.Context) (messagePermissionClient, error) { return client, nil },
+	backend := &messagesBackend{contextName: "active-native-call", permission: func(context.Context) (*askswire.PermissionApplicationClient, error) { return client, nil },
 		native: func(context.Context) (nativeMessages, error) { return inboxes, nil }}
 	backend.checkAccess = func(ctx context.Context, receiver string) (askswire.PermissionObservation, error) {
 		checks.Add(1)

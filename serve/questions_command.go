@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/openabstractions/abstraction-asks/go/typedpermission"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"text/tabwriter"
@@ -59,18 +60,18 @@ type questionOperator interface {
 }
 
 func questionsCommand(args []string, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, questionsUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "questions: a command is required", "openabstractions questions --help")
+		return oasetup.CommandMistake(diagnostics, "questions: a command is required", "openabstractions questions --help")
 	}
 	verb := args[0]
 	if verb != "pending" && verb != "answer" && verb != "permissions" {
-		return commandMistake(diagnostics, fmt.Sprintf("questions: no command called %q", verb), "openabstractions questions --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("questions: no command called %q", verb), "openabstractions questions --help")
 	}
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, questionsUsage)
 		return err
 	}
@@ -149,16 +150,16 @@ func answerableQuestion(records []askswire.RecordMetadata, id, option string) er
 			continue
 		}
 		if record.Key == asks.FirstUseKey {
-			return &exitError{exitRefusedCall, errors.New("questions answer: answer this first-use rights question in the Panel so its rule is written")}
+			return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: errors.New("questions answer: answer this first-use rights question in the Panel so its rule is written")}
 		}
 		if record.Key == asks.SystemSecurityLogKey && option == "once" {
 			// ASK-S1: once is answered in the native prompt, which raises
 			// the administrator prompt right after it (FAC-H3).
-			return &exitError{exitRefusedCall, errors.New("questions answer: answer once in the OpenAbstractions prompt; Windows asks for administrator approval right after it")}
+			return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: errors.New("questions answer: answer once in the OpenAbstractions prompt; Windows asks for administrator approval right after it")}
 		}
 		return nil
 	}
-	return &exitError{exitRefusedCall, fmt.Errorf("questions answer: no question %s in the current list", id)}
+	return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("questions answer: no question %s in the current list", id)}
 }
 
 func questionArgument(value string) bool {
@@ -214,7 +215,7 @@ func listPages(ctx context.Context, verb string, list func(context.Context, stri
 	for pageNumber := 0; pageNumber < maxPages; pageNumber++ {
 		page, err := list(ctx, cursor, pageSize)
 		if err != nil {
-			return nil, &exitError{exitNotResolved, fmt.Errorf("%s: list could not be read: %w", command, err)}
+			return nil, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: list could not be read: %w", command, err)}
 		}
 		switch page.Outcome {
 		case askswire.OperatorPageOutcomePage:
@@ -223,40 +224,40 @@ func listPages(ctx context.Context, verb string, list func(context.Context, stri
 				return records, nil
 			}
 			if page.Next == "" || page.Next == cursor {
-				return nil, &exitError{exitUncertain, fmt.Errorf("%s: the list did not advance; run %s again", command, verb)}
+				return nil, &oasetup.ExitError{Code: oasetup.ExitUncertain, Err: fmt.Errorf("%s: the list did not advance; run %s again", command, verb)}
 			}
 			cursor = page.Next
 		case askswire.OperatorPageOutcomeGap:
-			return nil, &exitError{exitUncertain, fmt.Errorf("%s: questions changed while listing; run %s again", command, verb)}
+			return nil, &oasetup.ExitError{Code: oasetup.ExitUncertain, Err: fmt.Errorf("%s: questions changed while listing; run %s again", command, verb)}
 		case askswire.OperatorPageOutcomeUnavailable:
-			return nil, &exitError{exitUnavailable, fmt.Errorf("%s: the question store is unavailable", command)}
+			return nil, &oasetup.ExitError{Code: oasetup.ExitUnavailable, Err: fmt.Errorf("%s: the question store is unavailable", command)}
 		default:
-			return nil, &exitError{exitRefusedCall, fmt.Errorf("%s: %s", command, page.Outcome)}
+			return nil, &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: %s", command, page.Outcome)}
 		}
 	}
-	return nil, &exitError{exitUncertain, fmt.Errorf("%s: too many pages; run %s again", command, verb)}
+	return nil, &oasetup.ExitError{Code: oasetup.ExitUncertain, Err: fmt.Errorf("%s: too many pages; run %s again", command, verb)}
 }
 
 func answerQuestion(ctx context.Context, operator questionOperator, id, option string) (askswire.OperatorDecision, error) {
 	decision, err := operator.AnswerQuestionContext(ctx, id, option)
 	if err != nil {
-		return askswire.OperatorDecision{}, &exitError{exitUncertain, fmt.Errorf("questions answer: reply uncertain for %s; inspect Questions or repeat this same id and option: %w", id, err)}
+		return askswire.OperatorDecision{}, &oasetup.ExitError{Code: oasetup.ExitUncertain, Err: fmt.Errorf("questions answer: reply uncertain for %s; inspect Questions or repeat this same id and option: %w", id, err)}
 	}
 	switch decision.Outcome {
 	case askswire.OperatorDecisionOutcomeAnswered:
 		if decision.Record == nil || decision.Record.ID != id || decision.Record.Option != option {
-			return askswire.OperatorDecision{}, &exitError{exitUncertain, fmt.Errorf("questions answer: inconsistent decision for %s; inspect Questions", id)}
+			return askswire.OperatorDecision{}, &oasetup.ExitError{Code: oasetup.ExitUncertain, Err: fmt.Errorf("questions answer: inconsistent decision for %s; inspect Questions", id)}
 		}
 		return decision, nil
 	case askswire.OperatorDecisionOutcomeUnavailable:
-		return askswire.OperatorDecision{}, &exitError{exitUncertain, fmt.Errorf("questions answer: outcome uncertain for %s; inspect Questions or repeat this same id and option", id)}
+		return askswire.OperatorDecision{}, &oasetup.ExitError{Code: oasetup.ExitUncertain, Err: fmt.Errorf("questions answer: outcome uncertain for %s; inspect Questions or repeat this same id and option", id)}
 	case askswire.OperatorDecisionOutcomeForbidden:
 		// An answer is a rights change (asks ASK-O17): the person answers in
 		// the OpenAbstractions popup or the Panel, and the command line only
 		// when it runs as administrator.
-		return askswire.OperatorDecision{}, &exitError{exitRefusedCall, fmt.Errorf("questions answer: forbidden for %s: answer it in the OpenAbstractions popup or the Panel; the command line answers only when run as administrator", id)}
+		return askswire.OperatorDecision{}, &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("questions answer: forbidden for %s: answer it in the OpenAbstractions popup or the Panel; the command line answers only when run as administrator", id)}
 	default:
-		return askswire.OperatorDecision{}, &exitError{exitRefusedCall, fmt.Errorf("questions answer: %s for %s", decision.Outcome, id)}
+		return askswire.OperatorDecision{}, &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("questions answer: %s for %s", decision.Outcome, id)}
 	}
 }
 

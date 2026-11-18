@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -22,6 +24,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go/client"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-job/go/abstraction/job/recipes"
 )
 
 type outputChoiceInput func(context.Context, time.Duration) (string, bool, error)
@@ -91,28 +94,28 @@ func outputInputPause(ctx context.Context, delay time.Duration) error {
 
 // This CLI retains one immutable intent in process. A separate invocation makes
 // a fresh output choice while the download's request identity stays unchanged.
-func outputChoice(ctx context.Context, where string) (asks.ChoiceRequest, error) {
+func outputChoice(ctx context.Context, where string) (asksapi.ChoiceRequest, error) {
 	title, err := outputChoiceTitle(where)
 	if err != nil {
-		return asks.ChoiceRequest{}, err
+		return asksapi.ChoiceRequest{}, err
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return asks.ChoiceRequest{}, err
+		return asksapi.ChoiceRequest{}, err
 	}
 	now := time.Now()
 	pending := now.Add(90 * time.Second)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(pending) {
 		pending = deadline
 	}
-	q := asks.ChoiceRequest{
-		RequestRef:     asks.RequestRef{Key: fmt.Sprintf("pretend-engine-copy-%x", nonce), ReplayUntilMs: now.Add(5 * time.Minute).UnixMilli()},
+	q := asksapi.ChoiceRequest{
+		RequestRef:     asksapi.RequestRef{Key: fmt.Sprintf("pretend-engine-copy-%x", nonce), ReplayUntilMs: now.Add(5 * time.Minute).UnixMilli()},
 		Title:          title,
-		Options:        []asks.ChoiceOption{{ID: "replace", Label: "Replace"}, {ID: "keep", Label: "Keep"}, {ID: "cancel", Label: "Cancel"}},
+		Options:        []asksapi.ChoiceOption{{ID: "replace", Label: "Replace"}, {ID: "keep", Label: "Keep"}, {ID: "cancel", Label: "Cancel"}},
 		PendingUntilMs: pending.UnixMilli(),
 	}
 	if !asksbook.ValidChoiceRequest(q) {
-		return asks.ChoiceRequest{}, errors.New("output choice does not meet the ordinary presentation bounds; existing file retained")
+		return asksapi.ChoiceRequest{}, errors.New("output choice does not meet the ordinary presentation bounds; existing file retained")
 	}
 	return q, nil
 }
@@ -135,9 +138,9 @@ func outputChoiceTitle(where string) (string, error) {
 }
 
 type choiceService interface {
-	AskContext(context.Context, asks.ChoiceRequest) (asks.ChoiceObservation, error)
-	ObserveContext(context.Context, asks.RequestRef, int64) (asks.ChoiceObservation, error)
-	AcknowledgeContext(context.Context, asks.RequestRef, asks.ChoiceAnswer) (asks.ChoiceAcknowledgement, error)
+	AskContext(context.Context, asksapi.ChoiceRequest) (asksapi.ChoiceObservation, error)
+	ObserveContext(context.Context, asksapi.RequestRef, int64) (asksapi.ChoiceObservation, error)
+	AcknowledgeContext(context.Context, asksapi.RequestRef, asksapi.ChoiceAnswer) (asksapi.ChoiceAcknowledgement, error)
 }
 
 // outputAssistantOptions are the options this app lets an assistant the
@@ -146,14 +149,14 @@ type choiceService interface {
 var outputAssistantOptions = []string{"keep", "cancel"}
 
 type choiceShareService interface {
-	ShareContext(context.Context, asks.ChoiceRequest, []string) (asks.ChoiceObservation, error)
+	ShareContext(context.Context, asksapi.ChoiceRequest, []string) (asksapi.ChoiceObservation, error)
 }
 
 // admitOutputChoice shares the choice with an enrolled assistant when the
 // runtime offers ShareChoice. A runtime too old for it answers unknown_method;
 // this app then asks unshared, says so once, and keeps asking unshared, so a
 // retry replays the same immutable request.
-func admitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest, unshared *bool, out io.Writer) (asks.ChoiceObservation, error) {
+func admitOutputChoice(ctx context.Context, c choiceService, q asksapi.ChoiceRequest, unshared *bool, out io.Writer) (asksapi.ChoiceObservation, error) {
 	sharer, ok := c.(choiceShareService)
 	if !ok || *unshared {
 		return c.AskContext(ctx, q)
@@ -169,11 +172,11 @@ func admitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceReques
 }
 
 type choiceAnswerService interface {
-	AnswerContext(context.Context, asks.RequestRef, string) (asks.ChoiceDecision, error)
-	ReconcileAnswerContext(context.Context, asks.RequestRef, string) (asks.ChoiceDecision, error)
+	AnswerContext(context.Context, asksapi.RequestRef, string) (asksapi.ChoiceDecision, error)
+	ReconcileAnswerContext(context.Context, asksapi.RequestRef, string) (asksapi.ChoiceDecision, error)
 }
 
-func waitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest, where string, out io.Writer, input outputChoiceInput) (asks.ChoiceAnswer, error) {
+func waitOutputChoice(ctx context.Context, c choiceService, q asksapi.ChoiceRequest, where string, out io.Writer, input outputChoiceInput) (asksapi.ChoiceAnswer, error) {
 	if input != nil {
 		// Finish a partially typed console line before reporting the winner or error.
 		defer fmt.Fprintln(out)
@@ -187,7 +190,7 @@ func waitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest
 		var ok bool
 		answerer, ok = c.(choiceAnswerService)
 		if !ok {
-			return asks.ChoiceAnswer{}, errors.New("output choice service cannot accept this app's own answer; existing file retained")
+			return asksapi.ChoiceAnswer{}, errors.New("output choice service cannot accept this app's own answer; existing file retained")
 		}
 	}
 	var knownID string
@@ -196,7 +199,7 @@ func waitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest
 	var uncertain bool
 	var unshared bool
 	for {
-		var observation asks.ChoiceObservation
+		var observation asksapi.ChoiceObservation
 		var err error
 		if knownID == "" {
 			// An uncertain admission replays the same complete request. After a
@@ -217,20 +220,20 @@ func waitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest
 		}
 		if err != nil {
 			if time.Now().UnixMilli() >= q.PendingUntilMs {
-				return asks.ChoiceAnswer{}, fmt.Errorf("output choice unresolved after pending deadline; existing file retained: %w", err)
+				return asksapi.ChoiceAnswer{}, fmt.Errorf("output choice unresolved after pending deadline; existing file retained: %w", err)
 			}
 			if err := retryChoice(waitCtx); err != nil {
-				return asks.ChoiceAnswer{}, fmt.Errorf("output choice unresolved; existing file retained: %w", err)
+				return asksapi.ChoiceAnswer{}, fmt.Errorf("output choice unresolved; existing file retained: %w", err)
 			}
 			continue
 		}
 		if knownID != "" && observation.ID != "" && observation.ID != knownID {
-			return asks.ChoiceAnswer{}, errors.New("output choice changed identity; existing file retained")
+			return asksapi.ChoiceAnswer{}, errors.New("output choice changed identity; existing file retained")
 		}
 		switch observation.Outcome {
-		case asks.ChoiceOutcomePending:
+		case asksapi.ChoiceOutcomePending:
 			if observation.ID == "" || observation.Answer != nil {
-				return asks.ChoiceAnswer{}, errors.New("invalid pending output choice")
+				return asksapi.ChoiceAnswer{}, errors.New("invalid pending output choice")
 			}
 			if knownID == "" {
 				knownID = observation.ID
@@ -245,7 +248,7 @@ func waitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest
 				}
 			}
 			if time.Now().UnixMilli() >= q.PendingUntilMs {
-				return asks.ChoiceAnswer{}, errors.New("output choice pending deadline expired; existing file retained")
+				return asksapi.ChoiceAnswer{}, errors.New("output choice pending deadline expired; existing file retained")
 			}
 			if input != nil && selected == "" {
 				option, ready, err := input(inputCtx, 100*time.Millisecond)
@@ -253,7 +256,7 @@ func waitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest
 					continue // Observe an answer recorded before the input window closed.
 				}
 				if err != nil {
-					return asks.ChoiceAnswer{}, fmt.Errorf("output choice input closed; existing file retained: %w", err)
+					return asksapi.ChoiceAnswer{}, fmt.Errorf("output choice input closed; existing file retained: %w", err)
 				}
 				if ready {
 					offered := false
@@ -261,45 +264,45 @@ func waitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest
 						offered = offered || offeredOption.ID == option
 					}
 					if !offered {
-						return asks.ChoiceAnswer{}, errors.New("output choice input selected an unoffered option; existing file retained")
+						return asksapi.ChoiceAnswer{}, errors.New("output choice input selected an unoffered option; existing file retained")
 					}
 					selected = option
 				}
 			}
 			if selected != "" {
 				if attempted && !uncertain {
-					return asks.ChoiceAnswer{}, errors.New("output choice remained pending after a completed decision; existing file retained")
+					return asksapi.ChoiceAnswer{}, errors.New("output choice remained pending after a completed decision; existing file retained")
 				}
-				var decision asks.ChoiceDecision
+				var decision asksapi.ChoiceDecision
 				if attempted {
 					decision, err = answerer.ReconcileAnswerContext(waitCtx, q.RequestRef, selected)
 				} else {
 					decision, err = answerer.AnswerContext(waitCtx, q.RequestRef, selected)
 				}
 				attempted = true
-				uncertain = err != nil || decision.Outcome == asks.ChoiceDecisionOutcomeUnavailable
+				uncertain = err != nil || decision.Outcome == asksapi.ChoiceDecisionOutcomeUnavailable
 				if err == nil {
 					switch decision.Outcome {
-					case asks.ChoiceDecisionOutcomeAnswered, asks.ChoiceDecisionOutcomeConflict, asks.ChoiceDecisionOutcomeUnavailable:
+					case asksapi.ChoiceDecisionOutcomeAnswered, asksapi.ChoiceDecisionOutcomeConflict, asksapi.ChoiceDecisionOutcomeUnavailable:
 						// The subsequent observation supplies the retained winner.
 					default:
-						return asks.ChoiceAnswer{}, fmt.Errorf("output choice answer %s; existing file retained", decision.Outcome)
+						return asksapi.ChoiceAnswer{}, fmt.Errorf("output choice answer %s; existing file retained", decision.Outcome)
 					}
 				}
 				if uncertain {
 					if err := retryChoice(waitCtx); err != nil {
-						return asks.ChoiceAnswer{}, fmt.Errorf("output choice answer unresolved; existing file retained: %w", err)
+						return asksapi.ChoiceAnswer{}, fmt.Errorf("output choice answer unresolved; existing file retained: %w", err)
 					}
 				}
 			}
-		case asks.ChoiceOutcomeAnswered, asks.ChoiceOutcomeDismissed:
+		case asksapi.ChoiceOutcomeAnswered, asksapi.ChoiceOutcomeDismissed:
 			answer := observation.Answer
 			if answer == nil || answer.ID == "" || answer.ID != observation.ID || answer.AnsweredMs <= 0 || answer.AnsweredBy == "" {
-				return asks.ChoiceAnswer{}, errors.New("invalid output choice answer")
+				return asksapi.ChoiceAnswer{}, errors.New("invalid output choice answer")
 			}
-			if observation.Outcome == asks.ChoiceOutcomeDismissed {
+			if observation.Outcome == asksapi.ChoiceOutcomeDismissed {
 				if answer.Option != "" {
-					return asks.ChoiceAnswer{}, errors.New("invalid dismissed output choice")
+					return asksapi.ChoiceAnswer{}, errors.New("invalid dismissed output choice")
 				}
 			} else {
 				offered := false
@@ -307,19 +310,19 @@ func waitOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest
 					offered = offered || option.ID == answer.Option
 				}
 				if !offered {
-					return asks.ChoiceAnswer{}, errors.New("output choice returned an unoffered option")
+					return asksapi.ChoiceAnswer{}, errors.New("output choice returned an unoffered option")
 				}
 			}
 			return *answer, nil
 		default:
-			return asks.ChoiceAnswer{}, fmt.Errorf("output choice %s; existing file retained", observation.Outcome)
+			return asksapi.ChoiceAnswer{}, fmt.Errorf("output choice %s; existing file retained", observation.Outcome)
 		}
 	}
 }
 
 // Ack surrenders service replay after the completed effect/no-op. This invocation
 // retains the exact answer for uncertain Ack retries and never repeats the copy.
-func acknowledgeOutput(ctx context.Context, c choiceService, ref asks.RequestRef, answer asks.ChoiceAnswer) error {
+func acknowledgeOutput(ctx context.Context, c choiceService, ref asksapi.RequestRef, answer asksapi.ChoiceAnswer) error {
 	for {
 		ack, err := c.AcknowledgeContext(ctx, ref, answer)
 		if err != nil {
@@ -328,7 +331,7 @@ func acknowledgeOutput(ctx context.Context, c choiceService, ref asks.RequestRef
 			}
 			continue
 		}
-		if ack.Outcome != asks.ChoiceAckOutcomeAcknowledged {
+		if ack.Outcome != asksapi.ChoiceAckOutcomeAcknowledged {
 			return fmt.Errorf("local copy decision completed; acknowledgement %s", ack.Outcome)
 		}
 		return nil
@@ -344,7 +347,7 @@ func retryChoice(ctx context.Context) error {
 	}
 }
 
-func deliver(ctx context.Context, selected *facade.Machine, jobs *facade.JobsClient, identity api.RequestIdentity, source, destination string, size int64, digest string, ask bool, out io.Writer, input outputChoiceInput) (string, error) {
+func deliver(ctx context.Context, selected *facade.Machine, operations recipes.Transport, identity api.RequestIdentity, owner, source, destination string, size int64, digest string, ask bool, out io.Writer, input outputChoiceInput) (string, error) {
 	parsed, err := url.Parse(source)
 	if err != nil {
 		return "", err
@@ -375,7 +378,8 @@ func deliver(ctx context.Context, selected *facade.Machine, jobs *facade.JobsCli
 				return "", err
 			}
 			return applyOutputChoice(ctx, choices, q, where, size, digest, func(ctx context.Context, w io.Writer) (int64, error) {
-				return jobs.CopyResult(ctx, identity, w)
+				out, err := recipes.CopyResult(ctx, operations, recipes.CopyResultInput{Identity: identity, Owner: owner, Destination: w, Parallel: 16})
+				return out.Written, err
 			}, out, input)
 		}
 	} else {
@@ -384,7 +388,7 @@ func deliver(ctx context.Context, selected *facade.Machine, jobs *facade.JobsCli
 	if err != nil {
 		return "", err
 	}
-	if _, err := jobs.CopyResult(ctx, identity, f); err != nil {
+	if _, err := recipes.CopyResult(ctx, operations, recipes.CopyResultInput{Identity: identity, Owner: owner, Destination: f, Parallel: 16}); err != nil {
 		f.Close() //unchecked: the copy error is the one to return
 		return "", err
 	}
@@ -395,7 +399,7 @@ func deliver(ctx context.Context, selected *facade.Machine, jobs *facade.JobsCli
 	return "download delivered", nil
 }
 
-func applyOutputChoice(ctx context.Context, c choiceService, q asks.ChoiceRequest, where string, size int64, digest string, copyResult func(context.Context, io.Writer) (int64, error), out io.Writer, input outputChoiceInput) (string, error) {
+func applyOutputChoice(ctx context.Context, c choiceService, q asksapi.ChoiceRequest, where string, size int64, digest string, copyResult func(context.Context, io.Writer) (int64, error), out io.Writer, input outputChoiceInput) (string, error) {
 	answer, err := waitOutputChoice(ctx, c, q, where, out, input)
 	if err != nil {
 		return "", err

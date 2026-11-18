@@ -9,11 +9,9 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // label is the form of a context or session name.
@@ -57,7 +55,7 @@ func Parse(args []string) (Profile, error) {
 	}
 	p.Name, p.Context, p.Folder, p.StateDir, p.CLIFileID = args[2], args[4], args[6], args[8], args[10]
 	p.Model = args[20]
-	if !slices.Contains(integrations.FormerStartProfileNames(), p.Name) || !label.MatchString(p.Context) || !label.MatchString(p.Model) || !filepath.IsAbs(p.Folder) || !filepath.IsAbs(p.StateDir) || filepath.Clean(p.Folder) != p.Folder || filepath.Clean(p.StateDir) != p.StateDir || p.CLIFileID == "" || len(p.CLIFileID) > 4096 || strings.IndexByte(p.CLIFileID, 0) >= 0 {
+	if !formerName(p.Name) || !label.MatchString(p.Context) || !label.MatchString(p.Model) || !filepath.IsAbs(p.Folder) || !filepath.IsAbs(p.StateDir) || filepath.Clean(p.Folder) != p.Folder || filepath.Clean(p.StateDir) != p.StateDir || p.CLIFileID == "" || len(p.CLIFileID) > 4096 || strings.IndexByte(p.CLIFileID, 0) >= 0 {
 		return bad()
 	}
 	values := []*uint64{&p.TimeoutMS, &p.OutputBytes, &p.MemoryBytes, &p.BudgetCents}

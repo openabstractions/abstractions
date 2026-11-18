@@ -49,13 +49,22 @@ enum InventoryOutcome
   Unavailable
 class JobInventoryClient
   listWork(cursor, limit)
+  listWorkPages(limit)
+  listWorkItems(limit)
+  listWorkAll(limit)
   observeInventory(after, waitMs)
   observeInventoryPages(after, waitMs)
 object JobInventoryService {wireName, Client}
 class JobOperatorClient
   listAccountWork(cursor, limit)
+  listAccountWorkPages(limit)
+  listAccountWorkItems(limit)
+  listAccountWorkAll(limit)
   cancelOperation(operationId)
   listAccountUnits(cursor, limit)
+  listAccountUnitsPages(limit)
+  listAccountUnitsItems(limit)
+  listAccountUnitsAll(limit)
   readAccountUnit(operationId)
   pauseOperation(operationId)
   resumeOperation(operationId)
@@ -74,6 +83,8 @@ enum LinkOutcome
   OtherVolume
   NoHardLinks
   Remote
+class ListRefusal
+class ListRestart
 enum ObservationOutcome
   Observed
   Unknown
@@ -88,6 +99,9 @@ class OperationControlClient
   readResult(identity, offset, maxBytes)
   linkResult(identity, destination)
   children(parent, cursor)
+  childrenPages(parent)
+  childrenItems(parent)
+  childrenAll(parent)
   tree(identity)
   followJob(identity, after, waitMs)
   followJobPages(identity, after, waitMs)

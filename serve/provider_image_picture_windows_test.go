@@ -170,10 +170,7 @@ func TestDeclaredImageProviderReturnsAPicture(t *testing.T) {
 	}
 	program := copyTestBinary(t, "oa-kit-image-provider")
 	app := copyTestBinary(t, "oa-kit-image-app")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	options, _ := isolatedRuntime(t)
 	stop := startInferenceRuntime(t, options)
 	defer stop()

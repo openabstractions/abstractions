@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -61,7 +62,7 @@ func TestShippedRuntimeDownloadDefault(t *testing.T) {
 		t.Fatalf("submit under the download default %+v", accepted)
 	}
 	turnDefault(t, options.endpoint, rights.DefaultDownload, false)
-	if refused, code := probeAs(t, bin, options, submit...); refused.Outcome != "forbidden" || code != exitRefusedCall {
+	if refused, code := probeAs(t, bin, options, submit...); refused.Outcome != "forbidden" || code != oasetup.ExitRefusedCall {
 		t.Fatalf("submit with the default off: exit %d %+v", code, refused)
 	}
 	if d, _ := probeAs(t, bin, options, "rights", "decide", host.JobSubmitAction, host.JobKindResource("download")); d.Outcome != "not_granted" {

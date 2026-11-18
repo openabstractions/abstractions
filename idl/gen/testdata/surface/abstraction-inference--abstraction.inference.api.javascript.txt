@@ -117,6 +117,10 @@ class ChatV4Client
   observe(request, cursor, maxDeltas, maxBytes, waitMs)
   cancel(request)
 object ChatV4Service {wireName, Client}
+enum CostBasis
+  Reported
+  Listed
+  Subscription
 enum DeltaKind
   Part
   Usage
@@ -162,6 +166,7 @@ class ImageClient
   start(request)
   observe(operation, cursor, maxDeltas, maxBytes, waitMs)
   cancel(operation)
+  getTiming(operation)
 enum ImageMode
   Generate
   Edit
@@ -171,6 +176,7 @@ class ImageV2Client
   start(request)
   observe(operation, cursor, maxDeltas, maxBytes, waitMs)
   cancel(operation)
+  getTiming(operation)
 object ImageV2Service {wireName, Client}
 enum KeyState
   Active
@@ -181,6 +187,8 @@ enum ListOutcome
   Invalid
   Forbidden
   Unavailable
+class ListRefusal
+class ListRestart
 class LiveClient
   start(request)
   append(operation, sequence, audio)
@@ -358,6 +366,12 @@ enum TimestampMode
   Segment
   Word
   SegmentAndWord
+enum TimingOutcome
+  Available
+  Unknown
+  Invalid
+  Forbidden
+  Unavailable
 enum TranscriptUnitKind
   Segment
   Word
@@ -473,6 +487,8 @@ function decodeSpeechRequest(data)
 function decodeSpend(data)
 function decodeTarget(data)
 function decodeTemperature(data)
+function decodeTiming(data)
+function decodeTimingRead(data)
 function decodeTool(data)
 function decodeTranscriptSegment(data)
 function decodeTranscriptionReply(data)
@@ -570,6 +586,8 @@ function encodeSpeechRequest(v)
 function encodeSpend(v)
 function encodeTarget(v)
 function encodeTemperature(v)
+function encodeTiming(v)
+function encodeTimingRead(v)
 function encodeTool(v)
 function encodeTranscriptSegment(v)
 function encodeTranscriptionReply(v)
@@ -1073,6 +1091,10 @@ function newRequestEntry()
   unavailableHosts
   selection
   placement
+  cost
+  costBasis
+  servedBy
+  hostReason
 function newRequestPage()
   outcome
   entries
@@ -1148,6 +1170,11 @@ function newTarget()
   selectionPolicy
 function newTemperature()
   milli
+function newTiming()
+  loadMs
+function newTimingRead()
+  outcome
+  timing
 function newTool()
   name
   description

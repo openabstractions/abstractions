@@ -210,7 +210,7 @@ func TestRequestSetupCheckAnswersFromFitAndTheChatDefault(t *testing.T) {
 		t.Fatal("a pick that needs a download answered without the person")
 	}
 	entries[1].Availability = modelwire.AvailabilityServed
-	if outcome, reason, ok := check(ctx, caller, "code"); !ok || outcome != applications.SetupOutcomeAlreadySetUp || reason != "Apps use Qwen3.6 35B on this computer." {
+	if outcome, reason, ok := check(ctx, caller, "code"); !ok || outcome != applications.SetupOutcomeAlreadySetUp || reason != "Apps use Qwen3.6 35B on this PC." {
 		t.Fatalf("served and selected = %v %q %v", outcome, reason, ok)
 	}
 	selected.Policy.Candidates[0].Model = "another"
@@ -221,7 +221,7 @@ func TestRequestSetupCheckAnswersFromFitAndTheChatDefault(t *testing.T) {
 	// Fit now reports the lease book's available amount, including a main
 	// model reservation whose bytes the instrument has not measured yet.
 	pool = 10e9
-	if outcome, reason, ok := check(ctx, caller, "code"); !ok || outcome != applications.SetupOutcomeCannotRun || reason != "This computer has 10 GB free for models; Qwen3.6 35B needs 24 GB." {
+	if outcome, reason, ok := check(ctx, caller, "code"); !ok || outcome != applications.SetupOutcomeCannotRun || reason != "This PC has 10 GB free for models; Qwen3.6 35B needs 24 GB." {
 		t.Fatalf("nothing fits = %v %q %v", outcome, reason, ok)
 	}
 	if _, _, ok := check(ctx, caller, "image"); ok {

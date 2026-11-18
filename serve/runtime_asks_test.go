@@ -95,6 +95,7 @@ func TestFirstUseRequiresCurrentMarkedChatCaller(t *testing.T) {
 	for _, name := range []string{"superseded", "current", "unmarked"} {
 		t.Run(name, func(t *testing.T) {
 			policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), firstUseActions)
+			closePolicyAtCleanup(t, policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -201,6 +202,7 @@ func TestFirstUseWithoutPeerRecordsNoPublisher(t *testing.T) {
 		t.Skip("a signed program file is needed at a known path to show the file is ignored")
 	}
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), firstUseActions)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

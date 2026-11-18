@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -16,10 +15,7 @@ func TestLiveModelProviderRoutesWithNoDeclaredModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{})}
 	f := providerFile{Declaration: providerDeclaration{Name: "live-image", Program: program, Endpoint: "private-live-image", Transport: transportNative,
 		Contracts: []string{inference.ImageContract, modelsContract}, Resources: []string{"profile:image"}, Activation: wire.ActivationOnDemand.String()}}

@@ -28,7 +28,7 @@ func TestDarwinFriendlyReceiverUsesExactNewPermissionAndPrepareTarget(t *testing
 		t.Fatal(err, permissions)
 	}
 	p.prepareResult = wire.PrepareResult{Outcome: wire.OutcomeUnavailable}
-	if resolved, conversation, err := b.resolveMessageReceiver(context.Background(), "Claude", ""); err != nil || resolved != name || conversation != "current" {
+	if resolved, conversation, err := b.resolveMessageReceiver(context.Background(), "oa-claude-integration", ""); err != nil || resolved != name || conversation != "current" {
 		t.Fatal(resolved, conversation, err)
 	}
 	if out, err := b.MessagesPrepare(context.Background(), gateway.MessagesPrepareInput{Receiver: "Claude", Body: "owned fixture"}); err != nil || p.prepareRequest.Receiver != "app:oa-claude-integration" || p.prepareRequest.Context != "" {

@@ -63,7 +63,7 @@ extension AppDelegate {
         var shown = 0
         fixturePresentation = { frame, alert in
             shown += 1
-            precondition(alert.messageText == "Pair these computers?")
+            precondition(alert.messageText == "Pair these PCs?")
             precondition(alert.buttons.map { $0.title } == ["Pair", "Cancel"])
             precondition(alert.buttons.allSatisfy { $0.keyEquivalent != "\u{1b}" })
             precondition(alert.buttons.allSatisfy { !$0.isEnabled })
@@ -76,7 +76,7 @@ extension AppDelegate {
             RunLoop.main.add(timer, forMode: .common)
         }
         for id in ["refuse", "escape"] {
-            let json = #"{"kind":"question","id":""# + id + #"","prompt":{"Title":"Pair these computers?","Instruction":"Pair these computers?","Content":"Full frozen agreement","PermissionContent":"Full frozen agreement","PermissionPrompt":true,"PairingPrompt":true,"Details":"Technical provenance","Footer":"Cancel refuses. Closing leaves unanswered.","Choices":[{"label":"Pair","option":"once"},{"label":"Cancel","option":"refuse"}],"Default":"refuse"}}"#
+            let json = #"{"kind":"question","id":""# + id + #"","prompt":{"Title":"Pair these PCs?","Instruction":"Pair these PCs?","Content":"Full frozen agreement","PermissionContent":"Full frozen agreement","PermissionPrompt":true,"PairingPrompt":true,"Details":"Technical provenance","Footer":"Cancel refuses. Closing leaves unanswered.","Choices":[{"label":"Pair","option":"once"},{"label":"Cancel","option":"refuse"}],"Default":"refuse"}}"#
             let frame = try! JSONDecoder().decode(NativeAsksFrame.self, from: Data(json.utf8))
             receiveNative(frame, from: panel!)
         }

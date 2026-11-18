@@ -47,3 +47,18 @@ func TestChosenContext(t *testing.T) {
 		t.Fatalf("no choice of the receiver: chose %q", got)
 	}
 }
+
+func TestCountBodyCountsEachDelivery(t *testing.T) {
+	const body = "Install check: waiting across the update for opencode 1a2b3c4d"
+	page := map[string]any{"cursor": "c2", "messages": []any{
+		map[string]any{"header": map[string]any{"message_id": "m1"}, "body": body},
+		map[string]any{"header": map[string]any{"message_id": "m2"}, "body": "other"},
+	}}
+	if got := countBody(page, body); got != 1 {
+		t.Fatalf("one delivery counted %d times", got)
+	}
+	twice := map[string]any{"messages": []any{page["messages"].([]any)[0], map[string]any{"Body": body}}}
+	if got := countBody(twice, body); got != 2 {
+		t.Fatalf("a repeated delivery counted %d times", got)
+	}
+}

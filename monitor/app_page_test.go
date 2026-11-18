@@ -76,7 +76,7 @@ func appPagePanel(t *testing.T, activation bool) (*appPageDirectory, *servicePan
 	absent := client.NewVerified(listen.Endpoint(fmt.Sprintf("absent-app-page-%d", time.Now().UnixNano())), listen.ServerExpectation{Principal: principal, Program: exe})
 	previous := panelMachine
 	panelMachine = func() *facade.Machine { return absent }
-	t.Cleanup(func() { appConnectEnrollments.Wait(); panelMachine = previous })
+	t.Cleanup(func() { panelMachine = previous })
 	d := fwire.ApplicationDescriptor{Name: "example", Program: filepath.Join(t.TempDir(), "Example", "example.exe"), Title: "Example <b>"}
 	if activation {
 		d.Activation = &fwire.ApplicationActivationRecipe{Readiness: fwire.ApplicationInterface{Name: "ready", Protocol: "example", Contract: "example/ready@1"}, ReadinessTimeoutMs: 1000}
@@ -494,41 +494,6 @@ func TestAppPageDoesNotCallAnUnreadableDirectoryEntryRemoved(t *testing.T) {
 	}
 }
 
-// appPageSlowOpen is a registry whose Activate waits until its caller's
-// deadline: the person has not answered, or the app is still starting.
-type appPageSlowOpen struct{ *appPageDirectory }
-
-func (f appPageSlowOpen) Activate(ctx context.Context, name string) (fwire.ApplicationActivationResult, error) {
-	f.activated = append(f.activated, name)
-	<-ctx.Done()
-	return fwire.ApplicationActivationResult{}, ctx.Err()
-}
-
-// Owner report on R20c, 2026-11-10: Open showed an Allow, then "This didn't
-// work." with the details "context deadline exceeded". An Open whose wait
-// runs out now answers not_ready with a sentence, and the budget covers the
-// wait policy's 40 s answer and the app's 30 s start.
-func TestAppPageOpenThatOutwaitsItsBudgetSaysWhatIsPending(t *testing.T) {
-	if appOpenBudget < 70*time.Second {
-		t.Fatalf("Open waits %v, less than the 40 s answer and the 30 s start", appOpenBudget)
-	}
-	apps, p := appPagePanel(t, true)
-	p.setupApps = appPageSlowOpen{apps}
-	saved := appOpenBudget
-	appOpenBudget = 50 * time.Millisecond
-	t.Cleanup(func() { appOpenBudget = saved })
-	raw, _ := json.Marshal(appActionBody{Confirm: true, Shown: applicationDigest(&apps.entries[0].Descriptor)})
-	rec := appPagePost(t, p, "/app/example/start", string(raw))
-	var reply appActionReply
-	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != 200 || reply.Outcome != "not_ready" ||
-		reply.Message != "Example <b> is still opening. If OpenAbstractions asked you to allow it, answer, then select Open again." {
-		t.Fatalf("an Open that outwaited its budget: %d %s", rec.Code, rec.Body)
-	}
-	if strings.Contains(rec.Body.String(), "deadline") {
-		t.Fatalf("the reply names the bare deadline: %s", rec.Body)
-	}
-}
-
 // Each runtime answer to Open reads as one sentence.
 func TestAppOpenSentences(t *testing.T) {
 	for _, c := range []struct {
@@ -580,7 +545,7 @@ func TestAppRemoveFailureNamesTheRefusal(t *testing.T) {
 
 // Agent-ux 2026-11-22: a failed Open said only "OpenAbstractions could not
 // start ComfyUI's program." It now says what the Panel can see, whether the
-// program is still on this computer, and the next step; ComfyUI's step
+// program is still on this PC, and the next step; ComfyUI's step
 // links to its Catalog row, where Connect restores the connector.
 func TestAppOpenRefusedStartSaysReasonAndNextStep(t *testing.T) {
 	apps, p := appPagePanel(t, true)
@@ -594,7 +559,7 @@ func TestAppOpenRefusedStartSaysReasonAndNextStep(t *testing.T) {
 		}
 		return reply
 	}
-	if reply := open(); reply.Message != "Example <b>'s program is no longer on this computer. Reinstall Example <b>, then select Open again." || reply.Next != "" {
+	if reply := open(); reply.Message != "Example <b>'s program is no longer on this PC. Reinstall Example <b>, then select Open again." || reply.Next != "" {
 		t.Fatalf("missing program: %+v", reply)
 	}
 	program := apps.entries[0].Descriptor.Program
@@ -619,7 +584,7 @@ func TestAppStartFailureLinksToDeclaredSetup(t *testing.T) {
 	rig := useSections(t)
 	program := filepath.Join(t.TempDir(), "example.exe")
 	message, next := appStartFailure("Example", sectionsApp, program, appDeclaresSetup(context.Background(), sectionsApp))
-	if message != "Example's program is no longer on this computer. Reinstall Example, then select Open again." || next != "/app/"+sectionsApp {
+	if message != "Example's program is no longer on this PC. Reinstall Example, then select Open again." || next != "/app/"+sectionsApp {
 		t.Fatalf("with setup: %q %q", message, next)
 	}
 	for i := range rig.operator.manifest.Panel.Sections {

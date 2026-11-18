@@ -2,6 +2,10 @@ package setup
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,9 +46,13 @@ func TestCoreUpgradeUpdatesAnIntegrationBelowItsCoreBelow(t *testing.T) {
 	if got := catalog.MaintainIntegrations(t.Context(), "0.9.0", nil); len(got) != 0 {
 		t.Fatalf("core 0.9.0 keeps the 0.9.0 integration: %+v", got)
 	}
+	before := personFiles(t)
 	got := catalog.MaintainIntegrations(t.Context(), "0.9.1", nil)
 	if len(got) != 1 || !got[0].NeedsUpdate || got[0].Updated || len(applied) != 0 {
 		t.Fatalf("with no 0.9.1 release the integration needs an update: %+v", got)
+	}
+	if after := personFiles(t); !maps.Equal(before, after) {
+		t.Fatalf("the pass that leaves the integration waiting changed the person's rules, settings or records:\nbefore %v\nafter  %v", before, after)
 	}
 	next := IntegrationRelease{Version: "0.9.1", UpgradeCode: earlier.UpgradeCode, MinCore: "0.9.1",
 		File: "integration-0.9.1.msi", SHA256: strings.Repeat("a", 64), Bytes: 4096, ProductCode: "{11111111-2222-3333-4444-555555555555}"}
@@ -221,5 +229,62 @@ func TestCopyPlacedByEarlierCoreCountsAsInstalled(t *testing.T) {
 				t.Fatalf("the pass over a placed copy: %+v applied %+v (read %s)", got, applied, placedApp)
 			}
 		})
+	}
+}
+
+// personFiles is every file under the test's per-user folders, where the
+// app's rules, settings and config namespace are kept, with its SHA-256.
+func personFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(testPerson, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		files[path] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// A preview build of the release's own version is another release: the
+// pass installs the release's package over it once, and the next pass finds
+// nothing to do, for a per-account and a machine package alike.
+func TestPassReplacesAnotherBuildOnceAndTheSecondPassDoesNothing(t *testing.T) {
+	const upgrade, release, preview = "{8E0B8005-0E00-5720-9556-E5B984F15A96}", "{11111111-2222-3333-4444-555555555555}", "{99999999-2222-3333-4444-555555555555}"
+	standInMachineInstall(t)
+	for _, machine := range []bool{false, true} {
+		catalog := Catalog{IntegrationReleases: []IntegrationRelease{{UpgradeCode: upgrade, App: "opencode", Version: "0.9.1", MinCore: "0.9.1",
+			Machine: machine, File: "integration-0.9.1.msi", SHA256: strings.Repeat("a", 64), Bytes: 4096, ProductCode: release}}}
+		product := preview
+		var applied []DesktopIntegration
+		restoreInstalled, restoreProduct, restoreApply, restorePerUser := installedIntegration, installedProduct, applyIntegrationUpdate, perUserIntegration
+		installedIntegration = func(code string) (string, string, bool, error) {
+			return "0.9.1", "OpenAbstractions for OpenCode", code == upgrade, nil
+		}
+		installedProduct = func(string) (string, error) { return product, nil }
+		perUserIntegration = func(string) (bool, error) { return false, nil }
+		applyIntegrationUpdate = func(_ context.Context, p DesktopIntegration, _ Transfer) error {
+			applied = append(applied, p)
+			product = p.ProductCode
+			return nil
+		}
+		first := catalog.MaintainIntegrations(t.Context(), "0.9.1", nil)
+		second := catalog.MaintainIntegrations(t.Context(), "0.9.1", nil)
+		installedIntegration, installedProduct, applyIntegrationUpdate, perUserIntegration = restoreInstalled, restoreProduct, restoreApply, restorePerUser
+		if len(first) != 1 || !first[0].Rebuild || !first[0].Updated || first[0].NeedsUpdate || len(applied) != 1 || applied[0].ProductCode != release {
+			t.Fatalf("the first pass over a preview build: %+v applied %+v", first, applied)
+		}
+		if len(second) != 0 || len(applied) != 1 {
+			t.Fatalf("the second pass did something: %+v applied %+v", second, applied)
+		}
 	}
 }

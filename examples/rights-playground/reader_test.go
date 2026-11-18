@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -16,7 +15,7 @@ type readerReply struct {
 	names  []string
 }
 
-func (r *readerReply) Read(_ context.Context, name string) (wire.SecretReadResult, error) {
+func (r *readerReply) Read(name string) (wire.SecretReadResult, error) {
 	r.names = append(r.names, name)
 	return r.result, r.err
 }
@@ -38,7 +37,7 @@ func TestRawReadComparesPrivatelyAndWipesEveryReturnedCopy(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			r := &readerReply{result: wire.SecretReadResult{Outcome: test.outcome, Value: &wire.SecretValue{Name: f.name, Revision: "current", Secret: test.value}}, err: test.err}
 			var out bytes.Buffer
-			err := readWithClient(context.Background(), r, f, &out)
+			err := readWithClient(r, f, &out)
 			if (err == nil) != test.success || len(r.names) != 1 || r.names[0] != f.name {
 				t.Fatal("raw Read must use only the exact requested name")
 			}

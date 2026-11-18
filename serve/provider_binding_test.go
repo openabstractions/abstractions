@@ -15,8 +15,9 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-inference/go"
@@ -52,10 +53,7 @@ func TestProviderProjectionRetiresStartedSupervisorAndStartsReplacement(t *testi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = p.Close() })
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	previous := providerFile{Version: providerFileVersion, Generation: "before", Source: declarationSourceProduct,
 		Declaration: providerDeclaration{Name: "projection-replacement", Program: program, Endpoint: "projection-replacement", Transport: transportNative,
 			Contracts: []string{inference.Contract}, Activation: wire.ActivationOnDemand.String(), Arguments: []string{providerEndpointToken}}}
@@ -93,10 +91,7 @@ func TestProviderBindingSurvivesRestartAndChangesOnRedeclaration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	f := providerFile{Version: providerFileVersion, DeclaredBy: program, DeclaredAt: 1,
 		Declaration: providerDeclaration{Name: "binding", Program: program, Endpoint: "binding-fixture", Transport: transportNative,
 			Contracts: []string{"abstraction.inference/chat@1"}, Activation: wire.ActivationAttach.String()}}
@@ -161,10 +156,7 @@ func TestResolverSelectionRetainsTheChosenProviderEndpointForSharedModel(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}}
 	provider := func(name, generation, guarantee string) providerFile {
 		return providerFile{Version: providerFileVersion, Generation: generation, DeclaredBy: program,
@@ -179,7 +171,7 @@ func TestResolverSelectionRetainsTheChosenProviderEndpointForSharedModel(t *test
 	p.supervisors["second"].readiness = wire.DeclarationReadinessReady
 	p.setMediated(map[string]mediatedProvider{first.bindingID(): {Endpoint: "oa-first", Ready: true}, second.bindingID(): {Endpoint: "oa-second", Ready: true}})
 
-	catalog, err := resolution.New(p.Candidates())
+	catalog, err := resolverhost.New(p.Candidates())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,10 +191,7 @@ func TestImageOnlyNativeProviderRegistersMediatedProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}}
 	file := providerFile{Version: providerFileVersion, Generation: "image-generation", DeclaredBy: program,
 		Declaration: providerDeclaration{Name: "image-only", Program: program, Endpoint: "private-image", Transport: transportNative,
@@ -230,10 +219,7 @@ func TestNativeProviderOffersEveryDeclaredProfileAndScopesItsModels(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}, changes: make(chan struct{})}
 	file := providerFile{Version: providerFileVersion, Generation: "speech-generation", DeclaredBy: program,
 		Declaration: providerDeclaration{Name: "lemonade-image", Program: program, Endpoint: "private-lemonade-image", Transport: transportNative,
@@ -256,7 +242,7 @@ func TestNativeProviderOffersEveryDeclaredProfileAndScopesItsModels(t *testing.T
 	if len(contracts) != 3 || !contracts[inference.ImageContract] || !contracts[inference.TranscriptionContract] || !contracts[inference.SpeechContract] {
 		t.Fatalf("candidate contracts %v", contracts)
 	}
-	catalog, err := resolution.New(p.Candidates())
+	catalog, err := resolverhost.New(p.Candidates())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,10 +305,7 @@ func TestLegacyChatOnlyDeclarationReadsEntriesAgainstImplicitChat(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}}
 	file := providerFile{Version: providerFileVersion, Generation: "legacy-generation", DeclaredBy: program,
 		Declaration: providerDeclaration{Name: "legacy", Program: program, Endpoint: "private-legacy", Transport: transportNative,
@@ -350,10 +333,7 @@ func TestLegacyChatOnlyDeclarationReadsEntriesAgainstImplicitChat(t *testing.T) 
 }
 
 func TestProviderMediationRepeatsTheRegistryRouteBound(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	for _, row := range []struct {
 		name   string
 		paired int
@@ -399,10 +379,7 @@ func TestProviderRoutingBusyPairingRetainsDirectAndWithdrawsPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	root := t.TempDir()
 	p := &runtimeProviders{dir: root, disabledPath: filepath.Join(root, "disabled.json"), principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}}
 	file := providerFile{Version: providerFileVersion, Generation: "direct-generation", DeclaredBy: program, Declaration: providerDeclaration{Name: "direct", Program: program, Endpoint: "inert-direct", Transport: transportNative, Contracts: []string{inference.Contract}, Models: []string{"shared-model"}, Activation: wire.ActivationAttach.String()}}
@@ -475,7 +452,7 @@ func TestProviderMediationStartsAPendingRetirementSweep(t *testing.T) {
 	provider := &inference.Provider{}
 	binding := inference.ExecutionBinding{Host: "retired", BindingID: "retired-before-start"}
 	endpoint := shortMediationEndpoint(t)
-	host, err := inferenceservice.ListenMediated(endpoint, provider, inference.ExecutionLocal, binding)
+	host, err := inferenceservice.ListenMediated(endpoint, provider, inference.ExecutionThisComputer, binding)
 	if runtime.GOOS == "darwin" && errors.Is(err, identity.ErrNotProven) {
 		l, listenErr := listen.Listen(endpoint)
 		if listenErr != nil {
@@ -505,10 +482,7 @@ func TestProviderMediationStartsAPendingRetirementSweep(t *testing.T) {
 }
 
 func TestOneMediationListenerFailureLeavesOtherCandidatesAvailable(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}, changes: make(chan struct{})}
 	provider := func(name string) providerFile {
 		return providerFile{Version: providerFileVersion, Generation: name + "-generation", DeclaredBy: program,
@@ -598,11 +572,11 @@ func TestOneMediationListenerFailureLeavesOtherCandidatesAvailable(t *testing.T)
 	for !readStates()["healthy"] {
 		awaitPublicationTest(t, ctx, changed, "the healthy mediation candidate")
 	}
-	candidates := append(p.Candidates(), resolution.Candidate{Ready: true, Reference: wire.ServiceReference{
+	candidates := append(p.Candidates(), resolverhost.Candidate{Ready: true, Reference: wire.ServiceReference{
 		Provider: "unrelated", Capability: "abstraction.logging", Contract: "abstraction.logging/sink@1",
 		Scope: wire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: "logging-endpoint", Guarantees: []string{},
 	}})
-	catalog, err := resolution.New(candidates)
+	catalog, err := resolverhost.New(candidates)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,10 +593,7 @@ func TestNativeCandidatesUseMediationAndUnsupportedContractsStayPrivate(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}}
 	chat := providerFile{Version: providerFileVersion, Generation: "chat-generation", DeclaredBy: program,
 		Declaration: providerDeclaration{Name: "chat", Program: program, Endpoint: "private-chat", Transport: transportNative,

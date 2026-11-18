@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,11 +65,11 @@ func TestBorrowRuntimeRelayRequiresCurrentSupervisedOccurrence(t *testing.T) {
 	// decides standing, writes the rule, and enforces the supervised occurrence.
 	machine := installedPerMachine(t)
 	program := copyTestBinaryTo(t, machine, residencyProgram)
-	borrower := filepath.Join(machine, "modelhostd.exe")
+	borrower, declarations := installedModelHostPackage(t, machine)
 	inventory := filepath.Join(machine, "inventoryd.exe")
 	lender := &providerSupervisor{file: providerFile{Source: declarationSourceInstallation,
 		Declaration: providerDeclaration{Name: residencyName, Program: program, Contracts: []string{storageLoan}}}}
-	providers := &runtimeProviders{supervisors: map[string]*providerSupervisor{
+	providers := &runtimeProviders{installation: declarations, supervisors: map[string]*providerSupervisor{
 		residencyName: lender,
 		modelHostName: {file: providerFile{Source: declarationSourceInstallation,
 			Declaration: providerDeclaration{Name: modelHostName, Program: borrower}}},
@@ -110,7 +111,16 @@ func TestBorrowRuntimeRelayRequiresCurrentSupervisedOccurrence(t *testing.T) {
 
 	env := append(providerEnvironment(flags, options), borrowRelayFixtureProgram+"="+borrower)
 	current, checkCurrent := startBorrowRelayFixtureChild(t, ctx, program, env,
-		func() { close(registryChanged) }, "permitted", "forbidden")
+		func() {
+			// The refresh that follows the change finishes without the model.
+			close(registryChanged)
+			refreshed := inventoryGeneration{registry: make(chan struct{})}
+			empty := storageservice.ComposedInventory{Stores: observation.Stores}
+			if err := borrow.observe(ctx, empty, designated, refreshed); err != nil {
+				t.Error(err)
+			}
+			borrow.finishRefresh(refreshed)
+		}, "permitted", "forbidden")
 	lender.mu.Lock()
 	lender.child = current
 	lender.mu.Unlock()
@@ -157,10 +167,10 @@ func TestBorrowRuntimeRelayRequiresCurrentSupervisedOccurrence(t *testing.T) {
 		if err := borrow.observe(ctx, observation, designated, inventoryGeneration{registry: capturedEpoch}); err != nil {
 			t.Fatal(err)
 		}
-		child, check := startBorrowRelayFixtureChild(t, ctx, program, env, nil, "forbidden")
+		child, check := startBorrowRelayFixtureChild(t, ctx, program, env, nil, "permitted")
 		entered, resume := make(chan struct{}), make(chan struct{})
 		lender.mu.Lock()
-		lender.child = &borrowRelayProofGate{Process: child, entered: entered, resume: resume}
+		lender.child = &borrowRefreshProofGate{Process: child, entered: entered, resume: resume}
 		lender.mu.Unlock()
 		replaced := make(chan error, 1)
 		go func() {
@@ -172,7 +182,9 @@ func TestBorrowRuntimeRelayRequiresCurrentSupervisedOccurrence(t *testing.T) {
 			case <-entered:
 			}
 			close(capturedEpoch)
-			err := borrow.observe(ctx, observation, designated, inventoryGeneration{registry: make(chan struct{})})
+			replacement := inventoryGeneration{registry: make(chan struct{})}
+			err := borrow.observe(ctx, observation, designated, replacement)
+			borrow.finishRefresh(replacement)
 			if err == nil && !borrow.models.Load().containsCurrent(residency.ResourceModel(model.ID)) {
 				err = fmt.Errorf("replacement Inventory failed to retain the same current model")
 			}
@@ -183,20 +195,85 @@ func TestBorrowRuntimeRelayRequiresCurrentSupervisedOccurrence(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+
+	// A provider start retires the observation while the first load asks to
+	// borrow. The load waits for the refresh in flight and borrows the model
+	// that refresh still finds; a model the refresh no longer finds is
+	// refused once it has finished.
+	for _, tc := range []struct {
+		name  string
+		keep  bool
+		wants string
+	}{{"refresh-in-flight-keeps-the-model", true, "permitted"}, {"refresh-in-flight-drops-the-model", false, "forbidden"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			if err := borrow.observe(ctx, observation, designated, inventoryGeneration{readiness: started}); err != nil {
+				t.Fatal(err)
+			}
+			borrow.finishRefresh(inventoryGeneration{readiness: started})
+			child, check := startBorrowRelayFixtureChild(t, ctx, program, env, nil, tc.wants)
+			entered, resume := make(chan struct{}), make(chan struct{})
+			lender.mu.Lock()
+			lender.child = &borrowRefreshProofGate{Process: child, entered: entered, resume: resume}
+			lender.mu.Unlock()
+			refreshed := make(chan error, 1)
+			go func() {
+				select {
+				case <-ctx.Done():
+					close(resume)
+					refreshed <- ctx.Err()
+					return
+				case <-entered:
+				}
+				// The provider started: the observation is retired and the
+				// refresh is in flight while the load is checked.
+				close(started)
+				close(resume)
+				next := inventoryGeneration{readiness: make(chan struct{})}
+				inventory := storageservice.ComposedInventory{Stores: observation.Stores}
+				if tc.keep {
+					inventory = observation
+				}
+				err := borrow.observe(ctx, inventory, designated, next)
+				borrow.finishRefresh(next)
+				refreshed <- err
+			}()
+			check(t)
+			if err := <-refreshed; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
-// Pause the existing supervised-child occurrence check without changing its
-// real PID or creation time.
-type borrowRelayProofGate struct {
+// borrowRefreshProofGate pauses the first supervised-child occurrence check
+// once, keeping the real PID and creation time.
+type borrowRefreshProofGate struct {
 	*supervision.Process
+	once    sync.Once
 	entered chan struct{}
 	resume  <-chan struct{}
 }
 
-func (c *borrowRelayProofGate) StartTime() time.Time {
-	close(c.entered)
-	<-c.resume
+func (c *borrowRefreshProofGate) StartTime() time.Time {
+	c.once.Do(func() {
+		close(c.entered)
+		<-c.resume
+	})
 	return c.Process.StartTime()
+}
+
+// A load waiting for a refresh returns as soon as its caller is cancelled.
+func TestBorrowRefreshWaitEndsWithItsCaller(t *testing.T) {
+	b := &runtimeBorrow{}
+	retired := make(chan struct{})
+	close(retired)
+	b.finishRefresh(inventoryGeneration{readiness: retired})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if b.awaitRefresh(ctx, residency.ResourceModel(borrowRelayFixtureModel)) {
+		t.Fatal("a cancelled load was designated")
+	}
 }
 
 func startBorrowRelayFixtureChild(t *testing.T, ctx context.Context, program string, env []string, afterFirst func(), wants ...string) (*supervision.Process, func(*testing.T)) {

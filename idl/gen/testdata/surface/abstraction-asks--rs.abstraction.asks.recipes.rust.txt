@@ -1,0 +1,12 @@
+pub use abstraction_frame::{FrameTransport, ScopedTransport}
+pub struct StepError<E>
+  workflow: &'static str
+  step: &'static str
+  operation: &'static str
+  cause: ::std::string::String
+  error: Option<asks::CallError<E>>
+pub struct AwaitPermissionInput
+  question: ::std::string::String
+pub struct AwaitPermissionOutput
+  state: asks::OwnQuestionState
+pub fn await_permission<T: ScopedTransport>(permission_application: &T, input: AwaitPermissionInput) -> ::std::result::Result<AwaitPermissionOutput, StepError<T::Error>>

@@ -6,7 +6,8 @@
 //
 // A package folder holds one helper: <helper>, <helper>.p7s and its two
 // documents, <helper>.OA_APPLICATION_MANIFEST.json and
-// <helper>.OA_PANEL_MANIFEST.json, each with its .p7s. Install copies them
+// <helper>.OA_PANEL_MANIFEST.json, each with its .p7s. On macOS it holds
+// the signed app bundle <helper>.app, whose documents are sealed resources. Install copies them
 // into a staging folder beside the integrations folder, writes connect.json,
 // and exchanges the staged folder with <helper>/ in one step, so discovery
 // sees one change. A running helper keeps the file it opened.
@@ -20,12 +21,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // ErrNoOpenAbstractions refuses an install into an account without
@@ -95,7 +98,7 @@ func Install(folder, version, title string) (string, error) {
 	files := packageFiles(helper)
 	for _, name := range files {
 		info, err := os.Lstat(filepath.Join(p.Folder, name))
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil || !(info.Mode().IsRegular() || bundled && info.IsDir()) {
 			return "", fmt.Errorf("userpackage: %s lacks %s, one of the helper's signed files", p.Folder, name)
 		}
 	}
@@ -127,11 +130,11 @@ func Install(folder, version, title string) (string, error) {
 		if name == helper {
 			mode = 0o755
 		}
-		if err := copyFile(filepath.Join(p.Folder, name), filepath.Join(stage, name), mode); err != nil {
+		if err := copyEntry(filepath.Join(p.Folder, name), filepath.Join(stage, name), mode); err != nil {
 			return "", err
 		}
 	}
-	r := programfiles.InstallRecord{Format: 3, Program: filepath.Join(target, helper), Install: prior.Install, Version: p.Version}
+	r := programfiles.InstallRecord{Format: 3, Program: filepath.Join(target, integrations.HelperProgram(hostOS, helper)), Install: prior.Install, Version: p.Version}
 	if r.Install == "" {
 		r.Install = programfiles.NewInstallID()
 	}
@@ -183,7 +186,7 @@ var previewCopies = func() string {
 // log line.
 func replacePreviewCopy(installed, helper string) {
 	root := previewCopies()
-	if root == "" {
+	if root == "" || bundled {
 		return
 	}
 	copyPath := filepath.Join(root, helper)
@@ -238,8 +241,17 @@ func Uninstall(helper string) error {
 	return os.RemoveAll(aside)
 }
 
-// packageFiles are the files of helper's package folder.
+// hostOS is the system this program runs on.
+var hostOS = runtime.GOOS
+
+// bundled: a package holds the helper's app bundle, as on macOS.
+var bundled = runtime.GOOS == "darwin"
+
+// packageFiles are the entries of helper's package folder.
 func packageFiles(helper string) []string {
+	if bundled {
+		return []string{helper + ".app"}
+	}
 	files := []string{helper, helper + signatureSuffix}
 	for _, d := range documents {
 		files = append(files, helper+d, helper+d+signatureSuffix)
@@ -276,6 +288,41 @@ func stagingFolder(root, helper string) (staging string, release func(), err err
 // stagingLockWait, when a test sets it, runs before an install waits for
 // helper's staging lock.
 var stagingLockWait func()
+
+// copyEntry copies a file with mode, or a folder such as an app bundle with
+// its files' own modes. A link inside a folder is copied as the same link.
+func copyEntry(from, to string, mode os.FileMode) error {
+	info, err := os.Lstat(from)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return copyFile(from, to, mode)
+	}
+	return fs.WalkDir(os.DirFS(from), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		path, dest := filepath.Join(from, filepath.FromSlash(name)), filepath.Join(to, filepath.FromSlash(name))
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			return os.Mkdir(dest, 0o755)
+		case info.Mode()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, dest)
+		case info.Mode().IsRegular():
+			return copyFile(path, dest, info.Mode().Perm())
+		}
+		return fmt.Errorf("userpackage: %s is neither a file nor a folder", path)
+	})
+}
 
 func copyFile(from, to string, mode os.FileMode) error {
 	in, err := os.Open(from)

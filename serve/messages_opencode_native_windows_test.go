@@ -19,10 +19,7 @@ import (
 // No installed OpenCode binary, provider, UI or vendor session is launched.
 func TestOpenCodeNativeMessagesUsesKeptHelperWithoutStockEnrollment(t *testing.T) {
 	f := messagesObserveFixtureNamed(t, "oa-opencode-integration", "oa-opencode-integration.exe")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	raw, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)

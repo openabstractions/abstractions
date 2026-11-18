@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -34,7 +34,7 @@ func boxOwnPolicyApplications(ctx context.Context, operator compiledDefaultsRead
 	defaults, err := operator.ListCompiledDefaultsContext(ctx)
 	if err != nil {
 		if !selectorUnsupported(err) {
-			log.Print("permissions: compiled defaults are unavailable")
+			slog.Info("permissions: compiled defaults are unavailable", "component", "panel")
 		}
 		return nil
 	}
@@ -48,7 +48,7 @@ func boxOwnPolicyApplications(ctx context.Context, operator compiledDefaultsRead
 		}
 		name, ok := strings.CutPrefix(d.Resource, applicationResource(""))
 		if d.Action != grants.ApplicationMessageRetainAction || !ok || !identity.ValidBoxApp(name) || slices.Contains(apps, name) {
-			log.Print("permissions: the compiled box-own defaults are malformed")
+			slog.Info("permissions: the compiled box-own defaults are malformed", "component", "panel")
 			return nil
 		}
 		apps = append(apps, name)
@@ -94,14 +94,14 @@ func configuredBoxOwnPermission(ctx context.Context, machine *facade.Machine, op
 func configuredBoxOwnApp(ctx context.Context, machine *facade.Machine, process identity.Process, app string) string {
 	transport, err := boxOwnApplicationTransport(ctx, machine, process)
 	if err != nil {
-		log.Printf("permissions: the registration of %s is unavailable", app)
+		slog.Warn("the registration of {app} is unavailable", "component", "permissions", "app", app)
 		return ""
 	}
 	directory := applications.NewApplicationsClient(transport)
 	query := applications.Query{Application: app, Limit: 1}
 	page, err := directory.Observe(query)
 	if err != nil || page.Outcome != applications.OutcomePage {
-		log.Printf("permissions: the registration of %s is unavailable", app)
+		slog.Warn("the registration of {app} is unavailable", "component", "permissions", "app", app)
 		return ""
 	}
 	if page.Cursor == "" || len(page.Registrations) != 1 {
@@ -139,8 +139,8 @@ func explicitEnabledBoxOwnApp(row *registration.Registration, app string) (strin
 	if !found || reading == nil || reading.ManifestDigest == "" {
 		return "", false
 	}
-	if manifest.Title == "" {
-		return app, true
+	if title := shownAppTitle(app, manifest.Title, ""); title != "" {
+		return title, true
 	}
-	return manifest.Title, true
+	return app, true
 }

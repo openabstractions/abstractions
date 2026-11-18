@@ -11,7 +11,7 @@ import (
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -54,15 +54,15 @@ func notAllowedRequests(manifest *registration.Manifest, agentHost, answering bo
 			seen[key] = true
 			explained, err := explain(request.Action, resource)
 			if err != nil {
-				log.Printf("app page: %s: the permission for %s is unreadable: %v", manifest.Name, request.Action, err)
+				slog.Warn("{manifest}: the permission for {action} is unreadable: {cause}", "component", "app page", "manifest", manifest.Name, "action", request.Action, "cause", err)
 				break
 			}
 			if explained.Source == nil || *explained.Source != rwire.DecisionSourceNone || explained.Outcome == rwire.DecisionOutcomePermitted {
 				continue
 			}
 			label := strings.TrimSpace(request.Purpose)
-			if definition, ok := grants.PermissionDefinition(request.Action); ok && label == "" {
-				label = definition.Disclosure
+			if words, ok := grants.PersonWords(request.Action, resource); ok && label == "" && words != "" {
+				label = strings.ToUpper(words[:1]) + words[1:]
 			}
 			if label == "" {
 				label = request.Action

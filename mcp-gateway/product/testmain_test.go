@@ -4,9 +4,13 @@ import (
 	"os"
 	"testing"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain runs this package's tests with the person's per-user folders
-// inside a temporary folder (personfolders.Main).
-func TestMain(m *testing.M) { os.Exit(personfolders.Main(m)) }
+// inside a temporary folder (personfolders.Main) and reads engine package
+// titles from no installed folder.
+func TestMain(m *testing.M) {
+	ReadNoInstalledPackages()
+	os.Exit(personfolders.Main(m))
+}

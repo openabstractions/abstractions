@@ -37,7 +37,7 @@ const installedTable = `{
 // A program in an installation's tools folder reads the table Setup wrote
 // into the installation's catalog folder when it is for this release; an
 // installation an earlier core left with only its apps.json, or a table of
-// another release, reads as none.
+// an earlier release, reads as none.
 func TestInstalledTableIsReadFromTheProgramsOwnInstallation(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "OpenAbstractions")
 	exe := filepath.Join(root, "tools", "openabstractions.exe")
@@ -65,6 +65,15 @@ func TestInstalledTableIsReadFromTheProgramsOwnInstallation(t *testing.T) {
 	if !ok || len(rows) != 2 {
 		t.Fatalf("read %v %v; want the two well-formed rows", ok, rows)
 	}
+	// A preview of 0.9.1 is built from the pins of 0.9.0: its table names
+	// the release it precedes, and that release is its core's version.
+	preview, ok := readInstalledRelease(path, "0.9.0")
+	if !ok || preview.core != "0.9.1" || len(preview.rows) != 2 {
+		t.Fatalf("a 0.9.1 preview built from 0.9.0's pins read %+v %v; want release 0.9.1 and its two rows", preview, ok)
+	}
+	if core, _, ok := InstalledReleaseAt(exe); ok && core != "0.9.1" {
+		t.Fatalf("the installation's release reads %q", core)
+	}
 	got := rows[1]
 	if got.Version != "0.9.1" || !got.Machine || got.Bytes != 1000 || got.ProductCode == "" || !got.Release().Installable {
 		t.Fatalf("row %+v", got)
@@ -74,5 +83,16 @@ func TestInstalledTableIsReadFromTheProgramsOwnInstallation(t *testing.T) {
 	}
 	if _, ok := readInstalledTable(path, "0.9.1"); ok {
 		t.Fatal("a damaged table was read")
+	}
+}
+
+// The macOS Panel inside its app bundle and the runtime beside the bundle
+// read one catalog folder.
+func TestCatalogFolderOfAMacPanelIsTheRuntimes(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), ".local", "bin")
+	panel := filepath.Join(bin, "Abstraction Panel.app", "Contents", "MacOS", "panel")
+	runtime := filepath.Join(bin, "openabstractions")
+	if got, want := CatalogFolder(panel), CatalogFolder(runtime); got != want || want != filepath.Join(filepath.Dir(bin), "catalog") {
+		t.Fatalf("the Panel reads %s, the runtime %s", got, want)
 	}
 }

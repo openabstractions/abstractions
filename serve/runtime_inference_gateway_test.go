@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net"
 	"net/http"
@@ -25,7 +26,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -294,13 +294,13 @@ func gatewayRequest(t *testing.T, options runtimeFlags, program, outcome string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := operator.Requests(call, 0, 256)
+	page, err := operator.WithContext(call).Requests(0, 256)
 	if err != nil || page.Outcome != iwire.AuditOutcomePage {
 		t.Fatalf("request records: %+v %v", page, err)
 	}
 	for i := len(page.Entries) - 1; i >= 0; i-- {
 		e := page.Entries[i]
-		if e.Entry.Route == iwire.AuditRouteWindow && samePrograms(e.Entry.Program, program) && e.Entry.Outcome == outcome {
+		if e.Entry.Route == iwire.AuditRouteWindow && oasetup.SamePrograms(e.Entry.Program, program) && e.Entry.Outcome == outcome {
 			return e
 		}
 	}
@@ -373,8 +373,8 @@ func TestRuntimeGatewayWindowServesAKeyedProgram(t *testing.T) {
 		t.Fatalf("key issue: %v\n%s", err, out)
 	}
 	out, err = runInference(t, append([]string{"key", "issue", "--for", program}, endpoint...)...)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitRefusedCall || !strings.Contains(err.Error(), "conflict") {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitRefusedCall || !strings.Contains(err.Error(), "conflict") {
 		t.Fatalf("a second key for the same program: %v\n%s", err, out)
 	}
 	llm := func() (map[string]any, int) {
@@ -393,7 +393,7 @@ func TestRuntimeGatewayWindowServesAKeyedProgram(t *testing.T) {
 	}
 	asked := false
 	for _, q := range pendingFirstUse(t, options) {
-		if !samePrograms(q.About, program) {
+		if !oasetup.SamePrograms(q.About, program) {
 			continue
 		}
 		asked = true
@@ -427,7 +427,7 @@ func TestRuntimeGatewayWindowServesAKeyedProgram(t *testing.T) {
 	}
 	var completed, refused bool
 	for _, e := range audit.Entries {
-		if e.Route != inference.RouteWindow || !samePrograms(e.Program, program) || !strings.HasPrefix(e.Rung, identity.TransportLoopback+"/"+runtime.GOOS) {
+		if e.Route != inference.RouteWindow || !oasetup.SamePrograms(e.Program, program) || !strings.HasPrefix(e.Rung, identity.TransportLoopback+"/"+runtime.GOOS) {
 			continue
 		}
 		completed = completed || e.Outcome == "completed" && e.TokensOut == 4
@@ -492,7 +492,7 @@ func TestRuntimeGatewayOpenAIAsksOncePerProgramAfterExplicitOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := operator.Gateway(ctx)
+	state, err := operator.WithContext(ctx).Gateway()
 	if err != nil || state.Outcome != iwire.ListOutcomePage || state.Open || state.Listening {
 		t.Fatalf("fresh gateway: %+v %v", state, err)
 	}
@@ -500,7 +500,7 @@ func TestRuntimeGatewayOpenAIAsksOncePerProgramAfterExplicitOpen(t *testing.T) {
 	if listening(options.gateway) {
 		t.Fatalf("fresh runtime accepted a connection on %s", options.gateway)
 	}
-	if change, err := operator.SetGateway(ctx, state.Revision, true, options.gateway); err != nil || change.Outcome != iwire.EditOutcomeApplied {
+	if change, err := operator.WithContext(ctx).SetGateway(state.Revision, true, options.gateway); err != nil || change.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("SetGateway: %+v %v", change, err)
 	}
 	gatewayProductReady(t, options, engine)
@@ -528,7 +528,7 @@ func TestRuntimeGatewayOpenAIAsksOncePerProgramAfterExplicitOpen(t *testing.T) {
 			t.Fatalf("before approval: exit %d %v", code, result)
 		}
 		questions := pendingFirstUse(t, options)
-		if len(questions) != 1 || !samePrograms(questions[0].About, program) {
+		if len(questions) != 1 || !oasetup.SamePrograms(questions[0].About, program) {
 			t.Fatalf("expected one question for the actual client program %q: %+v", program, questions)
 		}
 		if body := fmt.Sprint(result["body"]); !strings.Contains(body, "rights:not_granted") ||
@@ -548,10 +548,7 @@ func TestRuntimeGatewayOpenAIAsksOncePerProgramAfterExplicitOpen(t *testing.T) {
 	if result, code := gatewayLLM(t, options, placeholder, python, args); code != 0 || result["text"] != "Hello through the runtime" {
 		t.Fatalf("after approval: exit %d %v", code, result)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	const model = "fixture-chat:1b"
 	auth := map[string]string{"Authorization": "Bearer " + placeholder}
 	checkModels := func(wantModel bool) {
@@ -594,7 +591,7 @@ func TestRuntimeGatewayOpenAIAsksOncePerProgramAfterExplicitOpen(t *testing.T) {
 	status, body := ollamaCall(t, http.MethodPost, options.gateway, "/v1/chat/completions", chat, auth)
 	questions := pendingFirstUse(t, options)
 	if status != http.StatusForbidden || len(questions) != 1 || questions[0].ID == question ||
-		!samePrograms(questions[0].About, self) || !strings.Contains(body, "rights:question_pending:"+questions[0].ID) {
+		!oasetup.SamePrograms(questions[0].About, self) || !strings.Contains(body, "rights:question_pending:"+questions[0].ID) {
 		t.Fatalf("another client program %q: %d %s, pending questions %+v", self, status, body, questions)
 	}
 	answerFirstUse(t, options, questions[0].ID, "never")
@@ -654,12 +651,12 @@ func TestRuntimeGatewayRefusesOperatorEngineWithoutProductEvidence(t *testing.T)
 				// Withdrawal also refreshes product provenance and surveys the router.
 				transport := binding.Transport()
 				transport.Timeout = 15 * time.Second
-				operator := inferenceclient.NewOperatorWithTransport(transport)
-				hosts, err := operator.Hosts(call)
+				operator := iwire.NewOperatorClient(transport)
+				hosts, err := operator.WithContext(call).Hosts()
 				if err != nil {
 					t.Fatal(err)
 				}
-				removed, err := operator.RemoveHost(call, hosts.Revision, "lmstudio")
+				removed, err := operator.WithContext(call).RemoveHost(hosts.Revision, "lmstudio")
 				if err != nil || removed.Outcome != iwire.EditOutcomeApplied || removed.Reason != "" {
 					t.Fatalf("remove shadowing operator record: %+v %v", removed, err)
 				}
@@ -671,19 +668,19 @@ func TestRuntimeGatewayRefusesOperatorEngineWithoutProductEvidence(t *testing.T)
 					t.Fatalf("restored product sent %d chats", chats)
 				}
 				gatewayCompletedProductRequest(t, options, engine, program)
-				hosts, err = operator.Hosts(call)
+				hosts, err = operator.WithContext(call).Hosts()
 				if err != nil {
 					t.Fatal(err)
 				}
-				disabled, err := operator.RemoveHost(call, hosts.Revision, "lmstudio")
+				disabled, err := operator.WithContext(call).RemoveHost(hosts.Revision, "lmstudio")
 				if err != nil || disabled.Outcome != iwire.EditOutcomeApplied || disabled.Reason != "disabled" {
 					t.Fatalf("remove the product itself: %+v %v", disabled, err)
 				}
-				hosts, err = operator.Hosts(call)
+				hosts, err = operator.WithContext(call).Hosts()
 				if err != nil {
 					t.Fatal(err)
 				}
-				added, err := operator.AddHost(call, hosts.Revision, iwire.HostEntry{Name: "lmstudio", Kind: "lmstudio", Base: engine.base, Profiles: []string{"chat"}})
+				added, err := operator.WithContext(call).AddHost(hosts.Revision, iwire.HostEntry{Name: "lmstudio", Kind: "lmstudio", Base: engine.base, Profiles: []string{"chat"}})
 				if err != nil || added.Outcome != iwire.EditOutcomeApplied {
 					t.Fatalf("re-enable the name: %+v %v", added, err)
 				}

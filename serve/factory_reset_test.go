@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,10 +19,10 @@ func TestFactoryResetPlanUsesReadOnlyRootAdmission(t *testing.T) {
 	r, _ := resetFixture(t)
 	probe := filepath.Join(r.Local, "openabstractions", "profile-probe")
 	var out bytes.Buffer
-	err := factoryResetCommandWithRoots(nil, &out, func(mutation bool) (resetRoots, error) {
+	err := factoryResetCommandWithRoots(nil, &out, func(mutation bool) (oasetup.ResetRoots, error) {
 		if mutation {
 			resetWrite(t, probe, "temporary probe")
-			return resetRoots{}, errors.New("virtualized mutation refused")
+			return oasetup.ResetRoots{}, errors.New("virtualized mutation refused")
 		}
 		return r, nil
 	})
@@ -32,9 +33,9 @@ func TestFactoryResetPlanUsesReadOnlyRootAdmission(t *testing.T) {
 		t.Fatalf("read-only plan created OA state: %v", err)
 	}
 	called := false
-	err = factoryResetCommandWithRoots([]string{"--apply"}, io.Discard, func(mutation bool) (resetRoots, error) {
+	err = factoryResetCommandWithRoots([]string{"--apply"}, io.Discard, func(mutation bool) (oasetup.ResetRoots, error) {
 		called = mutation
-		return resetRoots{}, errors.New("virtualized mutation refused")
+		return oasetup.ResetRoots{}, errors.New("virtualized mutation refused")
 	})
 	if err == nil || !called {
 		t.Fatalf("mutation bypassed profile admission: called=%t err=%v", called, err)
@@ -68,10 +69,10 @@ func TestFactoryResetPrintedRestoreEscapesCurlyQuotes(t *testing.T) {
 	}
 }
 
-func resetFixture(t *testing.T) (resetRoots, []string) {
+func resetFixture(t *testing.T) (oasetup.ResetRoots, []string) {
 	t.Helper()
 	root := t.TempDir()
-	r := resetRoots{filepath.Join(root, "Local"), filepath.Join(root, "Roaming")}
+	r := oasetup.ResetRoots{Local: filepath.Join(root, "Local"), Roaming: filepath.Join(root, "Roaming")}
 	for _, p := range []string{r.Local, r.Roaming} {
 		if err := os.MkdirAll(p, 0700); err != nil {
 			t.Fatal(err)
@@ -180,14 +181,14 @@ func TestFactoryResetRefusesLinkedTargetAndWrongRootManifest(t *testing.T) {
 func TestFactoryResetBusyLeavesSettingsUntouched(t *testing.T) {
 	r, paths := resetFixture(t)
 	resetWrite(t, paths[0], "saved")
-	release, err := resetGuard(context.Background(), r, true)
+	release, err := oasetup.ResetGuard(context.Background(), r, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	unlock, err := resetGuard(ctx, r, false)
+	unlock, err := oasetup.ResetGuard(ctx, r, false)
 	if err == nil {
 		unlock()
 		t.Fatal("reset acquired active runtime guard")
@@ -276,5 +277,18 @@ func TestFactoryResetRestoreRefusesMixedOverlappingScopes(t *testing.T) {
 	// Validation rejects overlap before restore; both targets stay absent.
 	if !resetPathsOverlap(m.Entries[0].Path, m.Entries[1].Path) {
 		t.Fatal("owning name comparison missed overlap")
+	}
+}
+
+func TestFactoryResetPlanNamesTheSettingsItClears(t *testing.T) {
+	r, _ := resetFixture(t)
+	resetWrite(t, filepath.Join(r.Roaming, "abstraction", "config.json"), `{"download.archive_folder":"archive","cache_max_use":{"bytes":1}}`)
+	var out bytes.Buffer
+	if err := factoryResetCommandWithRoots(nil, &out, func(bool) (oasetup.ResetRoots, error) { return r, nil }); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if !strings.HasPrefix(text, "The reset clears OpenAbstractions settings") || !strings.Contains(text, "\nSettings it clears:\n  Cache size limit\n  Download archive\n\nFiles:\n") {
+		t.Fatalf("plan does not name the cleared settings:\n%s", out.String())
 	}
 }

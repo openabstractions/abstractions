@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	recipes "github.com/openabstractions/abstraction-job/go/abstraction/job/recipes"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"os/user"
@@ -41,8 +43,8 @@ func TestJobsMigrateHelpAndMappingDecoder(t *testing.T) {
 	// Bare "jobs" and bare "jobs migrate-legacy" are missing-command mistakes
 	// (item 7), not help requests.
 	for _, args := range [][]string{nil, {"migrate-legacy"}, {"unknown"}, {"migrate-legacy", "unknown"}, {"migrate-legacy", "inspect", "extra"}, {"migrate-legacy", "apply"}, {"migrate-legacy", "inspect", "--state-dir", "relative"}, {"migrate-legacy", "inspect", "--state-dir="}} {
-		var exit *exitError
-		if err := jobsCommand(args, &bytes.Buffer{}, &bytes.Buffer{}); !errors.As(err, &exit) || exit.code != exitUsage {
+		var exit *oasetup.ExitError
+		if err := jobsCommand(args, &bytes.Buffer{}, &bytes.Buffer{}); !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 			t.Fatalf("%q: %v", args, err)
 		}
 	}
@@ -145,6 +147,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v\n%s", err, out)
 	}
+	signBuilt(t, bin)
 	state := filepath.Join(dir, "state")
 	if err := layout.Ensure(state, state); err != nil {
 		t.Fatal(err)
@@ -197,10 +200,10 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A job's owner is the observed executable path
+	// (runtime.OwnerProgramScope): the spelling this test process was
+	// started with, which its calls to the job host carry.
+	program := testObservedProgram(t)
 	stateOf := map[string]job.State{}
 	for s, id := range f.ids {
 		stateOf[id] = s
@@ -230,7 +233,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	before := storageTree(t, f.root)
 
 	_, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "apply", "--state-dir", state, "--mapping", writeMapping("active.json", nil))
-	if code != exitRefused || !strings.Contains(stderr, "legacy migration refused") {
+	if code != oasetup.ExitRefused || !strings.Contains(stderr, "legacy migration refused") {
 		t.Fatalf("active refusal: %d %s", code, stderr)
 	}
 	for s, reason := range map[job.State]string{job.StatePending: "not_terminal", job.StateRunning: "active_lease", job.StateTransferred: "active_delegation"} {
@@ -241,7 +244,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	unknown := writeMapping("unknown.json", nil)
 	data, _ := os.ReadFile(unknown)
 	os.WriteFile(unknown, bytes.Replace(data, []byte(`"format"`), []byte(`"comment": "x", "format"`), 1), 0600)
-	if _, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "apply", "--state-dir", state, "--mapping", unknown); code != exitUsage || !strings.Contains(stderr, "unknown field") {
+	if _, stderr, code = runCLI(t, bin, "jobs", "migrate-legacy", "apply", "--state-dir", state, "--mapping", unknown); code != oasetup.ExitUsage || !strings.Contains(stderr, "unknown field") {
 		t.Fatalf("unknown field: %d %s", code, stderr)
 	}
 	if !reflect.DeepEqual(before, storageTree(t, f.root)) {
@@ -359,28 +362,28 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 
 func observeMigratedJobs(t *testing.T, wait context.Context, endpoint, epoch string, f *legacyFixture, bodies map[string][]byte, finalState map[job.State]string) {
 	t.Helper()
-	jobs, err := fixtureMachine(t, endpoint).ResolveJobOperations(wait, client.Requirements{})
+	jobs, err := fixtureMachine(t, endpoint).ResolveService(wait, client.JobOperationsContract, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := jobs.GetHistoryWindow(wait)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(wait).GetHistoryWindow()
 	if err != nil || window.HistoryEpoch != epoch {
 		t.Fatalf("history window %+v %v", window, err)
 	}
 	for s, id := range f.ids {
 		identity := api.RequestIdentity{Key: "legacy-" + string(s), HistoryEpoch: window.HistoryEpoch}
-		observed, err := jobs.ObserveWork(wait, identity)
+		observed, err := api.NewOperationControlClient(jobs.Transport()).WithContext(wait).ObserveWork(identity)
 		if err != nil || observed.Outcome.String() != "observed" || observed.Snapshot.Receipt.OperationID != id || observed.Snapshot.State.String() != finalState[s] {
 			t.Fatalf("observe %s: %+v %v", s, observed, err)
 		}
 		if finalState[s] == "complete" {
 			var got bytes.Buffer
-			if _, err := jobs.CopyResult(wait, identity, &got); err != nil || !bytes.Equal(got.Bytes(), bodies[id]) {
+			if _, err := recipes.CopyResult(wait, jobs.Transport(), recipes.CopyResultInput{Identity: identity, Owner: window.LogicalOwner, Destination: &got, Parallel: 16}); err != nil || !bytes.Equal(got.Bytes(), bodies[id]) {
 				t.Fatalf("result %s at caller-chosen sink %s: %q %v", s, f.sinks[id], got.Bytes(), err)
 			}
 			continue
 		}
-		if read, err := jobs.ReadResult(wait, identity, 0, 1024); err != nil || read.Outcome.String() != "unavailable" {
+		if read, err := api.NewOperationControlClient(jobs.Transport()).WithContext(wait).ReadResult(identity, 0, 1024); err != nil || read.Outcome.String() != "unavailable" {
 			t.Fatalf("terminal non-result %s: %+v %v", s, read, err)
 		}
 	}

@@ -2,7 +2,7 @@
 require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const go = fs.readFileSync(__dirname + '/credentials_page.go', 'utf8');
-const script = go.split('<script>')[1].split('</script>')[0];
+const script = require('./page_go_script.js').pageScript(go);
 // plainScript (monitor/panel_shell.go) is embedded ahead of every page
 // fragment in the real document; this isolated test loads it into the same
 // vm context first, since credentials_page.go's own script calls
@@ -62,7 +62,7 @@ const context = {URLSearchParams, document:{getElementById:element, createElemen
   // chooser lists registered applications, never the graphics card's
   // running holders.
   if (path === '/card/table') return {ok:true, json:async()=>({resources:[{resource:'card:0', holders:[{program:'C:\\Windows\\System32\\csrss.exe'},{program:'C:\\Windows\\System32\\dwm.exe'}]}]})};
-  if (path === '/apps/registrations?source=applications&wait_ms=0') return {ok:true, json:async()=>({outcome:'page', entries:[{program:'C:\\lms\\llama-server.exe', name:'local-models', title:'Local models', role:'application'}]})};
+  if (path === '/apps/registrations?source=applications&wait_ms=0&rules=1') return {ok:true, json:async()=>({outcome:'page', entries:[{program:'C:\\lms\\llama-server.exe', name:'local-models', title:'Local models', role:'application'}]})};
   if (path === '/explore') return {ok:true, json:async()=>({self:{account:'root', program:'/usr/bin/openabstractions'}, selfAccountName:'reinis', probes:[]})};
   if (path.startsWith('/credentials')) {
    if (!opts || !opts.body) return {ok:true, json:async()=>listPage};
@@ -171,11 +171,11 @@ function pressOnly(value){for(const b of element('add-consumers-select').childre
  assert.equal(context.metaBoxName({...gatewayKeyRecord,Name:'local-key.unknown'}),'Gateway key','missing gateway attribution never exposes its opaque name');
  assert.equal(context.appName('C:\\lms\\llama-server.exe'),'Local models');
  assert.equal(context.appName('/unknown/unregistered.exe'),'unregistered','unregistered apps use an honest executable fallback');
- assert.equal(context.appName('remote:'+'a'.repeat(64)),'Paired computer','a remote subject key stays in Technical details');
+ assert.equal(context.appName('remote:'+'a'.repeat(64)),'Paired PC','a remote subject key stays in Technical details');
  // The limits line reads as a sentence, not a "store: ...; kinds: ...; max
  // secret bytes: ...; max credentials: ..." field dump (task 2026-09-23
  // finding 5).
- assert.equal(element('limits').textContent, 'Secrets are kept in a local file, restricted to this account. Up to 64 credentials of kind bearer or header, each up to 4,096 bytes.');
+ assert.equal(element('limits').textContent, 'Secrets are kept in a local file, restricted to this account. No secret store answers on this PC. Keep keys in a file only your account can read? They are not encrypted: programs running as you, and the administrator, can read them. Up to 64 credentials of kind bearer or header, each up to 4,096 bytes.');
 
  element('add-name').value = 'newcred'; element('add-kind').value = 'bearer';
  // task 2026-09-23, twelfth first-time visitor, requirement 1: Consumers
@@ -249,7 +249,7 @@ function pressOnly(value){for(const b of element('add-consumers-select').childre
  // exist.
  assert.equal(element('allow-status').textContent, '');
  assert.equal(element('allow-rules').children.length, 1, 'the granted rule is its own row');
- assert.equal(element('allow-rules').children[0].sentence.textContent, 'app can use your hf account on another account on this device');
+ assert.equal(element('allow-rules').children[0].sentence.textContent, 'app can use your hf account on another account on this PC');
  assert(element('allow-rules').children[0].children[0].children[1].children[1].textContent.includes('/usr/bin/app'));
  assert.equal(activeBox.caption.textContent, 'Saved '+context.oaWhen('2024-01-01T00:00:00.000000Z')+' · Used by app', 'the row names the apps that may use the key');
  assert(!JSON.stringify(activeBox.children.map(c=>c.textContent)).includes('Allowed'), 'no rule sentence inside the credential row');
@@ -277,7 +277,7 @@ function pressOnly(value){for(const b of element('add-consumers-select').childre
  // to add "List rights policy again before another edit." while the
  // policy list under it kept its stale state; the policy list reads
  // itself again instead.
- assert.equal(element('allow-save-status').textContent, 'app can use your hf account on another account on this device.', 'Save\'s own confirmation uses the row formatter');
+ assert.equal(element('allow-save-status').textContent, 'app can use your hf account on another account on this PC.', 'Save\'s own confirmation uses the row formatter');
  assert.equal(element('allow-save-status').title, 'Program: /usr/bin/app; Account: alice; id: hf; revision policy-rev-1', 'the raw program path and account sit in Technical details, not the visible sentence');
  assert.equal(element('allow-save-status').children[0].children[0].textContent, 'Technical details');
 

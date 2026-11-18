@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net"
 	"net/netip"
 	"syscall"
@@ -247,10 +248,10 @@ func TestRemoteNetworkCallbackLifetime(t *testing.T) {
 		t.Fatalf("QueryInterface reference not owned: out=%x object=%x refs=%d", out, object, s.refs.Load())
 	}
 	s.armed.Store(true)
-	if err := comCall(nativePointer(object), 6, 0, 0x10); err != nil {
+	if err := oasetup.ComCall(nativePointer(object), 6, 0, 0x10); err != nil {
 		t.Fatal(err)
 	}
-	if err := comCall(nativePointer(object), 3, 0); err != nil {
+	if err := oasetup.ComCall(nativePointer(object), 3, 0); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -258,11 +259,11 @@ func TestRemoteNetworkCallbackLifetime(t *testing.T) {
 	default:
 		t.Fatal("category event did not invalidate")
 	}
-	comRelease(nativePointer(object))
+	oasetup.ComRelease(nativePointer(object))
 	if s.refs.Load() != 1 {
 		t.Fatal("native reference not released")
 	}
-	comRelease(nativePointer(object))
+	oasetup.ComRelease(nativePointer(object))
 	select {
 	case <-s.released:
 	default:
@@ -282,12 +283,12 @@ func TestRemoteNetworkSubscriptionLossInvalidates(t *testing.T) {
 	networkEventOwners.Store(object, s)
 	defer networkEventOwners.Delete(object)
 	*(*uintptr)(nativePointer(object)) = uintptr(unsafe.Pointer(&networkEventVtable[0]))
-	comRelease(nativePointer(object))
+	oasetup.ComRelease(nativePointer(object))
 	select {
 	case <-s.changed:
 	default:
 		t.Fatal("lost subscription remained safe")
 	}
-	comRelease(nativePointer(object))
+	oasetup.ComRelease(nativePointer(object))
 	<-s.released
 }

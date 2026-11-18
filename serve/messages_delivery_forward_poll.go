@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -28,7 +29,7 @@ func (h *applicationsHost) observeForwardDelivery(ctx context.Context, key strin
 		if source.Outcome == applications.OutcomeUnavailable {
 			return nil
 		}
-		if source.Enrollment == nil || source.Enrollment.State != applications.AgentEnrollmentStateEnrolled || !samePrograms(image.Program, current.Actor.Program) {
+		if source.Enrollment == nil || source.Enrollment.State != applications.AgentEnrollmentStateEnrolled || !oasetup.SamePrograms(image.Program, current.Actor.Program) {
 			if err := s.markSenderRemoved(ctx, key, current.Token); err != nil {
 				return err
 			}

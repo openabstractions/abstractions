@@ -29,8 +29,8 @@ func observedRuntime(t *testing.T, request string) (*asks.Book, string) {
 // each request names its own program.
 func askObserved(t *testing.T, book *asks.Book, request string) string {
 	t.Helper()
-	record, _, err := book.AskApplicationFrom("runtime-scope", "OpenAbstractions", request, asks.SelfRegisteredKey,
-		map[string]string{"program": `C:\Apps\` + request + `.exe`, "title": request,
+	record, _, err := book.AskApplicationFrom("runtime-scope", "OpenAbstractions", request, asks.ConnectKey,
+		map[string]string{"program": `C:\Apps\` + request + `.exe`, "title": request, "name": request,
 			"requests": "Ask you questions", "purposes": "Ask you questions: To check with you"}, listen.Seen{}, asks.Publisher{})
 	if err != nil || record.ID == "" {
 		t.Fatal(record, err)

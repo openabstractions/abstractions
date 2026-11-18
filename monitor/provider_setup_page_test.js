@@ -21,7 +21,7 @@ async function render({provider=true,state='not_written',option='allow'}={}){
  const written=await render({state:'written'});assert.equal(written.waiting.length,0);assert.deepEqual(Array.from(written.history[0].controls,b=>b.textContent),['Check setup']);written.history[0].controls[0].onclick();assert.deepEqual(written.actions,[{action:'finish_provider',id:'native-question'}]);
  const refused=await render({option:'refuse',state:'invalid'});assert.equal(refused.waiting.length,0);assert(!refused.history[0].controls.some(b=>b.textContent==='Finish setup'));
  const ordinary=await render({provider:false});
- const retry=ordinary.history[0].controls.find(b=>b.textContent==='Retry saving permission');
+ const retry=ordinary.history[0].controls.find(b=>b.textContent==='Try saving permission again');
  assert(retry);
  retry.onclick();
  assert.deepEqual(ordinary.actions,[{action:'rule',id:'native-question'}]);

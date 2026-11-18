@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// done/JOURNEY-SCOPE.md 1: an isolated runtime enrolls a test helper when
+// decisions/JOURNEY-SCOPE.md 1: an isolated runtime enrolls a test helper when
 // no runtime is installed, and still refuses the installed shared gateway
 // image when one is.
 func TestIsolatedAgentExclusionFollowsTheInstalledGateway(t *testing.T) {

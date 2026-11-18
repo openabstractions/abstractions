@@ -178,7 +178,7 @@ func TestTheAssistantYesIsWordedFromTheTierTableAndRefusesScriptHosts(t *testing
 		t.Fatalf("before the yes %+v", state)
 	}
 	answers, stays := strings.Join(state.Warning.Answers, "|"), strings.Join(state.Warning.StaysWithYou, "|")
-	for _, want := range []string{"use a model on this device", "save and show the pictures, speech or video it made"} {
+	for _, want := range []string{"use a model on this PC", "save and show the pictures, speech or video it made"} {
 		if !strings.Contains(answers, want) {
 			t.Fatalf("the yes does not name %q: %s", want, answers)
 		}
@@ -336,7 +336,7 @@ func TestAnsweredForYouUndoesOnlyTheAssistantsOwnPermit(t *testing.T) {
 }
 
 func TestAnsweredForYouIncludesTypedRoutineAndUsesRetainedUndo(t *testing.T) {
-	var definitions []rightsclient.PermissionDefinition
+	var definitions []rwire.PermissionDefinition
 	for _, d := range grants.PermissionDefinitions() {
 		if d.ResourceProfile == rights.LegacyExactResourceProfile {
 			definitions = append(definitions, d)
@@ -660,7 +660,7 @@ func TestTheQuestionsPageShowsAssistantsAndAnsweredForYou(t *testing.T) {
 		t.Fatalf("assistants %+v (%s)", report.Assistants, report.AssistantStatus)
 	}
 	warning := strings.Join(report.AssistantWarning, "\n")
-	for _, want := range []string{"use a model on this device", "run your models in an engine", "Warning: ", "until you stop it"} {
+	for _, want := range []string{"use a model on this PC", "run your models in an engine", "Warning: ", "until you stop it"} {
 		if !strings.Contains(warning, want) {
 			t.Fatalf("the warning lacks %q:\n%s", want, warning)
 		}

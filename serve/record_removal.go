@@ -12,6 +12,7 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // recordLockWait bounds how long a retention pass waits for one record's CAS
@@ -103,6 +104,7 @@ func removeRecordFile(ctx context.Context, path string, limit int64, remove func
 		release()
 		if lockInUse(err) {
 			// A reader has the record open; the next pass tries again.
+			runtimeDiagnostic(logstore.LevelInfo, "retention: "+filepath.Join(filepath.Base(filepath.Dir(path)), filepath.Base(path))+" is in use; the next pass removes it")
 			return false, nil
 		}
 		return false, err

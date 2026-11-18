@@ -73,8 +73,8 @@ context.oaSourceTitles = {'comfy-image': 'ComfyUI'};
 // oaEngineName: an engine or model server by its upstream name, never an
 // internal program name.
 for (const [raw, want] of [
- ['modelhost', 'llama.cpp'], ['llama.cpp', 'llama.cpp'], ['pytorch-image', 'Diffusers'], ['pytorchd', 'Diffusers'],
- ['sdcpp', 'stable-diffusion.cpp'], ['whispercpp', 'whisper.cpp'], ['lemonade-image', 'Lemonade'], ['thenoise-image', 'TheNoise'],
+ ['modelhost', 'llama.cpp'], ['llama.cpp', 'llama.cpp'], ['pytorch-image', 'Diffusers Image'], ['pytorchd', 'Diffusers Image'],
+ ['sdcpp', 'stable-diffusion.cpp'], ['whispercpp', 'whisper.cpp'], ['lemonade-image', 'Lemonade Image'],
  ['comfy-image-1828', 'ComfyUI'], ['deepseek', 'DeepSeek'], ['local-http', 'Local http'], ['My Server', 'My Server'], ['', 'Unnamed engine'],
 ]) assert.strictEqual(context.oaEngineName(raw), want, 'oaEngineName(' + JSON.stringify(raw) + ')');
 // Library treats only this roster as known when old model rows have no
@@ -84,10 +84,10 @@ assert.deepStrictEqual(Object.keys(context.oaEngineTitles).sort(), [
  'kokoros', 'lemonade', 'lemonade-image', 'llama.cpp', 'llamacpp',
  'lm-studio', 'lmstudio', 'localai', 'modelhost', 'modelhostd', 'ollama',
  'openai', 'pytorch', 'pytorch-image', 'pytorchd', 'sd-server', 'sd.cpp',
- 'sdcpp', 'stable-diffusion.cpp', 'thenoise', 'thenoise-image',
+ 'sdcpp', 'stable-diffusion.cpp',
  'vllm', 'whisper.cpp', 'whispercpp',
 ]);
-assert.strictEqual(context.oaEngineName('  PYTORCHD-abcd '), 'Diffusers');
+assert.strictEqual(context.oaEngineName('  PYTORCHD-abcd '), 'Diffusers Image');
 assert.strictEqual(context.oaEngineName('hf'), 'Hf');
 
 for (const [raw, want] of [
@@ -365,13 +365,13 @@ for (const t of walkthroughTexts) {
  assert.strictEqual(oaResourceLabel('huggingface'), 'Hugging Face', 'a bare name reads as its app');
  assert.strictEqual(oaResourceLabel('hf'), 'Hugging Face');
  assert.strictEqual(oaResourceLabel('store:modelhost-abcd'), 'llama.cpp models');
- assert.strictEqual(oaResourceLabel('lemonade'), 'Lemonade');
- assert.strictEqual(oaResourceLabel('thenoise-image'), 'Thenoise image');
+ assert.strictEqual(oaResourceLabel('lemonade'), 'Lemonade Image');
+ assert.strictEqual(oaResourceLabel('example-image'), 'Example image');
  assert.strictEqual(oaResourceLabel('my-registry'), 'My registry', 'an unknown bare name reads in words');
  assert.strictEqual(oaResourceLabel('store:lmstudio'), 'LM Studio models');
  assert.strictEqual(oaResourceLabel('store:new-app'), 'New app models');
  assert.strictEqual(oaResourceLabel('store:oa-chat-467d9c6e43391a07c5853578'), 'Setup chat models', 'a digest suffix names no product');
- assert.strictEqual(oaResourceLabel('awake'), 'Keeping this device awake');
+ assert.strictEqual(oaResourceLabel('awake'), 'Keeping this PC awake');
  assert.strictEqual(oaResourceLabel('Already Named'), 'Already Named');
 }
 
@@ -499,7 +499,7 @@ for (const t of walkthroughTexts) {
  const chooserNode = () => Object.assign(node(), { value: '', hidden: false, title: '' });
  const get = (id) => { if (!chooserFields.has(id)) chooserFields.set(id, chooserNode()); return chooserFields.get(id) };
  const replies = {
-  '/apps/registrations?source=applications&wait_ms=0': { outcome: 'page', entries: [
+  '/apps/registrations?source=applications&wait_ms=0&rules=1': { outcome: 'page', entries: [
    { program: 'C:\\Program Files\\Editor\\editor.exe', name: 'Editor', role: 'application' },
    { program: 'C:\\Tools\\agent.exe', name: '', role: 'application' },
   ] },
@@ -513,7 +513,7 @@ for (const t of walkthroughTexts) {
  const chooser = chooserContext.oaProgramChooser('pick', 'pick-other', () => ['/usr/bin/ruled']);
  await chooser.ready;
  const options = get('pick').children;
- assert.deepStrictEqual(requests, [['/apps/registrations?source=applications&wait_ms=0', 'chooser-key']], 'the chooser reads the registry with the Panel key, and nothing else');
+ assert.deepStrictEqual(requests, [['/apps/registrations?source=applications&wait_ms=0&rules=1', 'chooser-key']], 'the chooser reads the registry with the Panel key, and nothing else');
  assert.deepStrictEqual(options.map((o) => o.textContent), ['agent', 'Editor', 'ruled', 'Other…'], 'registered applications by name, saved-rule programs by file name without .exe, sorted, Other… last');
  assert.strictEqual(options[1].title, 'C:\\Program Files\\Editor\\editor.exe', 'the full path stays on the option title');
  assert(!options.some((o) => /csrss|dwm/i.test(o.value + o.textContent)), 'a running system process is never offered');
@@ -534,3 +534,6 @@ for (const t of walkthroughTexts) {
 
 for(const empty of ['', '  \n ', {}, []]){oaShowResult('status-empty','Saved.',empty);assert.strictEqual(element('status-empty').children.length,0,'empty result has no Technical details');}
 oaShowError('status-empty','  ');assert.strictEqual(element('status-empty').children.length,0,'blank error has no Technical details');
+// A wait that ran out reads as a plain sentence; the technical text stays in
+// the details.
+{const p=oaPlain('applications@3 Connect: context deadline exceeded');assert.strictEqual(p.line,'OpenAbstractions took too long to answer. Try again.');assert.strictEqual(p.details,'applications@3 Connect: context deadline exceeded');}

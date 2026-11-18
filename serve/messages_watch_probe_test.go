@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 )
 
 // messageIsWatching reports a body or headers Wait of this chat in flight.
@@ -24,7 +25,7 @@ func (h *applicationsHost) messageIsWatching(ctx context.Context, account, progr
 			continue
 		}
 		info, allowed, err := h.directory.captureApplicationAgent(ctx, peer, w.actor.Application)
-		if err == nil && allowed && samePrograms(info.Image.Program, program) && sameNativeInboxAdmission(w.admission, info) {
+		if err == nil && allowed && oasetup.SamePrograms(info.Image.Program, program) && sameNativeInboxAdmission(w.admission, info) {
 			h.messageWatchMu.Lock()
 			_, pending := h.messageWatches[w]
 			current := pending && w.ctx.Err() == nil

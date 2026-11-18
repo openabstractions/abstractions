@@ -14,6 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
@@ -39,11 +40,6 @@ Local stdio MCP server. It exposes this fixed tool inventory:
   oa_applications_open       open a kept application through its declared verb
   oa_models_list             read servable model families
   oa_models_connect          ask the person for named model setup and read back readiness
-  oa_asks_request_answering  request this native program's person-approved enrollment; listed only for a helper its agent app started (MCPG-A7)
-  oa_asks_list_answerable    read currently answerable routine questions
-  oa_asks_list_choices       read shared ordinary choices
-  oa_asks_answer             answer one listed routine question; listed only for a helper its agent app started (MCPG-A7)
-  oa_asks_answer_choice      answer one shared ordinary choice; listed only for a helper its agent app started (MCPG-A7)
   oa_setup_fit               rank the model catalogue for one use on this computer
   oa_logs_follow             follow bounded application or own-request OA log pages
   oa_setup_prepare           ask OA to set up a use; the person answers OA's question
@@ -92,8 +88,8 @@ options:`)
 	return flags, state, check, messagesOnly
 }
 
-func newGatewayServer(backend gateway.Backend, messagesOnly bool, narrow ...bool) (*mcp.Server, error) {
-	server, err := newGatewayServerFor(backend, messagesOnly, narrow...)
+func newGatewayServer(ctx context.Context, backend gateway.Backend, messagesOnly bool, narrow ...bool) (*mcp.Server, error) {
+	server, err := newGatewayServerFor(ctx, backend, messagesOnly, narrow...)
 	if err != nil {
 		return nil, err
 	}
@@ -108,8 +104,16 @@ func newGatewayServer(backend gateway.Backend, messagesOnly bool, narrow ...bool
 	return server, nil
 }
 
-func newGatewayServerFor(backend gateway.Backend, messagesOnly bool, narrow ...bool) (*mcp.Server, error) {
+func newGatewayServerFor(ctx context.Context, backend gateway.Backend, messagesOnly bool, narrow ...bool) (*mcp.Server, error) {
 	replyOnly := len(narrow) != 0 && narrow[0]
+	if b, ok := backend.(*messagesBackend); ok && b.native != nil && !replyOnly {
+		// The process reads the agent names once its chat is admitted, and
+		// again after each readmission: nothing reaches the runtime's
+		// Messages before admission. Starting the session never waits for
+		// them. The reads outlive this call and carry no caller.
+		b.agentNames.start(identity.WithoutCallPeer(context.WithoutCancel(ctx)), b.admittedAgentApplications)
+		b.status.onReadmitted(b.agentNames.admitted)
+	}
 	if !messagesOnly && !replyOnly {
 		return gateway.NewServer(backend), nil
 	}
@@ -198,7 +202,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	serve := func(ctx context.Context, backend gateway.Backend) error {
-		server, err := newGatewayServer(backend, *messagesOnly, *replyOnly)
+		server, err := newGatewayServer(ctx, backend, *messagesOnly, *replyOnly)
 		if err != nil {
 			return err
 		}
@@ -222,6 +226,7 @@ func main() {
 			messages, err = newMessagesBackendWithStatus(backend, machine, application, "", contextName, status)
 			if err == nil {
 				owned := messages.(*messagesBackend)
+				owned.agentNames = sessionAgentNames
 				err = serveAgentConnection(ctx, func(ctx context.Context) {
 					superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, stop func()) error {
 						return runNativeAgentPresenceAttempt(ctx, machine, owned.app(), contextName, ready, status, readmit, stop)

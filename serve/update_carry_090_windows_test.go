@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -54,8 +56,8 @@ func readDeclarations090(t *testing.T) map[string]declaration090 {
 
 // updateCarryDecoder decodes an applications@3 manifest as the gateway's
 // decoder does, without a held image.
-func updateCarryDecoder(raw []byte, program string, _ *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
-	current, _ := applicationV3RetainedManifest(raw)
+func updateCarryDecoder(raw []byte, program string, _ *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+	current, _ := oasetup.ApplicationV3RetainedManifest(raw)
 	m, err := registrationwire.DecodeManifest(current)
 	if err != nil {
 		return wire.ApplicationDescriptor{}, "", err
@@ -67,6 +69,19 @@ func updateCarryDecoder(raw []byte, program string, _ *heldApplicationManifest) 
 // updateCarryFile is the manifest file of a real declaration in this
 // repository, registered at program. A JSON manifest with a "name" and the
 // Panel manifest beside it, when there is one, are read as the installer ships them.
+// acceptedImageHash is what Rights answers for an update it accepts: the
+// SHA-256 of the program's image. An unsigned enrollment holds for those
+// bytes and follows them.
+func acceptedImageHash(t *testing.T, program string) string {
+	t.Helper()
+	raw, err := os.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func updateCarryFile(t *testing.T, folder, program string) (wire.ApplicationDescriptor, applicationV3ManifestFile) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(folder, "application-manifest.json"))
@@ -133,9 +148,9 @@ func takeOver090(t *testing.T, run *selfRegisteredRun, name, from string, v wire
 func TestNinetyZeroHelpersStayConnectedAfterTheUpdate(t *testing.T) {
 	declarations := readDeclarations090(t)
 	helpers := map[string]string{
-		"claude":   privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"),
+		"claude":   privateInput(t, "..", "adopters", "claude", "manifest"),
 		"codex":    filepath.Join("testdata", "agent-helpers", "oa-codex-integration"),
-		"opencode": privateInput(t, "..", "adopters", "opencode", "integration", "cmd", "oa-opencode-integration"),
+		"opencode": privateInput(t, "..", "adopters", "opencode", "integration", "manifest"),
 	}
 	for party, folder := range helpers {
 		t.Run(party, func(t *testing.T) {
@@ -206,7 +221,7 @@ func TestMakerUpdateThatGrowsKeepsAllowedCalls(t *testing.T) {
 		t.Fatal("the 0.9.1 manifest asks for no more than 0.9.0's")
 	}
 	// Rights accepted the updated image as the same app.
-	f1.continues = applicationV3Hash(f1.Raw)
+	f1.continues = acceptedImageHash(t, f1.Source.Program)
 	if out := run.d.publishApplicationV3(run.ctx, v1, f1, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("0.9.1 registration: %+v", out)
 	}
@@ -264,7 +279,7 @@ func TestDroppedHostCarries(t *testing.T) {
 	machine, user, _ := movedInstall(t)
 	program := filepath.Join(user, "provider.exe")
 	run := agent1478Fixture(t)
-	v, f := enrollV3(t, run, privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"), program)
+	v, f := enrollV3(t, run, privateInput(t, "..", "adopters", "claude", "manifest"), program)
 	var carried []agentHostCarry
 	run.d.agentHostCarried = func(_ context.Context, c agentHostCarry) { carried = append(carried, c) }
 	dropped := f
@@ -279,7 +294,7 @@ func TestDroppedHostCarries(t *testing.T) {
 	}
 	dropped.Panel = raw
 	dropped.Source.FileKey = replaceImage(t, dropped.Source.Program)
-	dropped.continues = applicationV3Hash(dropped.Raw)
+	dropped.continues = acceptedImageHash(t, dropped.Source.Program)
 	if out := run.d.publishApplicationV3(run.ctx, v, dropped, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("update without agent_host: %+v", out)
 	}
@@ -294,7 +309,7 @@ func TestDroppedHostCarries(t *testing.T) {
 		t.Fatal("the update asked the person", open[0].Key)
 	}
 	stranger := filepath.Join(machine, "picture.exe")
-	sv, sf := updateCarryFile(t, privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"), stranger)
+	sv, sf := updateCarryFile(t, privateInput(t, "..", "adopters", "claude", "manifest"), stranger)
 	if out := run.d.publishApplicationV3(run.ctx, sv, sf, "self", ""); out.Outcome == wire.ApplicationOutcomeApplied {
 		t.Fatalf("a stranger took the name: %+v", out)
 	}
@@ -309,13 +324,13 @@ func TestChangedHostCarriesTheConnection(t *testing.T) {
 	_, user, _ := movedInstall(t)
 	program := filepath.Join(user, "provider.exe")
 	run := agent1478Fixture(t)
-	v, f := enrollV3(t, run, privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"), program)
+	v, f := enrollV3(t, run, privateInput(t, "..", "adopters", "claude", "manifest"), program)
 	var carried []agentHostCarry
 	run.d.agentHostCarried = func(_ context.Context, c agentHostCarry) { carried = append(carried, c) }
 	changed := f
 	changed.Panel = []byte(strings.Replace(string(f.Panel), "authenticode-dn-sha256:a9", "authenticode-dn-sha256:b9", 1))
 	changed.Source.FileKey = replaceImage(t, changed.Source.Program)
-	changed.continues = applicationV3Hash(changed.Raw)
+	changed.continues = acceptedImageHash(t, changed.Source.Program)
 	if out := run.d.publishApplicationV3(run.ctx, v, changed, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("update with another host signer: %+v", out)
 	}
@@ -340,7 +355,7 @@ func lowerClassUpdate(t *testing.T, grant func(run *selfRegisteredRun, name stri
 	if run.d.connectRules == nil {
 		run.d.connectRules = run.f.a.rights
 	}
-	folder := privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration")
+	folder := privateInput(t, "..", "adopters", "claude", "manifest")
 	v, f := enrollV3(t, run, folder, program)
 	grant(run, v.Name)
 	var lines []string
@@ -392,8 +407,8 @@ func TestLoweredClassWithoutACoveringGrantIsLogOnly(t *testing.T) {
 // Another app whose grants cover more commands after the update is named
 // in one line with the count.
 func TestLoweredClassUnderAnotherAppsGrantNamesThatApp(t *testing.T) {
-	other := rwire.Subject{Account: "account", Program: `C:\Users\person\AppData\Local\Programs\Sketch\sketch.exe`}
 	_, lines := lowerClassUpdate(t, func(run *selfRegisteredRun, name string) {
+		other := rwire.Subject{Account: run.d.owner, Program: `C:\Users\person\AppData\Local\Programs\Sketch\sketch.exe`}
 		for _, class := range []string{"read", "reveal", "destroy"} {
 			if err := run.f.a.rights.policy.RegisterAction("abstraction.facade/command." + class); err != nil {
 				t.Fatal(err)
@@ -408,6 +423,78 @@ func TestLoweredClassUnderAnotherAppsGrantNamesThatApp(t *testing.T) {
 	}
 }
 
+// grantSketchClasses writes subject's Allow on name's read, reveal and destroy
+// classes, each for edit's lifetime.
+func grantSketchClasses(t *testing.T, run *selfRegisteredRun, subject rwire.Subject, name string, ttl time.Duration) {
+	t.Helper()
+	p := run.f.a.rights.policy
+	permit := true
+	for _, class := range []string{"read", "reveal", "destroy"} {
+		action := "abstraction.facade/command." + class
+		if err := p.RegisterAction(action); err != nil {
+			t.Fatal(err)
+		}
+		rev, err := p.OperatorSnapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit, err := p.ChangeRule(rev.Revision, subject, action, "app:"+name, rights.RuleEdit{By: subject, Permit: &permit, TTL: ttl}, func() error { return nil })
+		if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+			t.Fatalf("grant %s: %+v %v", class, edit, err)
+		}
+	}
+}
+
+// An Allow past its expiry and an Allow of another account write no line.
+func TestUpdateLineSkipsExpiredAndOtherAccountGrants(t *testing.T) {
+	sketch := `C:\Users\person\AppData\Local\Programs\Sketch\sketch.exe`
+	_, lines := lowerClassUpdate(t, func(run *selfRegisteredRun, name string) {
+		p := run.f.a.rights.policy
+		p.Clock = func() time.Time { return time.Now().Add(-48 * time.Hour) }
+		grantSketchClasses(t, run, rwire.Subject{Account: run.d.owner, Program: sketch}, name, time.Hour)
+		p.Clock = nil
+		grantSketchClasses(t, run, rwire.Subject{Account: "another account", Program: sketch}, name, 0)
+	})
+	if len(lines) != 0 {
+		t.Fatalf("activity: %q", lines)
+	}
+}
+
+// An Allow in force on one command of the class the update gives it writes
+// one line.
+func TestUpdateLineCountsACommandGrant(t *testing.T) {
+	_, lines := lowerClassUpdate(t, func(run *selfRegisteredRun, name string) {
+		other := rwire.Subject{Account: run.d.owner, Program: `C:\Users\person\AppData\Local\Programs\Sketch\sketch.exe`}
+		p := run.f.a.rights.policy
+		if _, ok := p.Definitions.SelectorDefinition(rwire.PermissionKey{Action: "abstraction.facade/command.reveal", ResourceProfile: grants.AppCommandProfile}); !ok {
+			catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Definitions = catalog
+		}
+		if err := p.RegisterAction("abstraction.facade/command.reveal"); err != nil {
+			t.Fatal(err)
+		}
+		selection, err := grants.AppCommandSelection("abstraction.facade/command.reveal", grants.AppCommandTarget{App: name, Command: "connection.status"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rev, err := p.OperatorSnapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit, err := p.SetSelectorRuleContext(t.Context(), rev.Revision, rwire.SelectorRule{Subject: other, Selection: selection, Permit: true},
+			rights.RuleEdit{By: other}, func() error { return nil })
+		if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+			t.Fatalf("command Allow: %+v %v", edit, err)
+		}
+	})
+	if want := "After an update, sketch can use one more Claude integration command without asking you."; strings.Join(lines, "\n") != want {
+		t.Fatalf("activity: %q\nwant: %q", lines, want)
+	}
+}
+
 // Two apps declare one host program. One app's update changes its host's
 // signer; the host keeps its right to answer, which the other app's
 // connection still uses.
@@ -418,7 +505,7 @@ func TestSharedHostKeepsAnsweringForTheOtherApp(t *testing.T) {
 	before := agentHostPath
 	agentHostPath = func(declared string) (string, bool) { return filepath.Join(hosts, filepath.FromSlash(declared)), true }
 	t.Cleanup(func() { agentHostPath = before })
-	claude := privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration")
+	claude := privateInput(t, "..", "adopters", "claude", "manifest")
 	v, _ := enrollV3(t, run, claude, filepath.Join(user, "provider.exe"))
 	// A second app whose Panel manifest declares the same host program.
 	codexFolder := t.TempDir()
@@ -479,13 +566,13 @@ func TestMakerUpdateWithSameRequestsStaysConnected(t *testing.T) {
 	_, user, _ := movedInstall(t)
 	program := filepath.Join(user, "provider.exe")
 	run := agent1478Fixture(t)
-	v, f := enrollV3(t, run, privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"), program)
+	v, f := enrollV3(t, run, privateInput(t, "..", "adopters", "claude", "manifest"), program)
 	before := agentMoveMark(t, run, v.Name)
 	var lines []string
 	run.d.activity = func(_, msg string, _ map[string]string) { lines = append(lines, msg) }
 	next := f
 	next.Source.FileKey = replaceImage(t, next.Source.Program)
-	next.continues = applicationV3Hash(next.Raw)
+	next.continues = acceptedImageHash(t, next.Source.Program)
 	if out := run.d.publishApplicationV3(run.ctx, v, next, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("update: %+v", out)
 	}
@@ -521,7 +608,7 @@ func TestAddedRequestAsksAtFirstUse(t *testing.T) {
 	answer(t, run.f, agent1478Question(t, run, v0.Name).ID, "keep")
 	agent1478Wait(t, run, v0.Name, "enrolled")
 	v1, f1 := updateCarryFile(t, privateInput(t, "..", "adopters", "opencode", "connector"), program)
-	f1.continues = applicationV3Hash(f1.Raw)
+	f1.continues = acceptedImageHash(t, f1.Source.Program)
 	if out := run.d.publishApplicationV3(run.ctx, v1, f1, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("0.9.1 registration: %+v", out)
 	}
@@ -602,6 +689,11 @@ func TestHelperUnderItsHostWritesNoRename(t *testing.T) {
 	agentHostPath = func(string) (string, bool) { return host, true }
 	t.Cleanup(func() { agentHostPath = saved })
 	run := agent1478Fixture(t)
+	// The released helper is OpenAbstractions' own publisher's signed image
+	// in the integrations folder of its name, whose agent_host is honoured.
+	savedHonoured := agentHostHonoured
+	agentHostHonoured = func(string, applicationV3Source) bool { return true }
+	t.Cleanup(func() { agentHostHonoured = savedHonoured })
 	if err := run.d.attachApplicationV3(run.ctx, updateCarryDecoder); err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +703,7 @@ func TestHelperUnderItsHostWritesNoRename(t *testing.T) {
 	run.d.mu.Unlock()
 	var lines []string
 	run.d.activity = func(_, msg string, _ map[string]string) { lines = append(lines, msg) }
-	v, f := updateCarryFile(t, privateInput(t, "..", "adopters", "opencode", "integration", "cmd", "oa-opencode-integration"), to)
+	v, f := updateCarryFile(t, privateInput(t, "..", "adopters", "opencode", "integration", "manifest"), to)
 	if v.Title == old.Title {
 		t.Fatalf("the update keeps the title %q, so it proves nothing", v.Title)
 	}
@@ -623,22 +715,60 @@ func TestHelperUnderItsHostWritesNoRename(t *testing.T) {
 	}
 }
 
-// An app that is not one of OpenAbstractions' own and declares another
-// registered app's program as its agent_host shows its own title.
-func TestAgentHostOfAnUnvouchedAppLeavesItsOwnTitle(t *testing.T) {
-	run := agent1478Fixture(t)
+// An integration of another maker in the administrator's integrations folder
+// declares a registered app's program as its agent_host and shows that
+// app's title. A second app declaring the same host from a user folder shows
+// its own title.
+func TestHonouredAgentHostOfAnotherMakerShowsTheHostTitle(t *testing.T) {
+	root := t.TempDir()
+	machine, check := oasetup.IntegrationMachineRoot, integrationMachineCheck
+	oasetup.IntegrationMachineRoot = func() string { return root }
+	integrationMachineCheck = func(string) error { return nil }
+	t.Cleanup(func() { oasetup.IntegrationMachineRoot, integrationMachineCheck = machine, check })
 	host := `C:\Users\person\AppData\Local\Programs\Claude\claude.exe`
 	saved := agentHostPath
 	agentHostPath = func(string) (string, bool) { return host, true }
 	t.Cleanup(func() { agentHostPath = saved })
+	run := agent1478Fixture(t)
+	if err := run.d.attachApplicationV3(run.ctx, updateCarryDecoder); err != nil {
+		t.Fatal(err)
+	}
+	register := func(name, title, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		program := filepath.Join(dir, name+".exe")
+		write := func(file, text string) {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(name+".exe", "MZ")
+		write("application-manifest.json", `{"version":"applications@3","name":"`+name+`","title":"`+title+`","description":"A test helper.","offers":{"version":"appmodel@1","commands":[]},`+
+			`"host":{"arguments":["--oa-instance"],"readiness_deadline_ms":15000},"script_host":false,"requests":[],"network":{"hosts":[]},"needs":{"files":[],"models":[]},"purpose":"","verbs":[]}`)
+		write("panel-manifest.json", `{"name":"`+name+`","panel":{"sections":[{"id":"assistant","title":"Assistant","kind":"agent"}]},`+
+			`"agent_host":{"program":"Programs/Claude/claude.exe","signer":"authenticode-dn-sha256:`+strings.Repeat("ab", 32)+`"}}`)
+		v, f := updateCarryFile(t, dir, program)
+		if out := run.d.publishApplicationV3(run.ctx, v, f, "operator", ""); out.Outcome != wire.ApplicationOutcomeApplied {
+			t.Fatalf("%s registration: %+v", name, out)
+		}
+		run.d.mu.RLock()
+		state := run.d.v3.entries[name].State
+		run.d.mu.RUnlock()
+		if state != "enabled" {
+			t.Fatalf("%s is %s", name, state)
+		}
+	}
+	register("drafts-helper", "Drafts helper", filepath.Join(root, "drafts-helper"))
+	register("copycat", "Copycat", filepath.Join(t.TempDir(), "copycat"))
 	run.d.mu.Lock()
 	defer run.d.mu.Unlock()
 	run.d.descriptors["claude"] = wire.ApplicationDescriptor{Name: "claude", Program: host, Title: "Claude"}
-	declared := &registrationwire.AgentHost{Program: "Programs/Claude/claude.exe"}
-	if got := run.d.hostTitleLocked(declared, "sketch"); got != "" {
-		t.Fatalf("a stranger's agent_host shows %q", got)
+	if got := run.d.shownTitleLocked("drafts-helper", "Drafts helper"); got != "Claude" {
+		t.Fatalf("the honoured integration shows %q", got)
 	}
-	if got := run.d.hostTitleLocked(declared, "oa-claude-integration"); got != "Claude" {
-		t.Fatalf("our helper's agent_host shows %q", got)
+	if got := run.d.shownTitleLocked("copycat", "Copycat"); got != "Copycat" {
+		t.Fatalf("the user-folder app shows %q", got)
 	}
 }

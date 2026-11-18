@@ -33,7 +33,7 @@ func TestInstalledPackageOffersShowAndReserveBeforeRegistration(t *testing.T) {
 	state := t.TempDir()
 	d := registration1459Directory(t, state)
 	// A kept provider that has declared no offers yet.
-	_, holder := fixtureKeptOfferHolder(t, d, "kept-model-provider")
+	_, holder := fixtureKeptOfferHolder(t, d, "pytorch-image")
 	p := &runtimeProviders{disabledPath: filepath.Join(state, "disabled.json"), hostBindings: &runtimeHostBindings{}}
 	p.hostBindings.current.Store(&hostBindingPublication{adopted: true, view: hostBindingView{}})
 	p.readyRegistrationDirectory.Store(d)
@@ -99,7 +99,7 @@ func TestInstalledPackageOffersShowAndReserveBeforeRegistration(t *testing.T) {
 
 	fixtureSaveOffer(t, d, holder, "Declared model")
 	page = d.listModelOffers(ctx, caller, "")
-	if page.Outcome != applications.OutcomePage || len(page.Rows) != 1 || page.Rows[0].Provider != "kept-model-provider" {
+	if page.Outcome != applications.OutcomePage || len(page.Rows) != 1 || page.Rows[0].Provider != "pytorch-image" {
 		t.Fatalf("the declared offer did not replace the package's row: %+v", page)
 	}
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"maps"
@@ -31,7 +33,7 @@ func TestSetupQuestionHistoryRendersSameRetainedBody(t *testing.T) {
 	q := frozenNativeSetupQuestion()
 	slots := maps.Clone(q.Facts)
 	slots["occurrence"] = strings.Repeat("a", 48)
-	event := answerEvent(askclient.AnswerContent{Answer: askclient.AnswerEntry{Key: asks.SetupModelsKey, About: slots["occurrence"], Option: "not_now", AnsweredBy: askclient.AnswererOperator}, Content: &askclient.CatalogueContent{Slots: slots}}, newProgramTitler(nil))
+	event := answerEvent(asksapi.AnswerContent{Answer: asksapi.AnswerEntry{Key: asks.SetupModelsKey, About: slots["occurrence"], Option: "not_now", AnsweredBy: askclient.AnswererOperator}, Content: &asksapi.CatalogueContent{Slots: slots}}, newProgramTitler(nil))
 	if event.What != q.Title+"\n"+q.Instruction+"\n"+q.Details {
 		t.Fatal(event)
 	}
@@ -130,7 +132,7 @@ func TestSetupQuestionPresenterUsesRetainedFactsAndExactOccurrence(t *testing.T)
 			if mode == "different-plan" {
 				record.About = strings.Repeat("b", 48)
 			}
-			content := &askclient.CatalogueContent{Slots: slots}
+			content := &asksapi.CatalogueContent{Slots: slots}
 			if mode == "missing-facts" {
 				content = nil
 			}
@@ -138,7 +140,7 @@ func TestSetupQuestionPresenterUsesRetainedFactsAndExactOccurrence(t *testing.T)
 				slots["code_source"] = "changed"
 			}
 			details := askclient.QuestionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeFound, Record: &record}}}
-			op := &fakeOperator{records: []askclient.RecordMetadata{record}, contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}, Content: content}}}
+			op := &fakeOperator{records: []askclient.RecordMetadata{record}, contents: map[string]asksapi.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}, Content: content}}}
 			surface := &fakeSurface{option: mode}
 			session := unlockedSession()
 			rules := &fakeRules{}

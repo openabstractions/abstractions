@@ -56,18 +56,6 @@ func ParseCustody(meta map[string]any) (Custody, error) {
 // label only; the runtime already admitted the question that selected it.
 const TargetMetaKey = "oa_receiver_session"
 
-func ParseTarget(meta map[string]any) (string, error) {
-	raw, present := meta[TargetMetaKey]
-	if !present {
-		return "", nil
-	}
-	target, ok := raw.(string)
-	if !ok || !label.MatchString(target) {
-		return "", errors.New("owned start target metadata invalid")
-	}
-	return target, nil
-}
-
 // WakeMetaKey carries, beside a thread selection, the message's wake key
 // in that chat's inbox. The launcher reserves
 // the thread's pointer under it in the wake ledger. It is a routing label and

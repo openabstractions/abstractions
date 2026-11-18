@@ -82,7 +82,7 @@ func TestWokenTurnPageAboveHostLimitComesInParts(t *testing.T) {
 		return wire.NewMessagesClient(&wire.MessagesDispatcher{Handler: p}), nil
 	}}
 	b.wakeConfirm = func(_ context.Context, ticket string) (string, bool, error) { return "w1", ticket == "0123abcd", nil }
-	s, err := newGatewayServer(b, true, false)
+	s, err := newGatewayServer(t.Context(), b, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}

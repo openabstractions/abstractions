@@ -207,6 +207,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type Models interface
   List(cursor string, limit int64) (ModelList, error)
   Observe(version string, waitMs int64) (ModelListObservation, error)
@@ -221,6 +231,9 @@ type ModelsDispatcher struct
 func (ModelsClient) WithContext(ctx context.Context) *ModelsClient
 func (ModelsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ModelsClient) List(cursor string, limit int64) (result ModelList, err error)
+func (ModelsClient) ListPages(limit int64) func(func(ModelList, error) bool)
+func (ModelsClient) ListItems(limit int64) func(func(ServedModel, error) bool)
+func (ModelsClient) ListAll(limit int64) ([]ServedModel, error)
 func (ModelsClient) Observe(version string, waitMs int64) (result ModelListObservation, err error)
 func (ModelsClient) ObservePages(version string, waitMs int64) func(func(ModelListObservation, error) bool)
 func (ModelsDispatcher) DescribeService() (contract string, ready bool, why string)

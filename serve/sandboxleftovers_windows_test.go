@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,7 +50,7 @@ func TestRemoveLeftoverSandboxesReadsEveryAppManifest(t *testing.T) {
 		return &sandbox.Removal{Profile: "oa.app.a", Revoked: []string{"x", "y"}, ProfileDeleted: true}, nil
 	}
 	var out bytes.Buffer
-	err := removeLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, noNarrow)
+	err := oasetup.RemoveLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, noNarrow)
 	if err == nil || !strings.Contains(err.Error(), "access list changed identity") {
 		t.Fatalf("error %v", err)
 	}
@@ -60,7 +61,7 @@ func TestRemoveLeftoverSandboxesReadsEveryAppManifest(t *testing.T) {
 		t.Fatalf("output %q", out.String())
 	}
 	out.Reset()
-	if err := removeLeftoverSandboxes(t.TempDir(), t.TempDir(), &out, unelevated, remove, noNarrow); err != nil || !strings.Contains(out.String(), "no sandbox left") {
+	if err := oasetup.RemoveLeftoverSandboxes(t.TempDir(), t.TempDir(), &out, unelevated, remove, noNarrow); err != nil || !strings.Contains(out.String(), "no sandbox left") {
 		t.Fatalf("empty state: %v %q", err, out.String())
 	}
 }
@@ -83,7 +84,7 @@ func TestRemoveLeftoverSandboxesRefusesAnElevatedToken(t *testing.T) {
 		return nil, nil
 	}
 	var out bytes.Buffer
-	if err := removeLeftoverSandboxes(state, t.TempDir(), &out, func() bool { return true }, remove, noNarrow); err != nil {
+	if err := oasetup.RemoveLeftoverSandboxes(state, t.TempDir(), &out, func() bool { return true }, remove, noNarrow); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "refused with an elevated token") {
@@ -121,7 +122,7 @@ func TestRemoveLeftoverSandboxesRestoresACrashedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := removeLeftoverSandboxes(state, t.TempDir(), &out, unelevated, sandbox.Remove, sandbox.SweepManifest); err != nil {
+	if err := oasetup.RemoveLeftoverSandboxes(state, t.TempDir(), &out, unelevated, sandbox.Remove, sandbox.SweepManifest); err != nil {
 		t.Fatalf("%v: %s", err, out.String())
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "sandbox.json")); !errors.Is(err, os.ErrNotExist) {
@@ -154,7 +155,7 @@ func TestRemoveLeftoverSandboxesReadsBoxManifests(t *testing.T) {
 		return &sandbox.Removal{Profile: "oa.app.x"}, nil
 	}
 	var out bytes.Buffer
-	if err := removeLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, noNarrow); err != nil {
+	if err := oasetup.RemoveLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, noNarrow); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(called, "|") != app+"|"+boxed {
@@ -174,10 +175,10 @@ func TestRemoveAccountSandboxesNeedsAnAdministratorAndReportsFailures(t *testing
 			errors.New(`D:\work: access is denied`)
 	}
 	var out bytes.Buffer
-	if err := removeAccountSandboxes(&out, unelevated, sweep); err == nil || swept {
+	if err := oasetup.RemoveAccountSandboxes(&out, unelevated, sweep); err == nil || swept {
 		t.Fatalf("an unelevated sweep: %v swept=%v", err, swept)
 	}
-	err := removeAccountSandboxes(&out, func() bool { return true }, sweep)
+	err := oasetup.RemoveAccountSandboxes(&out, func() bool { return true }, sweep)
 	if err == nil || !strings.Contains(err.Error(), `D:\work`) || !strings.Contains(out.String(), "oa.app.opencode.0123456789abcdef: 2 access lists narrowed") ||
 		!strings.Contains(out.String(), "skipped: C:\\forged.json") {
 		t.Fatalf("the sweep: %v %q", err, out.String())
@@ -204,7 +205,7 @@ func TestRemoveLeftoverSandboxesNarrowsAStuckManifest(t *testing.T) {
 		return &sandbox.Removal{Revoked: []string{"a"}}, nil, nil
 	}
 	var out bytes.Buffer
-	err := removeLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, narrow)
+	err := oasetup.RemoveLeftoverSandboxes(state, t.TempDir(), &out, unelevated, remove, narrow)
 	if err == nil || !strings.Contains(err.Error(), failing) || strings.Contains(err.Error(), stuck) || strings.Contains(err.Error(), unreadable) {
 		t.Fatalf("error %v", err)
 	}
@@ -230,21 +231,21 @@ func TestRemoveSandboxRecordsNamesWhatStays(t *testing.T) {
 	pruned := false
 	prune := func() error { pruned = true; return nil }
 	var out bytes.Buffer
-	if err := removeSandboxRecords(&out, unelevated, remove, prune, note); err == nil || removed {
+	if err := oasetup.RemoveSandboxRecords(&out, unelevated, remove, prune, note); err == nil || removed {
 		t.Fatalf("an unelevated removal: %v removed=%v", err, removed)
 	}
-	if err := removeSandboxRecords(&out, func() bool { return true }, remove, prune, note); err != nil {
+	if err := oasetup.RemoveSandboxRecords(&out, func() bool { return true }, remove, prune, note); err != nil {
 		t.Fatal(err)
 	}
 	if pruned || strings.Join(noted, "\n") != strings.Join(left, "\n") || strings.Count(out.String(), "not deleted: ") != 2 {
 		t.Fatalf("pruned %v, noted %q, printed %q", pruned, noted, out.String())
 	}
 	refused := errors.New(`sandbox: C:\ProgramData\abstraction is owned by S-1-5-21-1, not SYSTEM or Administrators`)
-	if err := removeSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, refused }, prune, note); !errors.Is(err, refused) || pruned {
+	if err := oasetup.RemoveSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, refused }, prune, note); !errors.Is(err, refused) || pruned {
 		t.Fatalf("the kit's refusal: %v pruned %v", err, pruned)
 	}
 	out.Reset()
-	if err := removeSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, nil }, prune, note); err != nil || !strings.Contains(out.String(), "deleted") || !pruned {
+	if err := oasetup.RemoveSandboxRecords(&out, func() bool { return true }, func() ([]string, error) { return nil, nil }, prune, note); err != nil || !strings.Contains(out.String(), "deleted") || !pruned {
 		t.Fatalf("a clean removal: %v %q pruned %v", err, out.String(), pruned)
 	}
 }
@@ -269,7 +270,7 @@ func TestRemoveSandboxRecordsPrunesTheEmptyMachineFolder(t *testing.T) {
 			}
 		}
 		// The removal's commit, as end-upgrade runs it, stops at sandbox.
-		if err := pruneUpgradeScratch(filepath.Join(machine, "upgrade-v1")); err != nil {
+		if err := oasetup.PruneUpgradeScratch(filepath.Join(machine, "upgrade-v1")); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(records); err != nil {
@@ -278,8 +279,8 @@ func TestRemoveSandboxRecordsPrunesTheEmptyMachineFolder(t *testing.T) {
 		var noted []string
 		var out bytes.Buffer
 		remove := func() ([]string, error) { return nil, os.RemoveAll(records) }
-		prune := func() error { return removeEmptyFolders(machine) }
-		if err := removeSandboxRecords(&out, func() bool { return true }, remove, prune, func(line string) { noted = append(noted, line) }); err != nil {
+		prune := func() error { return oasetup.RemoveEmptyFolders(machine) }
+		if err := oasetup.RemoveSandboxRecords(&out, func() bool { return true }, remove, prune, func(line string) { noted = append(noted, line) }); err != nil {
 			t.Fatal(err)
 		}
 		_, err := os.Stat(machine)
@@ -319,7 +320,7 @@ func TestRemoveLeftoverSandboxesTakesProviderEngineSandboxes(t *testing.T) {
 		return &sandbox.Removal{Profile: "oa.engine.modelhost.llamacpp.0123456789ab", ProfileDeleted: true}, nil
 	}
 	var out bytes.Buffer
-	if err := removeLeftoverSandboxes(state, filepath.Join(base, "providers"), &out, unelevated, remove, noNarrow); err != nil {
+	if err := oasetup.RemoveLeftoverSandboxes(state, filepath.Join(base, "providers"), &out, unelevated, remove, noNarrow); err != nil {
 		t.Fatal(err)
 	}
 	if len(called) != 2 || !slices.Contains(called, app) || !slices.Contains(called, engine) {

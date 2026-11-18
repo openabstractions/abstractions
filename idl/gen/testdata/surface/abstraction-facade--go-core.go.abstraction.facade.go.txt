@@ -738,6 +738,7 @@ type ApplicationsSessionTransport interface
   ExchangeFrameParkedContext(ctx context.Context, frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error)
 func NewApplicationsSessionClient(ctx context.Context, t ApplicationsSessionTransport) *ApplicationsClient
 func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
+func ServiceReplyOutcome(frame []byte) (service, method, word string, refused bool)
 type Applications interface
   Register(descriptor ApplicationDescriptor) (ApplicationChange, error)
   AskConfirmation(application string) (ApplicationChange, error)

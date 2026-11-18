@@ -1,0 +1,179 @@
+{
+ "registration": {
+  "key": "{tools_json}\\modelhostd.exe",
+  "spec": {
+   "program": "{tools_json}\\modelhostd.exe",
+   "providers": [
+    {
+     "name": "modelhost",
+     "arguments": [
+      "serve",
+      "--endpoint",
+      "{endpoint}",
+      "--engine",
+      "{tools_json}\\engines\\llama-server.exe",
+      "--resource",
+      "card:0",
+      "--runtime-program",
+      "{runtime_json}",
+      "--residency",
+      "residency",
+      "--key-wrap",
+      "credentials-v1",
+      "--embeddings",
+      "--state",
+      "{tools_json}\\modelhost-state",
+      "--engine-arg",
+      "--threads=4",
+      "--model",
+      "qwen=models/obj-qwen",
+      "--model-content",
+      "models/obj-qwen=sha256:aa",
+      "--model",
+      "gemma=models/obj-gemma"
+     ],
+     "endpoint": "configured-native",
+     "services": [
+      "abstraction.inference/chat@1",
+      "abstraction.inference/preload@1",
+      "abstraction.inference/embed@1"
+     ],
+     "guarantees": [
+      "abstraction.inference/local-only@1"
+     ],
+     "activation": "on_demand",
+     "resources": [
+      "card:0"
+     ],
+     "models": [
+      {
+       "modality": "chat",
+       "model": "qwen"
+      },
+      {
+       "modality": "chat",
+       "model": "gemma"
+      },
+      {
+       "modality": "embed",
+       "model": "qwen"
+      },
+      {
+       "modality": "embed",
+       "model": "gemma"
+      }
+     ],
+     "required_extensions": [],
+     "engines": [
+      {
+       "id": "llamacpp",
+       "name": "llama.cpp"
+      }
+     ],
+     "recipes": [
+      {
+       "model": "qwen",
+       "engine": "llamacpp",
+       "modalities": [
+        "chat",
+        "embed"
+       ],
+       "objects": [
+        {
+         "role": "model",
+         "digest": "",
+         "store": "models",
+         "object": "obj-qwen"
+        }
+       ]
+      },
+      {
+       "model": "gemma",
+       "engine": "llamacpp",
+       "modalities": [
+        "chat",
+        "embed"
+       ],
+       "objects": [
+        {
+         "role": "model",
+         "digest": "",
+         "store": "models",
+         "object": "obj-gemma"
+        }
+       ]
+      }
+     ],
+     "config_keys": [
+      "model_context",
+      "prompt_cache_persist",
+      "prompt_cache_max_use",
+      "prompt_cache_clear"
+     ]
+    }
+   ],
+   "servers": [],
+   "remotes": [],
+   "applications": []
+  },
+  "revision": "88508c9fb60676d81e06a05c106ede387ac8e2fbc6b095a3",
+  "epoch": "2785a5ac1a1d81362a4e16a25929f3e04518d8f8ee3371eb",
+  "source": "operator",
+  "product_name": "",
+  "state": "pending_approval",
+  "identity_evidence": "program",
+  "reason": "",
+  "applications": [],
+  "described": [],
+  "accepted": "2026-12-26T14:44:54.023076Z",
+  "verification": "unverified",
+  "verification_reason": "identity:unsigned",
+  "verified": "2026-12-26T14:44:54.032688Z"
+ },
+ "image": {
+  "program": "{tools_json}\\modelhostd.exe",
+  "file_key": "0000000000000000-00000000000000000000000000000000",
+  "code": {
+   "Subject": "",
+   "Issuer": "",
+   "Trusted": false,
+   "Status": "no signature",
+   "Catalog": false,
+   "Description": "",
+   "OriginalName": "",
+   "Organization": "",
+   "CommonName": "",
+   "Country": "",
+   "SerialNumber": "",
+   "Jurisdiction": "",
+   "State": "",
+   "Locality": "",
+   "Product": "",
+   "TeamAnchored": false,
+   "DevKeyID": "",
+   "DevPublisher": "",
+   "DevMachine": false,
+   "TeamID": "",
+   "SharedInterpreter": false,
+   "RunsForeignCode": false,
+   "ForeignCode": ""
+  },
+  "proof": 3,
+  "image_sha256": "6ec7927d8d1dd40757045f9e8b9e8df810193574cdcdd2c949199aefce503d82"
+ },
+ "declared_by": "{runtime_json}",
+ "facet_sources": [
+  {
+   "facet": {
+    "Kind": "provider",
+    "Name": "modelhost"
+   },
+   "source": "operator",
+   "pending": true
+  }
+ ],
+ "approval": {
+  "pending": true,
+  "revision": "88508c9fb60676d81e06a05c106ede387ac8e2fbc6b095a3"
+ }
+}

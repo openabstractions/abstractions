@@ -117,10 +117,7 @@ func TestRuntimeKeepsASignedAppsGrantAcrossUpdatesAndAsksAgainForAnotherPublishe
 		return ""
 	}
 
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	self, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

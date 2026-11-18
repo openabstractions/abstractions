@@ -105,15 +105,20 @@ struct DownloadRow
   std::string label
   std::optional<::abstraction::job::acceptance::WorkFailure> failure
   std::string refusal
-  std::string updated_at
-  std::string digest
-  std::int64_t partial_bytes
-  std::string source
 struct DownloadPage
   OaImported3 outcome
   std::vector<DownloadRow> rows
   std::string next
   bool complete
+struct DownloadDetails
+  std::string head
+  std::string updated_at
+  std::string digest
+  std::int64_t partial_bytes
+  std::string source
+struct DownloadDetailsPage
+  OaImported3 outcome
+  std::vector<DownloadDetails> details
 struct RestartResult
   std::string outcome
   std::string operation
@@ -160,6 +165,10 @@ inline std::string to_json(const DownloadRow& v)
 inline DownloadRow from_json<DownloadRow>(std::string_view data)
 inline std::string to_json(const DownloadPage& v)
 inline DownloadPage from_json<DownloadPage>(std::string_view data)
+inline std::string to_json(const DownloadDetails& v)
+inline DownloadDetails from_json<DownloadDetails>(std::string_view data)
+inline std::string to_json(const DownloadDetailsPage& v)
+inline DownloadDetailsPage from_json<DownloadDetailsPage>(std::string_view data)
 inline std::string to_json(const RestartResult& v)
 inline RestartResult from_json<RestartResult>(std::string_view data)
 inline std::string to_json(const DeletePartialResult& v)
@@ -195,17 +204,27 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct DownloadOperator
   virtual DownloadPage list_downloads(const std::string& cursor, const std::int64_t& limit)
   virtual::abstraction::job::acceptance::OperatorIntent raise_operation(const std::string& operation_id)
+  virtual DownloadDetailsPage read_download_details(const std::vector<std::string>& heads)
   virtual RestartResult restart_operation(const std::string& operation_id)
   virtual DeletePartialResult delete_partial(const std::string& operation_id)
 template<class Transport>struct DownloadOperatorClient : DownloadOperator
   Transport& transport_
   DownloadPage list_downloads(const std::string& cursor, const std::int64_t& limit) override
   ::abstraction::job::acceptance::OperatorIntent raise_operation(const std::string& operation_id) override
+  DownloadDetailsPage read_download_details(const std::vector<std::string>& heads) override
   RestartResult restart_operation(const std::string& operation_id) override
   DeletePartialResult delete_partial(const std::string& operation_id) override
+  auto list_downloads_pages(const std::int64_t& limit)
+  auto list_downloads_items(const std::int64_t& limit)
+  std::vector<DownloadRow> list_downloads_all(const std::int64_t& limit)
 struct DownloadOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -221,6 +240,10 @@ inline std::string encode_download_row(const DownloadRow& v)
 inline DownloadRow decode_download_row(std::string_view in)
 inline std::string encode_download_page(const DownloadPage& v)
 inline DownloadPage decode_download_page(std::string_view in)
+inline std::string encode_download_details(const DownloadDetails& v)
+inline DownloadDetails decode_download_details(std::string_view in)
+inline std::string encode_download_details_page(const DownloadDetailsPage& v)
+inline DownloadDetailsPage decode_download_details_page(std::string_view in)
 inline std::string encode_restart_result(const RestartResult& v)
 inline RestartResult decode_restart_result(std::string_view in)
 inline std::string encode_delete_partial_result(const DeletePartialResult& v)

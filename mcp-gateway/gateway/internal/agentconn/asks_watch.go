@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	waitwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/responderwait"
-	asksclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
@@ -16,10 +15,11 @@ func (b *messagesBackend) AsksWatch(ctx context.Context, in gateway.AsksWatchInp
 		return gateway.AsksWatchResult{Outcome: "invalid", Items: []gateway.AsksWatchItem{}}, nil
 	}
 	responder, err := b.AsksResponder(ctx)
-	if err != nil {
+	lister, ok := responder.(gateway.AsksQuestionLister)
+	if err != nil || !ok {
 		return gateway.AsksWatchResult{Outcome: "unavailable", Items: []gateway.AsksWatchItem{}}, nil
 	}
-	return gateway.ObserveAsks(ctx, in, responder, b.asksAccess)
+	return gateway.ObserveAsks(ctx, in, lister, b.asksAccess)
 }
 
 // asksWatchAccess reads whether this connection's answerer is enrolled. The
@@ -28,11 +28,11 @@ func (b *messagesBackend) AsksWatch(ctx context.Context, in gateway.AsksWatchInp
 // answers page for an enrolled answerer and forbidden for any other.
 func asksWatchAccess(machine *client.Machine) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		binding, err := machine.ResolveService(ctx, client.AsksResponderWaitContract, client.Requirements{Scope: client.ScopeLocal})
+		wait, err := machine.ResolveAsksResponderWait(ctx, client.Requirements{Scope: client.ScopeLocal})
 		if err != nil {
 			return "", err
 		}
-		page, err := asksclient.NewResponderWaitWithTransport(binding.Transport()).ListWaitingContext(ctx, "", 1)
+		page, err := wait.WithContext(ctx).ListWaiting("", 1)
 		if err != nil {
 			return "", err
 		}

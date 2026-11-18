@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -143,7 +144,7 @@ func TestApplicationV3GatewayAgentOpensAppThePersonOpened(t *testing.T) {
 			}
 			launches, starts := new(atomic.Int32), new(atomic.Int32)
 			f.g.directory.startAttempt = func(string, bool) { launches.Add(1) }
-			f.g.start = func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+			f.g.start = func(context.Context, oasetup.OwnedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 				starts.Add(1)
 				return nil, errors.New("fixture start")
 			}
@@ -206,7 +207,7 @@ func TestApplicationV3GatewayDirectoryListingNamesOnlyEnabledParsedApplications(
 	d := f.g.directory
 	// The directory keeps "broken" as a display descriptor the gateway's
 	// manifest parser refuses.
-	decode := func(raw []byte, program string, held *heldApplicationManifest) (legacy.ApplicationDescriptor, string, error) {
+	decode := func(raw []byte, program string, held *oasetup.HeldApplicationManifest) (legacy.ApplicationDescriptor, string, error) {
 		if v, digest, err := f.g.decoder(raw, program, held); err == nil {
 			return v, digest, nil
 		}

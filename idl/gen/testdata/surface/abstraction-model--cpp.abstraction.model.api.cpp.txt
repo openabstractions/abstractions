@@ -49,6 +49,9 @@ inline const std::vector<std::string> kFitOutcomeNames
 inline const std::vector<std::string> kRepresentationKindNames
 inline constexpr std::string_view kRepresentationKindPlain
 inline constexpr std::string_view kRepresentationKindOaArchive
+inline const std::vector<std::string> kPoolEvidenceNames
+inline constexpr std::string_view kPoolEvidenceMeasured
+inline constexpr std::string_view kPoolEvidenceEstimated
 inline const std::vector<std::string> kServiceErrorCodeNames
 inline constexpr std::string_view kServiceErrorCodeHandlerError
 inline constexpr std::string_view kServiceErrorCodeInvalidResult
@@ -146,6 +149,7 @@ struct FitResult
   std::vector<FitEntry> entries
   std::optional<std::int64_t> pick
   std::optional<std::int64_t> smallest
+  std::optional<std::string> pool_evidence
 struct RecipeFit
   std::string recipe
   std::string title
@@ -161,6 +165,7 @@ struct RecipeFitResult
   std::int64_t pool_bytes
   std::vector<RecipeFit> recipes
   std::optional<std::int64_t> pick
+  std::optional<std::string> pool_evidence
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision

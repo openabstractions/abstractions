@@ -25,7 +25,7 @@ import (
 // and while an upload of it is live. Afterwards tmp_max_retention runs from
 // its last publication. Until the storage collector exists (W2-04), the input
 // retention loop runs this pass at most once an hour
-// (done/PICTURES-STORAGE.md ruling 1).
+// (decisions/PICTURES-STORAGE.md ruling 1).
 
 // outputSweepInterval is the least time between two generated-output passes.
 const outputSweepInterval = time.Hour

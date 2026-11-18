@@ -1,14 +1,17 @@
-//go:build windows
+//go:build windows && !panel
 
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -16,8 +19,8 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/grants"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 	"github.com/openabstractions/abstractions/monitor/win"
 )
@@ -97,10 +100,10 @@ func TestPopupStyleFixtures(t *testing.T) {
 	// Keep: the R31 record (title slot was the file stem before a15647c87),
 	// the same record after that fix, and a signed app.
 	keep := func(title string, publisher trayPublisher) trayQuestionPresentation {
-		slots := map[string]string{"program": comfyConnector, "title": title}
+		slots := map[string]string{"program": comfyConnector, "title": title, "requests": "run models", "purposes": "Generate pictures from your prompts."}
 		record := askclient.RecordMetadata{ID: "keep-q", Key: asks.SelfRegisteredKey, About: comfyConnector, Asked: asked,
 			Text: render(asks.SelfRegisteredKey, slots, "openabstractions"), Options: []string{"keep", "remove"}}
-		return trayQuestionViewForContent(record, publisher.forPrompt(nil), nil, "", &askclient.CatalogueContent{Slots: slots})
+		return trayQuestionViewForContent(record, publisher.forPrompt(nil), nil, "", &asksapi.CatalogueContent{Slots: slots})
 	}
 	add("keep-unsigned-r31", "Keep (R31, before the title fix)", "Panel Connect without a matching expectation, or an action on a waiting app in Apps (AskConfirmation)",
 		keep("comfyui-connector", trayPublisher{}), func(trayQuestionPresentation) trayQuestionPresentation {
@@ -109,6 +112,14 @@ func TestPopupStyleFixtures(t *testing.T) {
 		})
 	add("keep-unsigned", "Keep, unsigned", "Panel Connect without a matching expectation, or an action on a waiting app in Apps (AskConfirmation)",
 		keep("ComfyUI", trayPublisher{}), identity("ComfyUI", trayPublisher{}, comfyConnector))
+	// Connect: the one question an app raises to be connected.
+	connect := func(publisher trayPublisher) trayQuestionPresentation {
+		slots := map[string]string{"program": comfyConnector, "title": "ComfyUI", "name": "comfyui", "requests": "Run AI models; Ask you questions", "purposes": "Run AI models: Generate pictures from your prompts.; Ask you questions: To check with you"}
+		record := askclient.RecordMetadata{ID: "connect-q", Key: asks.ConnectKey, About: comfyConnector, Asked: asked,
+			Text: render(asks.ConnectKey, slots, "openabstractions"), Options: []string{"keep", "not_now"}}
+		return trayQuestionViewForContent(record, publisher.forPrompt(nil), nil, "", &asksapi.CatalogueContent{Slots: slots})
+	}
+	add("connect-unsigned", "Connect, unsigned", "An app registers itself under a name no app holds", connect(trayPublisher{}), identity("ComfyUI", trayPublisher{}, comfyConnector))
 	signed := trayPublisher{Subject: "Comfy Org", Trusted: true, Description: "ComfyUI", OriginalName: "ComfyUI.exe"}
 	add("keep-signed", "Keep, signed", "as Keep, unsigned", keep("ComfyUI", signed), identity("ComfyUI", signed, `C:\Program Files\ComfyUI\ComfyUI.exe`))
 
@@ -145,6 +156,22 @@ func TestPopupStyleFixtures(t *testing.T) {
 	add("typed-all-secrets", "Typed permission, all items (orange)", "an app's typed permission request over a whole collection",
 		trayTypedPermissionView(typedRecord, typedDetails, nil), nil)
 
+	// Full tools: Claude gives OpenCode work. Claude asks.
+	ftResource := grants.MessageFullToolsChatResource("oa-claude-integration", "chat-1")
+	ftPermission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: opencodeConnector, Action: grants.ApplicationMessageFullToolsAction, Resource: ftResource}}}
+	ftNames := newProgramTitler([]fwire.ApplicationEntry{
+		{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "oa-opencode-integration", Title: "OpenCode", Program: opencodeConnector}},
+		{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "oa-claude-integration", Title: "Claude", Program: `C:\Users\person\AppData\Local\AnthropicClaude\claude.exe`}},
+	})
+	savedSigner := oaSameSigner
+	oaSameSigner = func(program string) bool { return program == opencodeConnector }
+	t.Cleanup(func() { oaSameSigner = savedSigner })
+	ftRecord := firstUseFixture("full-tools", opencodeConnector, grants.ApplicationMessageFullToolsAction, ftResource)
+	ftRecord.Asked = asked
+	add("full-tools", "Agent gives another agent work", "a message from one agent asks for all of another agent's tools (oa_messages_request_full_tools)",
+		trayQuestionViewForContent(ftRecord, trayPublisher{Subject: "Anthropic, PBC", Trusted: true}.forPrompt(ftNames), ftPermission, "",
+			&asksapi.CatalogueContent{Slots: map[string]string{"chat.sender": "Claude", "chat.title": "Release notes"}, Permission: ftPermission}), nil)
+
 	// Command once: R31 "Allow OpenCode to open ComfyUI this once?". The
 	// message fixture above points Setup's connector folder elsewhere.
 	agentConnectorRoot = func() string { return root }
@@ -152,7 +179,7 @@ func TestPopupStyleFixtures(t *testing.T) {
 	cmdRecord := askclient.RecordMetadata{ID: "f1571bbf40" + strings.Repeat("0", 22), Key: asks.ApplicationCommandOnceKey, About: opencodeConnector, Asker: "oa-opencode-integration.exe",
 		Asked: asked, Options: []string{"once", "refuse"}, Text: render(asks.ApplicationCommandOnceKey, cmdSlots, "oa-opencode-integration.exe")}
 	add("command-once", "App command once (R31)", "an agent calls a commit-class app command (applications@3 Activate/Call)",
-		trayQuestionViewForContent(cmdRecord, trayPublisher{}, nil, opencodeConnector, &askclient.CatalogueContent{Slots: cmdSlots}),
+		trayQuestionViewForContent(cmdRecord, trayPublisher{}, nil, opencodeConnector, &asksapi.CatalogueContent{Slots: cmdSlots}),
 		func(v trayQuestionPresentation) trayQuestionPresentation {
 			v = identity("OpenCode", trayPublisher{}, opencodeConnector)(v)
 			v.Details = strings.Join([]string{"Requesting application: OpenCode", "Program: " + opencodeConnector, "Command: open",
@@ -166,7 +193,7 @@ func TestPopupStyleFixtures(t *testing.T) {
 	enrollRecord := askclient.RecordMetadata{ID: "enroll-q", Key: asks.AgentEnrollmentKey, About: enrollSlots["program"], Asked: asked,
 		Text: render(asks.AgentEnrollmentKey, enrollSlots, "openabstractions"), Options: []string{"keep", "refuse"}}
 	add("agent-enrollment", "Agent enrollment", "an agent connector's first message or Setup's connection of an assistant",
-		trayQuestionViewForContent(enrollRecord, trayPublisher{}.forPrompt(nil), nil, "", &askclient.CatalogueContent{Slots: enrollSlots}),
+		trayQuestionViewForContent(enrollRecord, trayPublisher{}.forPrompt(nil), nil, "", &asksapi.CatalogueContent{Slots: enrollSlots}),
 		identity("Codex", trayPublisher{}, enrollSlots["program"]))
 	updateSlots := map[string]string{"members": "Claude integration and OpenCode", "membersmore": "", "memberslast": "", "code": strings.Repeat("c", 48)}
 	updateRecord := askclient.RecordMetadata{ID: "update-q", Key: asks.AgentUpdateKey, Asked: asked, Asker: "openabstractions.exe", Options: []string{"update", "not_now"},
@@ -178,7 +205,11 @@ func TestPopupStyleFixtures(t *testing.T) {
 	reviewRecord, reviewContent := unsignedReviewFixture(t)
 	add("program-review-unsigned", "Unsigned program changed", "a kept unsigned app's image no longer matches its pin",
 		trayQuestionViewForContent(reviewRecord, trayPublisher{}, nil, "", reviewContent), nil)
-	add("program-review-shipped", "Program review (OA files)", "a shipped program file has no recorded pin", programReviewNativeFixture(t, "shipped:hash-mismatch", true), nil)
+	// A review that names no application belongs in Permissions and never
+	// pops up; the popup is the review of a named shipped tool.
+	add("program-review-shipped", "Program review (OA files)", "a shipped tool's program file has no recorded pin",
+		programReviewNativeView(t, asks.ProgramReviewTarget{Program: `C:\fixture\provider.exe`, Revision: "current", FileKey: "fixture-native-file",
+			Image: strings.Repeat("a", 64), Spec: strings.Repeat("b", 64), Cause: "shipped:hash-mismatch", Supported: true, Title: "Lemonade"}), nil)
 
 	// Setup: coding model with pictures, and the new video setup (LTX).
 	for _, fixture := range setupRouteWordingFixtures(t) {
@@ -187,12 +218,7 @@ func TestPopupStyleFixtures(t *testing.T) {
 				setupRouteWordingView(t, fixture), nil)
 		}
 	}
-	set, ok := modelhost.ModelSetNamed(modelhost.LTX25.Name)
-	engine, engineOK := modelhost.PinnedVideoEngine("windows", "amd64")
-	if !ok || !engineOK {
-		t.Fatal("the LTX video set or its engine is not pinned for windows/amd64")
-	}
-	video := setup.VideoSetupFact(set, engine)
+	video := setup.VideoSetupFact(sdcppPackageOffer(t, "ltx-2.5"))
 	videoSlots, err := asks.SetupFactSlots(asks.SetupQuestionFacts{Occurrence: strings.Repeat("b", 48), Requester: "OpenCode", RequestUse: "video", Video: &video})
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +229,7 @@ func TestPopupStyleFixtures(t *testing.T) {
 	}
 	videoRecord := askclient.RecordMetadata{ID: "setup-video", Key: asks.SetupModelsKey, About: videoSlots["occurrence"], Text: videoBody.Instruction, Options: []string{"setup", "not_now"}}
 	add("setup-video", "Setup, video (LTX)", "an app's request for use video (oa_setup / Setup)",
-		trayQuestionViewForContent(videoRecord, trayPublisher{}, nil, "", &askclient.CatalogueContent{Slots: videoSlots}), nil)
+		trayQuestionViewForContent(videoRecord, trayPublisher{}, nil, "", &asksapi.CatalogueContent{Slots: videoSlots}), nil)
 
 	// Pairing and the Windows Security log.
 	add("pairing", "Pairing", "the person pairs two computers", trayQuestionViewForAsker(nativePairingFixture(t), trayPublisher{}, nil, ""), nil)
@@ -212,8 +238,16 @@ func TestPopupStyleFixtures(t *testing.T) {
 		Options: []string{"once", "refuse", "never"}, Text: render(asks.SystemSecurityLogKey, map[string]string{"asker": "reader.exe", "code": "a1b2c3d4", "until": until}, "reader.exe")}
 	reader := `C:\Tools\reader.exe`
 	add("security-log", "Windows Security log read", "an app asks to read the Security log (system access helper)",
-		trayQuestionViewForContent(logRecord, trayPublisher{}.forPrompt(nil), nil, reader, &askclient.CatalogueContent{Slots: logSlots}),
+		trayQuestionViewForContent(logRecord, trayPublisher{}.forPrompt(nil), nil, reader, &asksapi.CatalogueContent{Slots: logSlots}),
 		identity("reader", trayPublisher{}, reader))
+
+	// The Linux file store question an app's refused key write raises.
+	drafts := "/home/person/.local/bin/drafts"
+	storeSlots := map[string]string{"program": drafts}
+	storeRecord := askclient.RecordMetadata{ID: "file-store-q", Asker: "drafts", Key: asks.CredentialsFileStoreKey, About: drafts, Asked: asked,
+		Options: []string{"keep", "not_now"}, Text: render(asks.CredentialsFileStoreKey, map[string]string{"asker": "drafts", "program": drafts}, "drafts")}
+	add("credentials-file-store", "Linux file store for keys", "an app's key write finds no secret store on Linux",
+		trayQuestionViewForContent(storeRecord, trayPublisher{}.forPrompt(nil), nil, drafts, &asksapi.CatalogueContent{Slots: storeSlots}), nil)
 
 	// Application-callable catalogue questions (question family).
 	qRecord := func(id, key string, slots map[string]string) askclient.RecordMetadata {
@@ -232,7 +266,7 @@ func TestPopupStyleFixtures(t *testing.T) {
 		{"content-replace", "content.replace", map[string]string{"target": "“notes.md”", "replacement": "“notes (edited).md”", "code": "c0de", "until": until}},
 	} {
 		add(c.name, "App question: "+c.key, "an app's ordinary question (application@2 Ask)",
-			trayQuestionViewForContent(qRecord("q-"+c.name, c.key, c.slots), trayPublisher{}.forPrompt(nil), nil, opencode, &askclient.CatalogueContent{Slots: c.slots}), nil)
+			trayQuestionViewForContent(qRecord("q-"+c.name, c.key, c.slots), trayPublisher{}.forPrompt(nil), nil, opencode, &asksapi.CatalogueContent{Slots: c.slots}), nil)
 	}
 	add("app-choice", "App choice (TaskDialog)", "an app's ordinary choice (application@2 Choose)", trayChoiceView(choiceFixture(), nil), nil)
 
@@ -248,7 +282,8 @@ func TestPopupStyleFixtures(t *testing.T) {
 			}
 			prompt, err := trayWindowsQuestionPrompt(view)
 			if err != nil {
-				t.Fatalf("%s: %v", k.name, err)
+				t.Errorf("%s: %v", k.name, err)
+				continue
 			}
 			prompt.CredentialForm = nil
 			raw, err := json.MarshalIndent(promptFixtureFields(prompt), "", "  ")
@@ -263,6 +298,71 @@ func TestPopupStyleFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			summarizePopup(summaries[set], k.name, k.row, k.trigger, view, prompt)
+		}
+	}
+	// fixtures-answered: the first-use question of an unsigned app after an
+	// agent answered it while it was on screen, worded by answeredViewFor,
+	// one picture per row of the answered table.
+	for _, k := range kinds {
+		if k.name != "first-use-unsigned" {
+			continue
+		}
+		// The agents as a PC holds them: the integrations OpenAbstractions
+		// installed, registered with their agents' titles.
+		claude := filepath.Join(root, "oa-claude-integration.exe")
+		if err := os.WriteFile(claude, []byte("fixture connector"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oaSameSigner = func(program string) bool { return program == opencodeConnector || program == claude }
+		names := newProgramTitler([]fwire.ApplicationEntry{
+			{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "oa-opencode-integration", Title: "OpenCode", Program: opencodeConnector}},
+			{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "oa-claude-integration", Title: "Claude", Program: claude}},
+		})
+		record := askclient.RecordMetadata{ID: "fu-opencode", Asker: "abstraction-runtime.exe", Key: asks.FirstUseKey, About: opencodeConnector,
+			Text: opencodeConnector + " wants to abstraction.inference/complete on host:llama", Asked: asked, Options: []string{"allow", "refuse"}}
+		permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "S-1-5-21-1000", Program: opencodeConnector, Action: "abstraction.inference/complete", Resource: "host:llama"}}}
+		titled := trayQuestionViewForContent(record, trayPublisher{}.forPrompt(names), permission, "", nil)
+		view := titled
+		view.Choices = append(slices.Clone(view.Choices), trayQuestionChoice{Option: "chat", Label: "Chat"})
+		prompt, err := trayWindowsQuestionPrompt(titled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt.CredentialForm = nil
+		// The question window the answered window follows, side by side.
+		question, err := json.MarshalIndent(promptFixtureFields(prompt), "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "fixtures-answered"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "fixtures-answered", "answered-0-question.json"), question, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		responder := askclient.AnswererResponder
+		for _, option := range []string{"allow", "once", "refuse", "chat"} {
+			attributed := askclient.AttributedQuestion{Answerer: claude,
+				Question: askclient.OperatorQuestion{AnsweredBy: &responder, Publisher: "Anthropic, PBC",
+					Record: &askclient.RecordMetadata{ID: "fu-opencode", Option: option, Answered: asked}}}
+			answered, ok := answeredViewTitled(names, attributed, view)
+			if !ok {
+				t.Fatalf("no answered words for %s", option)
+			}
+			answered.Undo = option == "allow"
+			fields := promptFixtureFields(prompt)
+			fields["Render"] = map[string]any{"AgentAnswer": win.AnsweredPrompt{Heading: answered.Heading, Body: answered.Body, Details: answered.Details, Undo: answered.Undo}}
+			raw, err := json.MarshalIndent(fields, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			folder := filepath.Join(dir, "fixtures-answered")
+			if err := os.MkdirAll(folder, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(folder, "answered-"+option+".json"), raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	for set, b := range summaries {
@@ -328,7 +428,7 @@ func promptFixtureFields(prompt win.QuestionPrompt) map[string]any {
 	v := reflect.ValueOf(prompt)
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Type().Field(i)
-		if field.IsExported() && field.Type.Kind() != reflect.Func {
+		if field.IsExported() && field.Type.Kind() != reflect.Func && field.Type.Kind() != reflect.Chan {
 			out[field.Name] = v.Field(i).Interface()
 		}
 	}

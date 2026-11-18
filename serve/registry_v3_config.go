@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"slices"
 	"sort"
 	"time"
@@ -95,7 +96,7 @@ func (d *applicationDirectory) providerConfigCandidatesKeys(ctx context.Context,
 			source, has := d.v3.programSources[name]
 			approval := d.v3.programApprovals[name]
 			if !ok || !has || record.State != registration.StateEnabled || record.IdentityEvidence != registration.IdentityEvidenceProgram ||
-				approval.Pending || approval.Removing || !samePrograms(source.Program, program) || source.FileKey == "" || !registrationProgramCodeAccepted(source.Code, source.Proof) {
+				approval.Pending || approval.Removing || !oasetup.SamePrograms(source.Program, program) || source.FileKey == "" || !registrationProgramCodeAccepted(source.Code, source.Proof) {
 				continue
 			}
 			if record.Verification == registration.VerificationChanged || record.Verification == registration.VerificationMissing {
@@ -226,7 +227,7 @@ func (d *applicationDirectory) providerConfigLaunchImage(ctx context.Context, f 
 }
 
 func (d *applicationDirectory) machineCoreProviderLaunchImage(ctx context.Context, f providerFile, source applicationV3Source, revision string) (activationImageHold, applicationV3Source, error) {
-	if f.ProviderFacet == nil || !samePrograms(f.Declaration.Program, source.Program) {
+	if f.ProviderFacet == nil || !oasetup.SamePrograms(f.Declaration.Program, source.Program) {
 		return nil, applicationV3Source{}, errProviderConfigProof
 	}
 	held, err := recaptureProgramKeepImage(ctx, source)
@@ -278,15 +279,16 @@ func (p *runtimeProviders) managedProviderConfigProof(ctx context.Context, peer 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.file.RegistrationKey != record.Key || s.file.Generation != record.Epoch || s.configSource != record.Source || s.configImage == nil ||
-		s.file.ProviderFacet == nil || s.configImage.Recheck(ctx) != nil {
+	launch := s.launchFile()
+	if launch.RegistrationKey != record.Key || s.file.Generation != record.Epoch || s.configSource != record.Source || s.configImage == nil ||
+		launch.ProviderFacet == nil || s.configImage.Recheck(ctx) != nil {
 		return errProviderConfigProof
 	}
 	if record.Source.MachineCore {
-		if !slices.Contains(hostdeclaration.ChatConfigKeys(), record.ConfigKey) || !machineCoreModelContext(record.Source, *s.file.ProviderFacet) {
+		if !slices.Contains(hostdeclaration.ChatConfigKeys(), record.ConfigKey) || !machineCoreModelContext(record.Source, *launch.ProviderFacet) {
 			return errProviderConfigProof
 		}
-	} else if !slices.Contains(s.file.ProviderFacet.ConfigKeys, record.ConfigKey) {
+	} else if !slices.Contains(launch.ProviderFacet.ConfigKeys, record.ConfigKey) {
 		return errProviderConfigProof
 	}
 	child, ok := s.child.(interface {
@@ -377,7 +379,7 @@ func (d *applicationDirectory) providerConfigReadProofKeys(ctx context.Context, 
 	}
 	// A registration's image is opened once, whichever keys it designates.
 	type image struct {
-		held *heldApplicationManifest
+		held *oasetup.HeldApplicationManifest
 		ok   bool
 	}
 	images := map[applicationV3Source]*image{}

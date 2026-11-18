@@ -71,12 +71,8 @@ func firstInstallChecked(componentID string) bool {
 	if stagedInstall(componentID) {
 		return true
 	}
-	switch packageUpdateProvider[componentID] {
-	case theNoiseProviderID:
-		return true
-	default:
-		return false
-	}
+	provider := packageUpdateProvider[componentID]
+	return provider != "" && product.SetupEngine(provider).Install.ReadinessCheck == "provider-registration"
 }
 
 // packageHealth is the health check of each package kind. It reads the
@@ -89,21 +85,6 @@ func packageHealth(ctx context.Context, componentID string, a Artifact, root str
 		return check(a, root)
 	}
 	return unhealthy("no health check is defined for %s", componentID)
-}
-
-func readPackageJSON(path string, target any) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 16<<20 {
-		return errors.New("not a small regular file")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(data, target)
 }
 
 func regularFile(path string) error {
@@ -140,9 +121,6 @@ func sameVersionFolder(a, b Artifact) bool {
 // checkHealth runs the package's health check on a staged update. A refused
 // version is retired; the earlier version stays active.
 func (r Runner) checkHealth(ctx context.Context, state State, componentID string, a Artifact, effect Effect) (Status, error) {
-	if isCheckedEngine(componentID) {
-		return r.status(ctx, state), checkedStepRefusal(a)
-	}
 	root, err := installPath(a)
 	if err != nil {
 		return r.status(ctx, state), err
@@ -194,9 +172,6 @@ func (r Runner) rejectStagedUpdate(ctx context.Context, state State, componentID
 // install required and the staged receipt, since a restart may lie between
 // the health check and activation.
 func (r Runner) activate(ctx context.Context, state State, componentID string, a Artifact, effect Effect) (Status, error) {
-	if isCheckedEngine(componentID) {
-		return r.status(ctx, state), checkedStepRefusal(a)
-	}
 	if effect.Retained != nil {
 		if err := r.checkChange(componentID, a, *effect.Retained); err != nil {
 			return r.status(ctx, state), err
@@ -271,7 +246,7 @@ func (r Runner) keptFileNotes(component Component, entries []Artifact, seen map[
 		return notes
 	}
 	name := component.Title
-	if title, ok := product.EngineTitle(packageUpdateProvider[component.ID]); ok {
+	if title, ok := product.EngineName(packageUpdateProvider[component.ID]); ok {
 		name = title
 	}
 	catalog := r.Journal.catalog()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log"
 	"os"
@@ -141,7 +142,7 @@ func (s *messageStore) loopEpochs(ctx context.Context, c messageLoopConversation
 
 func readMessageLoopEpoch(raw []byte) (messageLoopEpoch, error) {
 	var epoch messageLoopEpoch
-	if messageStoredJSON(raw, &epoch) != nil || !agentHex(epoch.Token, 24) || epoch.ExpiresAt <= 0 {
+	if messageStoredJSON(raw, &epoch) != nil || !oasetup.AgentHex(epoch.Token, 24) || epoch.ExpiresAt <= 0 {
 		return epoch, errors.New("messages: invalid person turn marker")
 	}
 	return epoch, nil
@@ -280,7 +281,7 @@ func validLoopProgress(p messageLoopProgress) bool {
 		return false
 	}
 	for _, hash := range p.Bodies {
-		if !agentHex(hash, 32) {
+		if !oasetup.AgentHex(hash, 32) {
 			return false
 		}
 	}
@@ -308,7 +309,7 @@ func (s *messageStore) readLoopState(ctx context.Context, key string) (*messageL
 		}
 	}
 	for _, epoch := range row.Epochs {
-		if epoch != "" && !agentHex(epoch, 24) {
+		if epoch != "" && !oasetup.AgentHex(epoch, 24) {
 			return nil, errMessageLoopInvalid
 		}
 	}
@@ -320,7 +321,7 @@ func (s *messageStore) readLoopState(ctx context.Context, key string) (*messageL
 			return nil, errMessageLoopInvalid
 		}
 	}
-	if p := row.Pending; p != nil && (!agentHex(p.Key, 32) || !agentHex(p.Token, 24) || p.ExpiresAt <= 0 || !validLoopProgress(p.messageLoopProgress)) {
+	if p := row.Pending; p != nil && (!oasetup.AgentHex(p.Key, 32) || !oasetup.AgentHex(p.Token, 24) || p.ExpiresAt <= 0 || !validLoopProgress(p.messageLoopProgress)) {
 		return nil, errMessageLoopInvalid
 	}
 	return &row, nil
@@ -328,7 +329,7 @@ func (s *messageStore) readLoopState(ctx context.Context, key string) (*messageL
 
 func (r *messageLoopState) validStop(key string, stop messageLoopStop) bool {
 	c := r.Conversation
-	return stop.Conversation == key && agentHex(stop.StopID, 24) && stop.StoppedAt > 0 &&
+	return stop.Conversation == key && oasetup.AgentHex(stop.StopID, 24) && stop.StoppedAt > 0 &&
 		stop.Replies > 0 && validMessageLoopLimit(stop.Replies) && stop.Pair == messageLoopPairKey(c.First.Program, c.Second.Program) &&
 		stop.FirstContext == c.First.Context && stop.SecondContext == c.Second.Context &&
 		providerName.MatchString(stop.FirstApplication) && providerName.MatchString(stop.SecondApplication)
@@ -495,7 +496,7 @@ func (s *messageStore) publishWithMessageLoop(ctx context.Context, a *messageLoo
 }
 
 func (s *messageStore) resetMessageLoop(ctx context.Context, account, conversation, stopID string, admit func() error) (bool, error) {
-	if !agentHex(conversation, 32) || !agentHex(stopID, 24) {
+	if !oasetup.AgentHex(conversation, 32) || !oasetup.AgentHex(stopID, 24) {
 		return false, nil
 	}
 	reset := false
@@ -548,7 +549,7 @@ func (s *messageStore) forMessageLoops(ctx context.Context, visit func(string, *
 				continue
 			}
 			key, ok := strings.CutSuffix(entry.Name(), ".json")
-			if !ok || !agentHex(key, 32) {
+			if !ok || !oasetup.AgentHex(key, 32) {
 				continue
 			}
 			row, err := s.readLoopState(ctx, key)

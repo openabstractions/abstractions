@@ -328,6 +328,9 @@ func moveProgramKey(s *applicationV3Registrations, m installMove, key, next, pro
 		s.programApprovals[next] = approval
 	}
 	moveKey(s.programInputDigests, key, next)
+	moveKey(s.programRulesFrom, key, next)
+	moveKey(s.programHostBindingsFrom, key, next)
+	moveKey(s.programHostBindingsReplaced, key, next)
 	moveKey(s.programFacetSources, key, next)
 	moveKey(s.programFacetDigests, key, next)
 	moveKey(s.programFacetConditions, key, next)
@@ -536,7 +539,7 @@ func (r *runtimeRights) carryMovedSelectors(ctx context.Context, m installMove, 
 }
 
 // setMovedSelector writes source's typed rule at target when target holds
-// none. Source and target are read at one revision and the write is
+// none, with the source rule's setter and question ID. Source and target are read at one revision and the write is
 // conditional on it, so a rule the person changed or removed since the
 // snapshot is never written back.
 func (r *runtimeRights) setMovedSelector(ctx context.Context, source, target rwire.Subject, selection rwire.PermissionSelection, permit bool) (bool, error) {
@@ -568,7 +571,7 @@ func (r *runtimeRights) setMovedSelector(ctx context.Context, source, target rwi
 		if w := record.Why; w != "" && !runtimeWrittenWhy(w) {
 			why = w
 		}
-		edit, err := r.policy.SetSelectorRuleContext(ctx, existing.Revision, rwire.SelectorRule{Subject: target, Selection: selection, Permit: permit},
+		edit, err := r.policy.CarrySelectorRuleContext(ctx, existing.Revision, source, rwire.SelectorRule{Subject: target, Selection: selection, Permit: permit},
 			rights.RuleEdit{By: r.self(), Why: why}, func() error { return nil })
 		if err != nil {
 			return false, err
@@ -733,6 +736,9 @@ func mergeProgramKey(ctx context.Context, s *applicationV3Registrations, m insta
 	delete(s.programDeclarers, key)
 	delete(s.programApprovals, key)
 	delete(s.programInputDigests, key)
+	delete(s.programRulesFrom, key)
+	delete(s.programHostBindingsFrom, key)
+	delete(s.programHostBindingsReplaced, key)
 	delete(s.programFacetSources, key)
 	delete(s.programFacetDigests, key)
 	delete(s.programFacetConditions, key)

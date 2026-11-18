@@ -8,8 +8,7 @@ import (
 
 const encodedSizeWord = "encoded_size"
 
-// requestCeiling is the largest max_encoded a record may declare, the largest
-// request frame an endpoint may state (identity.thrift ipc_request_max_frame).
+// requestCeiling is the largest max_encoded a record may declare.
 const requestCeiling = 64 << 20
 
 // rawLimit is lang's expression for the raw value-span guard of a check whose

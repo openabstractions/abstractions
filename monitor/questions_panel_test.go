@@ -318,10 +318,10 @@ func TestServicePanelQuestionOperator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending := askclient.ApplicationQuestion{RequestKey: "panel-pending", Key: "download.reach", Slots: map[string]string{"host": "pending.example"}}
-	answered := askclient.ApplicationQuestion{RequestKey: "panel-answered", Key: "download.reach", Slots: map[string]string{"host": "answered.example"}}
+	pending := wire.ApplicationQuestion{RequestKey: "panel-pending", Key: "download.reach", Slots: map[string]string{"host": "pending.example"}}
+	answered := wire.ApplicationQuestion{RequestKey: "panel-answered", Key: "download.reach", Slots: map[string]string{"host": "answered.example"}}
 	ids := map[string]string{}
-	for _, q := range []askclient.ApplicationQuestion{pending, answered} {
+	for _, q := range []wire.ApplicationQuestion{pending, answered} {
 		admitted, err := app.AskContext(ctx, q)
 		if err != nil || admitted.Answer == nil {
 			t.Fatalf("admission %+v %v", admitted, err)
@@ -551,7 +551,7 @@ func TestQuestionsPageWordsCatalogueQuestionsAsThePopup(t *testing.T) {
 			if !c.runtime {
 				asker = program
 			}
-			popup := trayQuestionViewForContent(record, trayPublisher{}, nil, asker, &askclient.CatalogueContent{Slots: c.slots})
+			popup := trayQuestionViewForContent(record, trayPublisher{}, nil, asker, &wire.CatalogueContent{Slots: c.slots})
 			got := page.Sentences[record.ID]
 			if want := strings.TrimSpace(popup.Instruction + "\n" + popup.Content); got != want {
 				t.Fatalf("Questions page line %q, popup %q", got, want)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,21 +109,21 @@ func awaitUpgradePresenterMarker(t *testing.T, root, marker string) {
 }
 
 type observedUpgradePresenter struct {
-	*nativeUpgradeProcess
+	*oasetup.NativeUpgradeProcess
 	fallbacks *int
 }
 
-func (p *observedUpgradePresenter) terminate() error {
+func (p *observedUpgradePresenter) Terminate() error {
 	*p.fallbacks++
-	return p.nativeUpgradeProcess.terminate()
+	return p.NativeUpgradeProcess.Terminate()
 }
 
 // Enumerate only PIDs created by this test. This exercises the production file
 // admission, native close/wait/terminate handles and stop/rescan owner without
 // querying or opening the person's installed processes via the global census.
-func ownedUpgradePresenterCensus(t *testing.T, owned []*ownedUpgradePresenter, folders []string, fallbacks *int) ([]upgradeStopProcess, error) {
+func ownedUpgradePresenterCensus(t *testing.T, owned []*ownedUpgradePresenter, folders []string, fallbacks *int) ([]oasetup.UpgradeStopProcess, error) {
 	t.Helper()
-	var admitted []upgradeStopProcess
+	var admitted []oasetup.UpgradeStopProcess
 	for _, child := range owned {
 		select {
 		case <-child.done:
@@ -136,9 +137,9 @@ func ownedUpgradePresenterCensus(t *testing.T, owned []*ownedUpgradePresenter, f
 		if err != nil {
 			return nil, err
 		}
-		process := &nativeUpgradeProcess{handle: handle, pid: uint32(child.command.Process.Pid)}
-		if exited, err := process.wait(0); err != nil || exited {
-			process.close()
+		process := &oasetup.NativeUpgradeProcess{Handle: handle, Pid: uint32(child.command.Process.Pid)}
+		if exited, err := process.Wait(0); err != nil || exited {
+			process.Close()
 			if err != nil {
 				return nil, err
 			}
@@ -147,12 +148,12 @@ func ownedUpgradePresenterCensus(t *testing.T, owned []*ownedUpgradePresenter, f
 		buffer := make([]uint16, windows.MAX_LONG_PATH)
 		size := uint32(len(buffer))
 		if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
-			process.close()
+			process.Close()
 			return nil, err
 		}
-		match, err := installedUpgradeImage(windows.UTF16ToString(buffer[:size]), folders)
+		match, err := oasetup.InstalledUpgradeImage(windows.UTF16ToString(buffer[:size]), folders)
 		if err != nil || !match {
-			process.close()
+			process.Close()
 			if err != nil {
 				return nil, err
 			}
@@ -191,7 +192,7 @@ func TestUpgradeStopOwnedPresenterReleasesMutexBeforeFreshActivation(t *testing.
 			calls, fallbacks := 0, 0
 			var late *ownedUpgradePresenter
 			err := holdAndStopUpgrade("user", []string{root}, holder, x.env, func(ctx context.Context, folders []string) error {
-				return stopUpgradeProcesses(ctx, folders, func(folders []string) ([]upgradeStopProcess, error) {
+				return oasetup.StopUpgradeProcesses(ctx, folders, func(folders []string) ([]oasetup.UpgradeStopProcess, error) {
 					calls++
 					if calls == 2 {
 						// A late owned activation must also leave before the
@@ -221,10 +222,10 @@ func TestUpgradeStopOwnedPresenterReleasesMutexBeforeFreshActivation(t *testing.
 				t.Fatal("same-name staged image was stopped")
 			default:
 			}
-			if x.env.refusal(image) == nil {
+			if x.env.Refusal(image) == nil {
 				t.Fatal("exclusion released before installer commit")
 			}
-			x.env.release("user")
+			x.env.Release("user")
 			fresh := startOwnedUpgradePresenter(t, image, root, "probe", "fresh")
 			awaitUpgradePresenterMarker(t, root, "fresh.ready")
 			<-fresh.done

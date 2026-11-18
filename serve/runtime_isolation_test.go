@@ -10,9 +10,9 @@ import (
 	"time"
 
 	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	identity "github.com/openabstractions/abstraction-identity"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
@@ -90,10 +90,7 @@ func TestRuntimeLogStorageFailurePreservesIndependentServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	image := testProgram(t)
 	target := logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: identity.NormalizeSubjectProgram(image)}
 	const message = "isolation test warning after disk writes stopped"
 	if err := logger.WithContext(call).Write(logRecord(int64(logstore.LevelWarn), message, nil)); err != nil {
@@ -118,7 +115,7 @@ func TestRuntimeLogStorageFailurePreservesIndependentServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = jobs.GetHistoryWindow(call); err != nil {
+	if _, err = jobs.WithContext(call).GetHistoryWindow(); err != nil {
 		t.Fatal(err)
 	}
 }

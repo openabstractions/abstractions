@@ -1,0 +1,49 @@
+using Reader = std::function<std::size_t(std::uint8_t* data, std::size_t n)>
+using Writer = std::function<void(const std::uint8_t* data, std::size_t n)>
+struct StepError : std::runtime_error
+  static constexpr std::string_view kNeedsNewer
+  std::string workflow, step, operation, cause
+  std::exception_ptr error
+struct AnswerInput
+  ::abstraction::inference::api::RequestV4 request
+struct AnswerOutput
+  std::vector<std::optional<::abstraction::inference::api::ChatPart>> parts
+  std::optional<::abstraction::inference::api::ChatResult> result
+AnswerOutput answer(Transport& chat_v4, const AnswerInput& in)
+struct PictureInput
+  ::abstraction::inference::api::ImageRequestV2 request
+struct PictureOutput
+  std::vector<std::optional<::abstraction::inference::api::ImageResult>> images
+  std::optional<::abstraction::inference::api::ImageReply> reply
+PictureOutput picture(Transport& image_v2, const PictureInput& in)
+struct SpeakInput
+  ::abstraction::inference::api::SpeechRequest request
+struct SpeakOutput
+  std::vector<std::optional<::abstraction::inference::api::AudioChunk>> chunks
+  std::optional<::abstraction::inference::api::SpeechReply> reply
+SpeakOutput speak(Transport& speech, const SpeakInput& in)
+struct TranscribeInput
+  ::abstraction::inference::api::TranscriptionRequest request
+struct TranscribeOutput
+  std::optional<::abstraction::inference::api::TranscriptionReply> reply
+  std::vector<std::optional<::abstraction::inference::api::TranscriptSegment>> segments
+TranscribeOutput transcribe(Transport& transcription, const TranscribeInput& in)
+struct EmbedAllInput
+  ::abstraction::inference::api::EmbedRequest request
+struct EmbedAllOutput
+  std::int64_t cached
+  std::vector<std::optional<::abstraction::inference::api::Cost>> costs
+  std::vector<std::int64_t> dimensions
+  std::string host
+  std::int64_t input
+  std::string model
+  std::int64_t output
+  std::string reason
+  std::vector<std::string> vectors
+EmbedAllOutput embed_all(Transport& embedder, const EmbedAllInput& in)
+struct StartStoredInput
+  std::vector<::abstraction::storage::recipes::StoreLackingObjectsItem> objects
+  ::abstraction::inference::api::RequestV4 request
+struct StartStoredOutput
+  ::abstraction::inference::api::ChatAdmission admission
+StartStoredOutput start_stored(Transport& content_reader, Transport& content_writer, Transport& chat_v4, const StartStoredInput& in)

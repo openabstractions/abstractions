@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -166,7 +167,7 @@ func published090Connects(t *testing.T, signature, listed bool) {
 			r.d.mu.Lock()
 			v, ok := r.d.descriptors[d.Name]
 			r.d.mu.Unlock()
-			if !ok || !samePrograms(v.Program, programs[d.Name]) {
+			if !ok || !oasetup.SamePrograms(v.Program, programs[d.Name]) {
 				t.Fatalf("%s: %s is not registered to the published helper: %v %+v", stage, d.Name, ok, v)
 			}
 			helperSubject := rwire.Subject{Account: r.subject.Account, Program: identity.NormalizeSubjectProgram(programs[d.Name])}

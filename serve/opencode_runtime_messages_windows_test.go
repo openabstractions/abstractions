@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"maps"
 	"os"
@@ -60,7 +61,7 @@ func keepBoxedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationHos
 
 func keepStampedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationHost *applicationsHost, declaring, program string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := runtimeTestContext(t, context.Background())
 	defer cancel()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
 	operator, err := machine.ResolveAsksOperator(ctx, local)
@@ -88,7 +89,7 @@ func keepStampedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationH
 			if r.Option == "" {
 				seen = append(seen, r.Key)
 			}
-			if (r.Key == catalogue.SelfRegisteredKey || r.Key == catalogue.SelfRegisteredNoRequestsKey) && r.Option == "" {
+			if catalogue.IsSelfRegistered(r.Key) && r.Option == "" {
 				if _, err := operator.AnswerQuestionContext(ctx, r.ID, "keep"); err != nil {
 					t.Fatal(err)
 				}
@@ -110,7 +111,7 @@ func keepStampedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationH
 // tests do not depend on bypassing current connector registration policy.
 func seedBoxedOpenCodeFixtureDeclaration(t *testing.T, ctx context.Context, d *applicationDirectory, program string) {
 	t.Helper()
-	held, err := openSignedApplicationManifest(ctx, fileid.Self, program)
+	held, err := oasetup.OpenSignedApplicationManifest(ctx, fileid.Self, program)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +291,18 @@ func TestOpenCodeCoreRequiresExactCurrentKeep(t *testing.T) {
 	if err := proof.withCurrent(run.ctx, state, held, program, nil, &choice, commit); err != nil || effects != 2 {
 		t.Fatalf("the current person box failed the inert commit: effects %d, error %v", effects, err)
 	}
+	// A box effect runs with the kept program held against renaming, even
+	// after the hold shared deletion for an update.
+	held.ShareDeletion()
+	moveAside := func() error {
+		if err := os.Rename(program, program+".aside"); err == nil {
+			return errors.New("the kept program moved during the box effect")
+		}
+		return nil
+	}
+	if err := proof.withCurrent(run.ctx, state, held, program, nil, &choice, moveAside); err != nil {
+		t.Fatalf("the box effect ran without the strict hold: %v", err)
+	}
 	run.d.mu.RLock()
 	recordPath := run.d.v3.filePath(run.d.v3.entries[openCodeBoxApplication].FileRevision)
 	run.d.mu.RUnlock()
@@ -371,10 +384,7 @@ func TestOpenCodeSuspendedHelperRejectsRevokedEnrollment(t *testing.T) {
 	options, host := boxedOpenCodeFixtureRuntime(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
 	agent := keepBoxMessagingAgent(t, ctx, machine, buildBoxMessagingGateway(t), t.TempDir(), openCodeMessagingApplication, "OpenCode")
 	openCodeChats, _ := genericBoxChats(openCodeBoxApplication)
@@ -421,10 +431,7 @@ func TestOpenCodeSuspendedHelperRejectsRevokedEnrollment(t *testing.T) {
 func TestOpenCodeBoxRevocationEndsOwnedWaitAndLeavesReplacement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	workspace := t.TempDir()
 	h := &boxChatHelper{id: "ses_waiting", ready: make(chan struct{})}
 	// The child's own words show why it ended early. launch closes the Stderr
@@ -664,7 +671,7 @@ func boxCheckFixture(t *testing.T, provedAgo time.Duration,
 	broker := &boxChatsBroker{ctx: ctx, boxes: map[string]*boxChatsBox{caller.entry.Subject: entry}}
 	savedProve, savedRetain := boxCheckProve, boxCheckRetain
 	t.Cleanup(func() { boxCheckProve, boxCheckRetain = savedProve, savedRetain })
-	boxCheckProve = func(_ *boxChatsBroker, ctx context.Context, _ boxChatCaller, _ *boxChatsBox) (*heldApplicationManifest, keptBox, error) {
+	boxCheckProve = func(_ *boxChatsBroker, ctx context.Context, _ boxChatCaller, _ *boxChatsBox) (*oasetup.HeldApplicationManifest, keptBox, error) {
 		return nil, keptBox{}, prove(ctx)
 	}
 	boxCheckRetain = func(*boxChatsBroker, context.Context, *boxChatsBox) legacy.ApplicationOutcome { return retain() }

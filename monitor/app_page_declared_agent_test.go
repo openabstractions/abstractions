@@ -16,7 +16,7 @@ import (
 // integration ships: the Panel holds no page, route or branch of its own for
 // it, and /connections/claude leads to that page.
 func TestClaudePageComesFromItsPanelManifest(t *testing.T) {
-	raw, err := os.ReadFile(privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration", "panel-manifest.json"))
+	raw, err := os.ReadFile(privateInput(t, "..", "adopters", "claude", "manifest", "panel-manifest.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

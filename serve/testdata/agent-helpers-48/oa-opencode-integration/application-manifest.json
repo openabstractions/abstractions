@@ -1,0 +1,44 @@
+{
+  "version": "applications@3",
+  "name": "oa-opencode-integration",
+  "title": "OpenCode integration",
+  "description": "Connects OpenCode chats to OpenAbstractions messaging.",
+  "offers": {
+    "version": "appmodel@1",
+    "commands": [
+      {
+        "name": "connection.update",
+        "class": "edit"
+      },
+      {
+        "name": "connection.remove",
+        "class": "destroy"
+      }
+    ]
+  },
+  "host": {
+    "arguments": [
+      "--oa-instance"
+    ],
+    "readiness_deadline_ms": 15000
+  },
+  "script_host": false,
+  "requests": [
+    {"action":"abstraction.facade/application.receive","resource":"app:oa-opencode-integration","purpose":"Let OpenCode integration receive the messages other apps send it."}
+  ],
+  "network": {
+    "hosts": []
+  },
+  "needs": {
+    "files": [],
+    "models": []
+  },
+  "purpose": "",
+  "verbs": [
+    {
+      "name": "wake",
+      "class": "send",
+      "input_schema": {"type":"object","properties":{"context":{"type":"string"},"pointer":{"type":"string"},"chat":{"type":"object"}},"required":["context","pointer"],"additionalProperties":false}
+    }
+  ]
+}

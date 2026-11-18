@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -16,7 +18,7 @@ func TestUpgradePackageProgramsRequiresExactSortedEntries(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	programs := panel + "=" + digest + "|" + console + "=" + digest + "|" + supervisor + "=" + digest
 	want := map[string]string{panel: digest, console: digest, supervisor: digest}
-	got, err := parseUpgradePackagePrograms(programs)
+	got, err := oasetup.ParseUpgradePackagePrograms(programs)
 	if err != nil || !maps.Equal(got, want) {
 		t.Fatalf("read package program list: %+v, %v", got, err)
 	}
@@ -36,7 +38,7 @@ func TestUpgradePackageProgramsRequiresExactSortedEntries(t *testing.T) {
 		"extra entry": programs + "|",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, err := parseUpgradePackagePrograms(input); err == nil || got != nil {
+			if got, err := oasetup.ParseUpgradePackagePrograms(input); err == nil || got != nil {
 				t.Fatalf("invalid package program list read as %+v, %v", got, err)
 			}
 		})
@@ -50,13 +52,13 @@ func TestReadUpgradePredecessorProgramsBindsPackageAndPlatform(t *testing.T) {
 	stableMSI := strings.Repeat("b", 64)
 	previewProgram := "sha256:" + strings.Repeat("c", 64)
 	stableProgram := "sha256:" + strings.Repeat("d", 64)
-	preview := upgradePredecessorProgram{
+	preview := oasetup.UpgradePredecessorProgram{
 		Version: "5.4.3-preview.20260103.1", Platform: amd64, MSI: previewMSI, Name: console, Digest: previewProgram,
 	}
-	stable := upgradePredecessorProgram{
+	stable := oasetup.UpgradePredecessorProgram{
 		Version: "4.0.1", Platform: arm64, MSI: stableMSI, Name: console, Digest: stableProgram,
 	}
-	encode := func(rows ...upgradePredecessorProgram) []byte {
+	encode := func(rows ...oasetup.UpgradePredecessorProgram) []byte {
 		t.Helper()
 		data, err := json.MarshalIndent(rows, "", "  ")
 		if err != nil {
@@ -65,14 +67,14 @@ func TestReadUpgradePredecessorProgramsBindsPackageAndPlatform(t *testing.T) {
 		return append(data, '\n')
 	}
 	canonical := encode(preview, stable)
-	got, err := readUpgradePredecessorPrograms(canonical, amd64)
+	got, err := oasetup.ReadUpgradePredecessorPrograms(canonical, amd64)
 	if err != nil || len(got[console]) != 1 {
 		t.Fatalf("read x64 predecessor origins: %+v, %v", got, err)
 	}
 	if _, ok := got[console][previewProgram]; !ok {
 		t.Fatal("the x64 predecessor did not own its exact digest")
 	}
-	if _, err := readUpgradePredecessorPrograms(encode(preview), arm64); err == nil {
+	if _, err := oasetup.ReadUpgradePredecessorPrograms(encode(preview), arm64); err == nil {
 		t.Fatal("accepted an earlier package for a different platform")
 	}
 	wrongMSI := preview
@@ -88,7 +90,7 @@ func TestReadUpgradePredecessorProgramsBindsPackageAndPlatform(t *testing.T) {
 		"trailing additional value": append(bytes.Clone(canonical), '{', '}'),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if result, err := readUpgradePredecessorPrograms(data, amd64); err == nil || result != nil {
+			if result, err := oasetup.ReadUpgradePredecessorPrograms(data, amd64); err == nil || result != nil {
 				t.Fatalf("invalid predecessor roster read as %+v, %v", result, err)
 			}
 		})
@@ -96,22 +98,33 @@ func TestReadUpgradePredecessorProgramsBindsPackageAndPlatform(t *testing.T) {
 }
 
 func TestEmbeddedUpgradePredecessorTableIsTheReviewedFile(t *testing.T) {
-	reviewed, err := os.ReadFile("upgrade_predecessors.json")
-	if err != nil || !bytes.Equal(reviewed, embeddedUpgradePredecessorPrograms) {
-		t.Fatalf("embedded predecessor table differs from serve/upgrade_predecessors.json: %v", err)
+	reviewed, err := os.ReadFile(filepath.Join("internal", "oasetup", "upgrade_predecessors.json"))
+	if err != nil || !bytes.Equal(reviewed, oasetup.EmbeddedUpgradePredecessorPrograms) {
+		t.Fatalf("embedded predecessor table differs from serve/internal/oasetup/upgrade_predecessors.json: %v", err)
 	}
-	if _, err := currentUpgradePredecessorPrograms(); err != nil {
+	if _, err := oasetup.CurrentUpgradePredecessorPrograms(); err != nil {
 		t.Fatalf("embedded predecessor table: %v", err)
 	}
 }
 
-func TestEmbeddedPredecessorRosterAcceptsTheHandedOverPreview(t *testing.T) {
-	origins, err := currentUpgradePredecessorPrograms()
+// The roster names published releases only. The update from 0.9.0 keeps its
+// Panel and chat helper open by these rows; a preview's update stops them.
+func TestEmbeddedPredecessorRosterHoldsPublishedReleasesOnly(t *testing.T) {
+	var rows []oasetup.UpgradePredecessorProgram
+	if err := json.Unmarshal(oasetup.EmbeddedUpgradePredecessorPrograms, &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Version, "-preview.") {
+			t.Fatalf("the predecessor roster names the preview %s", row.Version)
+		}
+	}
+	origins, err := oasetup.ReadUpgradePredecessorPrograms(oasetup.EmbeddedUpgradePredecessorPrograms, "windows-x64")
 	if err != nil {
 		t.Fatal(err)
 	}
-	const preview = "sha256:74d83f6368bccf0c2a2b8f82cdc05ba2b3f93f96ea4581f834535de15cce4a78"
-	if _, ok := origins["openabstractions.exe"][preview]; !ok {
-		t.Fatal("the openabstractions.exe of 0.9.1-preview.20261220.4 cannot be moved aside by its update")
+	const published = "sha256:012fab3a0433bbe05b2a8400224e49c981efae1bd8732ba227c7a86278c8e7ce"
+	if _, ok := origins["openabstractions.exe"][published]; !ok {
+		t.Fatal("the openabstractions.exe of 0.9.0 cannot be moved aside by its update")
 	}
 }

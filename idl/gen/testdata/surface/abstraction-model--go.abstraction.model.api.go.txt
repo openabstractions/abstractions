@@ -90,6 +90,12 @@ const RepresentationKindOAArchive
 func RepresentationKindValues() []RepresentationKind
 func (RepresentationKind) IsKnown() bool
 func (RepresentationKind) Known() bool
+type PoolEvidence string
+const PoolEvidenceMeasured
+const PoolEvidenceEstimated
+func PoolEvidenceValues() []PoolEvidence
+func (PoolEvidence) IsKnown() bool
+func (PoolEvidence) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -226,6 +232,7 @@ type FitResult struct
   Entries []FitEntry
   Pick *int64
   Smallest *int64
+  PoolEvidence *PoolEvidence
 type RecipeFit struct
   Recipe string
   Title string
@@ -241,6 +248,7 @@ type RecipeFitResult struct
   PoolBytes int64
   Recipes []RecipeFit
   Pick *int64
+  PoolEvidence *PoolEvidence
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision

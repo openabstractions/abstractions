@@ -15,7 +15,9 @@ type pingAnswerer struct {
 func (p pingAnswerer) Write(line []byte) (int, error) {
 	var message RPC
 	if json.Unmarshal(line, &message) == nil && message.Method == "ping" {
-		go func() { _, _ = p.out.Write([]byte(`{"jsonrpc":"2.0","id":` + string(message.ID) + `,"result":{}}` + "\n")) }()
+		go func() {
+			_, _ = p.out.Write([]byte(`{"jsonrpc":"2.0","id":` + string(message.ID) + `,"result":{}}` + "\n"))
+		}()
 		return len(line), nil
 	}
 	return p.next.Write(line)

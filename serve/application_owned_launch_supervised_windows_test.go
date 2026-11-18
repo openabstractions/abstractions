@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -18,7 +19,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The supervised owned-launch test (FAC-P5, done/APP-LAUNCH-JOB.md) runs
+// The supervised owned-launch test (FAC-P5, decisions/APP-LAUNCH-JOB.md) runs
 // this test binary in two more TestMain modes (host_windows_test.go):
 //
 //	serve runtime --supervised owned-launch-child <dir>
@@ -35,7 +36,7 @@ import (
 // ownedLaunchSupervisedChild is the owned-launch-child mode.
 func ownedLaunchSupervisedChild(dir string) {
 	report := func(line string) { _ = os.WriteFile(filepath.Join(dir, "launch"), []byte(line), 0o600) }
-	self, err := os.Executable()
+	self, err := testProgramPath()
 	if err != nil {
 		report("error " + err.Error())
 		os.Exit(4)
@@ -50,7 +51,7 @@ func ownedLaunchSupervisedChild(dir string) {
 		report("error " + err.Error())
 		os.Exit(4)
 	}
-	image := ownedApplicationImage{program: self, pinned: true, recheck: func(context.Context) error { return nil }, close: func() error { return nil }}
+	image := oasetup.OwnedApplicationImage{Program: self, Pinned: true, Recheck: func(context.Context) error { return nil }, Close: func() error { return nil }}
 	binding := ownedApplicationBinding{application: "fixture", account: user.User.Sid.String(), desktop: "windows:" + strconv.FormatUint(uint64(session), 10),
 		runtimeEpoch: "epoch", manifestRevision: "revision", imageCode: "code"}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

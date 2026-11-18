@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"maps"
@@ -98,6 +99,7 @@ func TestIsolatedRuntimeAdmitsItsNamedOperatorProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := composeRights(options)
+	closeRightsAtCleanup(t, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,10 +111,7 @@ func TestIsolatedRuntimeAdmitsItsNamedOperatorProgram(t *testing.T) {
 	if !r.isPanel(want) {
 		t.Fatal("the admitted isolated development Panel lacks the Panel role")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	if r.operators[0] != identity.CanonicalProgramPath(filepath.Clean(exe)) {
 		t.Fatalf("the runtime's own program must stay first, the setter of installation rules: %v", r.operators)
 	}
@@ -188,7 +187,7 @@ func TestOperatorProgramIsRefusedOutsideAnIsolatedRuntime(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	panel := operatorProgramFixture(t)
-	installed, err := runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	installed, err := oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +253,7 @@ func TestOperatorProgramIsRefusedOutsideAnIsolatedRuntime(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	absent, err := runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	absent, err := oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +280,7 @@ func TestIsolatedXPCKeepsOperatorStateAndModeGuards(t *testing.T) {
 	if program, err := isolatedOperatorProgram(options); err != nil || program != identity.CanonicalProgramPath(filepath.Clean(panel)) {
 		t.Fatalf("isolated native operator = %q, %v", program, err)
 	}
-	installed, err := runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	installed, err := oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +305,7 @@ func TestOperatorProgramAcceptsAStateFolderNotYetMade(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	installed, err := runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	installed, err := oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +341,7 @@ func TestOperatorProgramRefusesRecordedInstalledStateUnderForgedEnvironment(t *t
 			t.Fatal(err)
 		}
 	}
-	installed, err := runtimeStateDir(runtime.GOOS, func(string) string { return local }, func() (string, error) { return home, nil })
+	installed, err := oasetup.RuntimeStateDir(runtime.GOOS, func(string) string { return local }, func() (string, error) { return home, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

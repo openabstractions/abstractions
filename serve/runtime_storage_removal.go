@@ -251,11 +251,10 @@ func (p *runtimeProviders) storageRemovalSources(ctx context.Context) []storages
 	return sources
 }
 
-// installedRemovalRule reports a permit the runtime wrote at installation,
-// or carried when the installation moved, never a rule the person wrote:
-// content.remove asked no question before this release, so no answer can
-// carry these reasons.
-func (r *runtimeRights) installedRemovalRule(record rwire.RuleRecord) bool {
+// installedRule reports a permit the runtime wrote at installation, or an
+// operator carried when the installation moved, never a rule the person
+// wrote: a person's rule or answer carries another reason.
+func (r *runtimeRights) installedRule(record rwire.RuleRecord) bool {
 	if !record.Rule.Permit || record.SetBy.Account != r.owner {
 		return false
 	}
@@ -302,7 +301,7 @@ func (r *runtimeRights) withdrawInstalledRemovalRules(options host.Options) erro
 				errs = append(errs, fmt.Errorf("rights: the removal rule on %s read %s", resource, rule.Outcome))
 				continue
 			}
-			if rule.Record == nil || !r.installedRemovalRule(*rule.Record) {
+			if rule.Record == nil || !r.installedRule(*rule.Record) {
 				continue
 			}
 			if err := r.policy.Revoke(subject, contentRemoveAction, resource); err != nil {

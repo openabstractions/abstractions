@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"testing"
 
@@ -55,13 +56,13 @@ func TestWindowsSignInStartFollowsConfirmedRegistration(t *testing.T) {
 	if read.Outcome != applications.OutcomePage || read.State == nil || *read.State != (applications.SignInStart{Wanted: true, Runtime: true, Presenter: true}) {
 		t.Fatalf("after confirmation = %+v", read)
 	}
-	if v, ok := f.values[presenterLogonName]; !ok || len(v.data) == 0 {
+	if v, ok := f.values[oasetup.PresenterLogonName]; !ok || len(v.Data) == 0 {
 		t.Fatal("reconciler wrote no presenter entry", f.values)
 	}
 
 	// A foreign value is reported as not in place, and nothing is changed.
 	writes := f.writes
-	f.values[presenterLogonName] = logonValue{kind: f.values[presenterLogonName].kind, data: []byte("f\x00o\x00\x00\x00")}
+	f.values[oasetup.PresenterLogonName] = oasetup.LogonValue{Kind: f.values[oasetup.PresenterLogonName].Kind, Data: []byte("f\x00o\x00\x00\x00")}
 	read = d.readSignInStart(ctx, operator, &host.signIn)
 	if read.State == nil || read.State.Presenter || !read.State.Runtime || f.writes != writes {
 		t.Fatalf("foreign presenter value read = %+v writes %d->%d", read, writes, f.writes)

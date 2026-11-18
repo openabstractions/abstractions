@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -31,17 +30,18 @@ func (r Runner) stepEngineChoices(state State, engine AppID) []AppID {
 	return selected
 }
 
-// The sentences Show details gives when this computer's graphics card fits
+// The sentences Show details gives when this PC's graphics card fits
 // a faster picture engine that the step cannot use yet.
 const (
-	stepNoEnginePackage = "the picture engine has no reviewed package for this computer"
+	stepNoEnginePackage = "the picture engine has no reviewed package for this PC"
 	fallbackNoPackage   = asks.SetupFallbackNoPackage
 	fallbackNoFeature   = asks.SetupFallbackNoFeature
 )
 
 // StepPictureEngine is the picture engine the setup step uses on this
 // computer, from Setup's ranked picture engines (Catalog.PictureEngines):
-// the first whose packages fit this computer's graphics card, whose package
+// the first whose packages fit this PC's graphics card and whose
+// recommended model fits its memory, whose package
 // plan is preparable here and whose provider feature this core has or can
 // add; the last, the fallback, otherwise. No app names it (ruling
 // 2026-11-28 adopters-declared-only 1.7). feature reads an engine's core
@@ -58,9 +58,9 @@ func (r Runner) StepPictureEngine(ctx context.Context, feature func(AppID) (Feat
 	if err != nil {
 		hardware = nil // an unreadable card fits no graphics-specific package
 	}
-	families := graphicsOf(hardware)
+	families, memory := graphicsOf(hardware), machineMemory()
 	for _, candidate := range engines[:len(engines)-1] {
-		if !catalog.engineFits(candidate, families) {
+		if !catalog.pictureEngineFitsMachine(candidate, families, memory) {
 			continue
 		}
 		status, err := feature(candidate)
@@ -116,7 +116,7 @@ func PictureHosts() []string {
 // (StepPictureEngine): the package plan,
 // what it still downloads and whether the packages and the provider feature
 // are installed. Reason is set when this Setup cannot prepare the engine
-// here, such as a package with no reviewed pin for this computer.
+// here, such as a package with no reviewed pin for this PC.
 func (r Runner) StepEngineOffer(ctx context.Context, feature FeatureStatus, engine AppID) (StepPictureOffer, error) {
 	state, err := r.Journal.Load(ctx)
 	if err != nil {
@@ -128,10 +128,6 @@ func (r Runner) StepEngineOffer(ctx context.Context, feature FeatureStatus, engi
 		return StepPictureOffer{}, err
 	}
 	offer := StepPictureOffer{Engine: engine, PlanID: plan.ID, Packages: selected, PackageLicenses: slices.Clone(plan.Licenses)}
-	if engine == checkedEngineApp && !r.checkedEngineStepReady(ctx, state) {
-		offer.Reason = errCheckedEngineOff.Error()
-		return offer, nil
-	}
 	if title := ownedComponentChanged(state, plan); title != "" {
 		// The step never replaces a package another plan installed.
 		offer.Reason = "this Setup's picture engine packages would replace the installed " + title
@@ -150,9 +146,6 @@ func (r Runner) StepEngineOffer(ctx context.Context, feature FeatureStatus, engi
 	}
 	installed := true
 	for _, component := range plan.Components {
-		if isCheckedEngine(component.ID) {
-			continue
-		}
 		effect := state.Effects[component.ID]
 		prior, had := planComponent(state.Plan, component.ID)
 		if !had || !sameArtifact(prior.Artifact, component.Artifact) || effect.Phase != Installed || r.installedTreeMissing(state, component.ID) != "" {
@@ -167,14 +160,6 @@ func (r Runner) StepEngineOffer(ctx context.Context, feature FeatureStatus, engi
 	return offer, nil
 }
 
-func (r Runner) checkedEngineStepReady(ctx context.Context, state State) bool {
-	if r.installedTreeMissing(state, checkedEngineComponent) != "" {
-		return false
-	}
-	ready, err := checkedEngineReadyAt(ctx, r.Journal, state)
-	return err == nil && ready
-}
-
 // StepEngine makes one transition toward the picture engine: it records the
 // package plan the answer approved, adds the provider feature through
 // addFeature, then advances the next automatic package. It answers true once
@@ -183,11 +168,6 @@ func (r Runner) StepEngine(ctx context.Context, offer StepPictureOffer, feature 
 	state, err := r.Journal.Load(ctx)
 	if err != nil {
 		return false, err
-	}
-	if offer.Engine == checkedEngineApp {
-		if state.Plan.ID != offer.PlanID || state.ApprovedPlanID != offer.PlanID || !r.checkedEngineStepReady(ctx, state) {
-			return false, errCheckedEnginePreEffectOff
-		}
 	}
 	if state.Plan.ID != offer.PlanID || state.ApprovedPlanID != state.Plan.ID {
 		// The answer approved exactly this plan; a different one is not
@@ -199,17 +179,7 @@ func (r Runner) StepEngine(ctx context.Context, offer StepPictureOffer, feature 
 		if plan.ID != offer.PlanID {
 			return false, errors.New("the reviewed picture engine packages changed; set up again")
 		}
-		// An unrelated engine's offer can keep an exact failed checked-engine
-		// package already carried by this plan. The save keeps it inert.
-		carried := offer.Engine != checkedEngineApp && slices.Contains(plan.Selected, checkedEngineApp) &&
-			state.Effects[checkedEngineComponent].Phase == Failed &&
-			slices.Equal(plan.Selected, r.stepEngineChoices(state, offer.Engine))
-		if carried {
-			_, err = r.Journal.savePlan(ctx, plan, &state)
-		} else {
-			_, err = r.Start(ctx, offer.Packages)
-		}
-		if err != nil {
+		if _, err := r.Start(ctx, offer.Packages); err != nil {
 			return false, err
 		}
 	}
@@ -228,36 +198,7 @@ func (r Runner) StepEngine(ctx context.Context, offer StepPictureOffer, feature 
 			return false, errors.New("the local picture engine feature was not added")
 		}
 	}
-	if offer.Engine != checkedEngineApp {
-		return r.AdvanceAutomatic(ctx)
-	}
-	// The feature read can finish after a different plan or effect was
-	// saved. Keep the approved target bound to this step through readback.
-	current, err := r.Journal.Load(ctx)
-	if err != nil {
-		return false, err
-	}
-	id := checkedEngineComponent
-	if current.ApprovedPlanID != offer.PlanID || !reflect.DeepEqual(current.Plan, state.Plan) ||
-		!reflect.DeepEqual(current.Effects[id], state.Effects[id]) ||
-		!reflect.DeepEqual(current.EngineDeclarations[checkedEngineApp], state.EngineDeclarations[checkedEngineApp]) {
-		return false, errCheckedEngineOff
-	}
-	if !r.checkedEngineStepReady(ctx, current) {
-		return false, errCheckedEngineOff
-	}
-	latest, err := r.Journal.Load(ctx)
-	if err != nil {
-		return false, err
-	}
-	if latest.ApprovedPlanID != offer.PlanID || !reflect.DeepEqual(latest.Plan, current.Plan) ||
-		!reflect.DeepEqual(latest.Effects[id], current.Effects[id]) ||
-		!reflect.DeepEqual(latest.EngineDeclarations[checkedEngineApp], current.EngineDeclarations[checkedEngineApp]) {
-		return false, errCheckedEngineOff
-	}
-	// This engine is already installed. Reading its readiness starts no
-	// package transition. Other engines advance from their own steps.
-	return true, nil
+	return r.AdvanceAutomatic(ctx)
 }
 
 // NextAutomatic names the component of the approved plan that advances next
@@ -276,7 +217,7 @@ func (s Status) NextAutomatic() string {
 	}
 	for _, component := range s.Plan.Components {
 		row, ok := rows[component.ID]
-		if !ok || row.Effect.Removing || isCheckedEngine(component.ID) {
+		if !ok || row.Effect.Removing {
 			continue
 		}
 		phase := row.Effect.Phase
@@ -326,7 +267,7 @@ func (r Runner) AdvanceAutomatic(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !status.CurrentCatalog || !status.Plan.Preparable {
-		return false, errors.New("the approved packages cannot be prepared on this computer")
+		return false, errors.New("the approved packages cannot be prepared on this PC")
 	}
 	if next := status.NextAutomatic(); next != "" {
 		_, err := r.AdvanceAutomaticComponent(ctx, next)
@@ -338,9 +279,6 @@ func (r Runner) AdvanceAutomatic(ctx context.Context) (bool, error) {
 	}
 	done := true
 	for _, component := range status.Plan.Components {
-		if isCheckedEngine(component.ID) {
-			continue
-		}
 		row, ok := rows[component.ID]
 		if !ok {
 			return false, fmt.Errorf("%s has no setup record", component.Title)

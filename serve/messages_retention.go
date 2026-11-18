@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -185,7 +186,7 @@ func (s *messageStore) collectExpiryPages(ctx context.Context, folder string, no
 			return removed, errors.Join(append(problems, err)...)
 		}
 		token, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !agentHex(token, 24) || reachable[token] {
+		if !ok || !oasetup.AgentHex(token, 24) || reachable[token] {
 			continue
 		}
 		settled := func(raw []byte) bool {
@@ -225,7 +226,7 @@ func messageRetentionPassed(expiresMs int64, now time.Time, grace time.Duration)
 // its delivery report is in the sender's events or none is owed, and its
 // audit lines were written or it has none.
 func messageTombstoneSettled(t messageExpiredRecord) bool {
-	if t.Profile != "messages-expired@1" || !agentHex(t.Token, 24) {
+	if t.Profile != "messages-expired@1" || !oasetup.AgentHex(t.Token, 24) {
 		return false
 	}
 	if t.Delivery == nil {
@@ -256,7 +257,7 @@ func (s *messageStore) collectTombstones(ctx context.Context, folders map[string
 			return removed, errors.Join(append(problems, err)...)
 		}
 		key, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !agentHex(key, 32) {
+		if !ok || !oasetup.AgentHex(key, 32) {
 			continue
 		}
 		gone, err := s.removeTombstone(ctx, folders, key, unsettled, now, grace)

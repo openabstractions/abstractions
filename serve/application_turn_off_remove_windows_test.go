@@ -7,8 +7,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"log/slog"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,10 +30,7 @@ func placeRemovalImage(t *testing.T, mode string) string {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	raw, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -69,14 +67,14 @@ func TestTurnOffRemovalAdmitsTheInstalledImage(t *testing.T) {
 	given := 0
 	saved := connectionRemoveRun
 	t.Cleanup(func() { connectionRemoveRun = saved })
-	connectionRemoveRun = func(ctx context.Context, image ownedApplicationImage, binding ownedApplicationBinding, args []string) error {
+	connectionRemoveRun = func(ctx context.Context, image oasetup.OwnedApplicationImage, binding ownedApplicationBinding, args []string) error {
 		given++
-		defer image.close()
-		if err := image.admit(ctx); err != nil {
+		defer image.Close()
+		if err := image.Admit(ctx); err != nil {
 			t.Errorf("the held image does not admit: %v", err)
 		}
-		if _, ok := ctx.Deadline(); !ok || !samePrograms(image.program, program) || len(args) != 1 || args[0] != "--oa-connection-remove" || binding.account != run.d.owner {
-			t.Errorf("the removal was given %q %q for %s", image.program, args, binding.account)
+		if _, ok := ctx.Deadline(); !ok || !oasetup.SamePrograms(image.Program, program) || len(args) != 1 || args[0] != "--oa-connection-remove" || binding.account != run.d.owner {
+			t.Errorf("the removal was given %q %q for %s", image.Program, args, binding.account)
 		}
 		return nil
 	}
@@ -131,7 +129,7 @@ func TestTurnOffRemovalStartsTheInstalledImage(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			program := placeRemovalImage(t, mode)
 			folder := filepath.Dir(program)
-			image := ownedApplicationImage{program: program, pinned: true, recheck: func(context.Context) error { return nil }, close: func() error { return nil }}
+			image := oasetup.OwnedApplicationImage{Program: program, Pinned: true, Recheck: func(context.Context) error { return nil }, Close: func() error { return nil }}
 			binding := ownedApplicationBinding{application: "comfyui", account: user.User.Sid.String(), desktop: desktop}
 			ctx := t.Context()
 			cancel := func() {}

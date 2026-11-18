@@ -14,7 +14,7 @@ import (
 // capability names, belongs in Technical details.
 const (
 	sentenceRuntimeTwice       = "OpenAbstractions is installed twice on this PC. Remove one copy in Windows Settings, then retry."
-	sentenceRuntimeUnavailable = "OpenAbstractions isn't running right now. Retry in a moment."
+	sentenceRuntimeUnavailable = "OpenAbstractions isn't running right now. Try again in a moment."
 	sentenceDownloads          = "Downloads are unavailable. Check the internet connection."
 	sentenceNotPublished       = "This download isn't published yet. Try again later."
 )

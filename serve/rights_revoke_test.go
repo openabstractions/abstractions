@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -66,6 +67,6 @@ func TestRightsRevokeSaysWhetherARuleMatched(t *testing.T) {
 		append([]string{"revoke", "--action", "abstraction.credentials/apply"}, scope...),
 	} {
 		_, err := runRightsCommand(t, append(bad, "--endpoint", options.endpoint)...)
-		assertExit(t, err, exitUsage, strings.Join(bad, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(bad, " "))
 	}
 }

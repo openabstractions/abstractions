@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksresponderwait "github.com/openabstractions/abstraction-asks/go/abstraction/asks/responderwait"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -166,7 +169,7 @@ func TestRuntimeResponderWaitOmitsLivePermissionRequests(t *testing.T) {
 	if err := json.Unmarshal(runHelper(t, program, runtimeFlags{endpoint: options.QuestionEndpoint}, "permission-wait", typed.ID), &view); err != nil {
 		t.Fatal(err)
 	}
-	if page := view.Waiting; page.Outcome != askclient.OutcomePage || len(page.IDs) != 0 || !page.Complete {
+	if page := view.Waiting; page.Outcome != asksresponderwait.OutcomePage || len(page.IDs) != 0 || !page.Complete {
 		t.Fatal("permission questions appeared in responder-wait", page)
 	}
 	for _, answer := range view.Answers {
@@ -185,20 +188,20 @@ func TestRuntimeResponderWaitOmitsLivePermissionRequests(t *testing.T) {
 }
 
 type permissionWaitFixtureView struct {
-	Waiting askclient.WaitingPage
+	Waiting asksresponderwait.WaitingPage
 	Answers [2]askswire.ResponderDecision
 }
 
 func readPermissionWaitFixture(ctx context.Context, transport listen.FrameClient, id string) (permissionWaitFixtureView, error) {
 	var view permissionWaitFixtureView
 	var err error
-	view.Waiting, err = askclient.NewResponderWaitWithTransport(transport).ListWaitingContext(ctx, "", 16)
+	view.Waiting, err = asksresponderwait.NewResponderWaitClient(transport.WithContext(ctx)).ListWaiting("", 16)
 	if err != nil {
 		return view, err
 	}
-	responder := askclient.NewResponderWithTransport(transport)
+	responder := askswire.NewQuestionResponderClient(transport.WithContext(ctx))
 	for i, option := range []string{"allow", "refuse"} {
-		view.Answers[i], err = responder.AnswerContext(ctx, id, option)
+		view.Answers[i], err = responder.Answer(id, option)
 		if err != nil {
 			return view, err
 		}
@@ -358,7 +361,7 @@ func TestRuntimeApplicationPermissionNativeConsentLifecycle(t *testing.T) {
 			})
 			called := make(chan error, 1)
 			go func() {
-				_, err := askclient.NewResponderWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).RequestAnsweringContext(t.Context())
+				_, err := askswire.NewQuestionResponderClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}.WithContext(t.Context())).RequestAnswering()
 				called <- err
 			}()
 			var pending asks.Record
@@ -465,6 +468,12 @@ func TestRuntimeApplicationPermissionNativeConsentLifecycle(t *testing.T) {
 
 func typedRuntime(t *testing.T) (*runtimeAsks, rwire.Subject) {
 	t.Helper()
+	return typedRuntimeAt(t, filepath.Join(t.TempDir(), "rights.json"))
+}
+
+// typedRuntimeAt is typedRuntime over the rights file at rightsPath.
+func typedRuntimeAt(t *testing.T, rightsPath string) (*runtimeAsks, rwire.Subject) {
+	t.Helper()
 	a, _ := firstUseBook(t)
 	base, err := rights.NewDefinitionCatalog(nil, nil)
 	if err != nil {
@@ -490,14 +499,12 @@ func typedRuntime(t *testing.T) (*runtimeAsks, rwire.Subject) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := rights.LoadDecisionPolicyWithDefinitions(filepath.Join(t.TempDir(), "rights.json"), []string{typedTestAction}, catalog)
+	policy, err := rights.LoadDecisionPolicyWithDefinitions(rightsPath, []string{typedTestAction}, catalog)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	subject := rwire.Subject{Account: a.rights.owner, Program: identity.CanonicalProgramPath(program)}
 	a.rights.policy, a.rights.typedFirstUse = policy, a.admitTypedService
 	return a, subject
@@ -560,6 +567,22 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 	if err = h.EnablePermissionObservation(a.observePermission); err != nil {
 		t.Fatal(err)
 	}
+	// The runtime saves the person's recorded Allow by itself. Its save stops
+	// at the fence until the observer below waits, so the observer sees the
+	// Allow before its rule and is woken by the commit.
+	fenced, releaseSave := make(chan struct{}), make(chan struct{})
+	var fenceOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseSave) }) }
+	defer release()
+	a.flights.afterFence = func() {
+		fenceOnce.Do(func() {
+			close(fenced)
+			select {
+			case <-releaseSave:
+			case <-t.Context().Done():
+			}
+		})
+	}
 	stopFollowing := a.followRights(t.Context())
 	defer stopFollowing()
 	if err = h.EnableOperator(func(context.Context, *identity.Peer) error { return nil }); err != nil {
@@ -582,10 +605,10 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	app, operator := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	app, operator := askswire.NewPermissionApplicationClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	selection := typedTestSelection(true)
 	intent := askswire.PermissionIntent{RequestKey: "typed-all", Selection: &selection, Purpose: "Read saved values"}
-	observation, err := app.RequestContext(ctx, intent)
+	observation, err := app.WithContext(ctx).Request(intent)
 	if err != nil || observation.Outcome != askswire.PermissionOutcomePending || observation.Answer == nil {
 		t.Fatalf("request %+v %v", observation, err)
 	}
@@ -597,7 +620,12 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 	if _, err = operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil {
 		t.Fatal(err)
 	}
-	beforeCommit, err := app.ObserveQuestionContext(ctx, id, 0)
+	select {
+	case <-fenced:
+	case <-testWait(t):
+		t.Fatal("the runtime did not start saving the recorded Allow")
+	}
+	beforeCommit, err := app.WithContext(ctx).ObserveQuestion(id, 0)
 	if err != nil || beforeCommit.Observation.Outcome != askswire.PermissionOutcomePending {
 		t.Fatal("recorded Allow supplied authority", beforeCommit, err)
 	}
@@ -609,31 +637,37 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 	}
 	observed := make(chan askswire.PendingQuestion, 1)
 	go func() {
-		out, e := app.ObserveQuestionContext(ctx, id, 1000)
+		out, e := app.WithContext(ctx).ObserveQuestion(id, 1000)
 		if e != nil {
 			t.Error(e)
 		}
 		observed <- out
 	}()
-	waitUntil := time.Now().Add(time.Second)
+	waiting := time.NewTicker(time.Millisecond)
 	for a.book.Gate().Waiting() == 0 {
-		if time.Now().After(waitUntil) {
+		select {
+		case out := <-observed:
+			t.Fatal("permission observation returned without waiting", out)
+		case <-waiting.C:
+		case <-testWait(t):
 			t.Fatal("permission observation did not wait")
 		}
-		time.Sleep(time.Millisecond)
 	}
-	policyClient := rightsclient.NewSelectorOperatorWithTransport(listen.FrameClient{Endpoint: endpoint + "-rights", Server: fixtureServer(endpoint + "-rights")})
-	result, err := grants.RetryPermissionEffect(ctx, operator, policyClient, subject.Account, id)
-	if err != nil || result.Edit == nil || result.Edit.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatalf("effect %+v %v", result, err)
-	}
+	waiting.Stop()
+	release()
 	select {
 	case out := <-observed:
 		if out.Observation.Outcome != askswire.PermissionOutcomePermitted || out.Observation.PolicyRevision == "" {
 			t.Fatal(out)
 		}
-	case <-time.After(2 * time.Second):
+	case <-testWait(t):
 		t.Fatal("committed effect failed to wake permission observer")
+	}
+	// The Panel's Retry of the saved Allow reads applied.
+	policyClient := rightsclient.NewSelectorOperatorWithTransport(listen.FrameClient{Endpoint: endpoint + "-rights", Server: fixtureServer(endpoint + "-rights")})
+	result, err := grants.RetryPermissionEffect(ctx, operator, policyClient, subject.Account, id)
+	if err != nil || result.Edit == nil || result.Edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("effect %+v %v", result, err)
 	}
 	current := a.rights.policy.CheckPermissionEffectContext(ctx, *details.Effect, "")
 	if permissionDisposition(current, 1) != askswire.PermissionOutcomePermitted {
@@ -687,7 +721,7 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 	if permissionDisposition(current, 1) != askswire.PermissionOutcomePending {
 		t.Fatalf("Undo left permission %+v", current)
 	}
-	afterUndo, err := app.ObserveQuestionContext(ctx, id, 0)
+	afterUndo, err := app.WithContext(ctx).ObserveQuestion(id, 0)
 	if err != nil || afterUndo.Observation.Outcome != askswire.PermissionOutcomePending {
 		t.Fatal("old Allow survived Undo", afterUndo, err)
 	}
@@ -696,7 +730,7 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeConflict || permissionDisposition(a.rights.policy.CheckPermissionEffectContext(ctx, *details.Effect, ""), 1) != askswire.PermissionOutcomePending {
 		t.Fatalf("completed occurrence revived Undo: %+v %v", edit, err)
 	}
-	observation, err = app.RequestContext(ctx, intent)
+	observation, err = app.WithContext(ctx).Request(intent)
 	if err != nil || observation.Outcome != askswire.PermissionOutcomeAnswered || observation.Answer.ID != id {
 		t.Fatalf("immutable request replay %+v %v", observation, err)
 	}

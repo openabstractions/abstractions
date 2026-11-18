@@ -8,7 +8,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -34,13 +33,13 @@ var resourceWindowOpen = win.OpenWebView2
 // the Panel draws no native question (ARCHITECTURE.md).
 func fail(native bool, err error) {
 	if !native {
-		log.Fatal(err)
+		panelFatal(err)
 	}
-	log.Print(err)
+	slog.Warn("panel failed", "component", "panel", "cause", err)
 	if errors.Is(err, errNoWebView2) {
 		ctx, cancel := context.WithTimeout(context.Background(), trayAnswerBudget)
 		if err := postPresenterNotice(ctx, webView2MissingNotice); err != nil {
-			log.Printf("WebView2 notice: %v", err)
+			slog.Warn("WebView2 notice failed", "component", "WebView2 notice", "cause", err)
 		}
 		cancel()
 	}
@@ -65,7 +64,7 @@ const (
 // errNoWebView2 is what a person sees when Windows lacks the WebView2
 // runtime. The Panel opens no listener and no browser then; the browser is
 // the developer mode, -native=false.
-var errNoWebView2 = errors.New("The Panel window needs the Microsoft Edge WebView2 Runtime, which is not installed on this computer.")
+var errNoWebView2 = errors.New("The Panel window needs the Microsoft Edge WebView2 Runtime, which is not installed on this PC.")
 
 const panelScreenshotReadyPath = "/native-panel-screenshot-ready"
 const panelScreenshotReadySignal = "oa-panel-page-ready"
@@ -176,6 +175,10 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 			serve.SettingsInstance = panelExplicit.Endpoint
 		}
 		serve.Page = run.start.name
+		// While a click runs, closing the window hides it and keeps its
+		// settings instance: opening the Panel again shows this window and
+		// its running clicks.
+		serve.HoldOnClose = panelClicks.running
 		serve.OpenPage = run.pageHandoff(panelResourceOriginWindows)
 	}
 	if run.owned != nil {

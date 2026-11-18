@@ -6,13 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/openabstractions/abstraction-identity/go/budget"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
@@ -20,6 +21,7 @@ import (
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
 	download "github.com/openabstractions/abstraction-download/go"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
+	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -47,6 +49,14 @@ type runtimeCredentials struct {
 	// release lets go of the platform store once the holder stops serving
 	// (credentials OpenPlatformStore); nil holds nothing.
 	release func()
+	// pairingKeys is the secure store this runtime keeps its pairing key in;
+	// nil when the account has none.
+	pairingKeys *pairingKeyStoreRef
+	// pairingRoot is the state folder pairingKeys is named for.
+	pairingRoot string
+	// revokedPermits is the start's pass over revoked keys whose permits a
+	// stop left in place; close waits for it.
+	revokedPermits sync.WaitGroup
 	// hostedCredential names the credential a hosted model server declares
 	// (composeInference reads the router's hosts); nil names none.
 	hostedCredential func(host string) string
@@ -54,6 +64,12 @@ type runtimeCredentials struct {
 	// keyWrapProviders are the providers whose model host the credentials
 	// host admits on wrap@1 (designateKeyWrap); nil admits none.
 	keyWrapProviders atomic.Pointer[runtimeProviders]
+	// asks is the runtime's question book once composed; the file store
+	// question waits for it (noSecureStore).
+	asks atomic.Pointer[runtimeAsks]
+	// storeDir is the credentials folder; report hears what no reply carries.
+	storeDir string
+	report   func(error)
 }
 
 // credentialsState is the runtime's private credentials and rights state, or ""
@@ -67,7 +83,7 @@ func credentialsState(options runtimeFlags) (string, error) {
 			return "", nil
 		}
 	}
-	return runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	return oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 }
 
 // credentialsEndpoints follow the runtime's own endpoint selection: installed
@@ -150,7 +166,7 @@ func isolatedOperatorProgramWithState(options runtimeFlags, create bool) (string
 	if err := localPath(options.stateDir); err != nil {
 		return "", fmt.Errorf("runtime: --operator-program needs a state directory on a local drive, not the share, device or network drive %q: %w", options.stateDir, err)
 	}
-	if err := resetSafePath(context.Background(), options.stateDir); err != nil {
+	if err := oasetup.ResetSafePath(context.Background(), options.stateDir); err != nil {
 		return "", fmt.Errorf("runtime: --operator-program cannot admit state directory: %w", err)
 	}
 	info, err := statPath(path)
@@ -199,7 +215,7 @@ func isolatedOperatorProgramWithState(options runtimeFlags, create bool) (string
 // AppData\Local (layout.AccountLocalAppData) and the LocalAppData known
 // folder. A state directory that is any of them is the installed runtime's.
 func installedRuntimeStates() ([]string, error) {
-	env, err := runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	env, err := oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +226,7 @@ func installedRuntimeStates() ([]string, error) {
 	recordedHome := func() (string, error) { return home, nil }
 	if runtime.GOOS != "windows" {
 		// The recorded state lies where XDG_DATA_HOME's default puts it.
-		account, err := runtimeStateDir(runtime.GOOS, func(string) string { return "" }, recordedHome)
+		account, err := oasetup.RuntimeStateDir(runtime.GOOS, func(string) string { return "" }, recordedHome)
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +243,7 @@ func installedRuntimeStates() ([]string, error) {
 		}
 		// The local data folder is the one variable the Windows state
 		// folder reads.
-		state, err := runtimeStateDir(runtime.GOOS, func(string) string { return dir }, recordedHome)
+		state, err := oasetup.RuntimeStateDir(runtime.GOOS, func(string) string { return dir }, recordedHome)
 		if err != nil {
 			return nil, err
 		}
@@ -267,42 +283,18 @@ func distinctState(state, installed string) error {
 	return nil
 }
 
-// sameFolder reports whether a and b name one folder. When both exist it
-// compares file identity (identity.SameFile), so a short 8.3 name, a
-// junction or symbolic link and a \\?\ prefix compare equal. A side off a
-// local drive, such as a loopback share, is never opened (identity
-// LocalPath): sameFolder answers identity's refusal, so distinctState
-// refuses it. When either is absent it compares resolved paths: each one's
-// nearest existing ancestor with links resolved, joined to the missing
-// rest. That decides before creation, when both are absent; with one present
-// and one absent the resolved paths cannot match, since a match would make
-// the absent one exist.
-// The names of the folders still to be created decide as identity.SamePathName
-// compares them: a collision check before placement.
+// sameFolder reports whether a and b name one folder, as the volume holding
+// them decides (fileid.SamePath): file identity when both exist, so a short
+// 8.3 name, a junction or symbolic link and a \\?\ prefix compare equal, and
+// for folders still to be made their nearest existing folder's rule. A side
+// off a local drive, such as a loopback share, is never opened: sameFolder
+// answers false with the refusal, and distinctState refuses it.
 func sameFolder(a, b string) (bool, error) {
-	same, err := identity.SameFile(a, b)
-	if err == nil {
-		return same, nil
-	}
-	if errors.Is(err, identity.ErrNotLocalPath) || errors.Is(err, identity.ErrLocalityUnknown) {
-		return false, err
-	}
-	_, errA := statPath(a)
-	_, errB := statPath(b)
-	for _, err := range []error{errA, errB} {
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return false, err
-		}
-	}
-	resolvedA, err := resolvePath(a)
+	same, err := fileid.SamePath(a, b)
 	if err != nil {
 		return false, err
 	}
-	resolvedB, err := resolvePath(b)
-	if err != nil {
-		return false, err
-	}
-	return identity.SamePathName(filepath.Clean(resolvedA), filepath.Clean(resolvedB)), nil
+	return same, nil
 }
 
 // resolvePath resolves a path's nearest existing ancestor, the path itself
@@ -333,10 +325,10 @@ func resolvePath(path string) (string, error) {
 func operatorSiblings(exe, isolatedPanel string) ([]string, panelRoster) {
 	operators := []string{exe}
 	panels := panelRoster{reserved: []string{exe}}
-	panelName := oaProgramFiles([]string{oaPanelProgramStem})[0]
-	presenterName := oaProgramFiles([]string{oaPresenterProgramStem})[0]
+	panelName := oasetup.OaProgramFiles([]string{oasetup.OaPanelProgramStem})[0]
+	presenterName := oasetup.OaProgramFiles([]string{oasetup.OaPresenterProgramStem})[0]
 	var installedPanel, installedPresenter string
-	for _, name := range oaProgramFiles(oaProgramStems) {
+	for _, name := range oasetup.OaProgramFiles(oasetup.OaProgramStems) {
 		sibling := filepath.Join(filepath.Dir(exe), name)
 		if name != panelName {
 			panels.reserved = append(panels.reserved, sibling)
@@ -359,6 +351,16 @@ func operatorSiblings(exe, isolatedPanel string) ([]string, panelRoster) {
 	}
 	if isolatedPanel != "" && reservedIsolatedPanelName(isolatedPanel) {
 		isolatedPanel = ""
+	}
+	configure := func(program string) {
+		_, err := os.Stat(program)
+		panels.configured = append(panels.configured, configuredPanel{path: program, present: err == nil || !errors.Is(err, fs.ErrNotExist)})
+	}
+	if slices.ContainsFunc(oasetup.OaProgramFiles(oasetup.OaRuntimeProgramStems), func(name string) bool { return identity.SamePathName(name, filepath.Base(exe)) }) {
+		configure(filepath.Join(filepath.Dir(exe), panelName))
+	}
+	if isolatedPanel != "" {
+		configure(isolatedPanel)
 	}
 	ctx := context.Background()
 	for _, program := range []string{installedPanel, isolatedPanel} {
@@ -388,8 +390,8 @@ func operatorSiblings(exe, isolatedPanel string) ([]string, panelRoster) {
 // filename spellings. This input rule can only withhold the Panel role.
 func reservedIsolatedPanelName(program string) bool {
 	stem := programFileStem(identity.NormalizeSubjectProgram(program))
-	for _, reserved := range append(oaProgramStems, oaWindowlessStem) {
-		if reserved != oaPanelProgramStem && strings.EqualFold(stem, reserved) {
+	for _, reserved := range append(oasetup.OaProgramStems, oasetup.OaWindowlessStem) {
+		if reserved != oasetup.OaPanelProgramStem && strings.EqualFold(stem, reserved) {
 			return true
 		}
 	}
@@ -411,9 +413,9 @@ func composeCredentials(options runtimeFlags, r *runtimeRights, report func(erro
 	if err != nil {
 		return nil, err
 	}
-	c := &runtimeCredentials{runtimeRights: r, endpoint: endpoint}
 	dir := filepath.Join(state, "credentials")
-	config := credentials.Config{Namespace: namespace, StatePath: filepath.Join(dir, "holder.json"), MachineScope: credentials.MachineScopeAccount(c.owner), OnError: report}
+	c := &runtimeCredentials{runtimeRights: r, endpoint: endpoint, storeDir: dir, report: report}
+	config := credentials.Config{Namespace: namespace, StatePath: filepath.Join(dir, "holder.json"), MachineScope: credentials.MachineScopeAccount(c.owner), OnError: report, TombstoneRetention: options.credentialsTombstoneRetention}
 	// Engine check's own runtime opens no platform store: its holder's store
 	// is none, and it reaches no secret of the person's (architect ruling
 	// 48a.1).
@@ -421,6 +423,11 @@ func composeCredentials(options runtimeFlags, r *runtimeRights, report func(erro
 		if config.Backend, c.release, err = credentials.OpenPlatformStore(dir, namespace, c.owner, report); err != nil {
 			report(fmt.Errorf("credentials: no platform store: %w", err))
 			config.Backend = nil
+		}
+		if config.Backend != nil {
+			c.pairingKeys = &pairingKeyStoreRef{store: backendPairingKeys{backend: config.Backend, prefix: pairingKeyPrefix(namespace, c.owner)}, previous: otherLinuxPairingStores(dir, config.Backend.Name(), pairingKeyPrefix(namespace, c.owner))}
+			c.pairingRoot = state
+			setPairingKeyStore(state, c.pairingKeys)
 		}
 	}
 	// A composition that fails here serves no holder and holds no store.
@@ -433,6 +440,17 @@ func composeCredentials(options runtimeFlags, r *runtimeRights, report func(erro
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(err)
 	}
+	if r.policy != nil {
+		policy := r.policy
+		config.RevokePermits = func(ctx context.Context, account, name string) error {
+			target, err := credentials.PrepareCredentialTarget(name)
+			if err != nil {
+				return err
+			}
+			_, err = policy.RevokeResourcePermits(ctx, account, grants.FullControlActions(), credentials.ResourceFor(name), target)
+			return err
+		}
+	}
 	if c.holder, err = credentials.Open(config); err != nil {
 		return fail(err)
 	}
@@ -442,6 +460,8 @@ func composeCredentials(options runtimeFlags, r *runtimeRights, report func(erro
 	}
 	c.host.OnError = report
 	c.host.KeyWrapCaller = c.keyWrapCaller
+	c.host.NoSecureStore = c.noSecureStore
+	c.host.OperatorGate = c.operatorGate
 	// Grammar is loaded before credentials composition. Actual served flags
 	// are frozen by Rights configure before any receiving endpoint is served.
 	if r.policy != nil && r.policy.Definitions != nil && r.policy.Definitions.HasSelectors() {
@@ -626,7 +646,7 @@ func (c *runtimeCredentials) applyInferenceCredential(ctx context.Context, use c
 // call's minimum revision, within the caller's deadline. It reports false when
 // the read ran out of time or was cancelled.
 func (c *runtimeCredentials) pairedUseCheck(ctx context.Context, bound rwire.Subject, request rwire.LegacyOperationRequest, minimum string) (rwire.Decision, bool) {
-	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
+	ctx, cancel := decisionStep(ctx)
 	defer cancel()
 	decision := c.policy.CheckLegacyOperationAtLeastRevisionContext(ctx, bound, request, minimum).Decision
 	return decision, ctx.Err() == nil
@@ -760,10 +780,28 @@ func (c *runtimeCredentials) configure(o *host.Options) {
 
 // close releases a composed host the runtime never took over, and the
 // platform store once the runtime stops serving.
+// finishRevokedPermits removes, beside the start, the permits of keys revoked
+// before a stop that left them in place. Store under such a name finishes its
+// own key first, so nothing waits for this pass.
+func (c *runtimeCredentials) finishRevokedPermits(ctx context.Context) {
+	if c == nil || c.holder == nil {
+		return
+	}
+	c.revokedPermits.Add(1)
+	go func() {
+		defer c.revokedPermits.Done()
+		c.holder.FinishRevokedPermits(ctx)
+	}()
+}
+
 func (c *runtimeCredentials) close() {
 	if c != nil {
+		c.revokedPermits.Wait()
 		//unchecked: close has no return value to report a close failure through
 		c.host.Close()
+		if c.pairingKeys != nil {
+			dropPairingKeyStore(c.pairingRoot, c.pairingKeys)
+		}
 		if c.release != nil {
 			c.release()
 		}
@@ -993,4 +1031,24 @@ func (c *runtimeCredentials) localScopeSubject(scope string) (cwire.Subject, err
 		}
 	}
 	return cwire.Subject{}, download.CredentialRefusal("", "not_permitted")
+}
+
+// offerCredentialsOf lists an account's saved credentials from holder,
+// metadata only, every page.
+func offerCredentialsOf(holder *credentials.Holder) offerCredentialLister {
+	return func(account string) ([]cwire.Metadata, error) {
+		var out []cwire.Metadata
+		cursor := ""
+		for {
+			page := holder.List(account, cursor, 64)
+			if page.Outcome != cwire.PageOutcomePage {
+				return nil, fmt.Errorf("credentials list: %s", page.Outcome)
+			}
+			out = append(out, page.Records...)
+			if page.Complete || page.Next == "" || page.Next == cursor {
+				return out, nil
+			}
+			cursor = page.Next
+		}
+	}
 }

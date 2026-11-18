@@ -17,7 +17,6 @@ import (
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
-	cclient "github.com/openabstractions/abstraction-credentials/go/client"
 	cservice "github.com/openabstractions/abstraction-credentials/go/service"
 	fwire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go-core/resolution"
@@ -53,7 +52,7 @@ func (d *decider) decide(ctx context.Context, s cwire.Subject, action, resource 
 	if err != nil {
 		return "", err
 	}
-	return string(v.Outcome), nil
+	return v.Outcome.String(), nil
 }
 
 // subjectFor returns the last holder subject whose program satisfies match.
@@ -172,13 +171,13 @@ func TestResolvedCredentials(t *testing.T) {
 		}
 	}()
 
-	holderClient := cclient.NewHolderWithTransport(resolve(ctx, t, o.Endpoint, credentials.HolderContract))
-	applier := cclient.NewApplierWithTransport(resolve(ctx, t, o.Endpoint, credentials.ApplierContract))
+	holderClient := cwire.NewHolderClient(resolve(ctx, t, o.Endpoint, credentials.HolderContract))
+	applier := cwire.NewApplierClient(resolve(ctx, t, o.Endpoint, credentials.ApplierContract))
 	registration := cwire.Registration{Name: "hf", Kind: "bearer", Secret: []byte(secret),
 		Scope: cwire.Scope{Targets: []string{"huggingface.co", "cdn-lfs.huggingface.co"}, Consumers: []string{executor}}}
 
 	// 1. No holder.manage rule: forbidden, and the store holds nothing.
-	if r := must(holderClient.Store(ctx, "", registration)); r.Outcome != "forbidden" {
+	if r := must(holderClient.WithContext(ctx).Store("", registration)); r.Outcome.String() != "forbidden" {
 		t.Fatalf("store before grant: %+v", r)
 	}
 	cli, ok := d.subjectFor(func(p string) bool { return true })
@@ -190,8 +189,8 @@ func TestResolvedCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stored := must(holderClient.Store(ctx, "", registration))
-	if stored.Outcome != "stored" {
+	stored := must(holderClient.WithContext(ctx).Store("", registration))
+	if stored.Outcome.String() != "stored" {
 		t.Fatalf("store: %+v", stored)
 	}
 	t.Cleanup(func() {
@@ -204,41 +203,41 @@ func TestResolvedCredentials(t *testing.T) {
 	// 2. Application subject without an apply rule, then with one.
 	app := cwire.Subject{Account: account, Program: filepath.Join(dir, "comfyui", "python.exe")}
 	use := cwire.Use{Subject: app, Consumer: executor, Name: "hf", Target: "cdn-lfs.huggingface.co"}
-	if r := must(applier.Apply(ctx, use)); r.Outcome != "not_permitted" || len(r.Headers) != 0 {
+	if r := must(applier.WithContext(ctx).Apply(use)); r.Outcome.String() != "not_permitted" || len(r.Headers) != 0 {
 		t.Fatalf("apply before rule: %+v", r.Outcome)
 	}
 	if err := policy.Set(rc.Subject(app), credentials.ActionApply, credentials.ResourceFor("hf"), true); err != nil {
 		t.Fatal(err)
 	}
-	if r := must(applier.Check(ctx, use)); r.Outcome != "applied" || r.Revision != stored.Revision {
+	if r := must(applier.WithContext(ctx).Check(use)); r.Outcome.String() != "applied" || r.Revision != stored.Revision {
 		t.Fatalf("check: %+v", r)
 	}
-	applied := must(applier.Apply(ctx, use))
-	if applied.Outcome != "applied" || applied.Headers["Authorization"] != "Bearer "+secret {
+	applied := must(applier.WithContext(ctx).Apply(use))
+	if applied.Outcome.String() != "applied" || applied.Headers["Authorization"] != "Bearer "+secret {
 		t.Fatalf("apply to allowed consumer: %s", applied.Outcome)
 	}
 
 	// 3. Wrong consumer and wrong target.
 	wrongConsumer := use
 	wrongConsumer.Consumer = "abstraction.model/resolver@1"
-	if r := must(applier.Apply(ctx, wrongConsumer)); r.Outcome != "consumer_refused" || len(r.Headers) != 0 {
+	if r := must(applier.WithContext(ctx).Apply(wrongConsumer)); r.Outcome.String() != "consumer_refused" || len(r.Headers) != 0 {
 		t.Fatalf("wrong consumer: %s", r.Outcome)
 	}
 	wrongTarget := use
 	wrongTarget.Target = "attacker.example"
-	if r := must(applier.Apply(ctx, wrongTarget)); r.Outcome != "target_refused" || len(r.Headers) != 0 {
+	if r := must(applier.WithContext(ctx).Apply(wrongTarget)); r.Outcome.String() != "target_refused" || len(r.Headers) != 0 {
 		t.Fatalf("wrong target: %s", r.Outcome)
 	}
 
 	// 4. Rotation: the next request carries the new bytes; a stale revision conflicts.
-	rot := must(holderClient.Rotate(ctx, stored.Revision, cwire.Rotation{Name: "hf", Secret: []byte(rotated)}))
-	if rot.Outcome != "rotated" {
+	rot := must(holderClient.WithContext(ctx).Rotate(stored.Revision, cwire.Rotation{Name: "hf", Secret: []byte(rotated)}))
+	if rot.Outcome.String() != "rotated" {
 		t.Fatalf("rotate: %+v", rot)
 	}
-	if r := must(holderClient.Rotate(ctx, stored.Revision, cwire.Rotation{Name: "hf", Secret: []byte("x")})); r.Outcome != "conflict" {
+	if r := must(holderClient.WithContext(ctx).Rotate(stored.Revision, cwire.Rotation{Name: "hf", Secret: []byte("x")})); r.Outcome.String() != "conflict" {
 		t.Fatalf("stale rotate: %+v", r)
 	}
-	if r := must(applier.Apply(ctx, use)); r.Headers["Authorization"] != "Bearer "+rotated {
+	if r := must(applier.WithContext(ctx).Apply(use)); r.Headers["Authorization"] != "Bearer "+rotated {
 		t.Fatalf("rotation not applied: %s", r.Outcome)
 	}
 
@@ -319,20 +318,20 @@ func TestResolvedCredentials(t *testing.T) {
 	}
 
 	// 6. Revocation: tombstone reads revoked.
-	current := must(holderClient.List(ctx, "", 64))
-	if current.Outcome != "page" || len(current.Records) != 1 || current.Limits.SecureStore != store.Name() {
+	current := must(holderClient.WithContext(ctx).List("", 64))
+	if current.Outcome.String() != "page" || len(current.Records) != 1 || string(current.Limits.SecureStore) != store.Name() {
 		t.Fatalf("list: %+v", current)
 	}
-	if r := must(holderClient.Revoke(ctx, current.Records[0].Revision, "hf")); r.Outcome != "revoked" {
+	if r := must(holderClient.WithContext(ctx).Revoke(current.Records[0].Revision, "hf")); r.Outcome.String() != "revoked" {
 		t.Fatalf("revoke: %+v", r)
 	}
-	if r := must(applier.Apply(ctx, use)); r.Outcome != "revoked" || len(r.Headers) != 0 {
+	if r := must(applier.WithContext(ctx).Apply(use)); r.Outcome.String() != "revoked" || len(r.Headers) != 0 {
 		t.Fatalf("revoked credential: %s", r.Outcome)
 	}
 
 	// 7. Audit readback.
-	audit := must(holderClient.Audit(ctx, "", 256))
-	if audit.Outcome != "page" {
+	audit := must(holderClient.WithContext(ctx).Audit("", 256))
+	if audit.Outcome.String() != "page" {
 		t.Fatalf("audit: %+v", audit)
 	}
 	seen := map[string]bool{}
@@ -344,7 +343,7 @@ func TestResolvedCredentials(t *testing.T) {
 			t.Fatalf("audit lacks %s: %v", want, seen)
 		}
 	}
-	listing := must(holderClient.List(ctx, "", 64))
+	listing := must(holderClient.WithContext(ctx).List("", 64))
 
 	// 8. Machine scope refuses with no_secure_store whatever store is configured.
 	machine := must(credentials.Open(credentials.Config{Backend: store, Namespace: namespace, MachineScope: true}))
@@ -352,7 +351,7 @@ func TestResolvedCredentials(t *testing.T) {
 	machineHost := must(cservice.Listen(machineEndpoint, machine, d.decide, nil))
 	machineDone := make(chan error, 1)
 	go func() { machineDone <- machineHost.Serve(ctx) }()
-	if r := must(cclient.NewHolderWithTransport(listen.FrameClient{Endpoint: machineEndpoint}).Store(ctx, "", registration)); r.Outcome != "no_secure_store" {
+	if r := must(cwire.NewHolderClient(listen.FrameClient{Endpoint: machineEndpoint}).WithContext(ctx).Store("", registration)); r.Outcome.String() != "no_secure_store" {
 		t.Fatalf("machine scope: %+v", r)
 	}
 	machineHost.Close()
@@ -364,7 +363,7 @@ func TestResolvedCredentials(t *testing.T) {
 	}
 	second := registration
 	second.Name, second.Secret = "hf2", []byte(secret)
-	if r := must(holderClient.Store(ctx, "", second)); r.Outcome != "stored" {
+	if r := must(holderClient.WithContext(ctx).Store("", second)); r.Outcome.String() != "stored" {
 		t.Fatalf("second store: %+v", r)
 	}
 	decisionHost.Close()
@@ -372,10 +371,10 @@ func TestResolvedCredentials(t *testing.T) {
 	rightsDone <- nil
 	outage := use
 	outage.Name = "hf2"
-	if r := must(applier.Apply(ctx, outage)); r.Outcome != "unavailable" || len(r.Headers) != 0 {
+	if r := must(applier.WithContext(ctx).Apply(outage)); r.Outcome.String() != "unavailable" || len(r.Headers) != 0 {
 		t.Fatalf("rights outage apply: %s", r.Outcome)
 	}
-	if r := must(holderClient.List(ctx, "", 8)); r.Outcome != "unavailable" {
+	if r := must(holderClient.WithContext(ctx).List("", 8)); r.Outcome.String() != "unavailable" {
 		t.Fatalf("rights outage list: %s", r.Outcome)
 	}
 

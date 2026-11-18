@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"testing"
 	"time"
 
@@ -68,7 +69,7 @@ func TestMessagesClaudeReconnectWithDifferentSessionKeepsOriginalQueue(t *testin
 	}
 	want := map[string]string{oldContext: oldID, newContext: newID}
 	for _, row := range kept {
-		if row.Chat != want[row.Context] || row.Account != f.self.Account || !samePrograms(row.Program, f.selfProgram) {
+		if row.Chat != want[row.Context] || row.Account != f.self.Account || !oasetup.SamePrograms(row.Program, f.selfProgram) {
 			t.Fatal("unexpected retained binding", row)
 		}
 		delete(want, row.Context)

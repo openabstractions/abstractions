@@ -1,0 +1,315 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 7/7] ggml, llama : compile pipelines while promised weights
+ are still filling
+
+ggml_backend_sched_walk_graph allocates a graph and gives each split to
+its backend's "ggml_backend_walk_graph" proc, which prepares the split and
+submits no work. Vulkan records the graph as graph_compute does, compiling
+each pipeline it requests, and drops the recording unsubmitted.
+
+A device part of a loan may be promised: the lender still fills it. While
+it fills, the context's reserve walks the prompt graph and the graphs of 1
+to 4 tokens, so their pipelines are ready. The first graph that computes
+waits for the part's ready byte; end of file without it ends the process.
+---
+ ggml/include/ggml-backend.h              |  5 +++
+ ggml/src/ggml-backend.cpp                | 20 +++++++++
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h |  5 +++
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp     | 52 +++++++++++++++++++++---
+ src/llama-context.cpp                    | 43 +++++++++++++++++++-
+ src/llama-context.h                      |  6 ++-
+ 6 files changed, 124 insertions(+), 7 deletions(-)
+
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index 4f63999009b9f56034515d89f75ef0c4f3207f0c..e3cb72e46c4d262237364af92277c47a5565e422 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -379,6 +379,11 @@ extern "C" {
+ 
+     // Allocate and compute graph on the backend scheduler
+     GGML_API bool                 ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph); // returns success
++    // OA: allocate graph, then give each split to its backend's
++    // "ggml_backend_walk_graph" proc, void (*)(ggml_backend_t, struct ggml_cgraph *),
++    // which prepares the split and submits no work. Returns the splits walked,
++    // or -1 when the graph does not allocate. Reset the scheduler afterwards.
++    GGML_API int                  ggml_backend_sched_walk_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
+     GGML_API enum ggml_status     ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
+     GGML_API enum ggml_status     ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
+     GGML_API void                 ggml_backend_sched_synchronize(ggml_backend_sched_t sched);
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 815e64574fae5063c1f129d67ae25a6899008be2..87fb92b975c4c75b46eca923624408728d8120ae 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2613,6 +2613,26 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
+     return true;
+ }
+ 
++int ggml_backend_sched_walk_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
++    if (!ggml_backend_sched_alloc_graph(sched, graph)) {
++        return -1;
++    }
++    typedef void (*walk_fn)(ggml_backend_t, struct ggml_cgraph *);
++    int walked = 0;
++    for (int i = 0; i < sched->n_splits; i++) {
++        struct ggml_backend_sched_split * split = &sched->splits[i];
++        ggml_backend_t backend = sched->backends[split->backend_id];
++        ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : NULL;
++        walk_fn walk = reg ? (walk_fn) ggml_backend_reg_get_proc_address(reg, "ggml_backend_walk_graph") : NULL;
++        if (walk != NULL) {
++            walk(backend, &split->graph);
++            walked++;
++        }
++    }
++    return walked;
++}
++
+ enum ggml_status ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
+     enum ggml_status err = ggml_backend_sched_graph_compute_async(sched, graph);
+     ggml_backend_sched_synchronize(sched);
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 6b632b07ab6118738cb8dab0efa149093f8ea677..3bc17438d18ff41c9f2e062a050aa987b1260737 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1376,6 +1376,11 @@ struct ggml_backend_vk_context {
+     vk_buffer prealloc_x, prealloc_y, prealloc_split_k, prealloc_add_rms_partials, sync_staging;
+     vk::Fence fence, almost_ready_fence;
+     bool submit_pending {};
++    // OA walk: oa_walk while a walk records a graph it will not
++    // submit; oa_walked after one, so a pipeline compiled later is logged.
++    bool oa_walk {};
++    bool oa_walked {};
++    uint32_t oa_walk_compiled {};
+     bool almost_ready_fence_pending {};
+     // Set before op_add and unset after op_rms_norm to indicate that the add should
+     // write partial sums to accumulate the square of the vector components
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 764686f3ebccec3e2b3cb33e4cd02d7a4649a21f..dd114991c8b5661bc200e8c8056344704c4f0811 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -917,7 +917,11 @@ void ggml_pipeline_request_descriptor_sets(ggml_backend_vk_context *ctx, vk_pipe
+     VK_LOG_DEBUG("ggml_pipeline_request_descriptor_sets(" << pipeline->name << ", " << n << ")");
+     ctx->pipeline_descriptor_set_requirements += n;
+     if (!pipeline->compiled) {
++        if (ctx->oa_walked && !ctx->oa_walk) {
++            GGML_LOG_INFO("ggml_vulkan: pipeline %s compiles at a graph, after the walk\n", pipeline->name.c_str());
++        }
+         ggml_vk_load_shaders(ctx->device, pipeline);
++        ctx->oa_walk_compiled += ctx->oa_walk ? 1 : 0;
+     }
+     ggml_pipeline_allocate_descriptor_sets(ctx);
+ }
+@@ -14494,7 +14498,7 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+     GGML_ABORT("fatal error");
+ #endif
+ 
+-    if (subctx) {
++    if (subctx && !ctx->oa_walk) {
+         // Submit and wait for any pending work before reallocating the buffers
+         ggml_vk_ctx_end(subctx);
+         ggml_vk_submit(subctx, {});
+@@ -15138,6 +15142,15 @@ void ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph
+ 
+     vk_context subctx = ctx->tensor_ctxs[tensor_idx].lock();
+ 
++    if (ctx->oa_walk) {
++        // A walk drops what it recorded.
++        subctx->seqs.clear();
++        subctx->in_memcpys.clear();
++        subctx->out_memcpys.clear();
++        subctx->memsets.clear();
++        return;
++    }
++
+     // Only run if ctx hasn't been submitted yet
+     if (!subctx->seqs.empty()) {
+ #ifdef GGML_VULKAN_CHECK_RESULTS
+@@ -16717,10 +16730,12 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+     bool first_node_in_batch = true; // true if next node will be first node in a batch
+     int submit_node_idx = 0; // index to first node in a batch
+ 
+-    ggml_vk_submit_transfer_ctx(ctx);
++    if (!ctx->oa_walk) {
++        ggml_vk_submit_transfer_ctx(ctx);
++    }
+ 
+     vk_context compute_ctx;
+-    if (vk_perf_logger_enabled) {
++    if (vk_perf_logger_enabled && !ctx->oa_walk) {
+         // allocate/resize the query pool
+         if (ctx->num_queries < cgraph->n_nodes + 1) {
+             if (ctx->query_pool) {
+@@ -16784,7 +16799,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         std::clamp(ctx->last_total_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
+ 
+     auto const submit_after = [&](int start, int end) {
+-        if (ctx->device->serialize_submissions) {
++        if (ctx->device->serialize_submissions && !ctx->oa_walk) {
+             try {
+                 auto res = ctx->device->device.waitForFences({ ctx->fence }, true, UINT64_MAX);
+                 if (res != vk::Result::eSuccess) {
+@@ -17111,7 +17126,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+ 
+         bool enqueued = ggml_vk_build_graph(ctx, cgraph, i, cgraph->nodes[submit_node_idx], submit_node_idx, i + ctx->num_additional_fused_ops >= last_node, almost_ready, submit);
+ 
+-        if (vk_perf_logger_enabled && enqueued) {
++        if (vk_perf_logger_enabled && enqueued && !ctx->oa_walk) {
+             compute_ctx = ggml_vk_get_compute_ctx(ctx);
+             if (!vk_perf_logger_concurrent) {
+                 // track a single node/fusion for the current query
+@@ -17154,6 +17169,10 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_ops_write_mask = 0;
+     }
+ 
++    if (ctx->oa_walk) {
++        return GGML_STATUS_SUCCESS;
++    }
++
+     ctx->last_total_flops = total_flops;
+ 
+     if (vk_perf_logger_enabled) {
+@@ -17208,6 +17227,26 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+     UNUSED(backend);
+ }
+ 
++// OA (adopters/llamacpp): record cgraph as
++// graph_compute does, compiling each pipeline it requests, then drop the
++// recording unsubmitted. The GPU runs nothing and no tensor is read, so a
++// lender may still be filling the weights.
++static void ggml_backend_vk_walk_graph(ggml_backend_t backend, ggml_cgraph * cgraph) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    const int64_t t0 = ggml_time_us();
++    ggml_vk_synchronize(ctx);
++    ctx->oa_walk = true;
++    ctx->oa_walk_compiled = 0;
++    ggml_backend_vk_graph_compute(backend, cgraph);
++    ctx->oa_walk = false;
++    // discard the unsubmitted command buffers, as ggml_vk_cleanup does
++    ctx->compute_ctx.reset();
++    ggml_vk_graph_cleanup(ctx);
++    ctx->oa_walked = true;
++    GGML_LOG_INFO("ggml_vulkan: walked %d nodes and compiled %u pipelines in %.1f ms\n",
++            cgraph->n_nodes, ctx->oa_walk_compiled, (ggml_time_us() - t0) / 1000.0);
++}
++
+ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, struct ggml_backend_graph_optimize_params * params)
+ {
+     VK_LOG_DEBUG("ggml_vk_graph_optimize(" << graph->n_nodes << " nodes)");
+@@ -18865,6 +18904,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
+     if (strcmp(name, "ggml_backend_fusion_get") == 0) {
+         return (void *) ggml_backend_vk_fusion_get;
+     }
++    if (strcmp(name, "ggml_backend_walk_graph") == 0) {
++        return (void *) ggml_backend_vk_walk_graph;
++    }
+     if (strcmp(name, "ggml_backend_fusion_stats_init") == 0) {
+         return (void *) ggml_backend_vk_fusion_stats_init;
+     }
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index c4032dae0eb33e05b52ac7ca84562a8fd5557121..d11552815aba357be5a5f1a0a2d6798f96e273c3 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -12,6 +12,7 @@
+ #include "llama-moe-cache.h"
+ #include "llama-ext.h"
+ #include "llama-sampler.h"
++#include "llama-oa-loan.h"
+ #include "llama.h"
+ 
+ #include <algorithm>
+@@ -951,6 +952,30 @@ void llama_context::sched_reserve() {
+ 
+     LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
+             __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
++
++    // OA: while the lender still fills promised
++    // weights, record the prompt and the one-token graph on each backend that
++    // offers a walk, which compiles their pipelines. Nothing is submitted and
++    // no weight is read; the first graph then waits for the weights alone.
++    oa_weights_ready = model.oa_promised_loan.empty();
++    if (!oa_weights_ready && !model.no_alloc() && !cparams.training) {
++        const int64_t t_walk_us = ggml_time_us();
++        // The prompt batch, then each batch of 1 to 4 tokens: a reply's step,
++        // the warm-up and a draft's check pick their pipelines by token count.
++        // Larger small batches compile when they first run.
++        std::vector<uint32_t> sizes = { n_tokens };
++        for (uint32_t n = n_seqs; n <= std::min<uint32_t>(4 * n_seqs, n_tokens - 1); n += n_seqs) {
++            sizes.push_back(n);
++        }
++        int walked = 0;
++        for (const uint32_t n : sizes) {
++            int splits = 0;
++            graph_reserve(n, n_seqs, std::min(n, n_outputs_pp), mctx.get(), false, nullptr, &splits);
++            walked += std::max(0, splits);
++        }
++        LLAMA_LOG_INFO("%s: walked %d graph splits for their pipelines in %.2f ms\n",
++                __func__, walked, (ggml_time_us() - t_walk_us)/1000.0);
++    }
+ }
+ 
+ void llama_context::synchronize() {
+@@ -3051,7 +3076,8 @@ static void ubatch_prepare_reserve(
+ }
+ 
+ ggml_cgraph * llama_context::graph_reserve(
+-        uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only, size_t * sizes) {
++        uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only, size_t * sizes,
++        int * walked) {
+     LLAMA_LOG_DEBUG("%s: reserving a graph for ubatch with n_tokens = %4u, n_seqs = %2u, n_outputs = %4u\n", __func__, n_tokens, n_seqs, n_outputs);
+     GGML_ASSERT(n_outputs >= 1);
+ 
+@@ -3106,6 +3132,14 @@ ggml_cgraph * llama_context::graph_reserve(
+         }
+     }
+ 
++    // OA: walk the fresh graph instead (the scheduler splits it once, as a
++    // compute does; a second split would leave its nodes on freed copies)
++    if (walked) {
++        *walked = ggml_backend_sched_walk_graph(sched.get(), gf);
++        ggml_backend_sched_reset(sched.get());
++        return gf;
++    }
++
+     // initialize scheduler with the specified graph
+     if (split_only) {
+         if (sizes) {
+@@ -3194,6 +3228,13 @@ ggml_status llama_context::graph_compute(
+ 
+     copy_experts.reset();
+ 
++#ifdef LLAMA_OA_LOANS
++    if (!oa_weights_ready) {
++        llama_oa_loan_wait(model.oa_promised_loan, "weights");
++        oa_weights_ready = true;
++    }
++#endif
++
+     auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
+     if (status != GGML_STATUS_SUCCESS) {
+         LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
+diff --git a/src/llama-context.h b/src/llama-context.h
+index e7ababe517703c054c03bbc6c23c41f868fe8763..e1e18bfb27356909c9f2f3220eed54d8a15e9a37 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -285,7 +285,8 @@ public:
+ 
+     // reserve a graph with a dummy ubatch of the specified size
+     ggml_cgraph * graph_reserve(
+-        uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr);
++        uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr,
++        int * walked = nullptr);
+ 
+     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
+ 
+@@ -504,6 +505,9 @@ private:
+     // true after the prism.hadamard coverage check passes on a reserved graph
+     bool hadamard_verified = false;
+ 
++    // OA: true once the model's promised weights are in place
++    bool oa_weights_ready = false;
++
+     // perf
+     mutable int64_t t_start_us  = 0;
+     mutable int64_t t_load_us   = 0;

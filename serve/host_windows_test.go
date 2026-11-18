@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -17,7 +18,7 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
-	"github.com/openabstractions/abstractions/serve/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"github.com/openabstractions/abstractions/serve/internal/runtimehost"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -32,10 +33,12 @@ const (
 
 // TestMain doubles as the supervised runtime child the host tests launch.
 func TestMain(m *testing.M) {
-	checkPackageStandIn()
 	if endpoint := os.Getenv(selfAllowClientEnv); endpoint != "" {
 		// runtime_gateway_scripthost_windows_test.go: a script host allowing itself.
 		os.Exit(selfAllowClientMain(endpoint))
+	}
+	if spec := os.Getenv(jobSubmitterEnv); spec != "" {
+		os.Exit(jobSubmitterMain(spec))
 	}
 	if endpoint := os.Getenv(awakeClientEnv); endpoint != "" {
 		// download_wake_lease_windows_test.go: a second runtime-image process.
@@ -49,6 +52,10 @@ func TestMain(m *testing.M) {
 		// runtime_gateway_lowintegrity_windows_test.go: an Ollama client.
 		os.Exit(gatewayClientMain(address))
 	}
+	if spec := os.Getenv(damageReporterEnv); spec != "" {
+		// report_damage_own_recipe_windows_test.go: a provider reporting damage.
+		os.Exit(damageReporterMain(spec))
+	}
 	if argv := os.Getenv(agentLauncherEnv); argv != "" {
 		// messages_asks_native_windows_test.go: an agent app starting its helper.
 		os.Exit(agentLauncherMain(argv))
@@ -61,10 +68,18 @@ func TestMain(m *testing.M) {
 		// runtime_crash_test.go: crash with this process's output captured.
 		crashChild(mode)
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "declare" {
+		// models_host_package_windows_test.go: an engine package's declare.
+		os.Exit(packageDeclareStandIn(os.Args[2:]))
+	}
 	if len(os.Args) == 2 && os.Args[1] == integrationConnectionRemoveArgument {
 		// application_turn_off_remove_windows_test.go: an installed
 		// integration image taking its entry out.
 		connectionRemoveStandIn()
+	}
+	if len(os.Args) >= 3 && os.Args[1] == engineCheckStandInArg {
+		// engine_check_killed_windows_test.go: a package root's provider.
+		engineCheckStandIn(os.Args[2])
 	}
 	if len(os.Args) == 3 && os.Args[1] == runtimeStandInArg {
 		runtimeStandIn(os.Args[2])
@@ -362,7 +377,7 @@ func TestHostReplacesAKilledChildAndRegistersForRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if line != hostRestartCommand || flags != restartNoCrash|restartNoHang|restartNoReboot {
+	if line != oasetup.HostRestartCommand || flags != oasetup.RestartNoCrash|oasetup.RestartNoHang|oasetup.RestartNoReboot {
 		t.Fatalf("registered restart %q flags %#x", line, flags)
 	}
 
@@ -412,7 +427,7 @@ func TestRestartManagerHelper(t *testing.T) {
 func TestHostServiceReportsComponentFailureToTheSCM(t *testing.T) {
 	statuses := make(chan svc.Status, 4)
 	failure := errors.New("runtime failed 4 times in a row")
-	specific, code := hostService{run: func(context.Context) error { return failure }}.Execute([]string{hostServiceName}, make(chan svc.ChangeRequest), statuses)
+	specific, code := hostService{run: func(context.Context) error { return failure }}.Execute([]string{oasetup.HostServiceName}, make(chan svc.ChangeRequest), statuses)
 	close(statuses)
 	var states []svc.State
 	for s := range statuses {
@@ -428,7 +443,7 @@ func TestHostServiceRefusesDuringUpgradeAfterRunning(t *testing.T) {
 	ran := false
 	h := hostService{guard: func() error { return errors.New("an upgrade of this installation is in progress") },
 		run: func(context.Context) error { ran = true; return nil }}
-	specific, code := h.Execute([]string{hostServiceName}, make(chan svc.ChangeRequest), statuses)
+	specific, code := h.Execute([]string{oasetup.HostServiceName}, make(chan svc.ChangeRequest), statuses)
 	close(statuses)
 	var states []svc.State
 	for s := range statuses {
@@ -446,7 +461,7 @@ func TestHostServiceAnswersStopAndInterrogate(t *testing.T) {
 	ended := make(chan [2]any, 1)
 	h := hostService{run: func(ctx context.Context) error { <-ctx.Done(); close(stopped); return nil }}
 	go func() {
-		specific, code := h.Execute([]string{hostServiceName}, requests, statuses)
+		specific, code := h.Execute([]string{oasetup.HostServiceName}, requests, statuses)
 		ended <- [2]any{specific, code}
 		close(statuses)
 	}()
@@ -467,7 +482,7 @@ func TestHostServiceAnswersStopAndInterrogate(t *testing.T) {
 		if result[0].(bool) || result[1].(uint32) != 0 {
 			t.Fatalf("stop result %v", result)
 		}
-	case <-time.After(2 * hostStopWait):
+	case <-time.After(2 * oasetup.HostStopWait):
 		t.Fatal("stop did not end Execute")
 	}
 	<-stopped
@@ -532,23 +547,23 @@ func TestWindowlessOutputGoesToTheHostLog(t *testing.T) {
 func TestWindowlessImageIsRequired(t *testing.T) {
 	root := t.TempDir()
 	self := func() (string, error) { return filepath.Join(root, "openabstractions.exe"), nil }
-	if _, err := windowlessImage(self, os.Stat); err == nil || !strings.Contains(err.Error(), windowlessName) {
+	if _, err := windowlessImage(self, os.Stat); err == nil || !strings.Contains(err.Error(), oasetup.WindowlessName) {
 		t.Fatalf("missing twin accepted: %v", err)
 	}
-	if err := os.Mkdir(filepath.Join(root, windowlessName), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(root, oasetup.WindowlessName), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := windowlessImage(self, os.Stat); err == nil {
 		t.Fatal("a directory accepted as the windowless image")
 	}
 	other := t.TempDir()
-	twin := filepath.Join(other, windowlessName)
+	twin := filepath.Join(other, oasetup.WindowlessName)
 	os.WriteFile(twin, nil, 0o600)
 	got, err := windowlessImage(func() (string, error) { return filepath.Join(other, "openabstractions.exe"), nil }, os.Stat)
 	if err != nil || got != twin {
 		t.Fatalf("twin %q err=%v", got, err)
 	}
-	if line := hostServiceCommand(`C:\Program Files\OpenAbstractions\tools\openabstractionsw.exe`); line != `"C:\Program Files\OpenAbstractions\tools\openabstractionsw.exe" serve supervisor --service` {
+	if line := oasetup.HostServiceCommand(`C:\Program Files\OpenAbstractions\tools\openabstractionsw.exe`); line != `"C:\Program Files\OpenAbstractions\tools\openabstractionsw.exe" serve supervisor --service` {
 		t.Fatalf("registered command %q", line)
 	}
 }

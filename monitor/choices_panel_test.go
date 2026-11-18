@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -59,7 +61,7 @@ func panelChoiceRuntime(t *testing.T) (*askclient.ChoiceClient, *askclient.Opera
 		t.Fatal(err)
 	}
 	denied, err := app.AskContext(ctx, choiceFixture().Request)
-	if err != nil || denied.Outcome != askclient.ChoiceOutcomeForbidden {
+	if err != nil || denied.Outcome != asksapi.ChoiceOutcomeForbidden {
 		t.Fatalf("admission before exact fixture rule %+v %v", denied, err)
 	}
 	// The rule names the program as the kernel proves it, with links resolved.
@@ -80,13 +82,13 @@ func panelChoiceRuntime(t *testing.T) (*askclient.ChoiceClient, *askclient.Opera
 	return app, operator
 }
 
-func admitPublicChoice(t *testing.T, app *askclient.ChoiceClient, operator *askclient.Operator, key string) askclient.ChoiceRecord {
+func admitPublicChoice(t *testing.T, app *askclient.ChoiceClient, operator *askclient.Operator, key string) asksapi.ChoiceRecord {
 	t.Helper()
 	request := choiceFixture().Request
 	request.RequestRef.Key = key
 	request.Title = "Allow System unavailable gap invalid?"
 	admitted, err := app.AskContext(context.Background(), request)
-	if err != nil || admitted.Outcome != askclient.ChoiceOutcomePending {
+	if err != nil || admitted.Outcome != asksapi.ChoiceOutcomePending {
 		t.Fatalf("admission %+v %v", admitted, err)
 	}
 	read, err := operator.ReadChoiceContext(context.Background(), admitted.ID)
@@ -105,9 +107,9 @@ func TestChoicePresenterAndPanelDecideThroughPublicApplicationContract(t *testin
 		p := &questionPresenter{session: unlockedSession(), surface: surface, choices: func(context.Context) (presenterChoiceOperator, error) { return operator, nil }, rules: func() grants.RuleOperator { t.Fatal("ordinary presenter used Rights"); return nil }}
 		result := p.presentChoice(ctx, record)
 		observation, err := app.ObserveContext(ctx, record.Request.RequestRef, 0)
-		want := askclient.ChoiceOutcomeAnswered
+		want := asksapi.ChoiceOutcomeAnswered
 		if option == "" {
-			want = askclient.ChoiceOutcomeDismissed
+			want = asksapi.ChoiceOutcomeDismissed
 		}
 		if result.Err != nil || err != nil || observation.Outcome != want || observation.Answer == nil || observation.Answer.Option != option {
 			t.Fatalf("public result %+v observation %+v %v", result, observation, err)
@@ -117,12 +119,12 @@ func TestChoicePresenterAndPanelDecideThroughPublicApplicationContract(t *testin
 			t.Fatal(err)
 		}
 		ack, err := app.AcknowledgeContext(ctx, record.Request.RequestRef, *observation.Answer)
-		if err != nil || ack.Outcome != askclient.ChoiceAckOutcomeAcknowledged {
+		if err != nil || ack.Outcome != asksapi.ChoiceAckOutcomeAcknowledged {
 			t.Fatalf("ack %+v %v", ack, err)
 		}
 	}
 	handler := (&servicePanel{}).handler("test-key")
-	post := func(action choiceAction) askclient.ChoiceDecision {
+	post := func(action choiceAction) asksapi.ChoiceDecision {
 		t.Helper()
 		data, _ := json.Marshal(action)
 		request := httptest.NewRequest(http.MethodPost, "/choices", bytes.NewReader(data))
@@ -133,7 +135,7 @@ func TestChoicePresenterAndPanelDecideThroughPublicApplicationContract(t *testin
 		if response.Code != 200 {
 			t.Fatalf("choice handler %d %s", response.Code, response.Body.String())
 		}
-		var result askclient.ChoiceDecision
+		var result asksapi.ChoiceDecision
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
@@ -142,21 +144,21 @@ func TestChoicePresenterAndPanelDecideThroughPublicApplicationContract(t *testin
 	record := admitPublicChoice(t, app, operator, "panel-stale")
 	forged := cloneChoiceRecord(record)
 	forged.Request.Options[0].Label = "Different label"
-	if result := post(choiceAction{Action: "answer", Shown: &forged, Option: "allow"}); result.Outcome != askclient.ChoiceDecisionOutcomeConflict {
+	if result := post(choiceAction{Action: "answer", Shown: &forged, Option: "allow"}); result.Outcome != asksapi.ChoiceDecisionOutcomeConflict {
 		t.Fatalf("forged shown request %+v", result)
 	}
-	if result := post(choiceAction{Action: "answer", Shown: &record, Option: "cancel"}); result.Outcome != askclient.ChoiceDecisionOutcomeAnswered || result.Record.Answer.Option != "cancel" {
+	if result := post(choiceAction{Action: "answer", Shown: &record, Option: "cancel"}); result.Outcome != asksapi.ChoiceDecisionOutcomeAnswered || result.Record.Answer.Option != "cancel" {
 		t.Fatalf("offered cancel %+v", result)
 	}
-	if result := post(choiceAction{Action: "dismiss", Shown: &record}); result.Outcome != askclient.ChoiceDecisionOutcomeConflict {
+	if result := post(choiceAction{Action: "dismiss", Shown: &record}); result.Outcome != asksapi.ChoiceDecisionOutcomeConflict {
 		t.Fatalf("terminal stale close %+v", result)
 	}
 	closed := admitPublicChoice(t, app, operator, "panel-close")
-	if result := post(choiceAction{Action: "dismiss", Shown: &closed}); result.Outcome != askclient.ChoiceDecisionOutcomeDismissed || result.Record.Answer.Option != "" {
+	if result := post(choiceAction{Action: "dismiss", Shown: &closed}); result.Outcome != asksapi.ChoiceDecisionOutcomeDismissed || result.Record.Answer.Option != "" {
 		t.Fatalf("UI close %+v", result)
 	}
 	observed, err := app.ObserveContext(ctx, closed.Request.RequestRef, 0)
-	if err != nil || observed.Outcome != askclient.ChoiceOutcomeDismissed {
+	if err != nil || observed.Outcome != asksapi.ChoiceOutcomeDismissed {
 		t.Fatalf("application close observation %+v %v", observed, err)
 	}
 }

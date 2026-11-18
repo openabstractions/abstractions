@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
-	"os"
 	"os/user"
 	"sync/atomic"
 	"testing"
@@ -25,10 +24,7 @@ import (
 func TestOnlyThePanelReadsEveryApplicationsMemory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	panel, err := openPanelImage(ctx, fileid.Self, program, fileid.RefuseLinks)
 	if err != nil {
 		t.Fatal(err)

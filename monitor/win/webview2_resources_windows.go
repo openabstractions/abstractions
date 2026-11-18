@@ -61,6 +61,11 @@ type ResourceResponse struct {
 
 // Resources answers the window's requests under Origin in process.
 type Resources struct {
+	// HoldOnClose, when not nil, is asked when the person closes the window.
+	// A non-nil channel keeps the window and its settings instance: the
+	// window hides, a later launch of the same instance shows it again, and
+	// it closes once the channel closes while it is hidden.
+	HoldOnClose func() <-chan struct{}
 	// SettingsInstance selects one ordinary settings window in this user/session.
 	// Empty leaves independently owned documents and native dialogs unchanged.
 	SettingsInstance string

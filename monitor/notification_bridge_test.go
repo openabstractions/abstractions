@@ -1,13 +1,13 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"errors"
 	"io"
 	"strings"
 	"testing"
 	"time"
-
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 )
 
 func notificationConfirmation(frame nativeAsksFrame, option string) nativeAsksReply {
@@ -23,7 +23,7 @@ func TestBridgeNotificationFramesAndReplies(t *testing.T) {
 	bridge, frames := nativeBridgeFixture(t)
 	surface := bridgeNotificationSurface{bridge: bridge}
 	n := shownNotification{ID: "a1", Token: "t1", Title: "Done", Body: "ready", Sender: "Pretend Lemonade",
-		Actions: []askclient.NotificationAction{{ID: "copy", Title: "Copy now", Activation: askclient.NotificationActivationApp}}}
+		Actions: []asksapi.NotificationAction{{ID: "copy", Title: "Copy now", Activation: asksapi.NotificationActivationApp}}}
 	shown := make(chan error, 1)
 	go func() { shown <- surface.Show(n) }()
 	frame := nextNativeFrame(t, frames, "notification")

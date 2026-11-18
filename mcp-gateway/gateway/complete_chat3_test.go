@@ -34,13 +34,15 @@ type chat3CompleteFixture struct {
 	observe               func(context.Context, string, int64, int64) (wire.ChatPage, error)
 	cancel                func(context.Context, string)
 	started               func()
+	startDeadline         time.Time
 }
 
 func (f *chat3CompleteFixture) GetHistoryWindow(context.Context) (wire.ChatHistoryRead, error) {
 	return wire.ChatHistoryRead{Outcome: wire.ChatHistoryOutcomeAvailable, Window: &acceptance.HistoryWindow{LogicalOwner: "owner", HistoryEpoch: f.epoch, MinimumRetentionMs: 60000}}, nil
 }
-func (f *chat3CompleteFixture) StartV4(_ context.Context, request wire.RequestV4) (wire.ChatAdmission, error) {
+func (f *chat3CompleteFixture) StartV4(ctx context.Context, request wire.RequestV4) (wire.ChatAdmission, error) {
 	f.starts = append(f.starts, request)
+	f.startDeadline, _ = ctx.Deadline()
 	if f.started != nil {
 		f.started()
 	}
@@ -100,6 +102,21 @@ func TestChat3CompleteSeparatesReasoningAndPersistsIdentityBeforeStart(t *testin
 	changed.Prompt = "another"
 	if _, err := o.completeWithChat3(context.Background(), f, changed); err == nil {
 		t.Fatal("key reused for changed body")
+	}
+}
+
+// A Start from a call without a deadline carries the call's follow time and
+// start room: the runtime waits that long for a host that is still starting,
+// in place of the default call budget a frame without timeout_ms reads as.
+func TestChat3CompleteStartCarriesTheCallsStartRoom(t *testing.T) {
+	o := chat3CompletionOwner(t)
+	f := &chat3CompleteFixture{epoch: "first", admission: wire.ChatAdmission{Outcome: wire.ChatStartOutcomeUnavailable, Reason: "activating:host"}}
+	before := time.Now()
+	if _, err := o.completeWithChat3(context.Background(), f, chat3CompletionInput()); err != nil || len(f.starts) != 1 {
+		t.Fatalf("start %v %d", err, len(f.starts))
+	}
+	if f.startDeadline.IsZero() || f.startDeadline.Before(before.Add(defaultCallWait+callStartRoom)) {
+		t.Fatalf("start deadline %v, want at least the follow time and start room after %v", f.startDeadline, before)
 	}
 }
 
@@ -639,5 +656,33 @@ func TestChat3MCPFullCustodyWaitsForAnExplicitFollow(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// MCPG-B1: text inference takes at most 65,536 input bytes and 4,096 output
+// tokens, and max_output defaults to 1,024.
+func TestChat3CompleteBoundsInputAndOutput(t *testing.T) {
+	o := chat3CompletionOwner(t)
+	f := &chat3CompleteFixture{epoch: "epoch", admission: wire.ChatAdmission{Outcome: wire.ChatStartOutcomeAccepted, Request: "operation", Model: "qwen"}, pages: []wire.ChatPage{chat3CompletionPage(0)}}
+	for name, in := range map[string]CompleteInput{
+		"prompt":     {Model: "m", Prompt: strings.Repeat("p", 65537), Hosting: "local"},
+		"max_output": {Model: "m", Prompt: "p", Hosting: "local", MaxOutput: 4097},
+	} {
+		if _, err := o.completeWithChat3(t.Context(), f, in); err == nil {
+			t.Fatalf("%s past its bound was accepted", name)
+		}
+	}
+	if len(f.starts) != 0 {
+		t.Fatalf("a refused input started a chat: %+v", f.starts)
+	}
+	if _, err := o.completeWithChat3(t.Context(), f, CompleteInput{Model: "m", Prompt: strings.Repeat("p", 65536), Hosting: "local", MaxOutput: 4096}); err != nil {
+		t.Fatal(err)
+	}
+	f.pages = []wire.ChatPage{chat3CompletionPage(0)}
+	if _, err := o.completeWithChat3(t.Context(), f, CompleteInput{Model: "m", Prompt: "p", Hosting: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.starts) != 2 || f.starts[0].Content.Options.MaxOutput != 4096 || f.starts[1].Content.Options.MaxOutput != 1024 {
+		t.Fatalf("starts %+v", f.starts)
 	}
 }

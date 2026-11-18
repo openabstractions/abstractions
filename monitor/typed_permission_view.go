@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"fmt"
 	"regexp"
 	"slices"
@@ -21,7 +23,7 @@ import (
 // Architect popup ruling 2026-11-10, row 6: the heading names the app and its
 // operations, the inline lines are the publisher, the script host and two
 // warnings, and the scope lines, operations and publisher sit in details.
-func trayTypedPermissionView(record askclient.RecordMetadata, details askclient.TypedPermissionDetails, names *programTitler) trayQuestionPresentation {
+func trayTypedPermissionView(record askclient.RecordMetadata, details asksapi.TypedPermissionDetails, names *programTitler) trayQuestionPresentation {
 	effect, display := details.Effect, details.Display
 	if effect == nil || display == nil || len(effect.Selections) == 0 || len(display.Selections) != len(effect.Selections) {
 		return trayQuestionPresentation{}
@@ -47,7 +49,7 @@ func trayTypedPermissionView(record askclient.RecordMetadata, details askclient.
 	applicationRules, _, application := grants.ApplicationPermissionRules(*effect)
 	_, graphEdit := grants.KeptGraphEditTarget(*effect)
 	exact := []string{"Program: " + effect.Subject.Program, "Account: " + effect.Subject.Account}
-	if !ownProgram {
+	if !ownProgram || names.appHelper(effect.Subject.Program) {
 		exact = append(exact, promptPublisherDetail(publisher))
 	}
 	if script != "" {
@@ -138,21 +140,21 @@ func trayTypedPermissionView(record askclient.RecordMetadata, details askclient.
 	warning := ""
 	detailsText := strings.TrimSpace(strings.Join(exact, "\n"))
 	notNow := trayDefaultChoice(record.Options)
-	return trayQuestionPresentation{presentation: catalogueQuestionFamily(record.Key), Title: popupTitle, Instruction: question,
+	return trayQuestionPresentation{presentation: catalogueQuestionFamily(record.Key), Title: names.promptWindow(effect.Subject.Program, name), Instruction: question,
 		Content: shown, Details: detailsText, PermissionContent: shown,
 		Choices: choices, Default: notNow, Dismiss: notNow,
 		Level: promptLevelFor(promptEvidence{Program: effect.Subject.Program, Publisher: publisher, Tier: tier, AllItems: allItems}),
 		Permission: &trayPermissionPresentation{Instruction: question, Content: shown, Details: detailsText,
 			Warning: &warning, Question: question, Requester: name,
-			Publisher: strings.Join(inline, "\n"), RequesterProgram: permissionIconProgram("", effect.Subject.Program, publisher),
+			Publisher: strings.Join(inline, "\n"), RequesterProgram: names.promptIconProgram("", effect.Subject.Program, publisher),
 			Scope: strings.Join(warnings, "\n")}}
 }
 
 // typedOperationPhrase is one operation as a heading names it: a phrase as
-// the owner words it ("make pictures on this computer"), and a bare verb
+// the owner words it ("make pictures on this PC"), and a bare verb
 // ("Use") with what it acts on ("use “deepseek”", "use all saved app
 // secrets").
-func typedOperationPhrase(words askclient.PermissionDisplaySelection, all bool) string {
+func typedOperationPhrase(words asksapi.PermissionDisplaySelection, all bool) string {
 	phrase := lowerPermissionInitial(words.Operation)
 	if strings.Contains(phrase, " ") {
 		return phrase
@@ -236,7 +238,7 @@ func messagePermissionTitles(names *programTitler, captured []applications.Agent
 // trayMessagePermissionView is one sending agent's question about every
 // receiver it names, worded by the Facade's message templates. OA's own
 // connectors show no Publisher line.
-func trayMessagePermissionView(record askclient.RecordMetadata, details askclient.TypedPermissionDetails, names *programTitler, captured []applications.AgentMessageResource) trayQuestionPresentation {
+func trayMessagePermissionView(record askclient.RecordMetadata, details asksapi.TypedPermissionDetails, names *programTitler, captured []applications.AgentMessageResource) trayQuestionPresentation {
 	effect := details.Effect
 	sender, receivers := messagePermissionTitles(names, captured)
 	question := grants.MessagePermissionQuestion(sender, receivers)

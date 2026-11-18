@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-credentials/go"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"os"
@@ -13,30 +14,11 @@ import (
 	"strings"
 	"unsafe"
 
-	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-storage/go/layout"
+
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
-
-func factoryResetRoots() (resetRoots, error) {
-	if err := refuseVirtualizedProfile("factory-reset", bootstrap.CurrentProfileView); err != nil {
-		return resetRoots{}, err
-	}
-	if windows.GetCurrentProcessToken().IsElevated() {
-		return resetRoots{}, errors.New("factory-reset: run as your ordinary account")
-	}
-	return factoryResetAccountRoots()
-}
-
-func factoryResetAccountRoots() (resetRoots, error) {
-	local, roaming, err := layout.WindowsAccountFolders(layout.Current())
-	if err != nil {
-		return resetRoots{}, err
-	}
-	return resetRoots{local, roaming}, nil
-}
 
 // factoryResetUninstallPath is where Windows lists installed products; tests
 // replace it.
@@ -169,11 +151,11 @@ func factoryResetService() ([]string, error) {
 		return nil, err
 	}
 	defer windows.CloseServiceHandle(scm)
-	name, _ := windows.UTF16PtrFromString(hostServiceName)
+	name, _ := windows.UTF16PtrFromString(oasetup.HostServiceName)
 	service, err := windows.OpenService(scm, name, windows.SERVICE_QUERY_STATUS)
 	if err == nil {
 		windows.CloseServiceHandle(service)
-		return []string{"Windows service " + hostServiceName + ": uninstall OpenAbstractions to remove it."}, nil
+		return []string{"Windows service " + oasetup.HostServiceName + ": uninstall OpenAbstractions to remove it."}, nil
 	}
 	if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return nil, err
@@ -205,7 +187,7 @@ func factoryResetPrograms() ([]string, error) {
 }
 
 func resetProcessName(image string) bool {
-	for _, name := range oaProgramFiles(append(oaProgramStems, oaWindowlessStem)) {
+	for _, name := range oasetup.OaProgramFiles(append(oasetup.OaProgramStems, oasetup.OaWindowlessStem)) {
 		if identity.SamePathName(image, name) {
 			return true
 		}
@@ -214,17 +196,17 @@ func resetProcessName(image string) bool {
 }
 
 func runtimeSettingsGuard(ctx context.Context, options runtimeFlags) (func(), error) {
-	return runtimeStateGuard(ctx, options, factoryResetAccountRoots, resetGuard)
+	return runtimeStateGuard(ctx, options, oasetup.FactoryResetAccountRoots, oasetup.ResetGuard)
 }
 
-func settingsAccountRoots() (resetRoots, error) { return factoryResetAccountRoots() }
+func settingsAccountRoots() (oasetup.ResetRoots, error) { return oasetup.FactoryResetAccountRoots() }
 
 // Hold exact OA-profile files without read/write sharing while the directory
 // entry moves. This neither inspects nor blocks any unrelated WebView profile.
 // New Panel instances are also excluded by the shared account lifecycle guard.
-func factoryResetProfileGuard(ctx context.Context, r resetRoots) (func(), error) {
+func factoryResetProfileGuard(ctx context.Context, r oasetup.ResetRoots) (func(), error) {
 	profile := filepath.Join(r.Roaming, "Abstraction Panel")
-	if err := resetSafePath(ctx, profile); err != nil {
+	if err := oasetup.ResetSafePath(ctx, profile); err != nil {
 		return nil, err
 	}
 	var held []windows.Handle
@@ -244,7 +226,7 @@ func factoryResetProfileGuard(ctx context.Context, r resetRoots) (func(), error)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := resetSafePath(ctx, path); err != nil {
+		if err := oasetup.ResetSafePath(ctx, path); err != nil {
 			return err
 		}
 		paths = append(paths, path)

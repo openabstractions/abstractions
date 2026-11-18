@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -179,3 +180,33 @@ func TestRefusedLauncherSendsLeaveNoMarker(t *testing.T) {
 // markerGrace is the retention grace the marker test passes; the test moves
 // its clock to one side or the other of it and waits on nothing.
 const markerGrace = time.Hour
+
+// A message that an older runtime queued for an app with its own registered
+// box, before launcher markers existed, reads as a launcher chat.
+func TestLauncherChatOfAnUnmarkedRecordFollowsTheOwnRegisteredBox(t *testing.T) {
+	const app = "fixture-own-box"
+	f := messagesObserveFixtureNamed(t, app, app+".exe")
+	f.store.registeredBox = func(_ context.Context, name string) bool { return name == app }
+	account, program := f.self.Account, f.otherProgram
+	chats := []messageRetainedChat{{VendorChat: "own chat", Title: "Own build"}}
+	if _, _, err := f.store.reconcileLauncherRoster(f.run.ctx, account, program, launcherTestBox, chats, true); err != nil {
+		t.Fatal(err)
+	}
+	instance, sender := messagesStateOpen(t, f, f.reader, "native-agent", "source")
+	request := msg.SendRequest{To: "app:" + app, Context: f.store.chatContextName(account, program, chats[0].VendorChat), Kind: msg.KindNote,
+		Body: "queued by an older runtime", IdempotencyKey: "one", ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli()}
+	sent, err := sender.Send(instance, "source", request)
+	if err != nil || sent.Outcome != msg.OutcomeSent {
+		t.Fatal(sent, err)
+	}
+	kept, key, err := f.store.readByID(f.run.ctx, sent.MessageID)
+	if err != nil || kept == nil {
+		t.Fatal(kept, err)
+	}
+	if err := os.Remove(f.store.launcherMarkerPath(key, kept.Token)); err != nil {
+		t.Fatal(err)
+	}
+	if launcher, err := f.store.recordToLauncherChat(f.run.ctx, key, kept, &request); err != nil || !launcher {
+		t.Fatalf("an unmarked record to an own registered box read as an ordinary chat: %v %v", launcher, err)
+	}
+}

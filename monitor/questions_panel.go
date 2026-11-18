@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,10 +37,10 @@ var questionContentRead = readQuestionContent
 
 var answeredQuestionContents = struct {
 	sync.Mutex
-	m map[string]askclient.QuestionContent
-}{m: map[string]askclient.QuestionContent{}}
+	m map[string]asksapi.QuestionContent
+}{m: map[string]asksapi.QuestionContent{}}
 
-func readListedQuestionContent(ctx context.Context, operator *askclient.Operator, account string, record askclient.RecordMetadata) (askclient.QuestionContent, error) {
+func readListedQuestionContent(ctx context.Context, operator *askclient.Operator, account string, record askclient.RecordMetadata) (asksapi.QuestionContent, error) {
 	if record.Option == "" || record.Answered == "" {
 		return questionContentRead(ctx, operator, account, record.ID)
 	}
@@ -243,10 +245,6 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := panelCall(r)
-	if action.Action == "finish_provider" {
-		cancel()
-		ctx, cancel = context.WithTimeout(r.Context(), 10*time.Minute)
-	}
 	defer cancel()
 	operator, err := panelMachine().ResolveAsksOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -304,7 +302,7 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 			content, readErr := readListedQuestionContent(ctx, operator, account, record)
 			asker := content.Question
 			if record.Key == asks.ProgramReviewKey {
-				var retained *askclient.CatalogueContent
+				var retained *asksapi.CatalogueContent
 				if readErr == nil {
 					retained = content.Content
 				}
@@ -337,7 +335,7 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 				listed.Askers[record.ID] = questionAsker{Name: names.name(asker.Program), Program: asker.Program}
 			}
 			// A question about a box names the box as the runtime pinned it,
-			// "OpenCode in site" (ASK-B1).
+			// "<app> in site" (ASK-B1).
 			var box asks.BoxDisplay
 			boxed := false
 			if readErr == nil && content.Content != nil {
@@ -403,7 +401,7 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 			// expiry and exact values, sits under Technical details
 			// (architect ruling 2026-11-22, popup-style-and-asks).
 			if plainWordedQuestionKeys[record.Key] {
-				var retained *askclient.CatalogueContent
+				var retained *asksapi.CatalogueContent
 				if readErr == nil {
 					retained = content.Content
 				}
@@ -518,7 +516,9 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			answered, err = grants.AnswerQuestion(ctx, operator, rules, account, action.ID, action.Option)
+			answered, err = answerQuestionSettled(ctx, func(ctx context.Context) (presenterOperator, error) {
+				return panelMachine().ResolveAsksOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+			}, rules, account, action.ID, action.Option)
 		}
 		answerResult := questionAnswerPanelResult{
 			OperatorDecision: answered.Decision,
@@ -545,7 +545,7 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 	panelJSON(w, result)
 }
 
-func (p *questionPage) addProgramReview(record askclient.RecordMetadata, retained *askclient.CatalogueContent) {
+func (p *questionPage) addProgramReview(record askclient.RecordMetadata, retained *asksapi.CatalogueContent) {
 	if p.Choices == nil {
 		p.Choices = map[string][]trayQuestionChoice{}
 	}
@@ -576,6 +576,7 @@ var plainWordedQuestionKeys = map[string]bool{
 	asks.RightsChangeKey:           true,
 	asks.MessagesFullToolsKey:      true,
 	asks.SystemSecurityLogKey:      true,
+	asks.CredentialsFileStoreKey:   true,
 	"content.replace":              true,
 	"rights.register":              true,
 	"download.reach":               true,
@@ -584,7 +585,7 @@ var plainWordedQuestionKeys = map[string]bool{
 // plainQuestionPanelSentence is the Questions page line for a catalogue
 // question with popup words: the popup's question line, then its body when
 // it has one. Both are built by the view the popups use.
-func plainQuestionPanelSentence(record askclient.RecordMetadata, publisher trayPublisher, askerProgram string, retained *askclient.CatalogueContent) string {
+func plainQuestionPanelSentence(record askclient.RecordMetadata, publisher trayPublisher, askerProgram string, retained *asksapi.CatalogueContent) string {
 	view := trayQuestionViewForContent(record, publisher, nil, askerProgram, retained)
 	return strings.TrimSpace(view.Instruction + "\n" + view.Content)
 }

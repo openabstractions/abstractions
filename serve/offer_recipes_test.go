@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -9,7 +8,6 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // fixtureOffer is one offer of a fixture engine package.
@@ -19,22 +17,29 @@ func fixtureOffer(model, engine, digest string) registration.ModelOffer {
 }
 
 // Two engine packages the core has no code for each get recipes from their
-// own offers, attached only to the declaration whose program is that
-// package's installed provider program. Package A's offer never reaches
-// provider B, an offer whose engine the package does not list gives no
-// recipe, and a copy of A's program outside the tools folder gets none.
+// own offers, attached only to the declaration whose program is the
+// program of the installed package root that lists the offer's engine ID.
+// Package A's offer never reaches provider B, an offer whose engine the
+// package does not list gives no recipe, a copy of A's program outside
+// the package root gets none, and neither does another name.
 func TestOfferRecipesForAnyPackage(t *testing.T) {
-	tools := installedPerMachine(t)
-	programA := oaProgramFiles([]string{"pytorchd"})[0]
-	programB := oaProgramFiles([]string{"lemonaded"})[0]
-	for _, name := range []string{programA, programB} {
-		if err := os.WriteFile(filepath.Join(tools, name), []byte(name), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	p := &runtimeProviders{}
+	tools, signed := packageFixture(t, p)
+	self := testProgram(t)
+	programA := placePackage(t, tools, "fixture-a", self, packageDeclaration("chat-a", "a-provider.exe"))
+	programB := placePackage(t, tools, "fixture-b", self, packageDeclaration("chat-b", "b-provider.exe"))
+	*signed = append(*signed, programA, programB)
+	savedSets, savedEngines, savedRoot, savedCatalog := packageSets, packageEngineIDs, packageRootEngineIDs, catalogPackageForEngine
+	t.Cleanup(func() {
+		packageSets, packageEngineIDs, packageRootEngineIDs, catalogPackageForEngine = savedSets, savedEngines, savedRoot, savedCatalog
+	})
+	packageRootEngineIDs = func(root string) []string {
+		return map[string][]string{"fixture-a": {"engine-a"}, "fixture-b": {"engine-b"}}[filepath.Base(root)]
 	}
-	savedPrograms, savedSets, savedEngines := enginePackagePrograms, packageSets, packageEngineIDs
-	t.Cleanup(func() { enginePackagePrograms, packageSets, packageEngineIDs = savedPrograms, savedSets, savedEngines })
-	enginePackagePrograms = func() map[string]string { return map[string]string{"fixture-a": programA, "fixture-b": programB} }
+	catalogPackageForEngine = func(engineID string) (string, bool) {
+		id, ok := map[string]string{"engine-a": "fixture-a", "engine-b": "fixture-b"}[engineID]
+		return id, ok
+	}
 	packageSets = func(id string) []registration.ModelOffer {
 		switch id {
 		case "fixture-a":
@@ -49,7 +54,6 @@ func TestOfferRecipesForAnyPackage(t *testing.T) {
 		return map[string][]string{"fixture-a": {"engine-a"}, "fixture-b": {"engine-b"}}[id]
 	}
 
-	p := &runtimeProviders{installation: filepath.Join(tools, installationDeclarationsDir)}
 	models := []string{"image:set-a", "image:set-b", "image:set-unlisted"}
 	host := func(name, program string) *router.Host {
 		t.Helper()
@@ -71,22 +75,20 @@ func TestOfferRecipesForAnyPackage(t *testing.T) {
 		return out
 	}
 
-	a := named(host(pytorchName, filepath.Join(tools, programA)))
+	a := named(host("chat-a", programA))
 	if len(a) != 1 || a["set-a"] != "sha256:aa" {
 		t.Fatalf("package A's provider got %v, want only set-a", a)
 	}
-	b := named(host(product.Lemonade, filepath.Join(tools, programB)))
+	b := named(host("chat-b", programB))
 	if len(b) != 1 || b["set-b"] != "sha256:bb" {
 		t.Fatalf("package B's provider got %v, want only set-b", b)
 	}
-	copied := filepath.Join(t.TempDir(), programA)
-	if err := os.WriteFile(copied, []byte(programA), 0o600); err != nil {
-		t.Fatal(err)
+	copied := filepath.Join(t.TempDir(), "a-provider.exe")
+	copyProgram(t, programA, copied)
+	if got := named(host("chat-a", copied)); len(got) != 0 {
+		t.Fatalf("a copy of package A's program outside its package root got %v", got)
 	}
-	if got := named(host(pytorchName, copied)); len(got) != 0 {
-		t.Fatalf("a copy of package A's program outside the tools folder got %v", got)
-	}
-	if got := named(host(product.Lemonade, filepath.Join(tools, programA))); len(got) != 0 {
-		t.Fatalf("a name package A's program does not ship got %v", got)
+	if got := named(host("chat-b", programA)); len(got) != 0 {
+		t.Fatalf("a name package A does not declare got %v", got)
 	}
 }

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 	run, machineRoot := newIntegrationRun(t)
 	accountRoot := t.TempDir()
-	integrationAccountRoot = func() string { return accountRoot }
+	oasetup.IntegrationAccountRoot = func() string { return accountRoot }
 	install := t.TempDir()
 	identity.IdentityTestDeveloperMachine(t, true, install, func(string) error { return nil })
 	runtimeImage := filepath.Join(install, "oa.exe")
@@ -29,16 +30,16 @@ func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	accountVersion := identity.FileVersion{0, 9, 1, 0}
-	savedName, savedVersion := runtimeImageName, packageVersion
-	runtimeImageName = func() (string, error) { return runtimeImage, nil }
+	savedName, savedVersion := oasetup.RuntimeImageName, oasetup.PackageVersion
+	oasetup.RuntimeImageName = func() (string, error) { return runtimeImage, nil }
 	accountMark := strings.ToLower(filepath.Base(accountRoot))
-	packageVersion = func(f *os.File) (identity.FileVersion, bool, error) {
+	oasetup.PackageVersion = func(f *os.File) (identity.FileVersion, bool, error) {
 		if strings.Contains(strings.ToLower(f.Name()), accountMark) {
 			return accountVersion, true, nil
 		}
 		return identity.FileVersion{0, 9, 1, 0}, true, nil
 	}
-	t.Cleanup(func() { runtimeImageName, packageVersion = savedName, savedVersion })
+	t.Cleanup(func() { oasetup.RuntimeImageName, oasetup.PackageVersion = savedName, savedVersion })
 
 	// The name moves with its rules, as the runtime's rights owner does.
 	var takers []string
@@ -49,7 +50,7 @@ func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 	placeIntegration(t, run, machineRoot)
 	machineProgram := run.program
 	run.discover(t)
-	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
+	if _, f, ok := run.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("the machine copy did not register: %v %+v", ok, f.Source)
 	}
 	accountProgram := filepath.Join(accountRoot, "comfyui", "comfyui.exe")
@@ -70,7 +71,7 @@ func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 
 	// Equal versions: the machine copy stays.
 	run.discover(t)
-	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
+	if _, f, ok := run.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("an account copy of the same version replaced the machine copy: %v %+v", ok, f.Source)
 	}
 	// A newer account copy replaces it.
@@ -78,11 +79,11 @@ func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 	// the image an administrator placed in its machine folder.
 	accountVersion = identity.FileVersion{0, 9, 2, 0}
 	run.discover(t)
-	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
+	if _, f, ok := run.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("a newer account copy took an administrator's integration name: %v %+v", ok, f.Source)
 	}
 	for _, taker := range takers {
-		if samePrograms(taker, accountProgram) {
+		if oasetup.SamePrograms(taker, accountProgram) {
 			t.Fatal("a newer account copy took over the app's name")
 		}
 	}
@@ -95,7 +96,7 @@ func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 func TestForeignSignedAccountCopyLeavesMachineHelper(t *testing.T) {
 	run, machineRoot := newIntegrationRun(t)
 	accountRoot := t.TempDir()
-	integrationAccountRoot = func() string { return accountRoot }
+	oasetup.IntegrationAccountRoot = func() string { return accountRoot }
 	install := t.TempDir()
 	identity.IdentityTestDeveloperMachine(t, true, install, func(string) error { return nil })
 	runtimeImage := filepath.Join(install, "oa.exe")
@@ -103,26 +104,26 @@ func TestForeignSignedAccountCopyLeavesMachineHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	accountMark := strings.ToLower(filepath.Base(accountRoot))
-	savedName, savedVersion, savedPublisher := runtimeImageName, packageVersion, applicationImagePublisher
-	runtimeImageName = func() (string, error) { return runtimeImage, nil }
-	packageVersion = func(f *os.File) (identity.FileVersion, bool, error) {
+	savedName, savedVersion, savedPublisher := oasetup.RuntimeImageName, oasetup.PackageVersion, oasetup.ApplicationImagePublisher
+	oasetup.RuntimeImageName = func() (string, error) { return runtimeImage, nil }
+	oasetup.PackageVersion = func(f *os.File) (identity.FileVersion, bool, error) {
 		if strings.Contains(strings.ToLower(f.Name()), accountMark) {
 			return identity.FileVersion{0, 9, 2, 0}, true, nil
 		}
 		return identity.FileVersion{0, 9, 1, 0}, true, nil
 	}
 	// The held image's own verdict, so the injected signer reaches it.
-	applicationImagePublisher = func(f *os.File, _ string) (identity.Code, identity.Proof, string, error) {
+	oasetup.ApplicationImagePublisher = func(f *os.File, _ string) (identity.Code, identity.Proof, string, error) {
 		return identity.VerifyHeldFilePublisher(f, nil)
 	}
 	t.Cleanup(func() {
-		runtimeImageName, packageVersion, applicationImagePublisher = savedName, savedVersion, savedPublisher
+		oasetup.RuntimeImageName, oasetup.PackageVersion, oasetup.ApplicationImagePublisher = savedName, savedVersion, savedPublisher
 	})
 
 	placeIntegration(t, run, machineRoot)
 	machineProgram := run.program
 	run.discover(t)
-	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
+	if _, f, ok := run.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("the machine copy did not register: %v %+v", ok, f.Source)
 	}
 	accountProgram := filepath.Join(accountRoot, "comfyui", "comfyui.exe")
@@ -146,7 +147,7 @@ func TestForeignSignedAccountCopyLeavesMachineHelper(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(saved) })
 
 	run.discover(t)
-	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
+	if _, f, ok := run.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("a foreign-signed account copy replaced the machine copy: %v %+v", ok, f.Source)
 	}
 	if moved != 0 {
@@ -155,7 +156,58 @@ func TestForeignSignedAccountCopyLeavesMachineHelper(t *testing.T) {
 	if strings.Contains(logged.String(), "the account copy of an integration is newer") {
 		t.Fatalf("the version rule chose the foreign-signed account copy:\n%s", logged.String())
 	}
-	if n := strings.Count(logged.String(), "an account copy without this runtime's authority does not count against the machine copy"); n != 1 {
+	if n := strings.Count(logged.String(), "an account copy that does not hold the app's name does not count against the machine copy"); n != 1 {
 		t.Fatalf("want one log line for the foreign copy, got %d:\n%s", n, logged.String())
+	}
+}
+
+// With a machine copy and an account copy of one integration, the copy with
+// the higher version is the one chosen, and the machine copy at equal
+// versions. Setup's newer machine copy takes the choice back from the
+// person's account copy, and every later pass with the same files chooses
+// the same copy: nothing changes at a start.
+func TestNewerMachineCopyTakesTheChoiceBackAndKeepsIt(t *testing.T) {
+	run := newPublisherRun(t)
+	run.program = run.place(t, run.machineRoot, "Acme", identity.FileVersion{0, 9, 1, 0}, false)
+	accountProgram := run.place(t, run.accountRoot, "Acme", identity.FileVersion{0, 9, 2, 0}, true)
+	run.sign(t)
+	digestOf := func(program string) string {
+		t.Helper()
+		data, err := os.ReadFile(program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return buildSHA(data)
+	}
+	machineDigest, accountDigest := digestOf(run.program), digestOf(accountProgram)
+	chosen := func() string {
+		t.Helper()
+		var got []string
+		copies, _ := run.d.chooseIntegrationCopies(run.ctx, oasetup.InstalledIntegrations())
+		for _, f := range copies {
+			if filepath.Base(f.Folder) == "comfyui" {
+				got = append(got, f.Folder)
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("chosen copies %v, want one", got)
+		}
+		return got[0]
+	}
+	machineFolder, accountFolder := filepath.Dir(run.program), filepath.Dir(accountProgram)
+	for pass := range 3 {
+		if got := chosen(); !oasetup.SamePrograms(got, accountFolder) {
+			t.Fatalf("pass %d: the newer account copy is not chosen: %s", pass, got)
+		}
+	}
+	run.versions[machineDigest] = identity.FileVersion{0, 9, 3, 0}
+	for pass := range 3 {
+		if got := chosen(); !oasetup.SamePrograms(got, machineFolder) {
+			t.Fatalf("pass %d: Setup's newer machine copy is not chosen: %s", pass, got)
+		}
+	}
+	run.versions[accountDigest] = run.versions[machineDigest]
+	if got := chosen(); !oasetup.SamePrograms(got, machineFolder) {
+		t.Fatalf("at equal versions the machine copy is not chosen: %s", got)
 	}
 }

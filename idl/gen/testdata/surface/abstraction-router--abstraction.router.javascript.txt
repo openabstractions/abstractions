@@ -26,6 +26,8 @@ enum HostsObservationOutcome
   Forbidden
   Unavailable
   Invalid
+class ListRefusal
+class ListRestart
 enum ModalityOutcome
   Page
   Gap
@@ -70,6 +72,9 @@ class ResidentsClient
 object ResidentsService {wireName, Client}
 class RouterClient
   modalities(cursor, limit)
+  modalitiesPages(limit)
+  modalitiesItems(limit)
+  modalitiesAll(limit)
   models(fresh)
   hosts(fresh)
   pick(request)
@@ -252,6 +257,7 @@ function newOffer()
   unknown
   title
   output
+  reasoning
 function newOfferObservation()
   observation
   offers

@@ -45,7 +45,7 @@ func TestNoStaleStatusPageSectionReference(t *testing.T) {
 // graphicsCardAsNamePattern matches "Graphics card" capitalized the way a
 // heading or link names a page, never the lowercase "graphics card" the
 // Device page's own subtitle uses as an ordinary noun phrase ("The graphics
-// card, downloads in progress, and what keeps this device awake").
+// card, downloads in progress, and what keeps this PC awake").
 var graphicsCardAsNamePattern = regexp.MustCompile(`Graphics card`)
 
 // TestNoGraphicsCardAsPageName is task 2026-09-23's sixth first-time

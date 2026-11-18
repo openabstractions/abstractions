@@ -1,6 +1,7 @@
 package main
 
 import (
+	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	"bytes"
 	"context"
 	"errors"
@@ -12,7 +13,7 @@ import (
 	wire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	"github.com/openabstractions/abstraction-logging/go/logview"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
-	"os"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"testing"
 	"time"
@@ -222,10 +223,7 @@ func logsConsentCase(t *testing.T, option string, wantReads int) {
 			t.Error(err)
 		}
 	})
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	if !runtimeLogTarget(program) {
 		t.Fatal("the command's own image is not the runtime target")
 	}
@@ -239,7 +237,7 @@ func logsConsentCase(t *testing.T, option string, wantReads int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	permission := func(ctx context.Context) (logsPermission, error) { return machine.ResolveAsksPermission(ctx, local) }
+	permission := func(ctx context.Context) (*askswire.PermissionApplicationClient, error) { return machine.ResolveAsksPermission(ctx, local) }
 	// answer is the person answering the command's question in the prompt.
 	answer := func(option string) {
 		for deadline := testWaitDeadline(t); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
@@ -273,11 +271,18 @@ func logsConsentCase(t *testing.T, option string, wantReads int) {
 	read := func() error {
 		reads++
 		if reads == 1 {
-			return &exitError{exitRefusedCall, errLogsNotPermitted}
+			return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: errLogsNotPermitted}
 		}
 		return nil
 	}
-	go answer(option)
+	// The person's answer returns once its rule is saved, which may come
+	// after the command already read the permit: the test waits for it.
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		answer(option)
+	}()
+	defer func() { <-answered }()
 	var diagnostics bytes.Buffer
 	waited, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openabstractions/abstractions/conformance/clients/fixture/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // A re-executed test binary serves as the child process. The tests run with

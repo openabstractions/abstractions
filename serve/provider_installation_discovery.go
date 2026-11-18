@@ -7,9 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	identity "github.com/openabstractions/abstraction-identity"
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
@@ -19,14 +22,30 @@ func (f providerFile) installationEngine() bool {
 		len(d.mediatedInferenceProfiles()) > 0
 }
 
-// awaitsApproval reports an installation engine whose first discovery waits
-// for the person's Keep: one without product standing. An installation
+// awaitsApproval reports an installation engine, or any provider of a
+// package root, whose first discovery waits for the person's Keep: one
+// without product standing. An installation
 // declaration of OA's shipped program under a name that program ships has
 // product standing (shippedProvider), so it keeps its declaration and
 // registers without a question (security review 2026-11-22, F4;
 // RULING-2026-12-05-shipped-engine-discovery).
 func (p *runtimeProviders) awaitsApproval(f providerFile) bool {
-	return f.installationEngine() && !p.shippedProvider(f)
+	return (f.installationEngine() || f.PackageRoot != "") && (!p.shippedProvider(f) || p.awaitsMakerKeep(f))
+}
+
+// awaitsMakerKeep reports a package declaration of another maker whose name
+// a removed program's registration holds: it waits for the person's Keep
+// whatever its standing.
+func (p *runtimeProviders) awaitsMakerKeep(f providerFile) bool {
+	if f.PackageRoot == "" {
+		return false
+	}
+	awaiting := p.awaitingMaker.Load()
+	if awaiting == nil {
+		return false
+	}
+	program, ok := (*awaiting)[f.Declaration.Name]
+	return ok && identity.SameSubjectProgram(program, f.Declaration.Program)
 }
 
 func pendingInstallationProvider(f providerFile) providerFile {
@@ -85,9 +104,30 @@ func (l *adoptLock) lock(ctx context.Context) bool {
 // Unlock releases a held lock; called without a holder it waits for one.
 func (l *adoptLock) Unlock() { <-l.slot }
 
+// packagePassEnded records that an installation pass begun after due
+// requests has ended, and wakes the calls waiting for it.
+func (p *runtimeProviders) packagePassEnded(due uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if due <= p.packagePassDone {
+		return
+	}
+	p.packagePassDone = due
+	if p.projected != nil {
+		close(p.projected)
+	}
+	p.projected = make(chan struct{})
+}
+
 // discoverInstallation registers the installation's declarations the Registry
 // lacks. It reports whether the pass ran.
 func (p *runtimeProviders) discoverInstallation(ctx context.Context) bool {
+	// Every pass, also one that cannot run, answers the requests made
+	// before it began.
+	p.mu.Lock()
+	due := p.packagePassDue
+	p.mu.Unlock()
+	defer p.packagePassEnded(due)
 	// Startup's first host read and adoption go first: a registry edit of
 	// this pass during that read would hand the adoption to the background
 	// owner after readiness.
@@ -109,6 +149,7 @@ func (p *runtimeProviders) discoverInstallation(ctx context.Context) bool {
 	if d == nil {
 		return false
 	}
+	p.takePackageNamesOver(ctx)
 	settled := p.hostAdoptionIdle(ctx)
 	err := p.discoverProviderRegistrations(ctx, d, true)
 	// A writer the host adoption refused gets the pass again once the
@@ -127,6 +168,10 @@ func (p *runtimeProviders) discoverInstallation(ctx context.Context) bool {
 	}
 	if err != nil && ctx.Err() == nil {
 		p.report(err)
+	}
+	p.movePackageWords(ctx)
+	if p.settlePackageImages != nil {
+		p.settlePackageImages(ctx)
 	}
 	return true
 }
@@ -165,9 +210,10 @@ func (p *runtimeProviders) hostAdoptionIdle(ctx context.Context) <-chan struct{}
 }
 
 // followInstallationDeclarations requests an installation pass whenever the
-// installation's declarations folder changes, so a declaration that an
-// upgrade or an added feature places while the runtime runs registers when
-// it appears. Until the folder exists it watches the tools folder for the
+// installation's declarations folder or an engine package root changes, so a
+// declaration that an upgrade or an added feature places while the runtime
+// runs registers when it appears, and a replaced package program takes the
+// next call. Until the folder exists it watches the tools folder for the
 // folder's arrival, and it returns to that when the folder goes. A folder
 // that cannot be watched is reported; its declarations then register at the
 // next start.
@@ -177,14 +223,15 @@ func (p *runtimeProviders) followInstallationDeclarations(ctx context.Context, w
 		if _, err := os.Lstat(folder); errors.Is(err, fs.ErrNotExist) {
 			folder = filepath.Dir(folder)
 		}
-		source, err := watch.NewDirSource([]string{folder}, nil, 0)
+		packages := p.packageWatchDirs()
+		source, err := watch.NewDirSource(append([]string{folder}, packages...), nil, 0)
 		if err != nil {
 			p.report(fmt.Errorf("providers: the installation's declarations folder is not watched; new declarations register at the next start: %w", err))
 			return
 		}
 		// A pass after arming covers a declaration placed before the watch.
 		worker.Request()
-		rearm := p.awaitInstallationDeclarations(ctx, source, folder, worker)
+		rearm := p.awaitInstallationDeclarations(ctx, source, folder, packages, worker)
 		ended := source.Err()
 		_ = source.Close()
 		if !rearm {
@@ -200,24 +247,46 @@ func (p *runtimeProviders) followInstallationDeclarations(ctx context.Context, w
 // folder. It reports true when the folder to watch changed: the declarations
 // folder appeared beside a watched tools folder, or the watched declarations
 // folder went.
-func (p *runtimeProviders) awaitInstallationDeclarations(ctx context.Context, source *watch.DirSource, folder string, worker *watch.Recheck) bool {
+func (p *runtimeProviders) awaitInstallationDeclarations(ctx context.Context, source *watch.DirSource, folder string, packages []string, worker *watch.Recheck) bool {
 	for {
 		select {
 		case <-ctx.Done():
 			return false
 		case _, open := <-source.Changes():
 			if !open {
-				return folder == p.installation && errors.Is(source.Err(), watch.ErrRootGone)
+				return errors.Is(source.Err(), watch.ErrRootGone) && (folder == p.installation || !slices.Equal(packages, p.packageWatchDirs()))
+			}
+			if !slices.Equal(packages, p.packageWatchDirs()) {
+				return true
 			}
 			if folder != p.installation {
 				if _, err := os.Lstat(p.installation); err == nil {
 					return true
 				}
-				continue
 			}
 			worker.Request()
 		}
 	}
+}
+
+// packageWatchDirs are the folders whose changes replace an installed
+// engine package: the engines folder and each package root in it.
+func (p *runtimeProviders) packageWatchDirs() []string {
+	root := p.enginePackagesRoot()
+	if root == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	dirs := []string{root}
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			dirs = append(dirs, filepath.Join(root, e.Name()))
+		}
+	}
+	return dirs
 }
 
 func (p *runtimeProviders) requestInstallationDiscovery() {

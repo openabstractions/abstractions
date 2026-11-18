@@ -14,11 +14,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	askwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
+	"github.com/openabstractions/abstraction-resource/go/platform/dbus"
 )
 
 const linuxTestBusGUID = "aabbccddeeff00112233445566778899"
@@ -32,7 +34,7 @@ type linuxBusExchange struct {
 
 // This fake daemon owns a new temporary AF_UNIX socket. Production dial,
 // peer credentials, EXTERNAL, wire serialization and lifecycle calls run.
-func linuxNoticeFixture(t *testing.T, calls ...[]linuxBusExchange) (linuxBusAddress, <-chan error) {
+func linuxNoticeFixture(t *testing.T, calls ...[]linuxBusExchange) (dbus.Address, <-chan error) {
 	t.Helper()
 	path := fixtureEndpoint(t, "desktop-notice")
 	socket, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
@@ -57,7 +59,7 @@ func linuxNoticeFixture(t *testing.T, calls ...[]linuxBusExchange) (linuxBusAddr
 		}
 		done <- nil
 	}()
-	return linuxBusAddress{socket: path, guid: linuxTestBusGUID}, done
+	return dbus.Address{Path: path, GUID: linuxTestBusGUID}, done
 }
 
 func serveLinuxNoticeFixture(conn net.Conn, calls []linuxBusExchange) error {
@@ -275,8 +277,13 @@ func TestLinuxQuestionNoticeOffersOnlyOpenQuestions(t *testing.T) {
 	const action = "open-fixture"
 	n := shownNotification{ID: "private-occurrence", Token: "private-token", Group: linuxQuestionsGroup,
 		Title: "private title", Body: "private body"}
-	data := linuxNotificationRequest(n, 19, time.Second, action)
-	r := linuxBusReader{bytes: data, order: binary.LittleEndian}
+	data, err := dbus.EncodeMessage(&dbus.Message{Type: dbus.MethodCall, Serial: 1, Path: linuxNoticePath, Member: "Notify",
+		Signature: "susssasa{sv}i", Body: linuxNotificationRequest(n, 19, time.Second, action)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := binary.LittleEndian.Uint32(data[12:])
+	r := linuxBusReader{bytes: data[(16+header+7)&^7:], order: binary.LittleEndian}
 	if r.string() != "OpenAbstractions" || r.number() != 19 || r.string() != "" ||
 		r.string() != "OpenAbstractions has a question" || r.string() != "Open Questions in the Panel." {
 		t.Fatal("Questions notice did not use only its generic desktop text")
@@ -468,26 +475,26 @@ func TestLinuxNotificationCloseRespectsWireOrderAndOwner(t *testing.T) {
 		{"old connection", owner, client, true, true, false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			current := &linuxNoticeBus{guid: linuxTestBusGUID, client: client, replies: make(chan linuxBusReply, 1)}
+			current := &linuxNoticeBus{guid: linuxTestBusGUID, client: client}
 			current.observeClosesFrom(owner)
 			old := current
 			if tt.oldConnection {
-				old = &linuxNoticeBus{guid: current.guid, client: client, replies: make(chan linuxBusReply, 1)}
+				old = &linuxNoticeBus{guid: current.guid, client: client}
 				old.observeClosesFrom(owner)
 			}
 			closeFrame := linuxTestCloseFrame(tt.sender, tt.destination, 19)
 			actionFrame := linuxTestActionFrame(owner, client, "ActionInvoked", 19, key)
 			wakeup := make(chan linuxNoticeAction, 1)
 			if tt.oldConnection {
-				old.read(bytes.NewReader(closeFrame), nil)
-				current.read(bytes.NewReader(actionFrame), wakeup)
+				readLinuxFrames(t, old, closeFrame, nil)
+				readLinuxFrames(t, current, actionFrame, wakeup)
 			} else {
 				frames := append(actionFrame, closeFrame...)
 				if tt.closeFirst {
 					frames = append(closeFrame, actionFrame...)
 				}
 				wakeup = make(chan linuxNoticeAction, 2)
-				current.read(bytes.NewReader(frames), wakeup)
+				readLinuxFrames(t, current, frames, wakeup)
 			}
 			var action linuxNoticeAction
 			for len(wakeup) > 0 {
@@ -516,11 +523,11 @@ func TestLinuxNotificationCloseRespectsWireOrderAndOwner(t *testing.T) {
 
 func TestLinuxNotificationCloseSurvivesFullActionQueue(t *testing.T) {
 	const owner, client = ":1.20", ":1.10"
-	bus := &linuxNoticeBus{guid: linuxTestBusGUID, client: client, replies: make(chan linuxBusReply, 1)}
+	bus := &linuxNoticeBus{guid: linuxTestBusGUID, client: client}
 	bus.observeClosesFrom(owner)
 	actions := make(chan linuxNoticeAction, 1)
 	actions <- linuxNoticeAction{bus: bus}
-	bus.read(bytes.NewReader(linuxTestCloseFrame(owner, client, 19)), actions)
+	readLinuxFrames(t, bus, linuxTestCloseFrame(owner, client, 19), actions)
 	local := [2]string{"question:local", linuxQuestionsGroup}
 	surface := &linuxNotificationSurface{bus: bus, native: map[[2]string]linuxNativeNotification{
 		local: {guid: bus.guid, owner: owner, client: client, id: 19, expires: time.Now().Add(testWait(t))},
@@ -536,14 +543,14 @@ func TestLinuxNotificationCloseOverflowReleasesReceipts(t *testing.T) {
 	conn, peer := net.Pipe()
 	defer conn.Close()
 	defer peer.Close()
-	bus := &linuxNoticeBus{conn: conn, guid: linuxTestBusGUID, client: client, replies: make(chan linuxBusReply, 1)}
+	bus := &linuxNoticeBus{guid: linuxTestBusGUID, client: client}
 	bus.observeClosesFrom(owner)
 	actions := make(chan linuxNoticeAction, 1)
 	var frames []byte
 	for i := 1; i <= linuxBusSignals+1; i++ {
 		frames = append(frames, linuxTestCloseFrame(owner, client, uint32(i))...)
 	}
-	bus.read(bytes.NewReader(frames), actions)
+	readLinuxFrames(t, bus, frames, actions)
 	local := [2]string{"question:local", linuxQuestionsGroup}
 	surface := &linuxNotificationSurface{bus: bus, native: map[[2]string]linuxNativeNotification{
 		local: {guid: bus.guid, owner: owner, client: client, id: 100, expires: time.Now().Add(testWait(t))},
@@ -556,11 +563,11 @@ func TestLinuxNotificationCloseOverflowReleasesReceipts(t *testing.T) {
 
 func TestLinuxQuestionActionIsBoundToOneLiveNotification(t *testing.T) {
 	const owner, client, key = ":1.20", ":1.10", "open-fixture"
-	bus := &linuxNoticeBus{guid: linuxTestBusGUID, client: client, replies: make(chan linuxBusReply, 1)}
+	bus := &linuxNoticeBus{guid: linuxTestBusGUID, client: client}
 	frames := append(linuxTestActionFrame(owner, client, "OtherSignal", 19, key),
 		linuxTestActionFrame(owner, client, "ActionInvoked", 19, key)...)
 	actions := make(chan linuxNoticeAction, 2)
-	bus.read(bytes.NewReader(frames), actions)
+	readLinuxFrames(t, bus, frames, actions)
 	if len(actions) != 1 {
 		t.Fatalf("accepted %d desktop signals, want the one Questions action", len(actions))
 	}
@@ -576,11 +583,11 @@ func TestLinuxQuestionActionIsBoundToOneLiveNotification(t *testing.T) {
 		linuxTestActionFrame(owner, client, "ActionInvoked", 20, key),
 		linuxTestActionFrame(owner, client, "ActionInvoked", 19, "open-old-question"),
 	} {
-		reply, err := readLinuxBusReply(bytes.NewReader(frame))
+		reply, err := dbus.ReadMessage(bytes.NewReader(frame))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if different, ok := reply.noticeAction(bus); !ok || native.matchesAction(bus, different, now) {
+		if different, ok := bus.noticeAction(reply); !ok || native.matchesAction(bus, different, now) {
 			t.Fatal("a well-formed action of a different desktop post matched")
 		}
 	}
@@ -607,9 +614,8 @@ func TestLinuxQuestionActionRechecksOwnerAndConsumesOnce(t *testing.T) {
 			if err := peer.SetDeadline(deadline); err != nil {
 				t.Fatal(err)
 			}
-			bus := &linuxNoticeBus{conn: conn, guid: linuxTestBusGUID, client: client, replies: make(chan linuxBusReply, 1)}
 			actions := make(chan linuxNoticeAction, 1)
-			go bus.read(conn, actions)
+			bus := &linuxNoticeBus{guid: linuxTestBusGUID, client: client, actions: actions}
 			posted := make(chan string, 1)
 			capabilities := linuxBusString(linuxBusNumber(nil, 0), "actions")
 			binary.LittleEndian.PutUint32(capabilities, uint32(len(capabilities)-4))
@@ -621,7 +627,12 @@ func TestLinuxQuestionActionRechecksOwnerAndConsumesOnce(t *testing.T) {
 				linuxTestOwner(owner)[1], linuxTestOwner(current)[1],
 			}
 			served := make(chan error, 1)
-			go func() { served <- serveLinuxNoticeExchanges(peer, bufio.NewReader(peer), calls) }()
+			go func() { served <- serveLinuxNoticeFixture(peer, calls) }()
+			busConn, err := dbus.NewConn(conn, os.Geteuid(), bus.signal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bus.conn = busConn
 			surface := &linuxNotificationSurface{ctx: ctx, bus: bus, actions: actions, native: map[[2]string]linuxNativeNotification{}}
 			if err := surface.Show(shownNotification{ID: "question:local", Group: linuxQuestionsGroup, Expires: time.Now().Add(testWait(t))}); err != nil {
 				t.Fatal(err)
@@ -657,3 +668,100 @@ func TestLinuxQuestionsCommandUsesAccountBoundDesktopRoute(t *testing.T) {
 		t.Fatalf("Questions command does not use the installed account-bound browser entry: %q", cmd.Args)
 	}
 }
+
+// readLinuxFrames hands each frame to the bus as its reader would.
+func readLinuxFrames(t *testing.T, bus *linuxNoticeBus, frames []byte, actions chan linuxNoticeAction) {
+	t.Helper()
+	bus.actions = actions
+	r := bytes.NewReader(frames)
+	for r.Len() > 0 {
+		m, err := dbus.ReadMessage(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Type == dbus.Signal {
+			bus.signal(m)
+		}
+	}
+}
+
+// The fake daemon writes and checks frames with its own encoder, apart from
+// the client under test.
+const linuxBusFrame = 16 << 10
+
+func alignLinuxBus(p []byte, n int) []byte {
+	return append(p, make([]byte, (n-len(p)%n)%n)...)
+}
+
+func linuxBusNumber(p []byte, n uint32) []byte {
+	return binary.LittleEndian.AppendUint32(alignLinuxBus(p, 4), n)
+}
+
+func linuxBusString(p []byte, s string) []byte {
+	return append(append(linuxBusNumber(p, uint32(len(s))), s...), 0)
+}
+
+func linuxBusField(p []byte, id, kind byte, value string) []byte {
+	p = append(alignLinuxBus(p, 8), id, 1, kind, 0)
+	if kind == 'g' {
+		return append(append(append(p, byte(len(value))), value...), 0)
+	}
+	return linuxBusString(p, value)
+}
+
+type linuxBusReader struct {
+	bytes   []byte
+	order   binary.ByteOrder
+	at      int
+	invalid bool
+}
+
+func (r *linuxBusReader) take(size int) []byte {
+	if r.invalid || size < 0 || size > len(r.bytes)-r.at {
+		r.invalid = true
+		return nil
+	}
+	read := r.bytes[r.at : r.at+size]
+	r.at += size
+	return read
+}
+
+func (r *linuxBusReader) align(n int) {
+	for _, pad := range r.take((n - r.at%n) % n) {
+		if pad != 0 {
+			r.invalid = true
+		}
+	}
+}
+
+func (r *linuxBusReader) number() uint32 {
+	r.align(4)
+	if value := r.take(4); len(value) == 4 {
+		return r.order.Uint32(value)
+	}
+	return 0
+}
+
+func (r *linuxBusReader) string() string { return r.terminated(int(r.number())) }
+
+func (r *linuxBusReader) signature() string {
+	if n := r.take(1); len(n) == 1 {
+		return r.terminated(int(n[0]))
+	}
+	return ""
+}
+
+func (r *linuxBusReader) terminated(n int) string {
+	if n < 0 || n >= len(r.bytes)-r.at {
+		r.invalid = true
+		return ""
+	}
+	v := r.take(n + 1)
+	if r.invalid || v[n] != 0 || strings.ContainsRune(string(v[:n]), 0) {
+		r.invalid = true
+		return ""
+	}
+	return string(v[:n])
+}
+
+func (r linuxBusReader) complete() bool { return !r.invalid && r.at == len(r.bytes) }

@@ -63,7 +63,7 @@ func TestAgentUpdateOpenCodePersonConnectionKeepAdmitsCommonBatch(t *testing.T) 
 	}
 	pending := agent1478Set(t, run, name, "", true)
 	question := agent1478Question(t, run, name)
-	if question.Text != "Connect OpenCode?" {
+	if !strings.HasPrefix(question.Text, "Let ") || !strings.Contains(question.Text, " use OpenAbstractions?") {
 		t.Fatal(question.Text)
 	}
 	answer(t, run.f, question.ID, "keep")
@@ -102,7 +102,6 @@ func agentUpdateFixtureWithImage(t *testing.T, configure func(*selfRegisteredRun
 func agentUpdateFixtureNamed(t *testing.T, configure func(*selfRegisteredRun), titles map[string]string, names ...string) (*selfRegisteredRun, applications.AgentUpdateRequest) {
 	t.Helper()
 	run := agent1478Fixture(t)
-	run.d.agentCompanionProducer = &agentCompanionFixture{}
 	if configure != nil {
 		configure(run)
 	}

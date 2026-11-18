@@ -14,7 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
-	"log"
+	"log/slog"
 	"net/http"
 	neturl "net/url"
 )
@@ -65,6 +65,7 @@ var errPanelResourceTooLarge = errors.New("Panel response exceeds 64 MiB")
 type panelResources struct {
 	origin string
 	next   http.Handler
+	joins  panelJoin
 }
 
 func newPanelResources(origin string, routes http.Handler) *panelResources {
@@ -72,10 +73,19 @@ func newPanelResources(origin string, routes http.Handler) *panelResources {
 }
 
 // serve runs one request. ctx ends when the window closes or the platform
-// reports the request abandoned; a long poll returns then. A route that
+// reports the request abandoned; a long poll returns then, and a click runs
+// on (panelCall). A second click identical to one still running shares its
+// answer and does its work once. A route that
 // panics never takes the Panel down: http.ErrAbortHandler reports the request
 // aborted, any other panic answers 500 and logs one line.
-func (p *panelResources) serve(ctx context.Context, in panelResourceRequest) (out panelResourceResponse) {
+func (p *panelResources) serve(ctx context.Context, in panelResourceRequest) panelResourceResponse {
+	route := in.Method + " " + in.URL
+	key := route + "\x00" + string(in.Body)
+	return p.joins.do(ctx, in.Method, route, key, func() panelResourceResponse { return p.serveOne(ctx, in) })
+}
+
+// serveOne runs one request through the routes.
+func (p *panelResources) serveOne(ctx context.Context, in panelResourceRequest) (out panelResourceResponse) {
 	method := in.Method
 	if method == "" {
 		method = http.MethodGet
@@ -105,7 +115,7 @@ func (p *panelResources) serve(ctx context.Context, in panelResourceRequest) (ou
 			out = panelResourceResponse{Aborted: true}
 			return
 		}
-		log.Printf("Panel resource %s %s: panic: %v", method, r.URL.Path, recovered)
+		slog.Info("Panel resource {method} {path}: panic: {recovered}", "component", "panel", "method", method, "path", r.URL.Path, "recovered", recovered)
 		out = panelResourceText(http.StatusInternalServerError, "The Panel could not answer this request.")
 	}()
 	p.next.ServeHTTP(rec, r)

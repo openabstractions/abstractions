@@ -20,7 +20,11 @@ type MessagesWatchInput struct {
 	// WakeTicket require it once one is registered (AB-1s F2).
 	AdapterKey  string `json:"adapter_key,omitempty"`
 	ReserveWake string `json:"reserve_wake,omitempty"`
-	WakeTicket  string `json:"wake_ticket,omitempty"`
+	// ReserveApproval is the approval_wake the adapter is about to start a
+	// turn for. The connection records it, so that approval wakes this
+	// chat once, and tells the runtime the turn is OpenAbstractions' own.
+	ReserveApproval string `json:"reserve_approval,omitempty"`
+	WakeTicket      string `json:"wake_ticket,omitempty"`
 	// PromptID is the host step's prompt id. When set, the answer reports
 	// whether that prompt's turn is limited, with the reason; a step for a
 	// person's prompt is allowed.
@@ -35,7 +39,7 @@ type MessagesWatchInput struct {
 }
 
 // MessagesWatchResult combines the generated native header page with
-// adapter custody, health and Asks metadata.
+// adapter custody, health and action approval metadata.
 type MessagesWatchResult struct {
 	wire.Page
 	WatchMetadata
@@ -43,15 +47,14 @@ type MessagesWatchResult struct {
 
 // WatchMetadata belongs to the adapter rather than the native page.
 type WatchMetadata struct {
-	Context         string `json:"context"`
-	WakeTicket      string `json:"wake_ticket,omitempty"`
-	WakeSender      string `json:"wake_sender,omitempty"`
-	WakePointer     string `json:"wake_pointer,omitempty"`
-	AsksWake        string `json:"asks_wake,omitempty"`
-	OldestAsksWake  string `json:"oldest_asks_wake,omitempty"`
-	AnswerableAsks  *int64 `json:"answerable_asks,omitempty"`
-	WaitingAsks     *int64 `json:"waiting_asks,omitempty"`
-	WaitingAsksWake string `json:"waiting_asks_wake,omitempty"`
+	Context     string `json:"context"`
+	WakeTicket  string `json:"wake_ticket,omitempty"`
+	WakeSender  string `json:"wake_sender,omitempty"`
+	WakePointer string `json:"wake_pointer,omitempty"`
+	// ApprovalWake names one action approval this chat is told of and was
+	// not woken for yet; ActionApprovals counts the approvals it is told of.
+	ApprovalWake    string `json:"approval_wake,omitempty"`
+	ActionApprovals *int64 `json:"action_approvals,omitempty"`
 	// PeerFullTools is present while a turn another agent's message started is
 	// marked reply-only: true when the person allowed full tool use for every
 	// sender of that turn (S5 ruling, 2026-11-22). It grants nothing itself.
@@ -70,6 +73,7 @@ func (out MessagesWatchResult) MarshalJSON() ([]byte, error) {
 	// Encode just the native summary. In particular, no native cursor or
 	// content can cross this adapter even if present in the source page.
 	page := out.Page
+	interrupt := watchInterrupt(page.Headers)
 	page.Cursor, page.Headers, page.Messages = "", nil, nil
 	fields := map[string]json.RawMessage{
 		"pending_until_unix_ms": json.RawMessage("0"),
@@ -89,12 +93,30 @@ func (out MessagesWatchResult) MarshalJSON() ([]byte, error) {
 	if err := json.Unmarshal(extra, &fields); err != nil {
 		return nil, err
 	}
+	if interrupt != "" {
+		fields["interrupt"], _ = json.Marshal(interrupt)
+	}
 	return json.Marshal(fields)
+}
+
+// watchInterrupt is the message id of the newest unread interrupt record of
+// the messages service in the page's headers, or "". The runtime writes one
+// only for an urgent message whose sender holds the person's interrupt rule
+// for this chat's app; the host piece then ends the chat's running turn
+// through its program's own stop.
+func watchInterrupt(headers []wire.Header) string {
+	id := ""
+	for _, h := range headers {
+		if h.Event != nil && h.Event.Service == "abstraction.facade/messages" && h.Event.State == "interrupt" {
+			id = h.Event.Subject
+		}
+	}
+	return id
 }
 
 func messagesWatchOutputSchema() map[string]any {
 	properties := map[string]any{}
-	for _, field := range []string{"outcome", "context", "revision", "wake", "wake_ticket", "wake_sender", "wake_pointer", "asks_wake", "reason"} {
+	for _, field := range []string{"outcome", "context", "revision", "wake", "wake_ticket", "wake_sender", "wake_pointer", "reason"} {
 		properties[field] = map[string]any{"type": "string"}
 	}
 	for _, field := range []string{"pending_until_unix_ms", "reply_until_unix_ms"} {
@@ -105,14 +127,11 @@ func messagesWatchOutputSchema() map[string]any {
 	}
 	properties["oldest_wake"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 128}
 	properties["awaited_replies"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 50}
-	properties["answerable_asks"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 128}
-	properties["oldest_asks_wake"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 128}
-	properties["waiting_asks"] = map[string]any{"type": "integer", "minimum": 0, "maximum": 64}
-	properties["waiting_asks_wake"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 128}
 	properties["health_supported"] = map[string]any{"type": "boolean"}
 	properties["peer_full_tools"] = map[string]any{"type": "boolean"}
 	properties["reply_only_sender"] = map[string]any{"type": "string"}
 	properties["reply_only_reason"] = map[string]any{"type": "string"}
+	properties["interrupt"] = map[string]any{"type": "string", "maxLength": 128, "description": "An urgent message's id: end the chat's running turn through the program's own stop."}
 	return map[string]any{"type": "object", "properties": properties,
 		"required":             []string{"outcome", "context", "revision", "pending_until_unix_ms", "reply_until_unix_ms", "wake"},
 		"additionalProperties": false}
@@ -124,7 +143,7 @@ type MessagesWatchBackend interface {
 
 func addMessagesWatch(s *mcp.Server, b MessagesWatchBackend, bounded func(context.Context, func(context.Context) error) error) {
 	mcp.AddTool(s, &mcp.Tool{Name: ToolMessagesWatch, Description: "For this agent program's OpenAbstractions plugin: unread counts used to wake the chat. A chat reads its messages with oa_messages_read.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolp(false), IdempotentHint: true, OpenWorldHint: boolp(false)}, InputSchema: map[string]any{
-		"type": "object", "properties": map[string]any{"revision": map[string]any{"type": "string", "maxLength": 256}, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": maxWatchWaitMs, "description": "Longest wait. Past 25000 the call answers when the page or its Asks keys change, or when the wait ends."}, "adapter_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Host adapter key."}, "reserve_wake": map[string]any{"type": "string", "maxLength": 128, "description": "Wake key to reserve; needs adapter_key."}, "wake_ticket": map[string]any{"type": "string", "maxLength": 64, "description": "Reservation to refresh; needs adapter_key."}, "prompt_id": map[string]any{"type": "string", "maxLength": 128, "description": "Host prompt id whose step is asking the reply-only limit."}, "health": map[string]any{"type": "string", "enum": []string{"watching", "recovering", "stopped_forbidden", "stopped_protocol", "stopped_context", "paused"}}, "turn": map[string]any{"type": "string", "enum": []string{"ended", "person"}, "description": "Turn change; needs adapter_key."}}, "required": []string{"wait_ms"}, "additionalProperties": false,
+		"type": "object", "properties": map[string]any{"revision": map[string]any{"type": "string", "maxLength": 256}, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": maxWatchWaitMs, "description": "Longest wait. Past 25000 the call answers when the page or its Asks keys change, or when the wait ends."}, "adapter_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Host adapter key."}, "reserve_wake": map[string]any{"type": "string", "maxLength": 128, "description": "Wake key to reserve; needs adapter_key."}, "wake_ticket": map[string]any{"type": "string", "maxLength": 64, "description": "Reservation to refresh; needs adapter_key."}, "reserve_approval": map[string]any{"type": "string", "maxLength": 128, "description": "Approval this chat starts a turn for; needs adapter_key."}, "prompt_id": map[string]any{"type": "string", "maxLength": 128, "description": "Host prompt id whose step is asking the reply-only limit."}, "health": map[string]any{"type": "string", "enum": []string{"watching", "recovering", "stopped_forbidden", "stopped_protocol", "stopped_context", "paused"}}, "turn": map[string]any{"type": "string", "enum": []string{"ended", "person", "waiting", "working"}, "description": "Turn change; waiting and working state that the chat asks the person, or goes on after the answer; needs adapter_key."}}, "required": []string{"wait_ms"}, "additionalProperties": false,
 	}, OutputSchema: messagesWatchOutputSchema()}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessagesWatchInput) (r *mcp.CallToolResult, _ any, err error) {
 		if wait := time.Duration(in.WaitMs) * time.Millisecond; wait > watchNativeWait {
 			ctx = withBoundedBudget(ctx, wait+callStartRoom)

@@ -7,12 +7,12 @@ func NetworkValues() []Network
 func ParseNetwork(word string) (Network, bool)
 type Request contract0.Request
 type Source contract0.Source
-type Availability wire.Availability
+type Availability contract1.Availability
 const AvailabilityDownload
 const AvailabilityServed
 func AvailabilityValues() []Availability
 func ParseAvailability(word string) (Availability, bool)
-type CatalogUse wire.CatalogUse
+type CatalogUse contract1.CatalogUse
 const CatalogUseChat
 const CatalogUseCode
 const CatalogUseVision
@@ -21,20 +21,20 @@ const CatalogUseImage
 const CatalogUseVideo
 func CatalogUseValues() []CatalogUse
 func ParseCatalogUse(word string) (CatalogUse, bool)
-type Fit wire.Fit
+type Fit contract1.Fit
 const FitFits
 const FitSlow
 const FitNo
 func FitValues() []Fit
-type FitEntry wire.FitEntry
-type FitOutcome wire.FitOutcome
+type FitEntry contract1.FitEntry
+type FitOutcome contract1.FitOutcome
 const FitOutcomeFitted
 const FitOutcomeInvalid
 const FitOutcomeUnavailable
 const FitOutcomeForbidden
 func FitOutcomeValues() []FitOutcome
 func ParseFitOutcome(word string) (FitOutcome, bool)
-type LookupOutcome wire.LookupOutcome
+type LookupOutcome contract1.LookupOutcome
 const LookupOutcomeResolved
 const LookupOutcomeInvalid
 const LookupOutcomeUnavailable
@@ -42,14 +42,18 @@ const LookupOutcomeUnsupportedMapping
 const LookupOutcomeForbidden
 func LookupOutcomeValues() []LookupOutcome
 func ParseLookupOutcome(word string) (LookupOutcome, bool)
-type RecipeFit wire.RecipeFit
-type Representation wire.Representation
-type RepresentationKind wire.RepresentationKind
+type PoolEvidence contract1.PoolEvidence
+const PoolEvidenceMeasured
+const PoolEvidenceEstimated
+func PoolEvidenceValues() []PoolEvidence
+type RecipeFit contract1.RecipeFit
+type Representation contract1.Representation
+type RepresentationKind contract1.RepresentationKind
 const RepresentationKindPlain
 const RepresentationKindOAArchive
 func RepresentationKindValues() []RepresentationKind
-type ServiceError wire.ServiceError
-type ServiceErrorCode wire.ServiceErrorCode
+type ServiceError contract1.ServiceError
+type ServiceErrorCode contract1.ServiceErrorCode
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
 const ServiceErrorCodeUnknownVersion

@@ -30,7 +30,9 @@ func buildAPIMethods() []apiMethod {
 		storageRoom := contract == "abstraction.storage/content-writer@1" && method == "Usage"
 		// Model speeds are read under the inference operator's admission.
 		speedsRead := contract == "abstraction.inference/speeds@1"
-		if class != "read" || !(routerGuide || storageRoom || operator || speedsRead || strings.HasPrefix(contract, "abstraction.rights/") || strings.HasPrefix(contract, "abstraction.logging/")) {
+		// A program reads the first-use questions about its own program.
+		ownQuestions := contract == "abstraction.asks/permission@1" && method == "ObserveOwnQuestions"
+		if class != "read" || !(routerGuide || storageRoom || operator || speedsRead || ownQuestions || strings.HasPrefix(contract, "abstraction.rights/") || strings.HasPrefix(contract, "abstraction.logging/")) {
 			return
 		}
 		out = append(out, apiMethod{Contract: contract, Method: method, Class: class, Trait: trait, IdempotencyKey: key, Documentation: doc, ArgumentsSchema: json.RawMessage(args), ResultSchema: json.RawMessage(result), invoke: invoke, serviceError: serviceError})

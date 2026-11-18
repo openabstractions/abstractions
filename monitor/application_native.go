@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -26,17 +26,16 @@ import (
 //     in the Panel's list leaves the request waiting and is listed in Activity
 //     as unconfirmed.
 
+// removedIntakeLine is the Activity outcome of an installer's request for an
+// app the person removed; Apps lists it under Removed with Connect.
+const removedIntakeLine = "you removed it. Connect it under Removed in Apps to bring it back"
+
 // errApplicationNotChanged ends a run whose request left the entry as it was.
 var errApplicationNotChanged = errors.New("the application entry was not changed")
 
 // errNativeOwned is a request whose name the app's own applications@3
 // registration holds (application_native_owner.go).
 var errNativeOwned = errors.New("the app's own registration holds this name")
-
-// errApplicationIdentity is a request refused with conflict "identity": the
-// same path holds an image without the entry's recorded signer or image pin.
-// It waits in Apps as Not connected, and Connect replaces the entry.
-var errApplicationIdentity = errors.New("the program image changed")
 
 // applyApplicationRequest applies an installer's one request without asking.
 func (p *servicePanel) applyApplicationRequest(ctx context.Context, request applicationStart) error {
@@ -50,29 +49,28 @@ func (p *servicePanel) applyApplicationRequest(ctx context.Context, request appl
 }
 
 // applyApplicationRegistration registers the installer's manifest through
-// the Panel's application.manage, or records it as not connected.
+// the Panel's application.manage; a refusal is logged and listed in Activity.
 func (p *servicePanel) applyApplicationRegistration(ctx context.Context, request applicationStart) error {
 	pending := *request.register
 	if reservedTitle(pending.Title) {
-		log.Printf("apps: %s is not connected: %s", pending.Name, reservedTitleRefusal)
+		slog.Info("{app} is not connected: {reserved_title_refusal}", "component", "apps", "app", pending.Name, "reserved_title_refusal", reservedTitleRefusal)
 		p.appActivity.add(applicationActivity{App: pending.Title, Program: pending.Program,
-			What: "Its installer asked to connect it", Outcome: "Not connected: the title is a name OpenAbstractions uses for itself"})
+			What: "Its installer asked to connect it", Outcome: "Couldn't connect: the title is a name OpenAbstractions uses for itself"})
 		return fmt.Errorf("%w: %s", errApplicationNotChanged, reservedTitleRefusal)
 	}
 	message, err := p.connectApplication(ctx, pending)
 	if err == nil {
-		log.Print(message)
+		slog.Warn("panel failed", "component", "panel", "cause", message)
 		return nil
 	}
 	if errors.Is(err, errNativeOwned) {
 		// The app's own applications@3 registration is its one entry.
-		p.removeApplicationRequest(pending.Name)
-		log.Printf("apps: %s is connected through its own registration", pending.Name)
+		slog.Info("{app} is connected through its own registration", "component", "apps", "app", pending.Name)
 		return nil
 	}
-	// Not connected: the request waits in Apps with Connect.
-	p.recordApplicationRequestAs(request, errors.Is(err, errApplicationIdentity))
-	log.Printf("apps: %s is not connected and waits in Apps: %v", pending.Name, err)
+	slog.Warn("{app} is not connected: {cause}", "component", "apps", "app", pending.Name, "cause", err)
+	p.appActivity.add(applicationActivity{App: pending.Title, Program: pending.Program,
+		What: "Its installer asked to connect it", Outcome: "Couldn't connect: " + err.Error()})
 	return fmt.Errorf("%w: %w", errApplicationNotChanged, err)
 }
 
@@ -90,16 +88,19 @@ func (p *servicePanel) connectApplication(ctx context.Context, pending fwire.App
 	}
 	switch change.Outcome {
 	case fwire.ApplicationOutcomeApplied:
-		p.removeApplicationRequest(pending.Name)
 		return pending.Title + " is connected to OpenAbstractions.", nil
 	case fwire.ApplicationOutcomeConflict:
 		if nativeOwns(ctx, pending.Name) {
 			return "", errNativeOwned
 		}
 		if change.Reason == "identity" {
-			return "", errors.Join(errApplicationIdentity, applicationConflict("the program at this path changed since it was connected; the entry was kept"))
+			return "", applicationConflict("the program at this path changed since it was connected; the entry was kept")
 		}
 		return "", applicationConflict("another program is connected under this name; the entry was kept")
+	case fwire.ApplicationOutcomeForbidden:
+		if change.Reason == "removed" {
+			return "", applicationConflict(removedIntakeLine)
+		}
 	}
 	return "", applicationConflict("the application was not registered (" + change.Outcome.String() + ")")
 }
@@ -111,13 +112,13 @@ func (p *servicePanel) connectApplication(ctx context.Context, pending fwire.App
 func (p *servicePanel) applyApplicationRemoval(ctx context.Context, name, recorded string) error {
 	apps, err := p.setupApplicationsForPanel(ctx)
 	if err != nil {
-		log.Printf("apps: the removal of %s could not reach the runtime: %v", name, err)
+		slog.Warn("the removal of {app} could not reach the runtime: {cause}", "component", "apps", "app", name, "cause", err)
 		return fmt.Errorf("%w: %w", errApplicationNotChanged, err)
 	}
 	existing, readable := registeredApplication(ctx, apps, name)
 	switch {
 	case !readable:
-		log.Printf("apps: the removal of %s could not read the connected apps", name)
+		slog.Warn("the removal of {app} could not read the connected apps", "component", "apps", "app", name)
 		return fmt.Errorf("%w: the connected apps could not be read", errApplicationNotChanged)
 	case existing == nil:
 		const unconfirmed = "Its uninstaller couldn't confirm that it was removed"
@@ -125,22 +126,21 @@ func (p *servicePanel) applyApplicationRemoval(ctx context.Context, name, record
 		// The installer command logs the returned error once before exiting.
 		return fmt.Errorf("%w: %s: %s", errApplicationNotChanged, name, unconfirmed)
 	case !p.uninstallerProgram(ctx, name, existing.Program, recorded):
-		log.Printf("apps: the removal of %s is refused: its entry names %s, which its uninstaller did not install", name, existing.Program)
+		slog.Warn("the removal of {app} is refused: its entry names {program}, which its uninstaller did not install", "component", "apps", "app", name, "program", existing.Program)
 		return fmt.Errorf("%w: the entry belongs to another program", errApplicationNotChanged)
 	}
 	change, err := apps.Remove(ctx, name)
 	if err != nil {
-		log.Printf("apps: the removal of %s failed: %v", name, err)
+		slog.Warn("the removal of {app} failed: {cause}", "component", "apps", "app", name, "cause", err)
 		return fmt.Errorf("%w: %w", errApplicationNotChanged, err)
 	}
 	if change.Outcome != fwire.ApplicationOutcomeApplied && change.Outcome != fwire.ApplicationOutcomeUnknown {
-		log.Printf("apps: the removal of %s was not applied (%s)", name, change.Outcome)
+		slog.Info("the removal of {app} was not applied ({outcome})", "component", "apps", "app", name, "outcome", change.Outcome)
 		return fmt.Errorf("%w: %s", errApplicationNotChanged, change.Outcome)
 	}
-	p.removeApplicationRequest(name)
-	p.appActivity.add(applicationActivity{App: existing.Title, Program: existing.Program,
+	p.appActivity.add(applicationActivity{App: shownAppTitle(existing.Name, existing.Title, existing.Program), Program: existing.Program,
 		What: "Its uninstaller removed it", Outcome: "Removed"})
-	log.Printf("apps: removed %s", name)
+	slog.Info("removed {app}", "component", "apps", "app", name)
 	return nil
 }
 

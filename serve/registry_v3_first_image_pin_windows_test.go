@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,7 +13,6 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // An engine MSI places its unsigned program and its installation declaration
@@ -22,17 +22,14 @@ import (
 // bytes it held. The launch check and the review owner then admit that
 // image, and a later write to the file reads program:changed.
 func TestInstalledUnsignedEngineRegistersWithItsImagePinned(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
 	}
 	data = append(data, t.Name()...)
 	machine := filepath.Join(t.TempDir(), "Program Files", "OpenAbstractions", "tools")
-	if err := os.MkdirAll(filepath.Join(machine, installationDeclarationsDir), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(machine, oasetup.InstallationDeclarationsDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	program := filepath.Join(machine, "lemonaded.exe")
@@ -45,8 +42,8 @@ func TestInstalledUnsignedEngineRegistersWithItsImagePinned(t *testing.T) {
 
 	p, d, _ := registry3LegacyFixture(t)
 	t.Cleanup(func() { p.Close() })
-	p.installation = filepath.Join(machine, installationDeclarationsDir)
-	engine := registry3LegacyFile(product.Lemonade, "lemonaded.exe")
+	p.installation = filepath.Join(machine, oasetup.InstallationDeclarationsDir)
+	engine := registry3LegacyFile("lemonade-image", "lemonaded.exe")
 	engine.Declaration.Arguments = []string{"serve", "--endpoint", "{endpoint}"}
 	engine.Declaration.Contracts = []string{inference.ImageContract}
 	engine.Declaration.Models = []string{"image:fixture"}

@@ -17,19 +17,15 @@ type storageInventoryFixture struct {
 	calls int
 }
 
-func (f *storageInventoryFixture) List(ctx context.Context, continuation string, limit int64) (content.InventoryPage, error) {
-	if err := ctx.Err(); err != nil {
-		return content.InventoryPage{}, err
-	}
-	if f.calls >= len(f.pages) {
-		return content.InventoryPage{}, errors.New("unexpected inventory read")
-	}
-	page := f.pages[f.calls]
-	f.calls++
-	return page, nil
-}
-func (f *storageInventoryFixture) Unheld(context.Context, string, int64) (content.InventoryPage, error) {
-	return content.InventoryPage{Outcome: content.InventoryOutcomeUnavailable}, nil
+func (f *storageInventoryFixture) ListPages(int64) func(func(content.InventoryPage, error) bool) {
+	return fakeInventoryPages(func(string) (content.InventoryPage, error) {
+		if f.calls >= len(f.pages) {
+			return content.InventoryPage{}, errors.New("unexpected inventory read")
+		}
+		page := f.pages[f.calls]
+		f.calls++
+		return page, nil
+	})
 }
 
 func TestStorageInventoryCountsStrongestHoldAcrossSharedManifestEntries(t *testing.T) {
@@ -90,7 +86,7 @@ func TestStorageLogsPreservesKnownUnlimitedAndUnavailable(t *testing.T) {
 	} {
 		storageReadLogUsage = func(context.Context) (logwire.HistoryUsageResult, error) { return result, nil }
 		w := httptest.NewRecorder()
-		new(servicePanel).storageLogs(w, httptest.NewRequest("GET", "/card/storage/logs", nil))
+		new(servicePanel).storageLogs(w, httptest.NewRequest("GET", "/storage/logs", nil))
 		if w.Code != 200 {
 			t.Fatalf("usage response: %d %s", w.Code, w.Body.String())
 		}
@@ -130,6 +126,7 @@ func TestStorageInventoryReportsLargeItemsAndVerifiedMatches(t *testing.T) {
 			object("opaque-d", content.EvidenceHashed, true),
 		}},
 	}}
+	offerDigests(t, entry.Digest)
 	view, err := readStorageInventory(context.Background(), inventory)
 	if err != nil {
 		t.Fatal(err)

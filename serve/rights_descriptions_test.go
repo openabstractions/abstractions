@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,10 +9,7 @@ import (
 )
 
 func TestActionDescriptionFileIsClosedAndBounded(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	// JSON escaping the actual native executable avoids inventing a portable
 	// pathname that the receiving platform cannot normalize.
 	quoted, err := jsonText(program)
@@ -91,5 +89,5 @@ func TestRightsCommandPublishesDescriptionsWithoutChangingGrants(t *testing.T) {
 		t.Fatal("correction changed grant", r)
 	}
 	_, err := runRightsCommand(t, "register-action", "--description-file", path, "--action", "other/action", "--endpoint", options.endpoint)
-	assertExit(t, err, exitUsage, "descriptor action mismatch")
+	assertExit(t, err, oasetup.ExitUsage, "descriptor action mismatch")
 }

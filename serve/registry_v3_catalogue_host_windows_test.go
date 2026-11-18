@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,11 +30,11 @@ func TestCatalogueHostPrivateRegistration(t *testing.T) {
 	}
 	// The proof seam substitutes only the platform signer verdict. File
 	// custody, owner write, retained index, and read projections are real.
-	open := func(ctx context.Context, peer fileid.Peer, path string) (*heldApplicationManifest, error) {
+	open := func(ctx context.Context, peer fileid.Peer, path string) (*oasetup.HeldApplicationManifest, error) {
 		if path != program {
 			t.Fatalf("catalogue owner requested a different image: %q", path)
 		}
-		held, err := openHeldApplicationImage(ctx, peer, program)
+		held, err := oasetup.OpenHeldApplicationImage(ctx, peer, program)
 		if err == nil {
 			held.Code = identity.Code{Subject: "Fixture Host Vendor", Trusted: true}
 			held.Proof = identity.ProofBound

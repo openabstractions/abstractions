@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -191,7 +191,9 @@ func SelectionProviderStagedModels(ctx context.Context) ([]string, error) {
 var unknownStagedModels sync.Map
 
 // logUnknownModel writes one log line; tests replace it.
-var logUnknownModel = log.Printf
+var logUnknownModel = func(format string, args ...any) {
+	slog.Info(fmt.Sprintf(format, args...), "component", "setup")
+}
 
 // StageSelectionProviderModel adds one offered model to the configured provider with
 // its verified downloads (role to absolute path); a role the provider
@@ -289,6 +291,7 @@ func activeSelectionProvider(ctx context.Context) (*Artifact, error) {
 func portablePictureRuntime() starterPictureRecipe {
 	return starterPictureRecipe{
 		engine: SelectionEngine, plan: func(Journal) ModelPlan { return ApprovedBF16Plan() }, fixedController: panelPictureController,
+		installedFallback: true, accountDefault: true,
 		starterJournal: portableStarterModelJournal, providerChoices: PictureModelChoices, recordInstalled: RecordInstalledSelectionProvider,
 		catalog: catalogPictureRecipe{packageProof: portablePicturePackageProof, installedDeclaration: true},
 	}
@@ -555,7 +558,7 @@ func samePrivatePath(first, second string) bool {
 // insidePath reports whether child lies inside root.
 func insidePath(root, child string) bool { return identity.Inside(child, root) }
 
-var portableProviderTitle, _ = product.EngineTitle(selectionProviderID)
+var portableProviderTitle, _ = product.EngineName(selectionProviderID)
 
 const portableStarterModelJournal = "model.json"
 

@@ -15,20 +15,5 @@
     "action": "archive_per_user",
     "tested_backend_sha256": "b9248856707de2e125538ede8a7dc71a9d800bba67e469e60881dae2a5a1c0a2",
     "tested_model_revision": "5f526678002e43af5551dadb73ce2e8c91b43afe"
-  },
-  "thenoise-image": {
-    "version": "0.9.1",
-    "source_commit": "5e6218c3a546b124a514d32e505a5f1a064d36c9",
-    "source_url": "https://github.com/lemonade-sdk/thenoise/commit/5e6218c3a546b124a514d32e505a5f1a064d36c9",
-    "platform": "windows/amd64",
-    "url": "https://github.com/lemonade-sdk/thenoise/releases/download/thenoise-0.9.1-rocm10.1.0/thenoise-0.9.1-rocm10.1.0-gfx1151-win-x64.zip",
-    "sha256": "0a639633d6aff9523190c557f2377ba8ef4afab5b02644b3778082793cbdf737",
-    "bytes": 1633390238,
-    "peak_bytes": 7516192768,
-    "license": "Apache-2.0 and bundled dependency licenses",
-    "publisher": "lemonade-sdk",
-    "signature": "unsigned",
-    "install_identity": "tn",
-    "action": "archive_per_user"
   }
 }

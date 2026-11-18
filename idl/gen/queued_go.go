@@ -839,19 +839,19 @@ func (h *Handler) Counts() AsyncCounts {
 // Close drains the queue of a handler bound through the facade, or of a handler
 // over an AsyncSink, until ctx is done, or for DefaultCloseTimeout when ctx has
 // no deadline; see AsyncSink.Close. A facade handler
-// that never bound tries to bind once more within ctx; when that fails it stops
-// at once and returns the resolution error, with every queued record counted
-// Failed [LOG-S11]. Handle stays fail-open under
-// slog; Close is where the program sees the error. Other handlers have nothing
-// to drain.
+// that never bound tries to bind once more within ctx, or without a deadline
+// until the runtime answers; when that fails it stops at once and returns the
+// resolution error, with every queued record counted Failed [LOG-S11]. Handle
+// stays fail-open under slog; Close is where the program sees the error. Other
+// handlers have nothing to drain.
 func (h *Handler) Close(ctx context.Context) (AsyncCounts, error) {
+	if adopted, ok := h.sink.(*adoptedSink); ok {
+		return adopted.close(ctx)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		bounded, cancel := context.WithTimeout(ctx, DefaultCloseTimeout)
 		defer cancel()
 		ctx = bounded
-	}
-	if adopted, ok := h.sink.(*adoptedSink); ok {
-		return adopted.close(ctx)
 	}
 	if queue := h.queue(); queue != nil {
 		return queue.Close(ctx)
@@ -1183,9 +1183,47 @@ func (s *adoptedSink) start() *AsyncSink {
 		if s.native != nil {
 			inner = &nativeFallback{resolved: s.resolved, native: s.native}
 		}
-		s.queue = NewAsyncSink(inner, s.opts)
+		// The write timeout bounds each write after the binding, which waits
+		// as long as the runtime answers (afterBinding).
+		opts := s.opts
+		opts.WriteTimeout = -1
+		s.queue = NewAsyncSink(afterBinding{resolved: s.resolved, inner: inner}, opts)
 	}
 	return s.queue
+}
+
+// afterBinding delivers through inner once the sink is bound. Binding takes no
+// time of its own: a runtime proving a program it has not seen before may take
+// seconds, and the record waits in the queue meanwhile. Only the write that
+// follows is bounded, by DefaultWriteTimeout [LOG-S11, LOG-S12].
+type afterBinding struct {
+	resolved *resolvedSink
+	inner    Sink
+}
+
+func (a afterBinding) {{Write}}(r {{Record}}) error {
+	return a.{{Write}}Context(context.Background(), r)
+}
+
+func (a afterBinding) {{Write}}Context(ctx context.Context, r {{Record}}) error {
+	//unchecked: a failed binding is the error inner's write reports, or inner's native fallback takes the record
+	_, _ = a.resolved.bind(ctx, false)
+	write, cancel := context.WithTimeout(ctx, DefaultWriteTimeout)
+	defer cancel()
+	if sink, ok := a.inner.(interface {
+		{{Write}}Context(context.Context, {{Record}}) error
+	}); ok {
+		return sink.{{Write}}Context(write, r)
+	}
+	return a.inner.{{Write}}(r)
+}
+
+// Rebind resolves the service again through inner.
+func (a afterBinding) Rebind(ctx context.Context) error {
+	if rebinder, ok := a.inner.(Rebinder); ok {
+		return rebinder.Rebind(ctx)
+	}
+	return nil
 }
 
 // check binds within ctx and keeps the binding for later records.
@@ -1194,11 +1232,13 @@ func (s *adoptedSink) check(ctx context.Context) error {
 	return err
 }
 
-// close drains the queue until ctx is done. A sink that never bound tries once
-// more within ctx; when that fails it stops at once, counts every queued record
-// Failed, and returns the resolution error [LOG-S11]. With a native handler and
-// a machine that offers no logging service, the queue drains to native
-// [LOG-S15].
+// close drains the queue until ctx is done, or for DefaultCloseTimeout when ctx
+// has no deadline. A sink that never bound tries once more within ctx; without
+// a deadline that binding waits as long as the runtime answers, since a runtime
+// proving a program it has not seen before may take seconds. When it fails the
+// sink stops at once, counts every queued record Failed, and returns the
+// resolution error [LOG-S11]. With a native handler and a machine that offers
+// no logging service, the queue drains to native [LOG-S15].
 func (s *adoptedSink) close(ctx context.Context) (AsyncCounts, error) {
 	s.mu.Lock()
 	s.closed = true
@@ -1212,13 +1252,27 @@ func (s *adoptedSink) close(ctx context.Context) (AsyncCounts, error) {
 			stopped, stop := context.WithCancel(ctx)
 			stop()
 			//unchecked: the queue closes on a cancelled context only to count what it held; the resolution error is the one returned
-			counts, _ := queue.Close(stopped)
+			_, _ = queue.Close(stopped)
+			// The queue's deliveries honour cancellation (afterBinding), so it
+			// ends at once and its counts are final.
+			<-queue.done
+			counts := queue.Counts()
 			counts.Failed, counts.Abandoned = counts.Failed+counts.Abandoned, 0
 			counts.LastError = err.Error()
 			return counts, fmt.Errorf("logging: %d records not delivered: %w", counts.Failed, err)
 		}
 	}
-	return queue.Close(ctx)
+	if _, ok := ctx.Deadline(); !ok {
+		bounded, cancel := context.WithTimeout(ctx, DefaultCloseTimeout)
+		defer cancel()
+		ctx = bounded
+	}
+	counts, err := queue.Close(ctx)
+	if err != nil {
+		<-queue.done
+		counts = queue.Counts()
+	}
+	return counts, err
 }
 
 func (s *adoptedSink) async() *AsyncSink {

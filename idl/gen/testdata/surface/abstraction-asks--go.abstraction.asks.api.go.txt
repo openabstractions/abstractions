@@ -184,6 +184,20 @@ func (ChoiceAckOutcome) UnmarshalJSON(data []byte) error
 func ChoiceAckOutcomeValues() []ChoiceAckOutcome
 func (ChoiceAckOutcome) IsKnown() bool
 func (ChoiceAckOutcome) Known() bool
+type ActionApprovalKind uint32
+const ActionApprovalKindOutsideFolder
+const ActionApprovalKindRepeatedCall
+const ActionApprovalKindOther
+func (ActionApprovalKind) String() string
+func (ActionApprovalKind) WireName() (string, bool)
+func ParseActionApprovalKind(word string) (ActionApprovalKind, bool)
+func (ActionApprovalKind) MarshalText() ([]byte, error)
+func (ActionApprovalKind) UnmarshalText(text []byte) error
+func (ActionApprovalKind) MarshalJSON() ([]byte, error)
+func (ActionApprovalKind) UnmarshalJSON(data []byte) error
+func ActionApprovalKindValues() []ActionApprovalKind
+func (ActionApprovalKind) IsKnown() bool
+func (ActionApprovalKind) Known() bool
 type ChoiceDecisionOutcome uint32
 const ChoiceDecisionOutcomeAnswered
 const ChoiceDecisionOutcomeDismissed
@@ -268,6 +282,39 @@ func (PermissionOutcome) UnmarshalJSON(data []byte) error
 func PermissionOutcomeValues() []PermissionOutcome
 func (PermissionOutcome) IsKnown() bool
 func (PermissionOutcome) Known() bool
+type OwnQuestionState uint32
+const OwnQuestionStatePending
+const OwnQuestionStateAllowed
+const OwnQuestionStateRefused
+const OwnQuestionStateNever
+const OwnQuestionStateExpired
+const OwnQuestionStateNone
+const OwnQuestionStateChanged
+func (OwnQuestionState) String() string
+func (OwnQuestionState) WireName() (string, bool)
+func ParseOwnQuestionState(word string) (OwnQuestionState, bool)
+func (OwnQuestionState) MarshalText() ([]byte, error)
+func (OwnQuestionState) UnmarshalText(text []byte) error
+func (OwnQuestionState) MarshalJSON() ([]byte, error)
+func (OwnQuestionState) UnmarshalJSON(data []byte) error
+func OwnQuestionStateValues() []OwnQuestionState
+func (OwnQuestionState) IsKnown() bool
+func (OwnQuestionState) Known() bool
+type OwnQuestionOutcome uint32
+const OwnQuestionOutcomePage
+const OwnQuestionOutcomeInvalid
+const OwnQuestionOutcomeForbidden
+const OwnQuestionOutcomeUnavailable
+func (OwnQuestionOutcome) String() string
+func (OwnQuestionOutcome) WireName() (string, bool)
+func ParseOwnQuestionOutcome(word string) (OwnQuestionOutcome, bool)
+func (OwnQuestionOutcome) MarshalText() ([]byte, error)
+func (OwnQuestionOutcome) UnmarshalText(text []byte) error
+func (OwnQuestionOutcome) MarshalJSON() ([]byte, error)
+func (OwnQuestionOutcome) UnmarshalJSON(data []byte) error
+func OwnQuestionOutcomeValues() []OwnQuestionOutcome
+func (OwnQuestionOutcome) IsKnown() bool
+func (OwnQuestionOutcome) Known() bool
 type NotificationActivation uint32
 const NotificationActivationApp
 const NotificationActivationOpenActivity
@@ -567,6 +614,26 @@ type ChoiceObservation struct
   Answer *ChoiceAnswer
 type ChoiceAcknowledgement struct
   Outcome ChoiceAckOutcome
+type ActionApproval struct
+  Kind ActionApprovalKind
+  Tool string
+  Targets []string
+  Call string
+  Context string
+  Subagent bool
+type AnswerableActionApproval struct
+  ID string
+  Asker string
+  Context string
+  PendingUntilMs int64
+  Options []ChoiceOption
+  Action *ActionApproval
+  Wake bool
+type AnswerableActionApprovalPage struct
+  Outcome OperatorPageOutcome
+  Approvals []AnswerableActionApproval
+  Next string
+  Complete bool
 type ChoiceRecord struct
   ID string
   Asker string
@@ -662,6 +729,14 @@ type TypedPermissionDetails struct
 type PendingQuestion struct
   Observation PermissionObservation
   PendingUntilMs int64
+type OwnQuestion struct
+  ID string
+  State OwnQuestionState
+  PendingUntilMs int64
+type OwnQuestionPage struct
+  Outcome OwnQuestionOutcome
+  Questions []OwnQuestion
+  Next string
 type PermissionDisplaySelection struct
   Operation string
   Target string
@@ -809,6 +884,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type QuestionApplication interface
   Ask(question ApplicationQuestion) (QuestionObservation, error)
   Observe(requestKey string, waitMs int64) (QuestionObservation, error)
@@ -857,11 +942,20 @@ func (QuestionOperatorClient) WithContext(ctx context.Context) *QuestionOperator
 func (QuestionOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (QuestionOperatorClient) ReadQuestionContent(id string) (result QuestionContent, err error)
 func (QuestionOperatorClient) ListAnswerContents(cursor string, limit int64) (result AnswerContentPage, err error)
+func (QuestionOperatorClient) ListAnswerContentsPages(limit int64) func(func(AnswerContentPage, error) bool)
+func (QuestionOperatorClient) ListAnswerContentsItems(limit int64) func(func(AnswerContent, error) bool)
+func (QuestionOperatorClient) ListAnswerContentsAll(limit int64) ([]AnswerContent, error)
 func (QuestionOperatorClient) ListChoices(cursor string, limit int64) (result ChoicePage, err error)
+func (QuestionOperatorClient) ListChoicesPages(limit int64) func(func(ChoicePage, error) bool)
+func (QuestionOperatorClient) ListChoicesItems(limit int64) func(func(ChoiceRecord, error) bool)
+func (QuestionOperatorClient) ListChoicesAll(limit int64) ([]ChoiceRecord, error)
 func (QuestionOperatorClient) ReadChoice(id string) (result ChoiceRead, err error)
 func (QuestionOperatorClient) AnswerChoice(id, option string, ifPending bool) (result ChoiceDecision, err error)
 func (QuestionOperatorClient) DismissChoice(id string) (result ChoiceDecision, err error)
 func (QuestionOperatorClient) ListQuestions(cursor string, limit int64) (result OperatorPage, err error)
+func (QuestionOperatorClient) ListQuestionsPages(limit int64) func(func(OperatorPage, error) bool)
+func (QuestionOperatorClient) ListQuestionsItems(limit int64) func(func(RecordMetadata, error) bool)
+func (QuestionOperatorClient) ListQuestionsAll(limit int64) ([]RecordMetadata, error)
 func (QuestionOperatorClient) AnswerQuestion(id, option string) (result OperatorDecision, err error)
 func (QuestionOperatorClient) RetireQuestion(id string) (result OperatorRetirement, err error)
 func (QuestionOperatorClient) ReadAttributedQuestion(id string) (result AttributedQuestion, err error)
@@ -869,6 +963,9 @@ func (QuestionOperatorClient) ReadChoiceDetails(id string) (result ChoiceDetails
 func (QuestionOperatorClient) ReadQuestionAsker(id string) (result QuestionAsker, err error)
 func (QuestionOperatorClient) AnswerQuestionIfPending(id, option string) (result OperatorDecision, err error)
 func (QuestionOperatorClient) ListAnswers(cursor string, limit int64) (result AnswerEntryPage, err error)
+func (QuestionOperatorClient) ListAnswersPages(limit int64) func(func(AnswerEntryPage, error) bool)
+func (QuestionOperatorClient) ListAnswersItems(limit int64) func(func(AnswerEntry, error) bool)
+func (QuestionOperatorClient) ListAnswersAll(limit int64) ([]AnswerEntry, error)
 func (QuestionOperatorClient) Observe(cursor string, waitMs int64) (result OccurrenceChangePage, err error)
 func (QuestionOperatorClient) ObservePages(cursor string, waitMs int64) func(func(OccurrenceChangePage, error) bool)
 func (QuestionOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -884,6 +981,7 @@ type ChoiceApplication interface
   Answer(requestRef RequestRef, option string, ifPending bool) (ChoiceDecision, error)
   Dismiss(requestRef RequestRef) (ChoiceDecision, error)
   ShareChoice(request ChoiceRequest, assistantOptions []string) (ChoiceObservation, error)
+  AskActionApproval(requestRef RequestRef, pendingUntilMs int64, action ActionApproval) (ChoiceObservation, error)
   Acknowledge(requestRef RequestRef, answer ChoiceAnswer) (ChoiceAcknowledgement, error)
 type ChoiceApplicationTransport interface
   FrameExchanger
@@ -899,6 +997,7 @@ func (ChoiceApplicationClient) Observe(requestRef RequestRef, waitMs int64) (res
 func (ChoiceApplicationClient) Answer(requestRef RequestRef, option string, ifPending bool) (result ChoiceDecision, err error)
 func (ChoiceApplicationClient) Dismiss(requestRef RequestRef) (result ChoiceDecision, err error)
 func (ChoiceApplicationClient) ShareChoice(request ChoiceRequest, assistantOptions []string) (result ChoiceObservation, err error)
+func (ChoiceApplicationClient) AskActionApproval(requestRef RequestRef, pendingUntilMs int64, action ActionApproval) (result ChoiceObservation, err error)
 func (ChoiceApplicationClient) Acknowledge(requestRef RequestRef, answer ChoiceAnswer) (result ChoiceAcknowledgement, err error)
 func (ChoiceApplicationDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ChoiceApplicationDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
@@ -912,6 +1011,8 @@ type QuestionResponder interface
   Answer(id, option string) (ResponderDecision, error)
   ListChoices(cursor string, limit int64) (AnswerableChoicePage, error)
   RequestAnswering() (oaImported3, error)
+  ListActionApprovals(context, cursor string, limit int64) (AnswerableActionApprovalPage, error)
+  AnswerActionApproval(context, id, option string) (ChoiceDecision, error)
   AnswerChoice(id, option string) (ChoiceDecision, error)
 type QuestionResponderTransport interface
   FrameExchanger
@@ -923,9 +1024,20 @@ type QuestionResponderDispatcher struct
 func (QuestionResponderClient) WithContext(ctx context.Context) *QuestionResponderClient
 func (QuestionResponderDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (QuestionResponderClient) ListAnswerable(cursor string, limit int64) (result OperatorPage, err error)
+func (QuestionResponderClient) ListAnswerablePages(limit int64) func(func(OperatorPage, error) bool)
+func (QuestionResponderClient) ListAnswerableItems(limit int64) func(func(RecordMetadata, error) bool)
+func (QuestionResponderClient) ListAnswerableAll(limit int64) ([]RecordMetadata, error)
 func (QuestionResponderClient) Answer(id, option string) (result ResponderDecision, err error)
 func (QuestionResponderClient) ListChoices(cursor string, limit int64) (result AnswerableChoicePage, err error)
+func (QuestionResponderClient) ListChoicesPages(limit int64) func(func(AnswerableChoicePage, error) bool)
+func (QuestionResponderClient) ListChoicesItems(limit int64) func(func(AnswerableChoice, error) bool)
+func (QuestionResponderClient) ListChoicesAll(limit int64) ([]AnswerableChoice, error)
 func (QuestionResponderClient) RequestAnswering() (result oaImported3, err error)
+func (QuestionResponderClient) ListActionApprovals(context, cursor string, limit int64) (result AnswerableActionApprovalPage, err error)
+func (QuestionResponderClient) ListActionApprovalsPages(context string, limit int64) func(func(AnswerableActionApprovalPage, error) bool)
+func (QuestionResponderClient) ListActionApprovalsItems(context string, limit int64) func(func(AnswerableActionApproval, error) bool)
+func (QuestionResponderClient) ListActionApprovalsAll(context string, limit int64) ([]AnswerableActionApproval, error)
+func (QuestionResponderClient) AnswerActionApproval(context, id, option string) (result ChoiceDecision, err error)
 func (QuestionResponderClient) AnswerChoice(id, option string) (result ChoiceDecision, err error)
 func (QuestionResponderDispatcher) DescribeService() (contract string, ready bool, why string)
 func (QuestionResponderDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
@@ -937,6 +1049,7 @@ func (QuestionResponderDispatcher) ExchangeFrameContext(ctx context.Context, fra
 type PermissionApplication interface
   Request(request PermissionIntent) (PermissionObservation, error)
   Observe(requestKey string, waitMs int64) (PermissionObservation, error)
+  ObserveOwnQuestions(cursor string, waitMs int64, question string) (OwnQuestionPage, error)
   ObserveQuestion(id string, waitMs int64) (PendingQuestion, error)
 type PermissionApplicationTransport interface
   FrameExchanger
@@ -949,6 +1062,8 @@ func (PermissionApplicationClient) WithContext(ctx context.Context) *PermissionA
 func (PermissionApplicationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (PermissionApplicationClient) Request(request PermissionIntent) (result PermissionObservation, err error)
 func (PermissionApplicationClient) Observe(requestKey string, waitMs int64) (result PermissionObservation, err error)
+func (PermissionApplicationClient) ObserveOwnQuestions(cursor string, waitMs int64, question string) (result OwnQuestionPage, err error)
+func (PermissionApplicationClient) ObserveOwnQuestionsPages(cursor string, waitMs int64, question string) func(func(OwnQuestionPage, error) bool)
 func (PermissionApplicationClient) ObserveQuestion(id string, waitMs int64) (result PendingQuestion, err error)
 func (PermissionApplicationDispatcher) DescribeService() (contract string, ready bool, why string)
 func (PermissionApplicationDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
@@ -971,6 +1086,9 @@ type PermissionOperatorDispatcher struct
 func (PermissionOperatorClient) WithContext(ctx context.Context) *PermissionOperatorClient
 func (PermissionOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (PermissionOperatorClient) ListPermissions(cursor string, limit int64) (result OperatorPage, err error)
+func (PermissionOperatorClient) ListPermissionsPages(limit int64) func(func(OperatorPage, error) bool)
+func (PermissionOperatorClient) ListPermissionsItems(limit int64) func(func(RecordMetadata, error) bool)
+func (PermissionOperatorClient) ListPermissionsAll(limit int64) ([]RecordMetadata, error)
 func (PermissionOperatorClient) ReadPermissionDetails(id string) (result TypedPermissionDetails, err error)
 func (PermissionOperatorClient) AnswerPermissionIfPending(id, option string) (result OperatorDecision, err error)
 func (PermissionOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -1023,11 +1141,17 @@ type NotificationOperatorDispatcher struct
 func (NotificationOperatorClient) WithContext(ctx context.Context) *NotificationOperatorClient
 func (NotificationOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (NotificationOperatorClient) ListNotifications(cursor string, limit int64) (result NotificationPage, err error)
+func (NotificationOperatorClient) ListNotificationsPages(limit int64) func(func(NotificationPage, error) bool)
+func (NotificationOperatorClient) ListNotificationsItems(limit int64) func(func(NotificationRecord, error) bool)
+func (NotificationOperatorClient) ListNotificationsAll(limit int64) ([]NotificationRecord, error)
 func (NotificationOperatorClient) ReadNotification(id string) (result NotificationRead, err error)
 func (NotificationOperatorClient) Act(id, action, presentation string) (result NotificationDecision, err error)
 func (NotificationOperatorClient) Dismiss(id string) (result NotificationDecision, err error)
 func (NotificationOperatorClient) WithdrawProgram(program string) (result NotificationDecision, err error)
 func (NotificationOperatorClient) ListNotifiers(cursor string, limit int64) (result NotifierPage, err error)
+func (NotificationOperatorClient) ListNotifiersPages(limit int64) func(func(NotifierPage, error) bool)
+func (NotificationOperatorClient) ListNotifiersItems(limit int64) func(func(NotifierCount, error) bool)
+func (NotificationOperatorClient) ListNotifiersAll(limit int64) ([]NotifierCount, error)
 func (NotificationOperatorClient) Observe(cursor string, waitMs int64) (result NotificationChangePage, err error)
 func (NotificationOperatorClient) ObservePages(cursor string, waitMs int64) func(func(NotificationChangePage, error) bool)
 func (NotificationOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -1142,6 +1266,18 @@ func DecodeChoiceAcknowledgementAt(in []byte, depth, limit int) (*ChoiceAcknowle
 func EncodeChoiceAcknowledgementAt(v *ChoiceAcknowledgement, depth int) []byte
 func EncodeChoiceAcknowledgement(v *ChoiceAcknowledgement) []byte
 func DecodeChoiceAcknowledgement(in []byte) (*ChoiceAcknowledgement, error)
+func DecodeActionApprovalAt(in []byte, depth, limit int) (*ActionApproval, int, error)
+func EncodeActionApprovalAt(v *ActionApproval, depth int) []byte
+func EncodeActionApproval(v *ActionApproval) []byte
+func DecodeActionApproval(in []byte) (*ActionApproval, error)
+func DecodeAnswerableActionApprovalAt(in []byte, depth, limit int) (*AnswerableActionApproval, int, error)
+func EncodeAnswerableActionApprovalAt(v *AnswerableActionApproval, depth int) []byte
+func EncodeAnswerableActionApproval(v *AnswerableActionApproval) []byte
+func DecodeAnswerableActionApproval(in []byte) (*AnswerableActionApproval, error)
+func DecodeAnswerableActionApprovalPageAt(in []byte, depth, limit int) (*AnswerableActionApprovalPage, int, error)
+func EncodeAnswerableActionApprovalPageAt(v *AnswerableActionApprovalPage, depth int) []byte
+func EncodeAnswerableActionApprovalPage(v *AnswerableActionApprovalPage) []byte
+func DecodeAnswerableActionApprovalPage(in []byte) (*AnswerableActionApprovalPage, error)
 func DecodeChoiceRecordAt(in []byte, depth, limit int) (*ChoiceRecord, int, error)
 func EncodeChoiceRecordAt(v *ChoiceRecord, depth int) []byte
 func EncodeChoiceRecord(v *ChoiceRecord) []byte
@@ -1206,6 +1342,14 @@ func DecodePendingQuestionAt(in []byte, depth, limit int) (*PendingQuestion, int
 func EncodePendingQuestionAt(v *PendingQuestion, depth int) []byte
 func EncodePendingQuestion(v *PendingQuestion) []byte
 func DecodePendingQuestion(in []byte) (*PendingQuestion, error)
+func DecodeOwnQuestionAt(in []byte, depth, limit int) (*OwnQuestion, int, error)
+func EncodeOwnQuestionAt(v *OwnQuestion, depth int) []byte
+func EncodeOwnQuestion(v *OwnQuestion) []byte
+func DecodeOwnQuestion(in []byte) (*OwnQuestion, error)
+func DecodeOwnQuestionPageAt(in []byte, depth, limit int) (*OwnQuestionPage, int, error)
+func EncodeOwnQuestionPageAt(v *OwnQuestionPage, depth int) []byte
+func EncodeOwnQuestionPage(v *OwnQuestionPage) []byte
+func DecodeOwnQuestionPage(in []byte) (*OwnQuestionPage, error)
 func DecodePermissionDisplaySelectionAt(in []byte, depth, limit int) (*PermissionDisplaySelection, int, error)
 func EncodePermissionDisplaySelectionAt(v *PermissionDisplaySelection, depth int) []byte
 func EncodePermissionDisplaySelection(v *PermissionDisplaySelection) []byte

@@ -2,11 +2,8 @@
 
 package main
 
-import (
-	"context"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
-)
+import "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 
-func activateAgentUpdateNotification(context.Context, askclient.NotificationRecord, string) error {
-	return nil
-}
+// agentStagedCopiesSettled is false here: macOS and Linux still publish
+// their staged copies.
+func agentStagedCopiesSettled(applications.AgentUpdateResult) bool { return false }

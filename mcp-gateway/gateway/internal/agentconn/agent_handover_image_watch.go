@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync/atomic"
-	"time"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
@@ -40,47 +38,6 @@ func agentPublishedImageKey(ctx context.Context, program string) (string, error)
 	return fileid.FileKeyOf(image)
 }
 
-// agentHandoverReadiness is the readiness deadline the plug's application
-// manifest gives its program, in nanoseconds. A plug's main sets it; a
-// helper started without a manifest uses the deadline the agent
-// integrations' manifests state.
-var agentHandoverReadiness atomic.Int64
-
-// SetHandoverReadiness records the readiness deadline of this program's
-// application manifest. Zero or less keeps the default.
-func SetHandoverReadiness(deadline time.Duration) {
-	if deadline > 0 {
-		agentHandoverReadiness.Store(int64(deadline))
-	}
-}
-
-// agentHandoverWithin bounds one hand-over the image watch starts: the
-// successor's readiness deadline and a third of it again for its first
-// presence, 20 seconds for a 15 second manifest.
-func agentHandoverWithin() time.Duration {
-	readiness := time.Duration(agentHandoverReadiness.Load())
-	if readiness <= 0 {
-		readiness = 15 * time.Second
-	}
-	return readiness + readiness/3
-}
-
-// requestWithin and recoverWithin bound one hand-over the watch starts by
-// agentHandoverWithin and the caller's deadline. A successor that does not
-// settle by then is ended, and the chat stays with this process until the
-// next change.
-func requestWithin(ctx context.Context, stdio *agentStdio) bool {
-	ctx, cancel := context.WithTimeout(ctx, agentHandoverWithin())
-	defer cancel()
-	return stdio.Request(ctx)
-}
-
-func recoverWithin(ctx context.Context, stdio *agentStdio) error {
-	ctx, cancel := context.WithTimeout(ctx, agentHandoverWithin())
-	defer cancel()
-	return stdio.Recover(ctx)
-}
-
 // enrollmentMarkFolder is the runtime's folder that holds the enrollment mark
 // files of this account.
 func enrollmentMarkFolder() (string, error) {
@@ -106,7 +63,9 @@ func watchNativeAgentHandover(ctx context.Context, stdio *agentStdio, program st
 			defer stop()
 		}
 	}
-	// Each native state gets one background attempt. A failed attempt waits
+	// Each native state gets one background attempt. The attempt lasts until
+	// the successor arrives, the successor ends or the host ends; meanwhile
+	// the chat stays with this process. A failed attempt waits
 	// for the next publication, enrollment or runtime change. The enrollment
 	// is compared by its revision and state: a write of the mark file that
 	// leaves both as they were, such as a refused successor registering
@@ -149,7 +108,7 @@ func watchNativeAgentHandover(ctx context.Context, stdio *agentStdio, program st
 			if next != attempted && parked {
 				original, originalErr := ownImageKey(ctx)
 				if candidateErr == nil && originalErr == nil && candidate != original {
-					err := recoverWithin(ctx, stdio)
+					err := stdio.Recover(ctx)
 					if !errors.Is(err, handover.ErrPublicationPending) {
 						attempted = next
 						if err != nil {
@@ -158,7 +117,7 @@ func watchNativeAgentHandover(ctx context.Context, stdio *agentStdio, program st
 						}
 					}
 				}
-			} else if next != attempted && requestWithin(ctx, stdio) {
+			} else if next != attempted && stdio.Request(ctx) {
 				attempted = next
 			}
 		}

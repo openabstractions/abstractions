@@ -7,12 +7,6 @@ import (
 	"path/filepath"
 )
 
-func startGuard() error {
-	if os.Geteuid() == 0 {
-		return fmt.Errorf("start refused: use the installed user's unelevated session")
-	}
-	return nil
-}
 func activateInstalled(ctx context.Context) error {
 	home, err := os.UserHomeDir()
 	if err != nil {

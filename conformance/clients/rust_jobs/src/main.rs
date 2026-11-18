@@ -1,8 +1,8 @@
-use abstraction_facade_jobs::{
-    jobs::{wire, Error, Jobs},
-    JobMachine,
-};
+use abstraction_facade_jobs::{wire, JobMachine, JOB_ACCEPTANCE_CONTRACT};
 use abstraction_facade_native::{Cancellation, Machine, NativeConnector};
+use abstraction_facade_service::Binding;
+use abstraction_job_recipes as recipes;
+use wire::{JobInventory, OperationControl, RecoverableAcceptance};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -12,7 +12,7 @@ use std::{
 };
 #[derive(Clone)]
 struct LoseReply {
-    inner: abstraction_ipc::FrameTransport,
+    inner: Binding<NativeConnector>,
     lost: Arc<AtomicBool>,
 }
 impl wire::FrameTransport for LoseReply {
@@ -41,11 +41,12 @@ fn main() {
     }
     let deadline = Instant::now() + Duration::from_secs(15);
     let machine = Machine::new(&args[1]).with_deadline(deadline);
-    let client = machine.resolve_job_acceptance(vec![], abstraction_facade_native::Scope::Local).unwrap();
-    assert!(client.owner().is_empty());
-    let client = client.with_waiting(Some(deadline), None).unwrap();
-    assert!(client.owner().is_empty());
-    let window = client.history_window().unwrap();
+    let binding = machine
+        .resolve_service(JOB_ACCEPTANCE_CONTRACT, vec![], abstraction_facade_native::Scope::Local)
+        .unwrap()
+        .with_waiting(Some(deadline), None)
+        .unwrap();
+    let window = wire::RecoverableAcceptanceClient::new(binding.clone()).get_history_window().unwrap();
     assert_eq!(window.logical_owner, "rust-jobs-owner");
     assert_ne!(window.logical_owner, "implementation-A");
     let identity = wire::RequestIdentity {
@@ -60,20 +61,11 @@ fn main() {
             .collect()
     };
     let spec = unhex(&args[2]);
-    let transport = abstraction_ipc::FrameTransport::new(client.endpoint(), Duration::from_secs(3))
-        .unwrap()
-        .with_deadline(deadline)
-        .with_limit(2 * 1024 * 1024)
-        .unwrap();
-    let lost = Jobs::new(
-        LoseReply {
-            inner: transport,
-            lost: Arc::new(AtomicBool::new(false)),
-        },
-        client.owner(),
-        vec![],
-    )
-    .unwrap();
+    // The lost reply goes over the resolved binding's own checked channel.
+    let lost = wire::RecoverableAcceptanceClient::new(LoseReply {
+        inner: binding.clone(),
+        lost: Arc::new(AtomicBool::new(false)),
+    });
     let submission = wire::Submission {
         identity: wire::RequestIdentity {
             key: identity.key.clone(),
@@ -85,31 +77,34 @@ fn main() {
         required_guarantees: vec![],
         label: "rust fixture \u{b7} generated request".into(),
     };
-    assert!(matches!(
-        lost.submit(submission),
-        Err(Error::Call(wire::CallError::Transport(_)))
-    ));
-    let accepted = client.reconcile(&identity).unwrap();
+    assert!(matches!(lost.submit(submission), Err(wire::CallError::Transport(_))));
+    let owner = window.logical_owner.clone();
+    let accepted = recipes::reconcile(
+        &binding,
+        recipes::ReconcileInput { identity: identity.clone(), owner: owner.clone() },
+    )
+    .unwrap()
+    .result;
     assert_eq!(accepted.outcome, "accepted");
     let receipt = accepted.receipt.unwrap();
     assert_eq!(receipt.logical_owner, window.logical_owner);
     let signal = Cancellation::new().unwrap();
     signal.signal();
+    let waiting = wire::OperationControlClient::new(binding.with_waiting(Some(deadline), Some(signal)).unwrap());
     assert!(
-        matches!(client.with_waiting(Some(deadline),Some(signal)).unwrap().observe(&identity),Err(Error::Call(wire::CallError::Transport(e))) if e.status==abstraction_ipc::CANCELLED)
+        matches!(waiting.observe_work(identity.clone()),Err(wire::CallError::Transport(e)) if e.status==abstraction_ipc::CANCELLED)
     );
-    let restored = Jobs::restore(
-        NativeConnector::default(),
-        client.endpoint(),
-        client.owner(),
-        receipt.accepted_guarantees,
-        Some(deadline),
-        None,
-    )
-    .unwrap();
+    // The saved reference binds again without asking the resolver.
     std::env::set_var("ABSTRACTION_RUNTIME_ENDPOINT", "must-not-rediscover");
+    let restored = machine
+        .restore_binding(JOB_ACCEPTANCE_CONTRACT, binding.reference().unwrap().clone())
+        .unwrap()
+        .with_waiting(Some(deadline), None)
+        .unwrap();
+    let operations = wire::OperationControlClient::new(restored.clone());
+    let acceptance = wire::RecoverableAcceptanceClient::new(restored.clone());
     loop {
-        let s = restored.observe(&identity).unwrap().snapshot.unwrap();
+        let s = operations.observe_work(identity.clone()).unwrap().snapshot.unwrap();
         assert!(!s.cancellation_requested);
         if s.state == "complete" {
             break;
@@ -118,12 +113,17 @@ fn main() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let mut bytes = Vec::new();
-    let count = restored.copy_result(&identity, &mut bytes).unwrap();
+    let count = recipes::copy_result(
+        &restored,
+        recipes::CopyResultInput { destination: &mut bytes, identity: identity.clone(), owner: owner.clone(), parallel: 16 },
+    )
+    .unwrap()
+    .written;
     let expected: Vec<u8> = (0..256 * 1025).map(|i| i as u8).collect();
     assert_eq!(bytes, expected);
-    assert_eq!(count, expected.len() as u64);
-    let unknown = restored
-        .reconcile(&wire::RequestIdentity {
+    assert_eq!(count, expected.len() as i64);
+    let unknown = acceptance
+        .reconcile(wire::RequestIdentity {
             key: "unseen".into(),
             history_epoch: format!("{}-unknown", identity.history_epoch),
             attempt: 0,
@@ -131,13 +131,13 @@ fn main() {
         .unwrap();
     assert_eq!(unknown.outcome, "unknown");
     assert_eq!(
-        restored.cancel_work(&identity).unwrap().outcome,
+        acceptance.cancel_work(identity.clone()).unwrap().outcome,
         "already_terminal"
     );
     let page = machine
         .resolve_job_inventory(vec![], abstraction_facade_native::Scope::Local)
         .unwrap()
-        .list("", 1)
+        .list_work(String::new(), 1)
         .unwrap();
     assert_eq!(page.outcome, "page");
     assert_eq!(page.snapshots[0].receipt.operation_id, receipt.operation_id);
@@ -153,7 +153,7 @@ fn main() {
         history_epoch: identity.history_epoch.clone(),
         attempt: 0,
     };
-    let accepted = restored
+    let accepted = acceptance
         .submit(wire::Submission {
             identity: waiting_identity(),
             kind: "download".into(),
@@ -170,7 +170,7 @@ fn main() {
         .iter()
         .any(|g| g == NETWORK_COST));
     loop {
-        let s = restored.observe(&waiting_identity()).unwrap().snapshot.unwrap();
+        let s = operations.observe_work(waiting_identity()).unwrap().snapshot.unwrap();
         // The word is written while the lease is held; the work reads pending
         // once the lease is released.
         if s.waiting == "network:metered" && s.state == "pending" {
@@ -181,11 +181,11 @@ fn main() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(
-        restored.cancel_work(&waiting_identity()).unwrap().outcome,
+        acceptance.cancel_work(waiting_identity()).unwrap().outcome,
         "requested"
     );
     loop {
-        let s = restored.observe(&waiting_identity()).unwrap().snapshot.unwrap();
+        let s = operations.observe_work(waiting_identity()).unwrap().snapshot.unwrap();
         if s.state == "cancelled" {
             assert!(s.waiting.is_empty());
             break;
@@ -203,7 +203,7 @@ fn main() {
         history_epoch: identity.history_epoch.clone(),
         attempt: 0,
     };
-    let accepted = restored
+    let accepted = acceptance
         .submit(wire::Submission {
             identity: named_identity("credential-rust-key"),
             kind: "download".into(),
@@ -214,8 +214,8 @@ fn main() {
         .unwrap();
     assert_eq!(accepted.outcome, "accepted");
     let failed = loop {
-        let s = restored
-            .observe(&named_identity("credential-rust-key"))
+        let s = operations
+            .observe_work(named_identity("credential-rust-key"))
             .unwrap()
             .snapshot
             .unwrap();
@@ -230,7 +230,7 @@ fn main() {
     assert_eq!(failure.classification, wire::FailureClass::Permanent);
     assert_eq!(failure.cause, wire::failure_cause::CREDENTIAL);
     assert_eq!(failure.message, "download attempt failed: credential:revoked:hf");
-    let refused = restored
+    let refused = acceptance
         .submit(wire::Submission {
             identity: named_identity("missing-rust-key"),
             kind: "download".into(),

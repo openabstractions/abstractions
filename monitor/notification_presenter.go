@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -8,7 +10,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -48,7 +50,7 @@ type shownNotification struct {
 	Title    string
 	Body     string
 	Sender   string
-	Actions  []askclient.NotificationAction
+	Actions  []asksapi.NotificationAction
 	Expires  time.Time
 	Silently bool
 }
@@ -57,15 +59,6 @@ type shownNotification struct {
 type notificationSurface interface {
 	Show(n shownNotification) error
 	Remove(id, group string) error
-}
-
-// notificationOperator is the part of notification-operator@1 the presenter uses.
-type notificationOperator interface {
-	ListAllNotificationsContext(ctx context.Context) ([]askclient.NotificationRecord, error)
-	ReadNotificationContext(ctx context.Context, id string) (askclient.NotificationRead, error)
-	ActContext(ctx context.Context, id, action, presentation string) (askclient.NotificationDecision, error)
-	DismissContext(ctx context.Context, id string) (askclient.NotificationDecision, error)
-	WithdrawProgramContext(ctx context.Context, program string) (askclient.NotificationDecision, error)
 }
 
 // notificationPresenter tracks what this process has on screen.
@@ -81,7 +74,7 @@ type notificationPresenter struct {
 	showActivity applicationActivityLog
 	// posted is every posted notification as the observed changes left it,
 	// in the order they were first observed.
-	posted []askclient.NotificationRecord
+	posted []asksapi.NotificationRecord
 }
 
 type shownKey struct{ token, group string }
@@ -98,7 +91,7 @@ func notificationGroup(program string) string {
 }
 
 // senderName is the service-recorded sender in the presenter's naming rule.
-func senderName(record askclient.NotificationRecord, names *programTitler) string {
+func senderName(record asksapi.NotificationRecord, names *programTitler) string {
 	publisher := trayPublisher{Names: names, Prompt: true}
 	if record.PublisherTrusted {
 		publisher.Subject, publisher.Trusted = record.Publisher, true
@@ -111,19 +104,19 @@ func senderName(record askclient.NotificationRecord, names *programTitler) strin
 // no longer retained. present is an observation from an empty cursor, which
 // holds every scheduled and posted notification and replaces what the
 // presenter knew. It then syncs the native surface with every posted record.
-func (p *notificationPresenter) apply(changes askclient.NotificationChangePage, present, unlocked bool, names *programTitler) {
+func (p *notificationPresenter) apply(changes asksapi.NotificationChangePage, present, unlocked bool, names *programTitler) {
 	p.mu.Lock()
 	if present {
 		p.posted = nil
 	}
 	for _, record := range changes.Records {
-		p.posted = slices.DeleteFunc(p.posted, func(known askclient.NotificationRecord) bool { return known.ID == record.ID })
-		if record.State == askclient.NotificationStatePosted {
+		p.posted = slices.DeleteFunc(p.posted, func(known asksapi.NotificationRecord) bool { return known.ID == record.ID })
+		if record.State == asksapi.NotificationStatePosted {
 			p.posted = append(p.posted, record)
 		}
 	}
 	for _, id := range changes.Removed {
-		p.posted = slices.DeleteFunc(p.posted, func(known askclient.NotificationRecord) bool { return known.ID == id })
+		p.posted = slices.DeleteFunc(p.posted, func(known asksapi.NotificationRecord) bool { return known.ID == id })
 	}
 	posted := slices.Clone(p.posted)
 	p.mu.Unlock()
@@ -141,12 +134,12 @@ func (p *notificationPresenter) resync(unlocked bool, names *programTitler) {
 // sync shows each posted record not yet shown with its current token, and
 // removes the native item of each record that ended or left the list. A
 // locked session shows nothing new.
-func (p *notificationPresenter) sync(records []askclient.NotificationRecord, unlocked bool, names *programTitler) {
+func (p *notificationPresenter) sync(records []asksapi.NotificationRecord, unlocked bool, names *programTitler) {
 	p.mu.Lock()
 	live := map[string]bool{}
 	now := p.now()
 	for _, record := range records {
-		if record.State != askclient.NotificationStatePosted || record.Request.ExpiresMs <= now.UnixMilli() {
+		if record.State != asksapi.NotificationStatePosted || record.Request.ExpiresMs <= now.UnixMilli() {
 			continue
 		}
 		live[record.ID] = true
@@ -183,7 +176,7 @@ func (p *notificationPresenter) finishNativeSyncLocked(live map[string]bool, now
 			continue
 		}
 		if err := p.surface.Remove(id, key.group); err != nil {
-			log.Printf("notification %s removal: %v", id, err)
+			slog.Warn("notification {id} removal: {cause}", "component", "panel", "id", id, "cause", err)
 		}
 		delete(p.shown, id)
 	}
@@ -242,10 +235,10 @@ type notificationRules interface {
 
 // notificationClicks carries out clicks against the service.
 type notificationClicks struct {
-	operator    func(context.Context) (notificationOperator, error)
+	operator    func(context.Context) (*asksapi.NotificationOperatorClient, error)
 	rules       func(context.Context) (notificationRules, string, error)
 	activity    func(operationID string) error
-	application func(context.Context, askclient.NotificationRecord, string) error
+	application func(context.Context, asksapi.NotificationRecord, string) error
 	surface     notificationSurface
 	budget      time.Duration
 }
@@ -265,7 +258,7 @@ func (c notificationClicks) handle(ctx context.Context, args string) error {
 	if err != nil {
 		return err
 	}
-	read, err := operator.ReadNotificationContext(ctx, click.ID)
+	read, err := operator.WithContext(ctx).ReadNotification(click.ID)
 	if err != nil {
 		return err
 	}
@@ -289,7 +282,7 @@ func (c notificationClicks) handle(ctx context.Context, args string) error {
 	action := click.Action
 	if action == "" {
 		for _, a := range record.Request.Actions {
-			if a.Activation == askclient.NotificationActivationOpenActivity {
+			if a.Activation == asksapi.NotificationActivationOpenActivity {
 				action = a.ID
 				break
 			}
@@ -298,24 +291,24 @@ func (c notificationClicks) handle(ctx context.Context, args string) error {
 			return nil
 		}
 	}
-	decision, err := operator.ActContext(ctx, click.ID, action, click.Token)
+	decision, err := operator.WithContext(ctx).Act(click.ID, action, click.Token)
 	if err != nil {
 		return err
 	}
 	switch decision.Outcome {
-	case askclient.NotificationDecisionOutcomeActed:
+	case asksapi.NotificationDecisionOutcomeActed:
 		if decision.Record != nil && decision.Record.Result != nil && decision.Record.Result.Action == action {
 			for _, a := range record.Request.Actions {
-				if a.ID == action && a.Activation == askclient.NotificationActivationApp && c.application != nil {
+				if a.ID == action && a.Activation == asksapi.NotificationActivationApp && c.application != nil {
 					return c.application(ctx, *decision.Record, action)
 				}
-				if a.ID == action && a.Activation == askclient.NotificationActivationOpenActivity && c.activity != nil {
+				if a.ID == action && a.Activation == asksapi.NotificationActivationOpenActivity && c.activity != nil {
 					return c.activity(record.Request.OperationID)
 				}
 			}
 		}
 		return nil
-	case askclient.NotificationDecisionOutcomeExpired, askclient.NotificationDecisionOutcomeGone, askclient.NotificationDecisionOutcomeUnknown:
+	case asksapi.NotificationDecisionOutcomeExpired, asksapi.NotificationDecisionOutcomeGone, asksapi.NotificationDecisionOutcomeUnknown:
 		return c.surface.Remove(click.ID, group)
 	}
 	return fmt.Errorf("notification %s action %s: %s", click.ID, action, decision.Outcome)
@@ -323,7 +316,7 @@ func (c notificationClicks) handle(ctx context.Context, args string) error {
 
 // turnOff writes the person's block on program's notifications at the
 // current policy revision, retrying only when another edit moved it first.
-func (c notificationClicks) turnOff(ctx context.Context, operator notificationOperator, program string) error {
+func (c notificationClicks) turnOff(ctx context.Context, operator *asksapi.NotificationOperatorClient, program string) error {
 	rules, account, err := c.rules(ctx)
 	if err != nil {
 		return err
@@ -353,14 +346,31 @@ func (c notificationClicks) turnOff(ctx context.Context, operator notificationOp
 	if !applied {
 		return errors.New("the permissions kept changing while turning notifications off")
 	}
-	_, err = operator.WithdrawProgramContext(ctx, program)
+	_, err = operator.WithContext(ctx).WithdrawProgram(program)
 	return err
+}
+
+// dismiss records the person's close of notice id, without a time limit of
+// its own: a call cut off, or a runtime that could not read or write its
+// book, waits for the runtime and closes the notice again. It ends with ctx.
+func (c notificationClicks) dismiss(ctx context.Context, id string) error {
+	return retryAnswerCall(ctx, nil, id, func() (error, bool, error) {
+		operator, err := c.operator(ctx)
+		if err != nil {
+			return err, callCutOff(err), err
+		}
+		decision, err := operator.WithContext(ctx).Dismiss(id)
+		if err != nil {
+			return err, callCutOff(err), err
+		}
+		return nil, decision.Outcome == asksapi.NotificationDecisionOutcomeUnavailable, nil
+	})
 }
 
 // panelNotificationClicks resolves the runtime's services for each click.
 func panelNotificationClicks(surface notificationSurface) notificationClicks {
 	return notificationClicks{
-		operator: func(ctx context.Context) (notificationOperator, error) {
+		operator: func(ctx context.Context) (*asksapi.NotificationOperatorClient, error) {
 			return panelMachine().ResolveAsksNotificationOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		},
 		rules: func(ctx context.Context) (notificationRules, string, error) {
@@ -384,14 +394,9 @@ type notificationSession interface {
 	Changed() <-chan struct{}
 }
 
-// notificationObserver is notification-operator@1's change feed.
-type notificationObserver interface {
-	ObserveContext(ctx context.Context, cursor string, waitMS int64) (askclient.NotificationChangePage, error)
-}
-
-// resolveNotificationObserver resolves the feed observeNotifications follows;
-// tests replace it.
-var resolveNotificationObserver = func(ctx context.Context) (notificationObserver, error) {
+// resolveNotificationObserver resolves notification-operator@1, whose Observe
+// is the feed observeNotifications follows.
+var resolveNotificationObserver = func(ctx context.Context) (*asksapi.NotificationOperatorClient, error) {
 	return panelMachine().ResolveAsksNotificationOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 }
 
@@ -400,7 +405,7 @@ var resolveNotificationObserver = func(ctx context.Context) (notificationObserve
 // each change and shows what a locked session held back once the session
 // changes.
 func observeNotifications(ctx context.Context, presenter *notificationPresenter, session notificationSession) {
-	var operator notificationObserver
+	var operator *asksapi.NotificationOperatorClient
 	cursor := ""
 	degraded := false
 	for ctx.Err() == nil {
@@ -411,12 +416,14 @@ func observeNotifications(ctx context.Context, presenter *notificationPresenter,
 			operator, err = resolveNotificationObserver(read)
 			cancel()
 		}
-		var changes askclient.NotificationChangePage
+		var changes asksapi.NotificationChangePage
 		sessionMoved := false
 		if err == nil {
 			wait, cancel := untilSessionChange(ctx, changed)
-			changes, err = operator.ObserveContext(wait, cursor, observeWaitMS(wait))
-			sessionMoved = wait.Err() != nil
+			changes, err = operator.WithContext(wait).Observe(cursor, observeWaitMS(wait))
+			// An attempt the runtime never answered reads as the runtime
+			// unavailable, not as a change of the session.
+			sessionMoved = errors.Is(wait.Err(), context.Canceled)
 			cancel()
 		}
 		if err == nil && changes.Outcome != askclient.OperatorPageOutcomePage && changes.Outcome != askclient.OperatorPageOutcomeGap {
@@ -432,7 +439,7 @@ func observeNotifications(ctx context.Context, presenter *notificationPresenter,
 			operator = nil
 			if !degraded {
 				degraded = true
-				log.Printf("notifications: runtime unavailable; waiting for it: %v", err)
+				slog.Warn("runtime unavailable; waiting for it: {cause}", "component", "notifications", "cause", err)
 			}
 			if waitForRuntime(ctx, changed) != nil {
 				return
@@ -444,7 +451,7 @@ func observeNotifications(ctx context.Context, presenter *notificationPresenter,
 		}
 		if degraded {
 			degraded = false
-			log.Print("notifications: runtime available")
+			slog.Info("notifications: runtime available", "component", "panel")
 		}
 		presenter.apply(changes, cursor == "", session.Unlocked(), machineProgramTitler(ctx))
 		cursor = changes.Next

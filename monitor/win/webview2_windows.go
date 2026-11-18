@@ -71,7 +71,7 @@ package win
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -582,6 +582,9 @@ func OpenWebView2(title string, width, height, minWidth, minHeight int, pageURL 
 			win.Close()
 			return
 		}
+		if resources != nil && resources.HoldOnClose != nil {
+			win.closing = func() bool { return holdHidden(win, resources.HoldOnClose()) }
+		}
 		if resources != nil && resources.OpenPage != nil {
 			win.copyData = func(kind uintptr, data []byte) bool {
 				target, ok := pageHandoffTarget(resources, kind, data)
@@ -915,7 +918,7 @@ func webviewOwnsBrowser(webview *coreWebView2) error {
 		return fmt.Errorf("GetBrowserProcessId: %#x", uint32(hr))
 	}
 	if err := startedByThisProcess(pid); err != nil {
-		log.Printf("WebView2: the Panel opens no page in browser process %d: %v; its command line: %s", pid, err, processCommandLine(pid))
+		slog.Warn("the Panel opens no page in browser process {pid}: {cause}; its command line: {pid2}", "component", "WebView2", "pid", pid, "cause", err, "pid2", processCommandLine(pid))
 		return fmt.Errorf("browser process %d: %w", pid, err)
 	}
 	return nil

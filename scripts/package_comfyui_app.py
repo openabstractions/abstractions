@@ -1585,25 +1585,7 @@ def _launcher_inputs():
     helper_bytes = helper.read_bytes()
     if hashlib.sha256(helper_bytes).hexdigest() != owner.INTERPRETER_SHA256:
         raise ValueError("consumed interpreter helper differs from source-owned bytes")
-    root = Path(__file__).resolve().parent.parent
-    if (root / "scripts/split.manifest").is_file():
-        atomic = root / "openabstractions-flat/abstraction-cas/python/abstraction_cas.py"
-        license_file = root / "LICENSE"
-    else:
-        # The public charter projects the same canonical inputs explicitly.
-        atomic = LAUNCHER_SOURCE.parent / "oa_atomic/abstraction_cas.py"
-        license_file = LAUNCHER_SOURCE.parent / "_oa_atomic_file.LICENSE"
-    for source in (atomic, license_file):
-        if (not source.is_file() or source.is_symlink() or source.is_junction()
-                or source.stat().st_nlink != 1
-                or any(p.is_symlink() or p.is_junction() for p in source.parents)):
-            raise ValueError("atomic-file bootstrap input is not a plain source file")
-    atomic_bytes = atomic.read_bytes()
-    if hashlib.sha256(atomic_bytes).hexdigest() != owner._interpreter_owner().ATOMIC_SHA256:
-        raise ValueError("consumed atomic-file helper differs from selected CAS source")
-    return {LAUNCHER_NAME: LAUNCHER_SOURCE.read_bytes(), owner.INTERPRETER_NAME: helper_bytes,
-            "oa_atomic/abstraction_cas.py": atomic_bytes,
-            "_oa_atomic_file.LICENSE": license_file.read_bytes()}
+    return {LAUNCHER_NAME: LAUNCHER_SOURCE.read_bytes(), owner.INTERPRETER_NAME: helper_bytes}
 
 
 def _stage_launcher(folder):
@@ -2417,8 +2399,7 @@ def _verify_native_graph_wrapper(manifest: dict) -> None:
 
 def _verify_integration_wrapper(node: Path, expected: object) -> None:
     required={'__init__.py','oa_connect.py','oa_interpreter.py','oa_helper.py','oa_relay.py',
-              'oa_nodes/__init__.py','oa_client/abstraction/ipc/__init__.py','web/oa_connect.js',
-              'oa_atomic/abstraction_cas.py'}
+              'oa_nodes/__init__.py','oa_client/abstraction/ipc/__init__.py','web/oa_connect.js'}
     if not isinstance(expected,dict) or not required<=set(expected):
         raise ValueError('OA backend requires its complete authenticated wrapper')
     files,_,_,_=_scan_tree(node.parent,node.name,MAX_EXPANDED_BYTES,selected_root=True)

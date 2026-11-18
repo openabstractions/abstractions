@@ -138,6 +138,7 @@ dataclass IgnoredField
 enum IgnoredFieldReason
   UNKNOWN_KEY = 'unknown_key'
   INVALID_NAME = 'invalid_name'
+  DAMAGED = 'damaged'
 dataclass KeyDescriptor
   key: str
   kind: ValueKind | None
@@ -175,6 +176,10 @@ enum KeyState
   LOCKED = 'locked'
   IGNORED = 'ignored'
   PENDING = 'pending'
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 enum Location
   MACHINE = 'machine'
   USER = 'user'

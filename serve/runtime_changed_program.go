@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/clock"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	"encoding/hex"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,13 +57,25 @@ func (a *runtimeAsks) askChangedProgram(ctx context.Context, subject rwire.Subje
 	if title == "" {
 		return false
 	}
+	// While the question waits for the person, the app's running helpers
+	// keep their chats; the directory is told after changedMu is released.
+	pending := false
+	defer func() {
+		if pending && a.rights.applications != nil {
+			a.rights.applications.reconnectsAskedProgram(ctx, subject.Program, now.Digest)
+		}
+	}()
 	a.changedMu.Lock()
 	defer a.changedMu.Unlock()
+	a.changedSeen = slices.DeleteFunc(a.changedSeen, func(seen asks.ProgramReviewTarget) bool {
+		return oasetup.SamePrograms(seen.Program, subject.Program)
+	})
+	a.changedSeen = append(a.changedSeen, asks.ProgramReviewTarget{Program: subject.Program, Image: now.Digest})
 	if a.changedReviews == nil {
 		a.changedReviews = make(map[string]*changedReview)
 	}
 	for id, review := range a.changedReviews {
-		if !samePrograms(review.target.Program, subject.Program) {
+		if !oasetup.SamePrograms(review.target.Program, subject.Program) {
 			continue
 		}
 		if review.applying {
@@ -73,6 +88,7 @@ func (a *runtimeAsks) askChangedProgram(ctx context.Context, subject rwire.Subje
 				return false
 			}
 			if found && (current.Pending() || current.AnsweredBy == asks.AnsweredByOperator) {
+				pending = current.Pending()
 				return true
 			}
 		}
@@ -82,18 +98,19 @@ func (a *runtimeAsks) askChangedProgram(ctx context.Context, subject rwire.Subje
 	// about again, whichever image it has now.
 	for _, record := range a.book.List(false) {
 		target, ok := changedProgramTarget(record)
-		if ok && samePrograms(target.Program, subject.Program) && record.AnsweredBy == asks.AnsweredByOperator &&
-			record.Option == "not_now" && time.Since(record.Answered) < firstUseRefuseInterval {
+		if ok && oasetup.SamePrograms(target.Program, subject.Program) && record.AnsweredBy == asks.AnsweredByOperator &&
+			record.Option == "not_now" && clock.Since(record.Answered) < firstUseRefuseInterval {
 			return true
 		}
 	}
 	for _, record := range a.book.List(true) {
 		target, ok := changedProgramTarget(record)
-		if !ok || !samePrograms(target.Program, subject.Program) {
+		if !ok || !oasetup.SamePrograms(target.Program, subject.Program) {
 			continue
 		}
 		if target.Revision == approved && strings.EqualFold(target.Image, now.Digest) {
 			a.trackChangedProgramLocked(life, record, target)
+			pending = true
 			return true
 		}
 		if _, err := a.book.WithdrawProgramReview(record.ID); err != nil {
@@ -152,6 +169,7 @@ func (a *runtimeAsks) askChangedProgram(ctx context.Context, subject rwire.Subje
 		return false
 	}
 	a.trackChangedProgramLocked(life, record, target)
+	pending = true
 	return true
 }
 
@@ -165,6 +183,16 @@ type changedReview struct {
 func (a *runtimeAsks) trackChangedProgramLocked(ctx context.Context, record asks.Record, target asks.ProgramReviewTarget) {
 	a.changedReviews[record.ID] = &changedReview{target: target}
 	a.followChangedProgram(ctx, record)
+	a.wakeAppsPage()
+}
+
+// wakeAppsPage tells the Apps page readers that an app's row may have
+// changed: a changed-program question was raised or settled.
+func (a *runtimeAsks) wakeAppsPage() {
+	if a.rights == nil || a.rights.applications == nil {
+		return
+	}
+	a.rights.applications.connections.wake()
 }
 
 func (a *runtimeAsks) forgetChangedProgram(id string) {
@@ -196,6 +224,7 @@ func (a *runtimeAsks) releaseChangedProgram(id string) {
 
 func (a *runtimeAsks) followChangedProgram(ctx context.Context, record asks.Record) {
 	go func() {
+		defer a.wakeAppsPage()
 		defer a.forgetChangedProgram(record.ID)
 		wait := time.Until(a.book.PendingUntil(record))
 		if wait < 0 {
@@ -209,16 +238,44 @@ func (a *runtimeAsks) followChangedProgram(ctx context.Context, record asks.Reco
 		}
 		current, found, err := a.book.ApplicationRecord(record.ID)
 		if err != nil || !found || current.Pending() {
+			// An expired question leaves the Book without an answer, and
+			// one that could not be read is no Allow: the hold ends.
+			if target, ok := changedProgramTarget(record); ok {
+				a.endChangedProgramHold(ctx, target.Program, target.Image)
+			}
 			return
 		}
 		a.applyChangedProgramAnswer(ctx, current)
 	}()
 }
 
+// endChangedProgramHold ends the hold of the app's running helpers at
+// program for the question about image once no changed-program question
+// about program waits for the person: a question raised for a newer image
+// keeps it. changedMu must not be held.
+func (a *runtimeAsks) endChangedProgramHold(ctx context.Context, program, image string) {
+	if a.rights == nil || a.rights.applications == nil || a.book == nil {
+		return
+	}
+	for _, record := range a.book.List(true) {
+		if target, ok := changedProgramTarget(record); ok && record.Pending() && oasetup.SamePrograms(target.Program, program) {
+			return
+		}
+	}
+	a.rights.applications.reconnectsAnsweredProgram(ctx, program, image)
+}
+
 func (a *runtimeAsks) applyChangedProgramAnswer(ctx context.Context, record asks.Record) {
 	// Allow is the one answer that writes. Not now, a closed window and an
-	// expired question leave the rights state as it is.
-	if record.Pending() || record.AnsweredBy != asks.AnsweredByOperator || record.Option != "keep" {
+	// expired question leave the rights state as it is, and the app's
+	// running helpers keep their chats for one re-admission bound.
+	if record.Pending() {
+		return
+	}
+	if record.AnsweredBy != asks.AnsweredByOperator || record.Option != "keep" {
+		if target, ok := changedProgramTarget(record); ok {
+			a.endChangedProgramHold(ctx, target.Program, target.Image)
+		}
 		return
 	}
 	target, ok := changedProgramTarget(record)
@@ -263,7 +320,7 @@ func (a *runtimeAsks) allowStandingChangedProgram(ctx context.Context, program, 
 	id, option := "", ""
 	for _, record := range append(a.book.List(true), a.book.List(false)...) {
 		target, ok := changedProgramTarget(record)
-		if !ok || !samePrograms(target.Program, program) || !strings.EqualFold(target.Image, image) {
+		if !ok || !oasetup.SamePrograms(target.Program, program) || !strings.EqualFold(target.Image, image) {
 			continue
 		}
 		if record.Pending() || record.AnsweredBy == asks.AnsweredByOperator && (record.Option == "not_now" || record.Option == "keep") {
@@ -274,6 +331,8 @@ func (a *runtimeAsks) allowStandingChangedProgram(ctx context.Context, program, 
 			break
 		}
 	}
+	// authorize runs here, outside the Book's edit lock: a check may read
+	// the Book, as the carried out Allow of a connect question does.
 	if standing == nil || authorize == nil || authorize() != nil {
 		return false
 	}
@@ -286,13 +345,13 @@ func (a *runtimeAsks) allowStandingChangedProgram(ctx context.Context, program, 
 	switch option {
 	case "":
 		var outcome string
-		_, outcome, err = a.book.AnswerApplicationScopedAuthorized(id, "keep", func(asks.Record, string) error { return authorize() })
+		_, outcome, err = a.book.AnswerApplicationScopedAuthorized(id, "keep", func(asks.Record, string) error { return nil })
 		if err == nil && outcome != "answered" {
 			err = errors.New("asks: the question answered " + outcome)
 		}
 	case "not_now":
 		var kept bool
-		kept, err = a.book.KeepProgramReviewAuthorized(id, authorize)
+		kept, err = a.book.KeepProgramReviewAuthorized(id, func() error { return nil })
 		if err == nil && !kept {
 			err = errors.New("asks: the question keeps its earlier answer")
 		}
@@ -327,7 +386,7 @@ func (a *runtimeAsks) changedProgramKept(program, image string) bool {
 	for _, record := range a.book.List(false) {
 		target, ok := changedProgramTarget(record)
 		if ok && record.AnsweredBy == asks.AnsweredByOperator && record.Option == "keep" &&
-			samePrograms(target.Program, program) && strings.EqualFold(target.Image, image) {
+			oasetup.SamePrograms(target.Program, program) && strings.EqualFold(target.Image, image) {
 			return true
 		}
 	}
@@ -342,7 +401,7 @@ func (a *runtimeAsks) changedProgramQuestion(program string) string {
 	}
 	for _, record := range a.book.List(true) {
 		target, ok := changedProgramTarget(record)
-		if ok && samePrograms(target.Program, program) {
+		if ok && oasetup.SamePrograms(target.Program, program) {
 			return record.ID
 		}
 	}
@@ -352,25 +411,40 @@ func (a *runtimeAsks) changedProgramQuestion(program string) string {
 // retireChangedProgram closes the open changed-program questions about
 // program at image, after the person connected exactly that image. A late
 // answer finds no pending question, and no question about the same program
-// and image is raised again for this change.
-func (a *runtimeAsks) retireChangedProgram(program, image string) {
+// and image is raised again for this change. The app's running helpers then
+// keep their chats for one re-admission bound in which they hand them over.
+func (a *runtimeAsks) retireChangedProgram(ctx context.Context, program, image string) {
 	if a == nil || a.book == nil || program == "" || image == "" {
 		return
 	}
+	// A withdrawn question ends the hold of the app's running helpers; the
+	// directory is told after changedMu is released.
+	withdrawn := false
+	defer func() {
+		if withdrawn {
+			// The Connect's request may end now; the hold ends regardless.
+			a.endChangedProgramHold(context.WithoutCancel(ctx), program, image)
+		}
+	}()
 	a.changedMu.Lock()
 	defer a.changedMu.Unlock()
+	a.changedSeen = slices.DeleteFunc(a.changedSeen, func(seen asks.ProgramReviewTarget) bool {
+		return oasetup.SamePrograms(seen.Program, program) && strings.EqualFold(seen.Image, image)
+	})
 	for id, review := range a.changedReviews {
-		if samePrograms(review.target.Program, program) && strings.EqualFold(review.target.Image, image) && !review.applying {
+		if oasetup.SamePrograms(review.target.Program, program) && strings.EqualFold(review.target.Image, image) && !review.applying {
 			delete(a.changedReviews, id)
 		}
 	}
 	for _, record := range a.book.List(true) {
 		target, ok := changedProgramTarget(record)
-		if !ok || !samePrograms(target.Program, program) || !strings.EqualFold(target.Image, image) {
+		if !ok || !oasetup.SamePrograms(target.Program, program) || !strings.EqualFold(target.Image, image) {
 			continue
 		}
 		if _, err := a.book.WithdrawProgramReview(record.ID); err != nil {
 			slog.Warn("asks: the changed program question stays open after the Connect", "program", program, "question", record.ID, "error", err)
+		} else {
+			withdrawn = true
 		}
 	}
 }
@@ -381,6 +455,35 @@ func (a *runtimeAsks) bindChangedProgram(r *runtimeRights) {
 	r.policy.AskChangedProgram = a.askChangedProgram
 	r.changedProgramKept = a.changedProgramKept
 	r.changedProgramStands = a.changedProgramStands
+	r.changedProgramWaiting = a.changedProgramWaiting
+}
+
+// changedProgramWaiting lists the new images of program that wait for the
+// person's yes: its changed-program question is open or answered Not now,
+// or its window closed or the question expired with no answer. The caller
+// compares them with the pin, which an Allow moves.
+func (a *runtimeAsks) changedProgramWaiting(program string) []string {
+	if a == nil || a.book == nil || program == "" {
+		return nil
+	}
+	var images []string
+	a.changedMu.Lock()
+	for _, seen := range a.changedSeen {
+		if oasetup.SamePrograms(seen.Program, program) {
+			images = append(images, seen.Image)
+		}
+	}
+	a.changedMu.Unlock()
+	for _, record := range append(a.book.List(true), a.book.List(false)...) {
+		target, ok := changedProgramTarget(record)
+		if !ok || !oasetup.SamePrograms(target.Program, program) {
+			continue
+		}
+		if record.Pending() || record.AnsweredBy == asks.AnsweredByOperator && record.Option == "not_now" {
+			images = append(images, target.Image)
+		}
+	}
+	return images
 }
 
 // changedProgramStands reports whether a changed-program question about
@@ -392,7 +495,7 @@ func (a *runtimeAsks) changedProgramStands(program, image string) bool {
 	}
 	for _, record := range append(a.book.List(true), a.book.List(false)...) {
 		target, ok := changedProgramTarget(record)
-		if !ok || !samePrograms(target.Program, program) || !strings.EqualFold(target.Image, image) {
+		if !ok || !oasetup.SamePrograms(target.Program, program) || !strings.EqualFold(target.Image, image) {
 			continue
 		}
 		if record.Pending() || record.AnsweredBy == asks.AnsweredByOperator && (record.Option == "not_now" || record.Option == "keep") {
@@ -401,4 +504,3 @@ func (a *runtimeAsks) changedProgramStands(program, image string) bool {
 	}
 	return false
 }
-

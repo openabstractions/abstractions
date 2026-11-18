@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestAFailedConnectionReadsInTheAppsTitle(t *testing.T) {
 			run, host, stand := connectAppRun(t, "")
 			run.d.mu.Lock()
 			// The row's title comes from the registered manifest.
-			run.d.v3.decode = func([]byte, string, *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+			run.d.v3.decode = func([]byte, string, *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
 				return wire.ApplicationDescriptor{Name: "oa-codex-integration", Title: "Codex integration"}, "", nil
 			}
 			run.d.mu.Unlock()

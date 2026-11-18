@@ -270,6 +270,7 @@ type RegistryV2Dispatcher canonical.RegistryV2Dispatcher
 type ApplicationsSessionTransport canonical.ApplicationsSessionTransport
 func NewApplicationsSessionClient(ctx context.Context, t ApplicationsSessionTransport) *ApplicationsClient
 func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
+func ServiceReplyOutcome(frame []byte) (service, method, word string, refused bool)
 type Applications canonical.Applications
 type ApplicationsTransport canonical.ApplicationsTransport
 type ApplicationsClient canonical.ApplicationsClient

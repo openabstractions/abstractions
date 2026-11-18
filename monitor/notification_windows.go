@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 
 	"github.com/openabstractions/abstractions/monitor/win"
 	"golang.org/x/sys/windows"
@@ -51,7 +51,7 @@ func startNotifications(ctx context.Context, session notificationSession) func()
 			return
 		}
 		if err := clicks.handle(ctx, args); err != nil {
-			log.Printf("notification click: %v", err)
+			slog.Warn("notification click failed", "component", "notification click", "cause", err)
 		}
 	})
 	if err != nil {
@@ -63,14 +63,8 @@ func startNotifications(ctx context.Context, session notificationSession) func()
 	clicks = panelNotificationClicks(surface)
 	close(ready)
 	center.OnDismissed = func(id string) {
-		dismissCtx, cancel := context.WithTimeout(ctx, trayAnswerBudget)
-		defer cancel()
-		operator, err := clicks.operator(dismissCtx)
-		if err == nil {
-			_, err = operator.DismissContext(dismissCtx, id)
-		}
-		if err != nil {
-			log.Printf("notification %s close: %v", id, err)
+		if err := clicks.dismiss(ctx, id); err != nil {
+			slog.Warn("notification {id} close: {cause}", "component", "panel", "id", id, "cause", err)
 		}
 	}
 	return followNativeNotifications(ctx, session, surface, center.Close)

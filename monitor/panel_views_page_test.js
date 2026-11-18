@@ -339,7 +339,7 @@ const exe = 'C:\\panel\\monitor.exe';
   assert.equal(view.children.length, 1, 'only the one Technical details sits in the row beside its caption and status');
   const verdict = view.children[0].children[1].children[0];
   assert.equal(verdict.dataset.evidence, 'verified');
-  assert.equal(verdict.textContent, "This Panel is talking to the OpenAbstractions it was started for. The connection is proven by the operating system; OpenAbstractions' program is not code-signed on this machine.", 'the verdict sentence leads, naming both the expectation and the proof strength');
+  assert.equal(verdict.textContent, "This Panel is talking to the OpenAbstractions it was started for. The connection is proven by the operating system; OpenAbstractions' program is not code-signed on this PC.", 'the verdict sentence leads, naming both the expectation and the proof strength');
   assert(!verdict.textContent.toLowerCase().includes('pipe'), 'the verdict names no pipe endpoint');
   const technical = view.children[0];
   assert.equal(technical.children[0].textContent, 'Technical details');

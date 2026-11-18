@@ -63,7 +63,7 @@ func TestPictureStoreRegistersOnceAndPreservesExistingRegistration(t *testing.T)
 		t.Fatal(err)
 	}
 	events := []string{}
-	registry := &theNoiseRegistryFake{readiness: fwire.DeclarationReadinessReady, accepted: []string{"store:oa-picture"}, withdrawOutcome: fwire.DeclarationEditOutcomeApplied,
+	registry := &engineRegistryFake{readiness: fwire.DeclarationReadinessReady, accepted: []string{"store:oa-picture"}, withdrawOutcome: fwire.DeclarationEditOutcomeApplied,
 		declareOutcome: fwire.DeclarationEditOutcomeApplied, events: &events}
 	old, oldRead := setupEngineRegistry, pictureStoreRead
 	setupEngineRegistry = func(context.Context) (engineRegistry, error) { return registry, nil }
@@ -132,7 +132,7 @@ func TestPictureStoreRegistersOnceAndPreservesExistingRegistration(t *testing.T)
 }
 
 type pictureStoreDeclareFixture struct {
-	theNoiseRegistryFake
+	engineRegistryFake
 	listCalls       int
 	keepsNothing    bool
 	readbackRefused bool
@@ -143,11 +143,11 @@ func (r *pictureStoreDeclareFixture) Declarations(ctx context.Context) (fwire.De
 	if r.readbackRefused && r.listCalls == 2 {
 		return fwire.DeclarationListV2{Outcome: fwire.DeclarationListOutcomeForbidden}, nil
 	}
-	return r.theNoiseRegistryFake.Declarations(ctx)
+	return r.engineRegistryFake.Declarations(ctx)
 }
 
 func (r *pictureStoreDeclareFixture) Declare(ctx context.Context, revision string, d fwire.DeclarationWithExtensions) (fwire.DeclarationChange, error) {
-	change, err := r.theNoiseRegistryFake.Declare(ctx, revision, d)
+	change, err := r.engineRegistryFake.Declare(ctx, revision, d)
 	if r.keepsNothing {
 		r.declaration = nil
 	}
@@ -179,7 +179,7 @@ func TestPictureStoreConfirmsOnlyAnExactRegistryReadback(t *testing.T) {
 			}
 			dir := t.TempDir()
 			registry := &pictureStoreDeclareFixture{
-				theNoiseRegistryFake: theNoiseRegistryFake{
+				engineRegistryFake: engineRegistryFake{
 					declaredBy:     filepath.Join(dir, "Abstraction Panel.exe"),
 					readiness:      fwire.DeclarationReadinessReady,
 					accepted:       []string{"store:oa-picture"},
@@ -251,7 +251,7 @@ func TestPictureStoreUncertainDeclareWaitsForExactReadback(t *testing.T) {
 			wanted := pictureStoreDeclaration(program, pictureStoreConfig(home))
 			lost := errors.New("reply lost")
 			registry := &pictureStoreDeclareFixture{
-				theNoiseRegistryFake: theNoiseRegistryFake{
+				engineRegistryFake: engineRegistryFake{
 					declaredBy:     filepath.Join(dir, "Abstraction Panel.exe"),
 					readiness:      fwire.DeclarationReadinessReady,
 					accepted:       []string{"store:oa-picture"},

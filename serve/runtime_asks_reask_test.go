@@ -105,8 +105,9 @@ func TestFirstUseAsksAgainOnceThePersonsAllowIsRevoked(t *testing.T) {
 	f.asked("after revoke", first)
 }
 
-// ASK-R2: an allow whose rule did not land keeps its answered record, so the
-// Panel's Retry rule still finds it; the refusal asks nothing new.
+// An Allow the Panel recorded and never wrote a rule for is written by the
+// runtime. The lookup passes rights, nothing is asked again, and the answer
+// stays.
 func TestFirstUseKeepsAnAllowWhoseRuleDidNotLand(t *testing.T) {
 	f := newReaskFixture(t)
 	first := f.asked("first use", "")
@@ -114,16 +115,25 @@ func TestFirstUseKeepsAnAllowWhoseRuleDidNotLand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The answer is recorded and its rule write never happens, as when the
-	// Panel's write conflicted or failed.
+	// The answer is recorded and the Panel's rule write never happens, as
+	// when its window closed first.
 	if out, err := questions.AnswerQuestionIfPendingContext(f.ctx, first, "allow"); err != nil || out.Outcome.String() != "answered" {
 		t.Fatalf("answer without a rule %+v %v", out, err)
 	}
-	if ids := f.refused("rule not written"); len(ids) != 0 {
-		t.Fatalf("an allow whose rule never landed was asked again %v", ids)
+	// The runtime's save wakes on the answer, and the app's request joins
+	// it. The lookup then passes rights and stops at the fixture's invalid
+	// revision.
+	if result, _ := probeAs(f.t, f.bin, f.options, "model", "resolve", "hf:org/model@not/a/revision"); result.Outcome == "forbidden" {
+		t.Fatalf("lookup after an Allow the Panel did not write %+v", result)
+	}
+	if got := f.decision(); got != "permitted" {
+		t.Fatalf("decision after the runtime wrote the Allow: %s", got)
+	}
+	if pending := pendingFirstUse(t, f.options); len(pending) != 0 {
+		t.Fatalf("an Allow the runtime wrote was asked again %v", pending)
 	}
 	if option := f.answered(first); option != "allow" {
-		t.Fatalf("the answered allow was not kept for its retry: option %q", option)
+		t.Fatalf("the answered allow was not kept: option %q", option)
 	}
 }
 

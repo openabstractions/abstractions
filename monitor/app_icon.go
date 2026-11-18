@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -108,7 +108,7 @@ func appRegisteredProgram(ctx context.Context, p *servicePanel, name string) str
 	}
 	page, err := apps.Observe(ctx, "", 0)
 	if err != nil || page.Outcome != fwire.ApplicationOutcomePage {
-		log.Printf("app page: the icon of %s has no host program: the registry is unreadable", name)
+		slog.Warn("the icon of {app} has no host program: the registry is unreadable", "component", "app page", "app", name)
 		return ""
 	}
 	if entry := appPageListed(page, name); entry != nil {

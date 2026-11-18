@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"unsafe"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"golang.org/x/sys/windows"
 )
@@ -20,29 +19,6 @@ import (
 // ErrAgentImageCurrent reports an owned connection whose held bytes already
 // match the installed source. It authorizes no replacement or enrollment.
 var ErrAgentImageCurrent = errors.New("connection image is current")
-
-func StageAgentUpdate(ctx context.Context, machine *client.Machine, party AgentParty, program string, verify func(context.Context, string, string) error) (*StagedAgentUpdate, error) {
-	old, err := HoldEnrolledAgentImageFrom(ctx, machine, party, program)
-	if err != nil {
-		return nil, err
-	}
-	source, err := agentHelperSource(ctx, party)
-	if err != nil {
-		return nil, errors.Join(err, old.Close())
-	}
-	stage, err := stageHeldAgentUpdate(ctx, old, source, party, verify)
-	if err != nil {
-		closed := errors.Join(old.Close(), source.Close())
-		if err == ErrAgentImageCurrent {
-			if closed != nil {
-				return nil, closed
-			}
-			return nil, ErrAgentImageCurrent
-		}
-		return nil, errors.Join(err, closed)
-	}
-	return stage, nil
-}
 
 // StagedAgentUpdate keeps the exact old, installed and staged objects through
 // the owning Applications service's native update question.

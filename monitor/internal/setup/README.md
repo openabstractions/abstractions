@@ -1,7 +1,7 @@
 # Setup: OA-labelled package installation and updates
 
-Setup installs the fixed beginner archive choices (the local engines and
-OpenCode's official installer) from the release-owned catalog. Apps come from the Apps page's list of things to add
+Setup installs the fixed beginner archive choices (the local engines) from
+the release-owned catalog. Apps come from the Apps page's list of things to add
 (`catalog\apps.json`). A plan an earlier version saved with a choice this
 version lacks opens review-only, without that choice. Setup owns updates and
 repair of those OA-labelled packages. Downloads run as public OA jobs; Setup
@@ -123,7 +123,7 @@ takes a model whose one weights entry has that digest and the pinned size
 pinned size that have no digest yet (`SameSizeCandidates`), asks the
 inventory to hash exactly those (`Holders` on each id), posts "Checking a
 copy already on this computer." and waits for the result (`findLocal`, at
-most `localCheckBound`: about three minutes for 25 GB) before it offers a
+most `LocalCheckBound`: about three minutes for 25 GB) before it offers a
 download. A found copy makes the question's body read "Nothing to
 download." and Show details "…which is already on this computer."; the
 journal records the inventory object
@@ -182,50 +182,17 @@ Only Settings and a run the person starts try pictures again; an app's
 setup request leaves a stopped picture part as it is and posts no notice
 about it, so a repeated failure never sends one per request.
 
-## The declared desktop app
+## The declared official program
 
-Setup's desktop integration follows the app's declaration (ruling 2026-11-28
-adopters-declared-only 1.6 and 2.3). The Panel reads each application
-choice's kept Panel manifest through operator@1 `ReadPanel`; an `agent_host`
+An app's official program follows its declaration. For each app Setup keeps
+an integration release for (`Catalog.DeclaringApps`), the Panel reads the
+app's kept Panel manifest through operator@1 `ReadPanel`; an `agent_host`
 beside an `agent` section names the official program, its P-06 publisher key
 and its uninstall entry (`Catalog.WithDeclaredHosts`,
-`monitor/setup_declared_hosts.go`). The row, its integration package step,
-Repair and the installer evidence read that program. An app that declares
-none, or whose declaration is unreadable, has no desktop row; the unreadable
-one writes one log line. The person installs the app with its own installer;
-the archive catalogue's component for it stays Pending, because the ordinary
-archive journal does not run an application installer. The Panel never opens
-the installed OpenAbstractions Setup.
-
-## Adopter fix-ups and Repair
-
-A catalogue component can name an adopter fix-up (`Fixup`, `fixup.go`): one
-file in its app's official folder, the app's stock SHA-256 digests, the
-adopter's fixed digests, the supported versions with each official program's
-SHA-256, the fixed file the adopter package carries in its own folder, and
-the Windows Installer upgrade code of the adopter's per-user integration
-package. The data is outside the catalogue digest a plan binds. OpenCode's
-watcher fix is the first (`done/OPENCODE-WATCHER-PIN.md`, ruling 1); the
-adopter's installer owns its values.
-
-`CheckFixups` reads each installed app's files read-only, for the overview's
-`fixes`. An app whose program or integration package is absent, or whose
-package carries no fixed file, has none. The fixed digest reads `current`. A
-stock digest in a listed release, decided by the official program's digest,
-reads `needs_repair`: the row says "Needs its OpenAbstractions fix again"
-beside its Repair button, adds "· Close <app> to repair" while the app runs,
-and never reads Installed. Any other release reads `unknown`: "Not a version this release
-supports · Supports <versions>", with no Repair. A supported release whose
-file is missing or unknown also reads `unknown`, with `supported`: "The
-OpenAbstractions fix can't be checked · Reinstall <app> with
-OpenAbstractions", with no Repair. `POST /setup/repair`
-runs `RepairFixup` as a Setup step of kind `repair`. It refuses while
-another step runs, while a program in the app's folder runs, and from a Panel
-serving an isolated runtime, whose overview offers no Repair. The repair is
-the integration package's own `msiexec /fomus` repair; the adopter's
-installer stays the file's only writer. Setup reads the file again
-afterwards. A failure's Windows Installer code is in the row's technical
-details.
+`monitor/setup_declared_hosts.go`). An integration update waits for that
+program to close. An app that declares none, or whose declaration is
+unreadable, has none; the unreadable one writes one log line. Each app's own
+installer installs, repairs and fixes up that app's desktop integration.
 
 ## Catalog pins
 

@@ -10,8 +10,8 @@ package main
 // words follow research/vocabulary/DECISION.md: Providers and Registered
 // providers (D41, D42), model server (D11), modality (D82) and the three
 // role phrases of D10; the wire role values provider, host and remote stay.
-// The model inventory it once showed is the Models page's On this computer
-// (done/P-J1a.md, Models page, 2026-11-01): one place for models.
+// The model inventory it once showed is the Models page's On this PC
+// (decisions/P-J1a.md, Models page, 2026-11-01): one place for models.
 // It renders every value as text and calls the panel's loopback endpoints for
 // readings and public IPC edits.
 //
@@ -68,7 +68,7 @@ var registryPage = oaPageHead("registry", "Services", "Model servers and backgro
 		oaRow("Key", "", `<select id="key-credential" aria-label="Key"><option value="">None</option></select>`, "")+
 		oaRow("Issue", "", `<button id="key-issue-button" type="submit" data-status="keys-status">Issue key</button>`, "")+
 		`</form>`) + `<div id="key-shown-row" hidden>` + oaRow("New key, shown once", "Give it to that app as its API key, with the gateway as its base URL.", `<code id="key-shown" data-oa-secret></code><button id="key-copy" type="button">Copy</button>`, "key-copy-status") + `</div></section>
-<section id="providers-section" data-runtime-echo class="oa-group"><h2>Services</h2><p class="oa-caption">Programs that provide services on this computer.</p>` + oaStatus("registry-status") + oaStatusLine("providers-status", false) + oaStatusLine("provider-edit-status", false) + `<div id="providers"></div></section>
+<section id="providers-section" data-runtime-echo class="oa-group"><h2>Services</h2><p class="oa-caption">Programs that provide services on this PC.</p>` + oaStatus("registry-status") + oaStatusLine("providers-status", false) + oaStatusLine("provider-edit-status", false) + `<div id="providers"></div></section>
 <section id="remote-section" data-runtime-echo class="oa-group"><h2>Other PCs' providers</h2><p class="oa-caption">Model servers other trusted PCs share.</p>` + oaStatusLine("remote-status", false) +
 	`<div id="remote"></div></section>
 <script>
@@ -77,12 +77,12 @@ const el=id=>document.getElementById(id);function show(id,x){oaSetStatus(id,"ok"
 // listRow is one Settings-style row: a label, one caption line and an
 // optional control. A raw value behind the plain words sits on the label's
 // title, never as page text.
-function listRow(label,title,caption,control){const r=document.createElement('div');r.className='oa-row';const t=document.createElement('div');t.className='oa-row-text';const l=document.createElement('span');l.className='oa-row-label';l.textContent=label;if(title)l.title=title;const c=document.createElement('span');c.className='oa-row-caption';c.textContent=caption;t.append(l,c);r.append(t);if(control){const box=document.createElement('div');box.className='oa-row-control';box.append(control);r.append(box)}return r}
+function listRow(label,title,caption,control){const r=document.createElement('div');r.className='oa-row';const t=document.createElement('div');t.className='oa-row-text';const l=document.createElement('span');l.className='oa-row-label';l.textContent=label;if(title)l.title=title;const c=document.createElement('span');c.className='oa-row-caption';c.textContent=caption;t.append(l,c);r.append(t);if(control){const box=document.createElement('div');box.className='oa-row-control';box.append(...[].concat(control));r.append(box)}return r}
 function list(x){return (x||[]).join(', ')}
 // servicePlain reads a contract ("abstraction.inference/chat@1") as
 // its layer and name ("inference chat"); the contract itself stays on the
 // row's title, since an id is never visible page text (owner, 2026-10-06).
-function servicePlain(c){const m=/^abstraction\.([a-z0-9_-]+)\/([a-z0-9_.-]+)@\d+$/.exec(c);if(!m)return c;const name=m[2].replace(/[._-]+/g,' ');return m[1]===m[2]?m[1]:m[1]+' '+name}
+function servicePlain(c){const m=/^abstraction\.([a-z0-9_-]+)\/([a-z0-9_.-]+)@\d+$/.exec(c);if(!m)return c;const name=m[2].replace(/[._-]+/g,' '),words=m[1]==='inference'||m[1]===m[2]?name:m[1]+' '+name;return words.charAt(0).toUpperCase()+words.slice(1)}
 // readinessPlain names a provider's program state before its general readiness.
 const readinessWords={ready:'Ready',refused:'Not started',unreachable:'Not reachable',disabled:'Off',starting:'Starting',stopped:'Stopped',pending:'Starting',not_ready:'Not ready'};
 function readinessPlain(r,why){
@@ -116,9 +116,17 @@ function providersTable(decls,revision,titles){
    b.onclick=()=>editProvider({edit:'turn_on',revision,name:d.Name});
   }else{
    if(off)reason=provider?'The current registration could not be confirmed.':'This page can turn on local engines only.';
-   if(provider&&!preparing&&(!off||revision&&d.Name&&providerVerb(p)==='Remove')){
-    b=document.createElement('button');b.type='button';b.textContent=providerVerb(p);
-    b.onclick=()=>withdrawProvider(d.Name,revision,providerVerb(p));
+   const verb=providerVerb(p);
+   if(provider&&!preparing&&(!off||revision&&d.Name&&verb==='Remove')){
+    b=document.createElement('button');b.type='button';b.textContent=verb;
+    b.onclick=()=>withdrawProvider(d.Name,revision,verb);
+   }
+   // A provider that is on also turns off: the person's switch that takes
+   // back what its Allow gave, beside the Turn on of a turned-off row.
+   if(provider&&!preparing&&!off&&revision&&d.Name&&verb==='Remove'){
+    const t=document.createElement('button');t.type='button';t.textContent='Turn off';
+    t.onclick=()=>withdrawProvider(d.Name,revision,'Turn off','turn_off');
+    b=[b,t];
    }
   }
   const title=[d.Name,list(d.Contracts)].filter(Boolean).join(' · ');
@@ -126,7 +134,7 @@ function providersTable(decls,revision,titles){
   const caption=(statusOnly?state:provides(p)+' · '+state)+(reason?'. '+reason:'');
   const row=listRow((titles&&titles[d.Name])||d.Name,title,caption,b);
   const detail=oaTechnicalLines([d.Program,p.Why].filter(Boolean));
-  if(detail)row.children[0].append(detail);
+  if(detail)row.append(detail);
   wrap.append(row);
  }
  return wrap;
@@ -150,7 +158,7 @@ async function editProvider(payload){show('provider-edit-status','Saving registr
  try{const r=await fetch('/registry/providers',{method:'POST',headers:{'X-Panel-Key':key,'Content-Type':'application/json'},body:JSON.stringify(payload)});const body=await r.text();if(!r.ok)throw Error('HTTP '+r.status+(body.trim()?': '+body.trim():' with no message')+' ('+what+')');result=JSON.parse(body)}
  catch(e){const text=String(e&&e.message||e||'no response');const p=oaPlain(text);if(oaRuntimeDownText(text))oaShowError('provider-edit-status',text);else showDenial('provider-edit-status',"The registration wasn't changed. "+p.line,text.includes(what)?text:text+' ('+what+')');await read();return}
  const outcome=String(result&&result.Outcome||'');
- if(outcome==='applied')show('provider-edit-status',payload.edit==='turn_on'?'Turned on.':result.Reason==='disabled'?'Turned off.':'Removed.');
+ if(outcome==='applied')show('provider-edit-status',payload.edit==='turn_on'?'Turned on.':payload.edit==='turn_off'||result.Reason==='disabled'?'Turned off.':'Removed.');
  else showDenial('provider-edit-status',"The registration wasn't changed. "+providerRefusal(outcome,result&&result.Reason),'outcome: '+(outcome||'none')+(result&&result.Reason?'\nreason: '+result.Reason:'')+'\nprovider: '+payload.name+(result&&result.Revision?'\nrevision: '+result.Revision:''));
  await read()}
 // providerVerb is the button word for a registration: a product's own
@@ -161,7 +169,7 @@ function providerVerb(p){return p.DeclaredBy==='installation'||p.DeclaredBy==='p
 // The name outlives a redraw of the table, which rebuilds its buttons.
 // It lapses after five seconds, so a later single select only asks again.
 let providerArmed='',providerArmedAt=0;
-function withdrawProvider(name,revision,verb){if(providerArmed!==name||Date.now()-providerArmedAt>5000){providerArmed=name;providerArmedAt=Date.now();show('provider-edit-status','Select '+verb+' again to '+(verb==='Turn off'?'stop ':'remove ')+name+'.');return}providerArmed='';editProvider({edit:'withdraw',revision,name})}
+function withdrawProvider(name,revision,verb,edit){if(providerArmed!==name||Date.now()-providerArmedAt>5000){providerArmed=name;providerArmedAt=Date.now();show('provider-edit-status','Select '+verb+' again to '+(verb==='Turn off'?'stop ':'remove ')+name+'.');return}providerArmed='';editProvider({edit:edit||'withdraw',revision,name})}
 // showDenial writes one plain sentence naming which tables a single "Show"
 // click could not read, with each table's raw reason kept behind the same
 // disclosure oaShowError uses, rather than three separately worded denials
@@ -286,7 +294,7 @@ function hostKind(e){return e.Hosted?'Hosted model server':'Local model server'}
 function hostRowCreate(){const r=document.createElement('div');r.className='oa-row';const t=document.createElement('div');t.className='oa-row-text';const l=document.createElement('span');l.className='oa-row-label';const c1=document.createElement('span');c1.className='oa-row-caption';const c2=document.createElement('span');c2.className='oa-row-caption';t.append(l,c1,c2);const box=document.createElement('div');box.className='oa-row-control';const b=action('Remove',()=>{});b.type='button';box.append(b);r.append(t,box);r.parts={l,c1,c2,b};return r}
 function hostStateCaption(h){
  const e=h.Entry;
- if(h.Why==='paired_name_conflict')return 'Name clash with a paired computer. Rename or remove this server to use the paired connection.';
+ if(h.Why==='paired_name_conflict')return 'Name clash with a paired PC. Rename or remove this server to use the paired connection.';
  if(h.Up)return 'Available';
  if(e.DeclaredBy==='operator'&&!e.Hosted&&h.Why==='engine:unverified:'+e.Name){
   const platform=document.documentElement?.getAttribute('data-platform');
@@ -336,7 +344,7 @@ var hostsReady=hosts();
 for(const id of ['host-name','host-base']){const label={'host-name':'Name','host-base':'Base URL'}[id];el(id).addEventListener('invalid',()=>show('host-add-status',label+' is required to add a model server.'))}
 // hostAddMissing names what the Add form still lacks, in one sentence next
 // to the Add button, before anything reaches the runtime.
-function hostAddMissing(wire,name,base){if(!name)return wire?'Type a name for this hosted server.':'Choose a server or type its name.';if(!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name))return 'Use lowercase letters, digits, - or _ in the server name.';if(!base)return 'Choose or type the server address.';if(!/^https?:\/\/[^\s/]+/.test(base))return 'Type the address as http:// or https:// followed by the host.';if(/^http:\/\//.test(base)&&!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(base))return 'Plain http works only on this computer; use https:// for a remote server.';return ''}
+function hostAddMissing(wire,name,base){if(!name)return wire?'Type a name for this hosted server.':'Choose a server or type its name.';if(!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name))return 'Use lowercase letters, digits, - or _ in the server name.';if(!base)return 'Choose or type the server address.';if(!/^https?:\/\/[^\s/]+/.test(base))return 'Type the address as http:// or https:// followed by the host.';if(/^http:\/\//.test(base)&&!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(base))return 'Plain http works only on this PC; use https:// for a remote server.';return ''}
 // Base URL opened as one empty field with no hint what to type; it now
 // offers the documented default local server address (serve's own --base help text)
 // and every base this page has already seen among the current hosts,

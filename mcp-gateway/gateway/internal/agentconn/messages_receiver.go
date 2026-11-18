@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
@@ -26,7 +25,9 @@ func (b *messagesBackend) resolveMessageReceiver(ctx context.Context, label, con
 	if strings.HasPrefix(label, "app:") {
 		return strings.TrimPrefix(label, "app:"), conversation, nil
 	}
-	base := gateway.ReceiverName(integrations.Names{}, label)
+	// label is a resolved name; only a helper base may stand for its
+	// versioned images.
+	base := strings.TrimSpace(label)
 	if _, connector := integrations.TitleOf(base); !nativecli.VersionedAgentImages() || !connector {
 		return base, conversation, nil
 	}

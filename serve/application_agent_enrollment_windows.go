@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log/slog"
 	"os"
@@ -29,6 +30,14 @@ const applicationSharedGatewayComponent = "tools/openabstractions-mcp.exe"
 // replace it.
 var verifyAgentPublisher = identity.VerifyHeldFileSigner
 
+// verifyAgentSignerIgnoringRevocation reads the signer of a held agent
+// image with revocation faults ignored; tests replace it.
+var verifyAgentSignerIgnoringRevocation = identity.VerifyHeldFileSignerIgnoringRevocation
+
+// verifyAgentCachedRevocation is the publisher check of a held agent image
+// with revocation read from the machine's cache; tests replace it.
+var verifyAgentCachedRevocation = identity.VerifyHeldFileSignerCachedRevocation
+
 // statusRevoked is Code.Status for a signer whose certificate is revoked.
 const statusRevoked = "signed by a revoked certificate"
 
@@ -44,12 +53,8 @@ func agentPublisherVerdict(f *os.File, program, fileKey string, revocation bool,
 		code, proof, keys, err := verifyAgentPublisher(f, nil)
 		return code, proof, keys.Publisher, false, err
 	}
-	code, proof, keys, err := verifyAgentPublisher(f, &identity.Options{CheckRevocation: true})
-	if err != nil || code.Status != identity.StatusRevocationUnknown {
-		return code, proof, keys.Publisher, false, err
-	}
-	code, proof, keys, err = verifyAgentPublisher(f, nil)
-	if err != nil || !code.Trusted {
+	code, proof, keys, uncached, err := verifyAgentCachedRevocation(f)
+	if err != nil || !uncached || !code.Trusted {
 		return code, proof, keys.Publisher, false, err
 	}
 	switch signerRevocationChecks.state(keys) {
@@ -87,6 +92,22 @@ func fetchSignerRevocation(ctx context.Context, program, fileKey string) (revoca
 	return revocationAnswer{keys: keys}, nil
 }
 
+// unreadRevocationSigner reads the signer of the held image f when code says
+// its revocation could not be answered. The signature is verified again
+// with revocation faults ignored, also where the machine's policy forces a
+// revocation check, and subject is the signer it names; it is empty when
+// that verification does not accept the signature.
+func unreadRevocationSigner(f *os.File, code identity.Code) (subject string, revocation bool) {
+	if code.Status != identity.StatusRevocationUnknown {
+		return "", false
+	}
+	signer, proof, _, err := verifyAgentSignerIgnoringRevocation(f)
+	if err != nil || !signer.Trusted || proof != identity.ProofBound {
+		return "", true
+	}
+	return signer.Subject, true
+}
+
 // fetchHeldRevocation is the online revocation read of a held image, which
 // names the signer by its leaf's keys for a revoked answer too; tests
 // replace it.
@@ -117,8 +138,9 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 		return applicationAgentImage{}, errors.Join(errors.New("agent enrollment: image changed"), err)
 	}
 	// The strict hold closes with the deferred Close above.
-	if shared := shareHeldImageDeletion(f, program, key); shared != nil {
-		f = shared
+	ownedShared := false
+	if shared := oasetup.ShareHeldImageDeletion(f, program, key); shared != nil {
+		f, ownedShared = shared, true
 		defer f.Close()
 	}
 	// Agent subjects follow RIGHTS-A3/A5 program/file identity. Signing is
@@ -128,13 +150,14 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 	if err != nil {
 		return applicationAgentImage{}, err
 	}
-	before, beforeErr := readApplicationNamedResource(f, stat.Size(), agentReleaseResourceName)
+	before, beforeErr := oasetup.ReadApplicationNamedResource(f, stat.Size(), agentReleaseResourceName)
 	// Standing maintenance reads revocation for a released helper. Legacy
 	// images retain the ordinary enrollment verification policy.
 	code, proof, publisherKey, revocationUnknown, verifyErr := agentPublisherVerdict(f, program, key, beforeErr == nil, nil)
 	if verifyErr != nil {
 		return applicationAgentImage{}, verifyErr
 	}
+	code, proof = oasetup.PublisherVerdict(code, proof)
 	if identity.ScriptHostProgram(program, code) {
 		return applicationAgentImage{}, errors.New("agent enrollment: shared interpreter is not an agent subject")
 	}
@@ -151,17 +174,18 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 	if n, err := io.Copy(h, io.NewSectionReader(f, 0, stat.Size())); err != nil || n != stat.Size() {
 		return applicationAgentImage{}, errors.New("agent enrollment: incomplete image")
 	}
-	image := applicationAgentImage{revocationUnknown: revocationUnknown, Hash: hex.EncodeToString(h.Sum(nil)), imageSize: stat.Size(), Program: identity.NormalizeSubjectProgram(program), Key: key, Binding: binding, Proof: proof, Publisher: asks.Publisher{Subject: code.Subject, Trusted: code.Trusted, Description: code.Description, OriginalName: code.OriginalName}}
+	unreadSubject, revocationNotRead := unreadRevocationSigner(f, code)
+	image := applicationAgentImage{revocationNotRead: revocationNotRead, unreadSubject: unreadSubject, revocationUnknown: revocationUnknown, publisherNotRead: !code.Trusted && oasetup.VerdictNotRead(code), Hash: hex.EncodeToString(h.Sum(nil)), imageSize: stat.Size(), Program: identity.NormalizeSubjectProgram(program), Key: key, Binding: binding, Proof: proof, Publisher: asks.Publisher{Subject: code.Subject, Trusted: code.Trusted, Description: code.Description, OriginalName: code.OriginalName}}
 	// The protected-name trust is read through this same hold, which still
 	// excludes writers, from the signature and bytes verified above.
-	held := &heldApplicationManifest{file: f, program: program, key: key, Code: code, Proof: proof, publisherKey: publisherKey, ImageSHA256: image.Hash, ImageSize: stat.Size()}
-	held.Signed = heldSigned(held)
-	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &held.stamp); err != nil {
+	held := &oasetup.HeldApplicationManifest{File: f, OwnedShared: ownedShared, Program: program, Key: key, Code: code, Proof: proof, PublisherKey: publisherKey, ImageSHA256: image.Hash, ImageSize: stat.Size()}
+	held.Signed = oasetup.HeldSigned(held)
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &held.Stamp); err != nil {
 		return applicationAgentImage{}, err
 	}
 	image.heldTrust, image.trustRead = protectedNameTrust(ctx, held), true
 	if beforeErr == nil && code.Trusted && proof == identity.ProofBound && !code.Catalog && publisherKey != "" {
-		after, readErr := readApplicationNamedResource(f, stat.Size(), agentReleaseResourceName)
+		after, readErr := oasetup.ReadApplicationNamedResource(f, stat.Size(), agentReleaseResourceName)
 		if readErr == nil && bytes.Equal(before, after) {
 			document, snapshot, parseErr := agentReleaseSnapshot(after)
 			pin, pinErr := updateImage(ctx, program)

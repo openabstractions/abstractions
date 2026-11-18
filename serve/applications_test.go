@@ -8,6 +8,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"os/user"
@@ -116,6 +117,11 @@ func TestApplicationNativeNodePresenceUsesBoundProgram(t *testing.T) {
 	operator := rights.Subject{Account: account.Uid, Program: filepath.Join(privatetest.Dir(t), "operator.exe")}
 	if got := d.register(ctx, operator, wire.ApplicationDescriptor{Name: "opencode", Program: node, Title: "Owned Node presence fixture"}); got.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(got)
+	}
+	// A program that runs other people's code registers, and its title is
+	// checked as an unsigned app's.
+	if got := d.applicationTitle("opencode"); got != "Owned Node presence fixture" {
+		t.Fatalf("the Node app's title reads %q", got)
 	}
 	endpoint := fullEndpoint(t, "node-apps-"+d.epoch[:12])
 	h, err := listenApplications(endpoint, d, account.Uid, nil)
@@ -369,10 +375,7 @@ func TestApplicationRegistrationRejectsShortAliasOfCallingProgram(t *testing.T) 
 	if runtime.GOOS != "windows" {
 		t.Skip("DOS short aliases are Windows-specific")
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	program = filepath.Clean(program)
 	short, hasAlias := shortSubjectProgramAlias(t, program)
 	if !hasAlias {
@@ -574,10 +577,7 @@ func TestApplicationNativeDirectoryUsesBoundProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	program = identity.CanonicalProgramPath(filepath.Clean(program))
 	operator := rights.Subject{Account: account.Uid, Program: filepath.Join(privatetest.Dir(t), "operator.exe")}
 	app := rights.Subject{Account: account.Uid, Program: program}
@@ -585,7 +585,7 @@ func TestApplicationNativeDirectoryUsesBoundProgram(t *testing.T) {
 		if action == ActionApplicationManage {
 			return s.Program == operator.Program, nil
 		}
-		return samePrograms(s.Program, app.Program), nil
+		return oasetup.SamePrograms(s.Program, app.Program), nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -639,7 +639,7 @@ func TestApplicationNativeDirectoryUsesBoundProgram(t *testing.T) {
 		t.Fatal(page, err)
 	}
 	launched := make(chan struct{})
-	d.launch = func(got string, arguments []string) error {
+	d.launch = func(_ context.Context, got string, arguments []string) error {
 		if got != program || len(arguments) != 1 || arguments[0] != "--fixture" {
 			t.Errorf("launch %q %q", got, arguments)
 		}
@@ -707,6 +707,11 @@ func TestApplicationRuntimeCompositionAndOperatorAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	descriptor := wire.ApplicationDescriptor{Name: "editor", Program: filepath.Join(options.stateDir, "editor.exe"), Title: "Editor"}
+	// The name's Allow pins the image of the program that asked: the app's
+	// program is a file on disk, as an installed app's is.
+	if err := os.WriteFile(descriptor.Program, []byte("the editor"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	result, err := registerAllowingName(t, ctx, client.NewVerified(options.endpoint, runtimeExpectation(t)), descriptor.Name, func() (wire.ApplicationChange, error) {
 		return apps.WithContext(ctx).Register(descriptor)
 	})

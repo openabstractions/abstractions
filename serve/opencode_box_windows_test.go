@@ -59,10 +59,7 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 	}
 	program := copyTestBinaryTo(t, bin, "opencode")
 	keepDeclaredOpenCodeFixture(t, options, applications, program, "Programs/OpenCode/opencode.exe")
-	runtimeProgram, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtimeProgram := testProgram(t)
 	root := filepath.Join(options.stateDir, "boxes")
 	b, err := box.Locate(root, "opencode", ws)
 	if err != nil {

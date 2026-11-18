@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -46,12 +47,9 @@ func TestSetupMilestonePublisherUsesReadableHeldSignature(t *testing.T) {
 }
 
 func TestDefaultRetentionKeepsExactPanelSetupMilestones(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	root := t.TempDir()
-	panelPath := filepath.Join(root, oaProgramFiles([]string{oaPanelProgramStem})[0])
+	panelPath := filepath.Join(root, oasetup.OaProgramFiles([]string{oasetup.OaPanelProgramStem})[0])
 	source, err := os.Open(program)
 	if err != nil {
 		t.Fatal(err)

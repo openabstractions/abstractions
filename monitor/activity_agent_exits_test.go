@@ -6,10 +6,13 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -33,17 +36,19 @@ vm.createContext(context);vm.runInContext(SCRIPT,context);
 const read=()=>vm.runInContext('readAgentExits()',context);
 const more=()=>el('agent-exit-more').onclick();
 const show=()=>el('agent-exit-table').children.map(row=>row.children.slice(1).map(cell=>cell.textContent));
-const answer=(suffix,page)=>{const entry=pending.shift();assert(entry.url.endsWith(suffix),entry.url);entry.resolve(page)};
+const answer=async(suffix,page)=>{for(let i=0;i<20&&!pending.length;i++)await new Promise(r=>setImmediate(r));const entry=pending.shift();assert(entry.url.endsWith(suffix),entry.url);entry.resolve(page)};
 const page=(events,next='')=>({outcome:'page',events,next,complete:!next});
 (async()=>{
  const combined=read();
- answer('agent=claude&cursor=',page([{at:1,outcome:'one'}],'claude-sealed'));
- answer('agent=codex&cursor=',page([{at:2,outcome:'two'}],'codex-sealed'));
+ await answer('/activity/agent-exit-agents',{agents:[{name:'claude',title:'Claude'},{name:'codex',title:'Codex'},{name:'claude',title:'Twice'}]});
+ assert.deepEqual(el('agent-exit-agent').children.map(o=>[o.value,o.textContent]),[['claude','Claude'],['codex','Codex']]);
+ await answer('agent=claude&cursor=',page([{at:1,outcome:'one'}],'claude-sealed'));
+ await answer('agent=codex&cursor=',page([{at:2,outcome:'two'}],'codex-sealed'));
  await combined;
  assert.deepEqual(show(),[['Codex','two'],['Claude','one']]);
  const next=more();
- answer('agent=claude&cursor=claude-sealed',page([{at:3,outcome:'three'}]));
- answer('agent=codex&cursor=codex-sealed',page([{at:4,outcome:'four'}]));
+ await answer('agent=claude&cursor=claude-sealed',page([{at:3,outcome:'three'}]));
+ await answer('agent=codex&cursor=codex-sealed',page([{at:4,outcome:'four'}]));
  await next;
  assert.deepEqual(show(),[['Codex','four'],['Claude','three'],['Codex','two'],['Claude','one']]);
  assert.equal(el('agent-exit-more').hidden,true);
@@ -51,22 +56,22 @@ const page=(events,next='')=>({outcome:'page',events,next,complete:!next});
  const stale=read();
  el('agent-exit-agent').value='codex';
  const selected=el('agent-exit-agent').onchange();
- answer('agent=claude&cursor=',page([{at:5,outcome:'stale'}]));
- answer('agent=codex&cursor=',page([{at:6,outcome:'also stale'}]));
- answer('agent=codex&cursor=',page([], 'codex-next'));
+ await answer('agent=claude&cursor=',page([{at:5,outcome:'stale'}]));
+ await answer('agent=codex&cursor=',page([{at:6,outcome:'also stale'}]));
+ await answer('agent=codex&cursor=',page([], 'codex-next'));
  await Promise.all([stale,selected]);
  assert.deepEqual(show(),[]);
  assert.equal(el('agent-exit-more').hidden,false);
  const later=more();
- answer('agent=codex&cursor=codex-next',{outcome:'not_permitted'});
+ await answer('agent=codex&cursor=codex-next',{outcome:'not_permitted'});
  await later;
  assert.match(el('agent-exit-status').textContent,/Permission/);
  assert.equal(el('agent-exit-more').hidden,true);
 
  el('agent-exit-agent').value='all';
  const partial=read();
- answer('agent=claude&cursor=',{outcome:'not_permitted'});
- answer('agent=codex&cursor=',page([{at:2,outcome:'readable Codex'}]));
+ await answer('agent=claude&cursor=',{outcome:'not_permitted'});
+ await answer('agent=codex&cursor=',page([{at:2,outcome:'readable Codex'}]));
  await partial;
  assert.deepEqual(show(),[['Codex','readable Codex']]);
  assert.equal(el('agent-exit-status').textContent,'Some agent runs could not be read.');
@@ -80,24 +85,26 @@ const page=(events,next='')=>({outcome:'page',events,next,complete:!next});
 func TestActivityAgentExitAllFollowsSeparateEnrolledPrograms(t *testing.T) {
 	oldHold := activityAgentHold
 	t.Cleanup(func() { activityAgentHold = oldHold })
-	claude, codex := &activityExitImage{}, &activityExitImage{}
+	claude, codex, opencode := &activityExitImage{}, &activityExitImage{}, &activityExitImage{}
 	activityAgentHold = func(_ context.Context, party setup.AgentParty) (activityAgentImage, error) {
 		switch party {
-		case setup.AgentClaude:
+		case setup.AgentParty("claude"):
 			return claude, nil
-		case setup.AgentCodex:
+		case setup.AgentParty("codex"):
 			return codex, nil
+		case setup.AgentParty("opencode"):
+			return opencode, nil
 		default:
 			t.Fatalf("unexpected agent %q", party)
 			return nil, errors.New("unexpected agent")
 		}
 	}
 	sources := agentExitActivitySources(context.Background(), "all")
-	if len(sources) != 2 || sources[0].name != "exits:claude" || sources[1].name != "exits:codex" {
+	if len(sources) != 3 || sources[0].name != "exits:claude" || sources[1].name != "exits:codex" || sources[2].name != "exits:opencode" {
 		t.Fatalf("all-agent sources: %+v", sources)
 	}
-	if claude.closed != 1 || codex.closed != 1 {
-		t.Fatalf("enrolled programs released: Claude %d Codex %d", claude.closed, codex.closed)
+	if claude.closed != 1 || codex.closed != 1 || opencode.closed != 1 {
+		t.Fatalf("enrolled programs released: Claude %d Codex %d OpenCode %d", claude.closed, codex.closed, opencode.closed)
 	}
 	sources = agentExitActivitySources(context.Background(), "claude")
 	if len(sources) != 1 || sources[0].name != "exits:claude" || codex.closed != 1 {
@@ -146,7 +153,7 @@ func TestActivityAgentExitsScopedKeptSelectionAndRefusals(t *testing.T) {
 			held := 0
 			activityAgentHold = func(_ context.Context, party setup.AgentParty) (activityAgentImage, error) {
 				held++
-				if party != setup.AgentClaude {
+				if party != setup.AgentParty("claude") {
 					t.Fatal(party)
 				}
 				if mode == "not_kept" {
@@ -218,5 +225,76 @@ func TestActivityAgentExitPrivacyProjection(t *testing.T) {
 		if _, ok := activityAgentExit(record); ok {
 			t.Fatal("invalid metadata displayed")
 		}
+	}
+}
+
+// "All agents" follows the connector of every integration catalogue entry,
+// and a name outside the catalogue follows nothing.
+func TestAgentExitSourcesFollowEveryCatalogueEntry(t *testing.T) {
+	oldHold := activityAgentHold
+	t.Cleanup(func() { activityAgentHold = oldHold })
+	var held []string
+	activityAgentHold = func(_ context.Context, party setup.AgentParty) (activityAgentImage, error) {
+		held = append(held, string(party))
+		return nil, errors.New("not connected")
+	}
+	agentExitActivitySources(t.Context(), "all")
+	var want []string
+	for _, e := range integrations.All() {
+		want = append(want, e.Name)
+	}
+	if !slices.Equal(held, want) {
+		t.Fatalf("all agents held %v, want %v", held, want)
+	}
+	held = nil
+	agentExitActivitySources(t.Context(), "fixture")
+	if len(held) != 0 {
+		t.Fatalf("a name outside the catalogue held %v", held)
+	}
+}
+
+type agentListImage struct{ program string }
+
+func (i agentListImage) Program() string             { return i.program }
+func (i agentListImage) Check(context.Context) error { return nil }
+func (i agentListImage) Close() error                { return nil }
+
+type agentListReader map[string][]wire.ApplicationLogPage
+
+func (r agentListReader) Read(target wire.ApplicationLogTarget, cursor string, _, _ int64) (wire.ApplicationLogPage, error) {
+	pages := r[target.Program]
+	i := 0
+	if cursor != "" {
+		i, _ = strconv.Atoi(cursor)
+	}
+	return pages[i], nil
+}
+
+func TestAgentExitPickerListsAgentsWithRecordedRuns(t *testing.T) {
+	oldHold, oldReader, oldTitle := activityAgentHold, activityAgentReader, activityAgentTitle
+	t.Cleanup(func() { activityAgentHold, activityAgentReader, activityAgentTitle = oldHold, oldReader, oldTitle })
+	activityAgentHold = func(_ context.Context, party setup.AgentParty) (activityAgentImage, error) {
+		if party == "opencode" {
+			return nil, errors.New("not kept")
+		}
+		return agentListImage{"helper-" + string(party)}, nil
+	}
+	exit := wire.Record{Attrs: map[string]string{"oa_event": "agent.start.exit"}}
+	other := wire.Record{Attrs: map[string]string{"oa_event": "other"}}
+	page := wire.HistoryPageOutcomePage
+	activityAgentReader = func(context.Context) (activityAgentHistory, error) {
+		return agentListReader{
+			"helper-claude": {{Outcome: page, Records: []wire.Record{other}, Next: "1"}, {Outcome: page, Records: []wire.Record{exit}, AtEnd: true}},
+			"helper-codex":  {{Outcome: page, Records: []wire.Record{other}, AtEnd: true}},
+		}, nil
+	}
+	activityAgentTitle = func(_ context.Context, _ *servicePanel, program string) (string, bool) {
+		return map[string]string{"helper-claude": "Registered Claude"}[program], program == "helper-claude"
+	}
+	response := httptest.NewRecorder()
+	(&servicePanel{}).activityAgentExitAgents(response, httptest.NewRequest("GET", "/activity/agent-exit-agents", nil))
+	var got struct{ Agents []activityAgentExitAgent }
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || len(got.Agents) != 1 || got.Agents[0] != (activityAgentExitAgent{Name: "claude", Title: "Registered Claude"}) {
+		t.Fatalf("%v %s", err, response.Body.String())
 	}
 }

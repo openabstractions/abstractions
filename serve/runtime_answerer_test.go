@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"os"
 	"os/user"
@@ -65,6 +66,7 @@ func newAnswererFixture(t *testing.T) *answererFixture {
 	seed := slices.Concat(rwire.ResourceActions, askswire.ResourceActions, []string{inference.ActionComplete, ActionLend})
 	policyPath := filepath.Join(dir, "decisions.json")
 	policy, err := rights.LoadDecisionPolicy(policyPath, seed)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +155,7 @@ func (f *answererFixture) ask(t *testing.T, app rwire.Subject, action, resource 
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if p, act, res, ok := asks.FirstUse(e.Record.Key, e.Record.About, e.Record.Text); ok && e.Record.Pending() && samePrograms(p, app.Program) && act == action && res == resource {
+		if p, act, res, ok := asks.FirstUse(e.Record.Key, e.Record.About, e.Record.Text); ok && e.Record.Pending() && oasetup.SamePrograms(p, app.Program) && act == action && res == resource {
 			return e.Record
 		}
 	}

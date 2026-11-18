@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,9 +37,9 @@ func TestMachineFolderNameByASCIIName(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	machine := integrationMachineRoot
-	t.Cleanup(func() { integrationMachineRoot = machine })
-	integrationMachineRoot = func() string { return root }
+	machine := oasetup.IntegrationMachineRoot
+	t.Cleanup(func() { oasetup.IntegrationMachineRoot = machine })
+	oasetup.IntegrationMachineRoot = func() string { return root }
 	for name, want := range map[string]bool{
 		"oa-claude-integration": true,
 		"kitty":                 false,
@@ -52,7 +53,7 @@ func TestMachineFolderNameByASCIIName(t *testing.T) {
 	// A NUL in the root makes every read of it fail with an error other than
 	// not-exist, on every platform.
 	unreadable := root + "\x00"
-	integrationMachineRoot = func() string { return unreadable }
+	oasetup.IntegrationMachineRoot = func() string { return unreadable }
 	if !machineFolderName("any-name") {
 		t.Error("an unreadable machine root did not hold every name")
 	}

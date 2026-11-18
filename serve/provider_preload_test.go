@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -16,10 +15,7 @@ func TestANativeHostPreloadsOnlyWhenItsDeclarationSaysSo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	for _, c := range []struct {
 		name      string
 		contracts []string

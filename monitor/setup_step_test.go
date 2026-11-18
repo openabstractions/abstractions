@@ -11,95 +11,9 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	iclient "github.com/openabstractions/abstraction-inference/go/client"
-	model "github.com/openabstractions/abstraction-model/go/client"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	model "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
-
-func TestStepTitleFamilyUsesCuratedNeedBesideMainLease(t *testing.T) {
-	models := []libraryModel{{Key: "main", Size: 100, Ready: true, Running: true}, {Key: "a", Size: 30, Ready: true}, {Key: "b", Size: 20, Ready: true}, {Key: "outside", Size: 1, Ready: true}}
-	offers := []routerclient.Offer{{Family: "b", Context: 4096, ContextSource: routerclient.ContextSourceMaximum, Servers: []string{"local"}}, {Family: "a", Context: 4096, ContextSource: routerclient.ContextSourceEffective, Servers: []string{"local"}}, {Family: "outside", Context: 4096, ContextSource: routerclient.ContextSourceEffective, Servers: []string{"local"}}}
-	fit := func(free int64) model.FitResult {
-		return model.FitResult{Outcome: model.FitOutcomeFitted, PoolBytes: free, Entries: []model.FitEntry{{Family: "main", NeedBytes: 120}, {Family: "a", NeedBytes: 20}, {Family: "b", NeedBytes: 25}}}
-	}
-	for _, tc := range []struct {
-		name    string
-		free    int64
-		running bool
-		want    string
-	}{
-		{"lease120_pool130", 10, true, ""}, {"lease120_pool160", 40, true, "a"},
-		{"planned_main", 140, false, "a"}, {"planned_main_short", 139, false, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			models[0].Running = tc.running
-			if got := stepTitleFamily("main", offers, models, fit(tc.free), fit(tc.free)); got != tc.want {
-				t.Fatalf("title=%q want=%q", got, tc.want)
-			}
-		})
-	}
-	models[0].Running = true
-	models[1].Running = true
-	if got := stepTitleFamily("main", offers, models, fit(0), fit(0)); got != "a" {
-		t.Fatalf("resident title charged twice: %q", got)
-	}
-	missing := fit(40)
-	missing.Entries = nil
-	if got := stepTitleFamily("main", offers, models, missing, fit(40)); got != "" {
-		t.Fatal("missing title fact", got)
-	}
-	if got := stepTitleFamily("main", offers, models, fit(40), missing); got != "" {
-		t.Fatal("missing main fact", got)
-	}
-	offers[1].Context = 4095
-	models[1].Running = false
-	if got := stepTitleFamily("main", offers, models, fit(40), fit(40)); got != "b" {
-		t.Fatal("context bound", got)
-	}
-	offers[1].Context = 4096
-	tied := fit(40)
-	tied.Entries[2].NeedBytes = 20
-	if got := stepTitleFamily("main", offers, models, tied, fit(40)); got != "a" {
-		t.Fatal("need tie is not deterministic", got)
-	}
-	unknown := fit(40)
-	unknown.Outcome = model.FitOutcomeUnavailable
-	if got := stepTitleFamily("main", offers, models, unknown, fit(40)); got != "" {
-		t.Fatal("unknown free facts", got)
-	}
-}
-
-func TestStepTitlePolicyCreatesUnknownOnceAndPreservesFound(t *testing.T) {
-	old := stepReadTitleFamily
-	t.Cleanup(func() { stepReadTitleFamily = old })
-	reads, writes := 0, 0
-	stepReadTitleFamily = func(context.Context, string) (string, error) { reads++; return "small", nil }
-	read := iclient.SelectionReadV2{Outcome: iwire.SelectionReadOutcomeUnknown}
-	put := func(_ context.Context, revision string, policy iclient.SelectionPolicyV2) (iclient.SelectionChange, error) {
-		writes++
-		if revision != "" || policy.Name != "title" || len(policy.Candidates) != 1 || policy.Candidates[0].Model != "small" || policy.Candidates[0].Placement != iwire.CandidatePlacementLocal {
-			t.Fatalf("put %q %+v", revision, policy)
-		}
-		read = iclient.SelectionReadV2{Outcome: iwire.SelectionReadOutcomeFound, Revision: "person-revision", Policy: &policy}
-		return iclient.SelectionChange{Outcome: iwire.EditOutcomeApplied}, nil
-	}
-	if err := stepWriteTitle(context.Background(), "main", read, put); err != nil {
-		t.Fatal(err)
-	}
-	read.Policy.Candidates[0].Model = "person-choice"
-	if err := stepWriteTitle(context.Background(), "main", read, put); err != nil {
-		t.Fatal(err)
-	}
-	if reads != 1 || writes != 1 || read.Policy.Candidates[0].Model != "person-choice" {
-		t.Fatalf("reads=%d writes=%d read=%+v", reads, writes, read)
-	}
-	stepReadTitleFamily = func(context.Context, string) (string, error) { return "", nil }
-	if err := stepWriteTitle(context.Background(), "main", iclient.SelectionReadV2{Outcome: iwire.SelectionReadOutcomeUnknown}, put); err != nil || writes != 1 {
-		t.Fatal("absent title wrote a policy", err, writes)
-	}
-}
 
 // Download hosting can start from the stage name before the inventory
 // hashes it. Observation verifies the current file independently.
@@ -132,14 +46,15 @@ func TestSetupStepSettingsRowHasNoEmptyField(t *testing.T) {
 		chatErr   error
 		want      stepView
 	}{
-		{"set up", ready, on, nil, true, nil, stepView{Model: "Qwen3.6 35B on this computer", SignIn: "Starts at sign-in", ChatDefault: "Chat default for apps", Action: "Check", Ready: true}},
+		{"set up", ready, on, nil, true, nil, stepView{Model: "Qwen3.6 35B on this PC", SignIn: "Starts at sign-in", ChatDefault: "Chat default for apps", Action: "Check", Ready: true}},
 		{"new", setup.StepState{}, &applications.SignInStart{}, nil, false, nil, stepView{Model: "Not set up yet", SignIn: "Starts when an app is set up", ChatDefault: "Apps choose their own model", Action: "Set up"}},
+		{"declined with own model", setup.StepState{Progress: "declined"}, on, nil, true, nil, stepView{Model: "Apps use the chat model you chose", SignIn: "Starts at sign-in", ChatDefault: "Chat default for apps", Action: "Set up"}},
 		{"declined", setup.StepState{Progress: "declined"}, nil, errors.New("down"), false, errors.New("down"), stepView{Model: "Not set up; you chose Not now", SignIn: "Sign-in start cannot be read now", ChatDefault: "The chat default cannot be read now", Action: "Set up"}},
 		{"in progress", setup.StepState{Progress: "approved", Title: "Qwen3.6 35B"}, &applications.SignInStart{Wanted: true}, nil, false, nil, stepView{Model: "Qwen3.6 35B: setting up", SignIn: "Starting at sign-in is being turned on", ChatDefault: "Apps choose their own model", Action: "Show progress"}},
-		{"default changed", ready, on, nil, false, nil, stepView{Model: "Qwen3.6 35B on this computer", SignIn: "Starts at sign-in", ChatDefault: "Not the chat default for apps", Action: "Make default", Ready: true}},
+		{"default changed", ready, on, nil, false, nil, stepView{Model: "Qwen3.6 35B on this PC", SignIn: "Starts at sign-in", ChatDefault: "Not the chat default for apps", Action: "Make default", Ready: true}},
 		// An earlier release's model kept as the default says why.
-		{"kept", setup.StepState{Progress: "ready", Title: "Qwen3.6 35B", Family: "qwen3.6-35b-a3b", Kept: "Qwen4 35B needs more memory for models than this computer has."}, on, nil, true, nil, stepView{Model: "Qwen3.6 35B on this computer. Qwen4 35B needs more memory for models than this computer has.", SignIn: "Starts at sign-in", ChatDefault: "Chat default for apps", Action: "Check", Ready: true}},
-		{"served here", setup.StepState{Progress: "ready", Title: "Qwen3.6 35B", Served: true}, on, nil, false, nil, stepView{Model: "Qwen3.6 35B on this computer", SignIn: "Starts at sign-in", ChatDefault: "Not the chat default for apps", Action: "Make default", Ready: true}},
+		{"kept", setup.StepState{Progress: "ready", Title: "Qwen3.6 35B", Family: "qwen3.6-35b-a3b", Kept: "Qwen4 35B needs more memory for models than this PC has."}, on, nil, true, nil, stepView{Model: "Qwen3.6 35B on this PC. Qwen4 35B needs more memory for models than this PC has.", SignIn: "Starts at sign-in", ChatDefault: "Chat default for apps", Action: "Check", Ready: true}},
+		{"served here", setup.StepState{Progress: "ready", Title: "Qwen3.6 35B", Served: true}, on, nil, false, nil, stepView{Model: "Qwen3.6 35B on this PC", SignIn: "Starts at sign-in", ChatDefault: "Not the chat default for apps", Action: "Make default", Ready: true}},
 	}
 	for _, c := range cases {
 		got := stepViewOf(c.state, c.signIn, c.signInErr, c.selected, c.chatErr)
@@ -233,7 +148,7 @@ func TestSetupStepPicksFromFit(t *testing.T) {
 	}, Pick: fitIndex(2), Smallest: fitIndex(2)}
 	fit, err := stepFitOf(result)
 	// Slice 1: an entry a paired machine serves is no pick; the first entry
-	// this computer fits is.
+	// this PC fits is.
 	if err != nil || fit.Pick == nil || fit.Pick.Title != "Small" || fit.Pick.Served || fit.Pick.Machine != "" || fit.SmallestTitle != "Small" || fit.SmallestNeed != 5 {
 		t.Fatalf("fit = %+v %+v, %v", fit, fit.Pick, err)
 	}
@@ -244,28 +159,6 @@ func TestSetupStepPicksFromFit(t *testing.T) {
 	}
 	if _, err := stepFitOf(model.FitResult{Outcome: model.FitOutcomeForbidden}); err == nil {
 		t.Fatal("a refused Fit was read as an answer")
-	}
-}
-
-func TestSetupStepChatPolicyPutsTheLocalModelFirst(t *testing.T) {
-	read := iclient.SelectionReadV2{Outcome: iwire.SelectionReadOutcomeFound, Revision: "r1", Policy: &iclient.SelectionPolicyV2{Name: chatPolicy, Candidates: []iclient.SelectionCandidateV2{
-		{Model: "gpt-x", Placement: iwire.CandidatePlacementHosted, Credential: "openrouter"},
-		{Model: "qwen3.6-35b-a3b", Placement: iwire.CandidatePlacementLocal},
-	}}}
-	if stepSelects(read, "qwen3.6-35b-a3b") {
-		t.Fatal("a second candidate counted as selected")
-	}
-	got := stepChatPolicy(read, "qwen3.6-35b-a3b")
-	want := []iclient.SelectionCandidateV2{{Model: "qwen3.6-35b-a3b", Placement: iwire.CandidatePlacementLocal}, {Model: "gpt-x", Placement: iwire.CandidatePlacementHosted, Credential: "openrouter"}}
-	if got.Name != chatPolicy || !reflect.DeepEqual(got.Candidates, want) {
-		t.Fatalf("policy = %+v", got)
-	}
-	if !stepSelects(iclient.SelectionReadV2{Outcome: iwire.SelectionReadOutcomeFound, Policy: &got}, "qwen3.6-35b-a3b") {
-		t.Fatal("the written policy does not read as selected")
-	}
-	empty := stepChatPolicy(iclient.SelectionReadV2{Outcome: iwire.SelectionReadOutcomeUnknown}, "f")
-	if len(empty.Candidates) != 1 {
-		t.Fatalf("new policy = %+v", empty)
 	}
 }
 
@@ -333,8 +226,8 @@ func TestSetupStepClickSentencePerState(t *testing.T) {
 // a lock is a neutral pointer to Settings.
 func TestSetupStepFailureNoticesAreSentences(t *testing.T) {
 	cases := map[error]string{
-		fmt.Errorf("%w: %s", errStepFit, model.FitOutcomeUnavailable): "OpenAbstractions cannot tell now which model fits this computer. Open Models and choose Set up.",
-		errStepQuestionClosed: "The question closed when this computer locked. Open Models and choose Set up.",
+		fmt.Errorf("%w: %s", errStepFit, model.FitOutcomeUnavailable): "OpenAbstractions cannot tell now which model fits this PC. Open Models and choose Set up.",
+		errStepQuestionClosed: "The question closed when this PC locked. Open Models and choose Set up.",
 	}
 	for err, want := range cases {
 		n, ok := stepFailureNotice(err, "OpenCode")
@@ -373,5 +266,67 @@ func TestStepRowOffersTheSwitchToQwen4(t *testing.T) {
 		if v := stepUpgradeView(stepViewOf(declined, on, nil, false, nil), declined, raw); v.Action != "Set up" {
 			t.Fatalf("%s: row %+v", name, v)
 		}
+	}
+}
+
+// finishStepWorld makes runSetupStep run on a fresh account in a test state
+// folder, with every question, notice and presenter start counted.
+func finishStepWorld(t *testing.T) (question *setupQuestionSession, asked, noticed *int) {
+	t.Helper()
+	if err := setup.UseRuntimeState(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(setup.UseUserState)
+	asked, noticed = new(int), new(int)
+	plan := setup.CodingModelPlan()
+	root := t.TempDir()
+	panel := &servicePanel{
+		codingController: &setup.ModelController{Plan: &plan, JournalPath: filepath.Join(root, "coding-model.json"), StageDir: root,
+			ProviderRoot: root, LocalResults: true, Transfer: setup.PublicTransfer{LocalOnly: true}},
+		setupFeatureCheck: func() (setup.FeatureStatus, error) { return setup.FeatureStatus{}, nil },
+	}
+	saved := []any{newStepPanel, setupStepNotify, stepPresenterLaunch, setupStepClaim, setupReconcileProviderRecords}
+	t.Cleanup(func() {
+		newStepPanel = saved[0].(func() *servicePanel)
+		setupStepNotify = saved[1].(func(context.Context, setup.StepNotice) error)
+		stepPresenterLaunch = saved[2].(func() error)
+		setupStepClaim = saved[3].(func() (func(), bool, error))
+		setupReconcileProviderRecords = saved[4].(func(context.Context) error)
+	})
+	newStepPanel = func() *servicePanel { return panel }
+	setupStepNotify = func(context.Context, setup.StepNotice) error { *noticed++; return nil }
+	stepPresenterLaunch = func() error { *noticed++; return nil }
+	setupStepClaim = func() (func(), bool, error) { return func() {}, true, nil }
+	setupReconcileProviderRecords = func(context.Context) error { return nil }
+	question = &setupQuestionSession{
+		report: func(context.Context, applications.SetupPresenterReceipt) (applications.SetupStepReport, error) {
+			*asked++
+			return applications.SetupStepReport{}, errors.New("the test answers no question")
+		},
+		present: func(context.Context, string, map[string]string) (bool, error) { *asked++; return false, nil },
+	}
+	return question, asked, noticed
+}
+
+// The core installer's Finish on an account with no app asks nothing,
+// shows no notice and opens the Panel.
+func TestTheCoresFinishAsksNothing(t *testing.T) {
+	question, asked, noticed := finishStepWorld(t)
+	open, err := runSetupStep(t.Context(), question, nil, true)
+	if err != nil || !open || *asked != 0 || *noticed != 0 {
+		t.Fatalf("Finish = open %v, %v; asked %d, notices %d", open, err, *asked, *noticed)
+	}
+}
+
+// The sign-in after the core's Finish starts no setup step, so nothing is
+// asked.
+func TestTheSignInAfterTheCoresFinishAsksNothing(t *testing.T) {
+	question, asked, noticed := finishStepWorld(t)
+	if _, err := runSetupStep(t.Context(), question, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	launches := 0
+	if err := resumeSetupStep(t.Context(), func() error { launches++; return nil }); err != nil || launches != 0 || *asked != 0 || *noticed != 0 {
+		t.Fatalf("sign-in = %v; launches %d, asked %d, notices %d", err, launches, *asked, *noticed)
 	}
 }

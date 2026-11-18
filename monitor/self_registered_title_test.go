@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,7 +38,7 @@ func TestTheSelfRegisteredQuestionPrompt(t *testing.T) {
 	program := filepath.Join(t.TempDir(), "editor.exe")
 	record := selfRegisteredRecord(t, program, "Editor")
 	record.Text = "Updated catalogue wording without an embedded registration tuple."
-	content := &askclient.CatalogueContent{Slots: map[string]string{"program": program, "title": "Editor"}}
+	content := &asksapi.CatalogueContent{Slots: map[string]string{"program": program, "title": "Editor"}}
 	signed := trayPublisher{Subject: "Example Software", Trusted: true, Description: "Example Editor", OriginalName: "editor.exe"}
 	view := trayQuestionViewForContent(record, signed.forPrompt(nil), nil, "", content)
 	var labels []string
@@ -95,7 +97,7 @@ func TestTheSelfRegisteredWordingNeedsTheRuntimeAsAsker(t *testing.T) {
 	// the declared bound regardless of the test runner's TEMP prefix.
 	program := `C:\Apps\editor.exe`
 	record := selfRegisteredRecord(t, program, "OpenAbstractions Helper")
-	view := trayQuestionViewForContent(record, trayPublisher{}, nil, program, &askclient.CatalogueContent{Slots: map[string]string{"program": program, "title": "OpenAbstractions Helper"}})
+	view := trayQuestionViewForContent(record, trayPublisher{}, nil, program, &asksapi.CatalogueContent{Slots: map[string]string{"program": program, "title": "OpenAbstractions Helper"}})
 	if view.Instruction != record.Text || view.Content != "" || strings.Contains(view.Footer, "Keep confirms this registration") {
 		t.Fatalf("an application's question took the runtime's wording: %+v", view)
 	}
@@ -105,7 +107,7 @@ func TestTheSelfRegisteredLegacyTextDoesNotSupplyStructuredContent(t *testing.T)
 	program := `C:\Apps\editor.exe`
 	record := selfRegisteredRecord(t, program, "Editor")
 	record.Text = program + " added itself to OpenAbstractions as Editor. Keep it?"
-	for _, content := range []*askclient.CatalogueContent{nil, {Slots: map[string]string{"program": `C:\Other\editor.exe`, "title": "Editor"}}} {
+	for _, content := range []*asksapi.CatalogueContent{nil, {Slots: map[string]string{"program": `C:\Other\editor.exe`, "title": "Editor"}}} {
 		view := trayQuestionViewForContent(record, trayPublisher{}, nil, "", content)
 		if view.Instruction != record.Text || view.Content != "" || strings.Contains(view.Footer, "Keep confirms this registration") {
 			t.Fatalf("missing or mismatched content inferred a registration: %+v", view)
@@ -116,8 +118,8 @@ func TestTheSelfRegisteredLegacyTextDoesNotSupplyStructuredContent(t *testing.T)
 func TestTheSelfRegisteredPopupAndQuestionsShareRecordedSlots(t *testing.T) {
 	book, _, _ := panelFirstUseRuntime(t, "abstraction.model/lookup")
 	program := `C:\Apps\editor.exe`
-	question, _, err := book.AskApplicationFrom("runtime-scope", "OpenAbstractions", "registration-content", asks.SelfRegisteredKey,
-		map[string]string{"program": program, "title": "Recorded Editor", "requests": "Ask you questions", "purposes": "Ask you questions: To check with you"}, listen.Seen{}, asks.Publisher{})
+	question, _, err := book.AskApplicationFrom("runtime-scope", "OpenAbstractions", "registration-content", asks.ConnectKey,
+		map[string]string{"program": program, "title": "Recorded Editor", "name": "editor", "requests": "Ask you questions", "purposes": "Ask you questions: To check with you"}, listen.Seen{}, asks.Publisher{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +148,7 @@ func TestTheSelfRegisteredPopupAndQuestionsShareRecordedSlots(t *testing.T) {
 		}
 		shown := surface.shown[0]
 		if shown.Instruction != "Let Recorded Editor use OpenAbstractions?" ||
-			shown.Details != "Program: "+program+"\n"+unsignedKeepWhy+"\nRecorded Editor will be able to:\nAsk you questions: \u201cTo check with you\u201d" || strings.Contains(shown.Details, "app added itself") {
+			!strings.HasPrefix(shown.Details, "Program: "+program+"\n"+unsignedKeepWhy+"\nRecorded Editor will be able to:\nAsk you questions: \u201cTo check with you\u201d\nName: editor\nPublisher: Unknown publisher\nAsked: ") || strings.Contains(shown.Details, "app added itself") {
 			t.Fatalf("shared native PROGRAM rendering invents provenance/effects: %+v", shown)
 		}
 		return

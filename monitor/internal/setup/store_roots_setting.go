@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
@@ -75,6 +75,6 @@ func KeepStoreRoot(ctx context.Context, store, folder string) {
 		err = WriteStoreRoot(editor, store, folder)
 	}
 	if err != nil {
-		log.Printf("setup: store folder for %s not saved: %v", store, err)
+		slog.Warn("store folder for {store} not saved: {cause}", "component", "setup", "store", store, "cause", err)
 	}
 }

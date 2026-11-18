@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 )
 
@@ -90,15 +89,14 @@ func TestGetVideoSaysEachFilesSourceAndProgress(t *testing.T) {
 			return nil
 		},
 		holds:   func(p pinnedFile) bool { return p.sha256 == f.sha256 },
-		derived: func(pinnedFile) (pinnedFile, bool) { return pinnedFile{}, false },
 		command: "models host", output: &out,
 	}
-	if err := g.place(f, filepath.Join(t.TempDir(), f.name), programfiles.Tree{}, ""); err != nil {
+	if err := g.place(f, filepath.Join(t.TempDir(), f.name)); err != nil {
 		t.Fatal(err)
 	}
 	other := f
 	other.sha256 = strings.Repeat("a", 64)
-	if err := g.place(other, filepath.Join(t.TempDir(), f.name), programfiles.Tree{}, ""); err != nil {
+	if err := g.place(other, filepath.Join(t.TempDir(), f.name)); err != nil {
 		t.Fatal(err)
 	}
 	said := out.String()

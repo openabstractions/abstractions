@@ -86,9 +86,10 @@ func nasPreflight(work, archiveParent string) error {
 
 // nasCommandFloor is the least the archive-served command is allowed: the
 // command's own start, the job's admission and the archive's probe, which a
-// plain copy of a file on a fast local disk does not pay. With the R31 fix
-// the command took 2.2 s here against a 0.3 s copy; before it, 19-30 s.
-const nasCommandFloor = 3 * time.Second
+// plain copy of a file on a fast local disk does not pay. The command takes
+// 2.2 s on an idle PC and 3.5 s on one that runs other builds; the fault it
+// guards against cost 19-30 s, which stays far above the floor.
+const nasCommandFloor = 10 * time.Second
 
 func nasBudget(*options) time.Duration { return 4 * time.Minute }
 

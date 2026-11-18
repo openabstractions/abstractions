@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	"net/http"
 	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	resourcewire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
-	resource "github.com/openabstractions/abstraction-resource/go/client"
 )
 
 // cardRoutes serves the card page and its calls. The table read goes through
@@ -24,8 +24,8 @@ func (p *servicePanel) cardRoutes(mux *http.ServeMux, key string) {
 }
 
 // Native records remain with their generated codec; titles are page composition.
-type cardHolder = resource.Holder
-type cardResourceState = resource.ResourceState
+type cardHolder = resourcewire.Holder
+type cardResourceState = resourcewire.ResourceState
 
 const cardEvidenceVerified = resourcewire.EvidenceVerified
 const cardEvidenceClaimed = resourcewire.EvidenceClaimed
@@ -36,7 +36,7 @@ type cardTableView struct {
 	Memory    *cardMemory       `json:"memory,omitempty"`
 }
 
-// cardMemory is this computer's memory as the system reads it: installed and
+// cardMemory is this PC's memory as the system reads it: installed and
 // available now. It is absent where the system does not say both.
 type cardMemory struct {
 	Total     int64 `json:"total"`
@@ -84,13 +84,13 @@ func readCardResources(ctx context.Context, fresh bool) ([]cardResourceState, er
 	if err != nil {
 		return nil, err
 	}
-	list, err := table.ResourcesContext(ctx)
+	list, err := tableResources(ctx, table)
 	if err != nil {
 		return nil, err
 	}
 	resources := []cardResourceState{}
 	for _, name := range list.Resources {
-		state, err := table.HoldersContext(ctx, name, fresh)
+		state, err := tableHolders(ctx, table, name, fresh)
 		if err != nil {
 			return nil, err
 		}
@@ -164,7 +164,7 @@ func awakeFromTable(ctx context.Context) ([]cardAwakeHold, error) {
 	if err != nil {
 		return nil, err
 	}
-	state, err := table.HoldersContext(ctx, resource.ResourceAwake, true)
+	state, err := tableHolders(ctx, table, resourcewire.ResourceAwake, true)
 	if err != nil {
 		return nil, err
 	}
@@ -214,4 +214,30 @@ func logForeignNamedByFile(resources []cardResourceState, titles map[string]stri
 			logNameFallback(h.Program)
 		}
 	}
+}
+
+// tableResources lists the resources the table reports; an outcome other
+// than ok reads as an error.
+func tableResources(ctx context.Context, table *resourcewire.TableClient) (resourcewire.ResourceList, error) {
+	reply, err := table.WithContext(ctx).Resources()
+	if err != nil {
+		return resourcewire.ResourceList{}, err
+	}
+	if reply.Outcome != resourcewire.ResourceCallOutcomeOk {
+		return resourcewire.ResourceList{}, fmt.Errorf("resource table: %s", reply.Outcome)
+	}
+	return *reply.List, nil
+}
+
+// tableHolders reads who holds name; an outcome other than ok reads as an
+// error.
+func tableHolders(ctx context.Context, table *resourcewire.TableClient, name string, fresh bool) (resourcewire.ResourceState, error) {
+	reply, err := table.WithContext(ctx).Holders(name, fresh)
+	if err != nil {
+		return resourcewire.ResourceState{}, err
+	}
+	if reply.Outcome != resourcewire.ResourceCallOutcomeOk {
+		return resourcewire.ResourceState{}, fmt.Errorf("resource table: %s holders: %s", name, reply.Outcome)
+	}
+	return *reply.State, nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,7 +82,7 @@ func TestAsksResponderHelper(t *testing.T) {
 		outcomes := make([]string, 0, 2)
 		var ids []string
 		for range 2 {
-			page, err := wait.ListWaitingContext(ctx, "", 16)
+			page, err := wait.WithContext(ctx).ListWaiting("", 16)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(2)
@@ -102,7 +103,7 @@ func TestAsksResponderHelper(t *testing.T) {
 	var view responderView
 	switch args[2] {
 	case "list":
-		page, err := responder.ListAnswerableContext(ctx, "", 16)
+		page, err := responder.WithContext(ctx).ListAnswerable("", 16)
 		// A directory transaction may temporarily invalidate answerer facts.
 		// Await the read through the public responder, retaining its refusal.
 		for err == nil && page.Outcome.String() == "unavailable" && ctx.Err() == nil {
@@ -110,7 +111,7 @@ func TestAsksResponderHelper(t *testing.T) {
 			case <-ctx.Done():
 			case <-time.After(10 * time.Millisecond):
 			}
-			page, err = responder.ListAnswerableContext(ctx, "", 16)
+			page, err = responder.WithContext(ctx).ListAnswerable("", 16)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -124,7 +125,7 @@ func TestAsksResponderHelper(t *testing.T) {
 			}{r.ID, r.Options})
 		}
 	case "answer":
-		out, err := responder.AnswerContext(ctx, args[3], args[4])
+		out, err := responder.WithContext(ctx).Answer(args[3], args[4])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -149,10 +150,7 @@ type responderWaitView struct {
 // runHelper runs a copied test executable in one role and decodes its output.
 func runHelper(t *testing.T, program string, options runtimeFlags, role string, args ...string) []byte {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	encoded, err := json.Marshal(append([]string{options.endpoint, filepath.Clean(exe)}, args...))
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +273,7 @@ func TestAHardLinkOfTheTargetCannotAnswerItsQuestion(t *testing.T) {
 		t.Fatalf("first use as the target printed %q", out)
 	}
 	pending := pendingFirstUse(t, options)
-	if len(pending) != 1 || !samePrograms(pending[0].About, target) {
+	if len(pending) != 1 || !oasetup.SamePrograms(pending[0].About, target) {
 		t.Fatalf("pending %+v, wanted a question about %s", pending, target)
 	}
 	scope, err := asks.FirstUseAnswerResource(pending[0].About, host.ModelLookupAction, "hf", "allow")
@@ -301,7 +299,7 @@ func TestAProgramCannotAnswerItsOwnFirstUseQuestion(t *testing.T) {
 		t.Fatalf("first use as the helper printed %q", out)
 	}
 	pending := pendingFirstUse(t, options)
-	if len(pending) != 1 || !samePrograms(pending[0].About, self) {
+	if len(pending) != 1 || !oasetup.SamePrograms(pending[0].About, self) {
 		t.Fatalf("pending %+v, wanted a question about %s", pending, self)
 	}
 	scope, err := asks.FirstUseAnswerResource(pending[0].About, host.ModelLookupAction, "hf", "allow")

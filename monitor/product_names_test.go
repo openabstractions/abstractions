@@ -13,7 +13,7 @@ import (
 
 // Each engine provider reads by its one upstream name (product.EngineTitle)
 // in Go's providerDisplay and in the pages' oaEngineName (architect ruling
-// 2026-11-09): llama.cpp, Diffusers, Lemonade, TheNoise.
+// 2026-11-09): llama.cpp, Diffusers Image, Lemonade Image.
 func TestEngineProvidersReadAlikeInGoAndThePages(t *testing.T) {
 	titles := product.EngineTitles()
 	for name, want := range titles {
@@ -47,7 +47,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const page = {};
 vm.runInNewContext(require('node:fs').readFileSync(0, 'utf8'), page);
-assert.equal(Object.keys(page.oaEngineTitles).length, 28);
+assert.equal(Object.keys(page.oaEngineTitles).length, 26);
 assert.equal(Object.keys(page.oaResourceTitles).length, 11);
 assert.equal(Object.hasOwn(page.oaEngineTitles, 'hf'), false);
 assert.equal(Object.hasOwn(page.oaResourceTitles, 'lm-studio'), false);
@@ -59,17 +59,17 @@ for (const [name, want] of Object.entries(page.expectedEngineTitles)) {
 }
 for (const [name, want] of [
 	['llama.cpp', 'llama.cpp'], ['llamacpp', 'llama.cpp'], ['modelhostd', 'llama.cpp'],
-	['pytorchd', 'Diffusers'], ['diffusers', 'Diffusers'], ['lemonade', 'Lemonade'],
-	['thenoise', 'TheNoise'], ['comfy-image-1828', 'ComfyUI'], ['  PYTORCHD-abcd ', 'Diffusers'],
+	['pytorchd', 'Diffusers Image'], ['diffusers', 'Diffusers Image'], ['lemonade', 'Lemonade Image'],
+	['comfy-image-1828', 'ComfyUI'], ['  PYTORCHD-abcd ', 'Diffusers Image'],
 	['lm-studio', 'LM Studio'], ['hf', 'Hf'],
 	['', 'Unnamed engine'], [null, 'Unnamed engine'], ['new-engine', 'New engine'],
 ]) {
 	assert.equal(page.oaEngineName(name), want, String(name));
 }
 for (const [name, want] of [
-	['store:modelhost-abcd', 'llama.cpp models'], ['lemonade', 'Lemonade'],
+	['store:modelhost-abcd', 'llama.cpp models'], ['lemonade', 'Lemonade Image'],
 	['store:comfyui', 'ComfyUI models'], ['hf', 'Hugging Face'],
-	['thenoise-image', 'Thenoise image'], ['store:lm-studio', 'Lm studio models'],
+	['example-image', 'Example image'], ['store:lm-studio', 'Lm studio models'],
 	['store:new-app', 'New app models'], ['', ''],
 ]) {
 	assert.equal(page.oaResourceLabel(name), want, name);
@@ -79,15 +79,15 @@ for (const [name, want] of [
 // The Setup bridges and the picture permission name the providers by
 // product's names.
 func TestSetupNamesTheProductProviders(t *testing.T) {
-	if pictureEngineHost != product.Lemonade {
-		t.Fatalf("pictureEngineHost = %q, want %q", pictureEngineHost, product.Lemonade)
+	if pictureEngineHost != "lemonade-image" {
+		t.Fatalf("pictureEngineHost = %q, want %q", pictureEngineHost, "lemonade-image")
 	}
 }
 
 // A model call's server reads by its registered app, else by the engine
 // OpenAbstractions ships under that name, else "Model server".
 func TestEngineServerTitleNamesShippedEnginesOnly(t *testing.T) {
-	for host, want := range map[string]string{"modelhost": "llama.cpp", "pytorch": "Diffusers", "pytorch-image": "Diffusers", "lemonade-image": "Lemonade", "thenoise-image": "TheNoise", "10.0.0.7:8080": "Model server", "local-http": "Model server", "": "Model server"} {
+	for host, want := range map[string]string{"modelhost": "llama.cpp", "pytorch": "Diffusers Image", "pytorch-image": "Diffusers Image", "lemonade-image": "Lemonade Image", "10.0.0.7:8080": "Model server", "local-http": "Model server", "": "Model server"} {
 		if got := engineServerTitle(host, true); got != want {
 			t.Errorf("engineServerTitle(%q) = %q, want %q", host, got, want)
 		}

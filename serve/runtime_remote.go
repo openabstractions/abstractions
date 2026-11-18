@@ -13,7 +13,6 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go-core/redact"
-	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
@@ -146,7 +145,7 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 		Timeout: 35 * time.Second, HandshakeTimeout: 5 * time.Second,
 		MaxConnections: 64, MaxSourceConnections: 4, MaxPeerCalls: 8,
 		PeerRequestsPerSecond: 32, PeerBurst: 64,
-		MaxRequestFrame: listen.MaxRequestFrame, MaxFrame: remoteRouterReplyBytes}
+		MaxRequestFrame: remoteRequestBytes, MaxFrame: remoteRouterReplyBytes}
 	server.Handler = func(ctx context.Context, peer remote.Peer, frame []byte) (reply []byte, resultErr error) {
 		admit := (incomingRemoteCall{admit: selected.Admit, admitContext: selected.AdmitContext}).admission(ctx)
 		attempt := &remoteAuditAttempt{audit: audit, ctx: ctx, observation: "peer-refused", attrs: map[string]string{"peer_key": hex.EncodeToString(peer.Key[:]), "contract": "unknown", "method": "unknown", "profile": "unknown", "claim": "unobserved", "outcome": "attempt"}}
@@ -197,7 +196,11 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 			}
 		}
 		call := incomingRemoteCall{peer: peer, admit: selected.Admit, admitContext: selected.AdmitContext, standing: selected.standingAdmission, minimum: minimum, account: rights.owner, program: mapped.Program()}
-		ctx = context.WithValue(inference.WithLeafExecution(ctx), incomingRemoteKey{}, call)
+		// A request from a paired runtime runs on this PC's own servers
+		// or not at all: never on to a paired or hosted server. A native
+		// provider this runtime started, such as its model host, is one of
+		// this PC's own servers.
+		ctx = context.WithValue(inference.WithExecutionPlacement(ctx, inference.ExecutionThisComputer), incomingRemoteKey{}, call)
 		attempt.observation = "services-unavailable"
 		selectedServices, err := inferenceservice.RemoteServices(ctx, peer, services.provider, services.router, inferenceservice.RemoteConfig{
 			Account: rights.owner, Admit: admit,
@@ -244,12 +247,6 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 			attempt.attrs["contract"] = contract
 			attempt.attrs["method"] = method
 			attempt.attrs["profile"] = profile
-			// Only a chat Start and an embed carry a request over 1 MiB; every
-			// other remote contract keeps the default request bound.
-			if len(frame) > remoteRequestBytes && !(remoteChatStart(contract, method)) && !(contract == "abstraction.inference/embed@1" && method == "Embed") {
-				attempt.observation = "too-large-refused"
-				return &fwire.ServiceError{Code: fwire.ServiceErrorCode("invalid"), Message: "remote:too_large"}
-			}
 			if !remoteOfferedMethod(contract, method) {
 				attempt.observation = "local-only-refused"
 				return &fwire.ServiceError{Code: fwire.ServiceErrorCode("unsupported"), Message: "remote:local_only"}

@@ -20,6 +20,7 @@ if len(sys.argv) not in (3, 4) or len(sys.argv) == 3 and sys.argv[2] != "audit":
 from abstraction.facade.client import Machine, ResolutionError
 from abstraction.facade import Scope
 import abstraction.inference.api as api
+import chat1
 
 if len(sys.argv) == 3:
     operator = Machine(sys.argv[1], timeout=10.0).resolve_inference_operator(scope=Scope.LOCAL)
@@ -54,29 +55,29 @@ except ResolutionError as error:
 
 chat = Machine(endpoint, timeout=10.0).resolve_inference_chat(scope=Scope.LOCAL)
 if mode == "refused":
-    reply = chat.complete(request("fixture-chat:1b", "hi"))
+    reply = chat1.complete(chat, request("fixture-chat:1b", "hi"))
     assert reply.outcome == api.ReplyOutcome.NOT_PERMITTED and reply.reason == "rights:not_granted", reply
     print("PASS python refused: absence=unavailable complete=%s" % reply.outcome.value)
     raise SystemExit(0)
 assert mode == "served", mode
-reply = chat.complete(request("fixture-chat:1b", "hi"))
+reply = chat1.complete(chat, request("fixture-chat:1b", "hi"))
 assert (reply.outcome == api.ReplyOutcome.COMPLETED and [p.text for p in reply.message.parts] == ["Hello from the fixture runtime"]
         and reply.host == "ollama" and reply.usage.input == 5), reply
 started = time.perf_counter()
 first, text, last = None, "", None
-for delta in chat.stream(request("fixture-chat:1b", "hi")):
+for delta in chat1.stream(chat, request("fixture-chat:1b", "hi")):
     if delta.kind == api.DeltaKind.PART:
         if first is None:
             first = (time.perf_counter() - started) * 1000
         text += delta.part.text
     last = delta
 assert text == "Hello from the fixture runtime" and last.end.outcome == api.ReplyOutcome.COMPLETED, (text, last)
-held = chat.stream(request("fixture-chat:1b", "HOLD"))
+held = chat1.stream(chat, request("fixture-chat:1b", "HOLD"))
 for delta in held:
     if delta.kind == api.DeltaKind.PART:
         break
 held.close()
-denied = chat.complete(request("denied-chat", "hi"))
+denied = chat1.complete(chat, request("denied-chat", "hi"))
 assert denied.outcome == api.ReplyOutcome.NOT_PERMITTED and denied.reason == "rights:not_granted", denied
 print("PASS python served: complete, stream, cancel, refusal")
 print("FIRST_TOKEN_MS python %.2f" % first)

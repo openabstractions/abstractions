@@ -20,4 +20,14 @@ type boxLaunch struct {
 	launchFiles, seeds              []string
 }
 
-func startBoxLaunch(boxLaunch, io.Writer, io.Writer) error { return sandbox.ErrUnsupported }
+func startBoxLaunch(boxLaunch, io.Writer, io.Writer) error { return errBoxWindowsOnly{} }
+
+// errBoxWindowsOnly is the plain answer to a box start on this system; it
+// is sandbox.ErrUnsupported to callers that test for it.
+type errBoxWindowsOnly struct{}
+
+func (errBoxWindowsOnly) Error() string {
+	return "Boxes run on Windows only. On this computer the app runs without a box."
+}
+
+func (errBoxWindowsOnly) Unwrap() error { return sandbox.ErrUnsupported }

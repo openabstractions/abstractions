@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -11,7 +12,7 @@ import (
 // openTestApplications or a fixture runtime's options. A test of the
 // protected-name check opens its directory without it, or sets imageTrust
 // to read the platform's check.
-var admitEveryImage = withImageTrust(func(context.Context, string, *heldApplicationManifest) error { return nil })
+var admitEveryImage = withImageTrust(func(context.Context, string, *oasetup.HeldApplicationManifest) error { return nil })
 
 // openTestApplications is openApplications for a fixture. Its message store
 // opens in the same state folder and carries chats when a name moves, as the

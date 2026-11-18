@@ -15,7 +15,7 @@ const programReviewPanel = `<section id="program-review-section" data-runtime-ec
   if(!supported)return "This program can't be reviewed here yet.";
   if(record.State==='disabled')return 'This program is disabled. Its current choice is preserved.';
   if(record.VerificationReason==='identity:unpinned')return 'OpenAbstractions needs to check this program again.';
-  if(record.Reason==='approval:unavailable')return 'The native review question is unavailable. Retry this review.';
+  if(record.Reason==='approval:unavailable')return 'The native review question is unavailable. Try this review again.';
   if(pending)return 'Answer the open OpenAbstractions question to use this program.';
   if(record.Verification==='changed')return 'The program file changed. Review it before using it.';
   return 'Review it to use this program.'

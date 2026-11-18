@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"slices"
 	"strings"
 	"testing"
@@ -21,11 +22,11 @@ func turnOffSelfRegistered(t *testing.T) *unsignedRun {
 	t.Helper()
 	run := newUnsignedRun(t, "ComfyUI")
 	// The app has no OpenAbstractions installer: both roots are empty.
-	machine, account := integrationMachineRoot, integrationAccountRoot
-	integrationMachineRoot, integrationAccountRoot = func() string { return "" }, func() string { return "" }
-	t.Cleanup(func() { integrationMachineRoot, integrationAccountRoot = machine, account })
+	machine, account := oasetup.IntegrationMachineRoot, oasetup.IntegrationAccountRoot
+	oasetup.IntegrationMachineRoot, oasetup.IntegrationAccountRoot = func() string { return "" }, func() string { return "" }
+	t.Cleanup(func() { oasetup.IntegrationMachineRoot, oasetup.IntegrationAccountRoot = machine, account })
 	e := run.register(t)
-	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
+	run.d.operator = func(program string) bool { return oasetup.SamePrograms(program, run.f.panel.Program) }
 	off := run.d.removeForPerson(run.ctx, run.f.panel, applications.ChangeRequest{Application: run.application(), ExpectedRevision: e.Revision}, func() error { return nil })
 	if off.Outcome != applications.OutcomeApplied {
 		t.Fatalf("Turn off: %+v", off)
@@ -142,7 +143,7 @@ func TestTurnOffBeforeAnInstallLeavesTheInstalledAppAsking(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
+	writeInstallRecord(t, folder, oasetup.IntegrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
 	if title, off := run.d.turnedOffProgram(run.ctx, identity.NormalizeSubjectProgram(run.program)); off {
 		t.Fatalf("an installed app was silenced by a Turn off of no install as %q", title)
 	}
@@ -153,7 +154,7 @@ func TestTurnOffBeforeAnInstallLeavesTheInstalledAppAsking(t *testing.T) {
 // after the person's Allow the same call is permitted.
 func TestTurnedOffThenInstalledFeatureCallWorks(t *testing.T) {
 	run, folder := turnedOffInstall(t, owner)
-	writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
+	writeInstallRecord(t, folder, oasetup.IntegrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
 	run.discover(t)
 	if _, _, ok := run.entry(); !ok {
 		t.Fatal("the new install left the app off")

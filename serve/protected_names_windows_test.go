@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -35,7 +37,7 @@ type protectedRun struct {
 	install, machineRoot, accountRoot string
 	trustReads                        atomic.Int32
 	// trust answers a read when set; nil reads protectedNameTrust.
-	trust  func(context.Context, *heldApplicationManifest) error
+	trust  func(context.Context, *oasetup.HeldApplicationManifest) error
 	asked  atomic.Int32
 	moved  atomic.Int32
 	logged *bytes.Buffer
@@ -49,18 +51,18 @@ func newProtectedRun(t *testing.T) *protectedRun {
 	if err := os.MkdirAll(r.machineRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	integrationMachineRoot = func() string { return r.machineRoot }
-	integrationAccountRoot = func() string { return r.accountRoot }
+	oasetup.IntegrationMachineRoot = func() string { return r.machineRoot }
+	oasetup.IntegrationAccountRoot = func() string { return r.accountRoot }
 	identity.IdentityTestDeveloperMachine(t, true, r.install, func(string) error { return nil })
 	runtimeImage := filepath.Join(r.install, "oa.exe")
 	if err := os.WriteFile(runtimeImage, manifestPE([]byte(`{"runtime":"`+t.Name()+`"}`), false), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	savedName, savedVersion := runtimeImageName, packageVersion
-	runtimeImageName = func() (string, error) { return runtimeImage, nil }
-	packageVersion = func(*os.File) (identity.FileVersion, bool, error) { return identity.FileVersion{0, 9, 1, 0}, true, nil }
-	t.Cleanup(func() { runtimeImageName, packageVersion = savedName, savedVersion })
-	run.d.imageTrust = func(ctx context.Context, program string, held *heldApplicationManifest) error {
+	savedName, savedVersion := oasetup.RuntimeImageName, oasetup.PackageVersion
+	oasetup.RuntimeImageName = func() (string, error) { return runtimeImage, nil }
+	oasetup.PackageVersion = func(*os.File) (identity.FileVersion, bool, error) { return identity.FileVersion{0, 9, 1, 0}, true, nil }
+	t.Cleanup(func() { oasetup.RuntimeImageName, oasetup.PackageVersion = savedName, savedVersion })
+	run.d.imageTrust = func(ctx context.Context, program string, held *oasetup.HeldApplicationManifest) error {
 		r.trustReads.Add(1)
 		if r.trust != nil {
 			return r.trust(ctx, held)
@@ -129,7 +131,7 @@ func (r *protectedRun) revalidate(ctx context.Context, t *testing.T, name string
 	return err
 }
 
-var sharingViolation = func(context.Context, *heldApplicationManifest) error {
+var sharingViolation = func(context.Context, *oasetup.HeldApplicationManifest) error {
 	return errors.Join(errors.New("the image is held by a scanner"), windows.ERROR_SHARING_VIOLATION)
 }
 
@@ -143,7 +145,7 @@ func TestUnsignedProgramInIntegrationsFolderAsksUnderOwnName(t *testing.T) {
 		t.Fatalf("the maker's own name was refused: %+v", out)
 	}
 	r.name = "maker"
-	if _, f, ok := r.entry(); !ok || !samePrograms(f.Source.Program, program) {
+	if _, f, ok := r.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, program) {
 		t.Fatalf("maker did not register under its own name: %v %+v", ok, f.Source)
 	}
 	if r.asked.Load() != 1 || r.trustReads.Load() != 0 {
@@ -188,11 +190,11 @@ func TestSignedForeignProgramClaimingPackageNameRefused(t *testing.T) {
 	foreign := identity.Code{Trusted: true, Organization: "Other Publisher Inc", CommonName: "Other Publisher Inc", Country: "US", Product: "Codex", OriginalName: name + ".exe"}
 	identity.IdentityTestTrust(t, map[string]identity.Code{buildSHA(data): foreign})
 	identity.IdentityTestPublisherKeys(t, map[string]string{buildSHA(data): "authenticode-dn-sha256:" + strings.Repeat("cd", 32)})
-	saved := applicationImagePublisher
-	applicationImagePublisher = func(f *os.File, _ string) (identity.Code, identity.Proof, string, error) {
+	saved := oasetup.ApplicationImagePublisher
+	oasetup.ApplicationImagePublisher = func(f *os.File, _ string) (identity.Code, identity.Proof, string, error) {
 		return identity.VerifyHeldFilePublisher(f, nil)
 	}
-	t.Cleanup(func() { applicationImagePublisher = saved })
+	t.Cleanup(func() { oasetup.ApplicationImagePublisher = saved })
 
 	if out := r.registerOwn(program); out.Outcome != wire.ApplicationOutcomeForbidden || out.Reason != "protected_name" {
 		t.Fatalf("a foreign-signed program took %s: %+v", name, out)
@@ -210,16 +212,32 @@ func TestUntrustedAccountCopyDoesNotTakeOverMachineName(t *testing.T) {
 	machine := r.place(t, r.machineRoot, "comfyui", "comfyui.exe", "comfyui", false)
 	r.d.discoverIntegrations(r.ctx)
 	r.name = "comfyui"
-	if _, f, ok := r.entry(); !ok || !samePrograms(f.Source.Program, machine) {
+	if _, f, ok := r.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, machine) {
 		t.Fatalf("the machine integration did not register: %v %+v", ok, f.Source)
 	}
 	moved, asked := r.moved.Load(), r.asked.Load()
 	account := r.place(t, r.accountRoot, "comfyui", "comfyui.exe", "comfyui", true)
+	var lines []map[string]string
+	r.d.activity = func(event, _ string, attrs map[string]string) {
+		if event == registrationRefusedEvent {
+			lines = append(lines, attrs)
+		}
+	}
 	if out := r.registerOwn(account); out.Outcome != wire.ApplicationOutcomeForbidden || out.Reason != "protected_name" {
 		t.Fatalf("the account copy took the machine name: %+v", out)
 	}
+	if len(lines) != 1 || lines[0]["app"] != "comfyui" || !oasetup.SamePrograms(lines[0]["program"], account) ||
+		lines[0]["cause"] != errProtectedNameUntrusted.Error() {
+		t.Fatalf("the refused registration wrote no Activity record with its name and cause: %v", lines)
+	}
+	if out := r.registerOwn(account); out.Outcome != wire.ApplicationOutcomeForbidden {
+		t.Fatalf("the account copy's second try took the machine name: %+v", out)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("a second refusal of the same program and cause wrote another Activity record: %v", lines)
+	}
 	r.d.discoverIntegrations(r.ctx)
-	if _, f, ok := r.entry(); !ok || !samePrograms(f.Source.Program, machine) {
+	if _, f, ok := r.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, machine) {
 		t.Fatalf("the account copy replaced the machine registration: %v %+v", ok, f.Source)
 	}
 	if r.moved.Load() != moved || r.asked.Load() != asked {
@@ -243,8 +261,8 @@ func TestStoredUntrustedRegistrationOfPackageNameBindsNothing(t *testing.T) {
 		t.Fatalf("the trusted registration does not bind: %v", err)
 	}
 	moved, asked := r.moved.Load(), r.asked.Load()
-	r.trust = func(context.Context, *heldApplicationManifest) error {
-		return errors.Join(errImageUntrusted, errors.New("the image lost the runtime's authority"))
+	r.trust = func(context.Context, *oasetup.HeldApplicationManifest) error {
+		return errors.Join(oasetup.ErrImageUntrusted, errors.New("the image lost the runtime's authority"))
 	}
 	r.logged.Reset()
 	if err := r.revalidate(r.ctx, t, "oa-codex-integration"); !errors.Is(err, errStoredNameUntrusted) {
@@ -283,7 +301,7 @@ func TestStoredHelperSurvivesUnreadableTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.trustReads.Store(0)
-	r.trust = func(ctx context.Context, held *heldApplicationManifest) error {
+	r.trust = func(ctx context.Context, held *oasetup.HeldApplicationManifest) error {
 		if r.trustReads.Load() <= 2 {
 			return sharingViolation(ctx, held)
 		}
@@ -344,7 +362,7 @@ func TestRaisedFloorVoidsKnownShortcut(t *testing.T) {
 	ctx, cancel := context.WithTimeout(r.ctx, unreadTrustWait)
 	defer cancel()
 	err := r.revalidate(ctx, t, name)
-	if !errors.Is(err, errTrustNotRead) || !strings.Contains(err.Error(), "could not be read yet") {
+	if !errors.Is(err, oasetup.ErrTrustNotRead) || !strings.Contains(err.Error(), "could not be read yet") {
 		t.Fatalf("the voided pin still vouched: %v", err)
 	}
 	if r.trustReads.Load() < 2 {
@@ -365,16 +383,16 @@ func signRelease(t *testing.T, programs ...string) {
 		}
 		sum := buildSHA(data)
 		codes[sum] = identity.Code{Trusted: true, Organization: "Open Source Developer", CommonName: "Open Source Developer Reinis Lusis", Country: "LV", OriginalName: filepath.Base(program)}
-		publishers[sum], issuers[sum] = oaReleaseSigners[0].Publisher, oaReleaseSigners[0].Issuer
+		publishers[sum], issuers[sum] = oasetup.OaReleaseSigners[0].Publisher, oasetup.OaReleaseSigners[0].Issuer
 	}
 	identity.IdentityTestTrust(t, codes)
 	identity.IdentityTestPublisherKeys(t, publishers)
 	identity.IdentityTestIssuerKeys(t, issuers)
-	saved := applicationImagePublisher
-	applicationImagePublisher = func(f *os.File, _ string) (identity.Code, identity.Proof, string, error) {
+	saved := oasetup.ApplicationImagePublisher
+	oasetup.ApplicationImagePublisher = func(f *os.File, _ string) (identity.Code, identity.Proof, string, error) {
 		return identity.VerifyHeldFilePublisher(f, nil)
 	}
-	t.Cleanup(func() { applicationImagePublisher = saved })
+	t.Cleanup(func() { oasetup.ApplicationImagePublisher = saved })
 }
 
 // The four states a helper of a protected name is found in keep it
@@ -461,17 +479,15 @@ func TestUpdateStatesKeepTheirHelpersConnected(t *testing.T) {
 		r.expectConnected(t, 1)
 	})
 	t.Run("0.9.0 helpers connected offline", func(t *testing.T) {
-		savedVerify, savedChecks := verifyAgentPublisher, signerRevocationChecks
-		t.Cleanup(func() { verifyAgentPublisher, signerRevocationChecks = savedVerify, savedChecks })
+		savedVerify, savedChecks := verifyAgentCachedRevocation, signerRevocationChecks
+		t.Cleanup(func() { verifyAgentCachedRevocation, signerRevocationChecks = savedVerify, savedChecks })
 		signerRevocationChecks = &signerRevocations{life: t.Context(),
 			fetch: func(context.Context, string, string) (revocationAnswer, error) { return revocationAnswer{}, nil },
 			now:   time.Now,
 		}
-		verifyAgentPublisher = func(f *os.File, opts *identity.Options) (identity.Code, identity.Proof, identity.SignerKeys, error) {
-			if opts != nil && opts.CheckRevocation {
-				return identity.Code{Status: identity.StatusRevocationUnknown}, identity.ProofInvalid, identity.SignerKeys{}, nil
-			}
-			return savedVerify(f, nil)
+		verifyAgentCachedRevocation = func(f *os.File) (identity.Code, identity.Proof, identity.SignerKeys, bool, error) {
+			code, proof, keys, err := identity.VerifyHeldFileSigner(f, nil)
+			return code, proof, keys, err == nil, err
 		}
 		r := newProtectedRun(t)
 		names := []string{"oa-claude-integration", "oa-codex-integration", "oa-opencode-integration"}
@@ -520,3 +536,63 @@ const trustRetryRoom = time.Minute
 // unreadTrustWait is the caller's deadline while the trust file stays
 // unreadable: long enough for at least two reads, short enough to end the test.
 const unreadTrustWait = time.Second
+
+// A stored registration's read that joins a signature check begun before
+// the file's last write keeps no verdict: the next read checks the file
+// again.
+func TestAJoinedOlderCheckKeepsNoVerdict(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "oa-codex-integration.exe")
+	if err := os.WriteFile(program, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stamp, err := readApplicationAgentStamp(program); err != nil || !stamp.witnessesEveryWrite() {
+		t.Skipf("the volume keeps no change journal: %v", err)
+	}
+	d := &applicationDirectory{}
+	d.agentImages.catalogs = &applicationAgentWatch{}
+	release := make(chan struct{})
+	begun := make(chan struct{})
+	older := make(chan error, 1)
+	go func() {
+		older <- sharedImageTrust.check(t.Context(), program, func(ctx context.Context, _ string) error {
+			close(begun)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	<-begun
+	if err := os.WriteFile(program, []byte("second, unsigned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	joined := make(chan bool, 1)
+	go func() {
+		bound, _ := d.storedLegacyNameBinds(t.Context(), program, "oa-codex-integration")
+		joined <- bound
+	}()
+	for {
+		sharedImageTrust.mu.Lock()
+		callers := 0
+		if r := sharedImageTrust.running[program]; r != nil {
+			callers = r.callers
+		}
+		sharedImageTrust.mu.Unlock()
+		if callers == 2 {
+			break
+		}
+		runtime.Gosched()
+	}
+	close(release)
+	if err := <-older; err != nil {
+		t.Fatalf("the older check: %v", err)
+	}
+	if !<-joined {
+		t.Fatal("the joined read did not take the older check's answer")
+	}
+	if bound, _ := d.storedLegacyNameBinds(t.Context(), program, "oa-codex-integration"); bound {
+		t.Fatal("the next read bound by a verdict the changed file never earned")
+	}
+}

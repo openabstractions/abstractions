@@ -40,7 +40,7 @@ function page({ handlers = true } = {}) {
  for (const id of ['questions-status', 'permissions-status', 'choices-status', 'own-status']) {
   const p = doc.element(id, 'p');p.className = 'oa-status';p.setAttribute('data-state', 'loading');p.textContent = 'Loading…';
  }
- const server = { runtime: { error: 'open pipe: The system cannot find the file specified.' }, reads: 0 };
+ const server = { runtime: { error: 'open pipe: The system cannot find the file specified.' }, reads: 0, methods: [] };
  const timers = [];
  const context = {
   document: doc, URLSearchParams, Promise, console,
@@ -49,7 +49,7 @@ function page({ handlers = true } = {}) {
   fetch: async (path, init) => {
    assert.strictEqual(path, '/runtime');
    assert.strictEqual(init.headers['X-Panel-Key'], 'key', 'the check carries the Panel key');
-   server.reads++;
+   server.reads++;server.methods.push((init && init.method) || 'GET');
    return { ok: true, json: async () => server.runtime };
   },
  };
@@ -93,7 +93,7 @@ function visibleSentences(doc, down) {
   p.context.oaSetStatus('choices-status', 'error', 'The download failed; nothing was changed.');
   assert.strictEqual(p.doc.getElementById('choices-status').textContent, 'The download failed; nothing was changed.');
   assert.strictEqual(p.doc.getElementById('choices-status').getAttribute('data-state'), 'error');
-  // Check again with the runtime still stopped says when it checked.
+  // Try again with the runtime still stopped says when it checked.
   await p.retry.onclick();
   assert.match(p.status.textContent, /^Checked .*; still not running\.$/);
   assert.strictEqual(p.banner.hidden, false);
@@ -113,6 +113,23 @@ function visibleSentences(doc, down) {
   assert.strictEqual(p.context.location.reloaded, 0, 'no reload');
   assert.deepStrictEqual(visibleSentences(p.doc, false), []);
   console.log('PASS: the page recovers through its own reread when the runtime answers again');
+ }
+
+ // --- Opening the page and Try again ask for a start; the follow-up checks only read. ---
+ {
+  const p = page();
+  await p.context.oaRuntimeState.first;
+  assert.deepStrictEqual(p.server.methods, ['POST'], 'the arrival check asks the Panel to start OpenAbstractions');
+  p.timers.shift()();
+  await settle();await settle();
+  assert.deepStrictEqual(p.server.methods, ['POST', 'GET'], 'a follow-up check only reads');
+  p.server.runtime = { error: 'open pipe: not found', start: 'An installer is updating OpenAbstractions. It starts when the installer finishes.' };
+  await p.retry.onclick();
+  assert.strictEqual(p.server.methods[2], 'POST', 'Try again asks for a start');
+  assert.strictEqual(p.status.textContent, p.server.runtime.start, 'a failed start shows its reason');
+  assert.strictEqual(p.status.getAttribute('data-state'), 'error');
+  assert.strictEqual(p.banner.hidden, false, 'the banner sentence stays');
+  console.log('PASS: opening the page and Try again start OpenAbstractions; a failed start shows its reason');
  }
 
  // --- Running: no banner, and a stale runtime_unavailable only asks for a check. ---

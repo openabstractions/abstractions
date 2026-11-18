@@ -159,10 +159,7 @@ func TestMessagesInboxDisclosureAcrossNativeHeartbeat(t *testing.T) {
 func messagesObserveFixtureNamed(t *testing.T, other, leaf string, personConsent ...bool) *messagesObserveRun {
 	t.Helper()
 	run, _ := messages1608Fixture(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -470,10 +467,9 @@ func TestMessagesHeadersNativeClosedContextAndCancellation(t *testing.T) {
 	done := make(chan msg.Page, 1)
 	// The longest wait Messages admits: only the cancellation ends it.
 	go func() { done <- pending.headersWait("closed", page.Revision, 30000) }()
-	deadline := testWaitDeadline(t)
-	for !f.reader.host.messageIsWatching(f.run.ctx, f.self.Account, f.selfProgram, "closed") && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	awaitMessageWatch(t, f.reader.host, func() bool {
+		return f.reader.host.messageIsWatching(f.run.ctx, f.self.Account, f.selfProgram, "closed")
+	})
 	if !f.reader.host.messageIsWatching(f.run.ctx, f.self.Account, f.selfProgram, "closed") {
 		cancel()
 		t.Fatal("pending admitted native headers wait was not watching")
@@ -921,10 +917,7 @@ func TestMessagesObserversUnknownStateAndRuntimeCloseReturnNoPartialData(t *test
 	const longestHeadersWaitMs = 30000
 	ownEnd := time.After(longestHeadersWaitMs * time.Millisecond)
 	go func() { done <- f.reader.headersWait("closed", page.Revision, longestHeadersWaitMs) }()
-	deadline := testWaitDeadline(t)
-	for f.store.gate.Waiting() != 1 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	awaitMessageWatch(t, f.reader.host, func() bool { return f.store.gate.Waiting() == 1 })
 	if f.store.gate.Waiting() != 1 {
 		t.Fatal("native headers wait was not admitted")
 	}
@@ -1039,5 +1032,24 @@ func TestMessagesHeadersNativeReplyAckThenOwnOutgoingQuestion(t *testing.T) {
 			}
 			t.Logf("%s: reply=(%d,%d), ACK=(%d,%d), own-question=(%d,%d), peer-pending=%d, body=%d, own-revision-changed=%v", senderApp, eligible.PendingUntilUnixMs, eligible.ReplyUntilUnixMs, quiet.PendingUntilUnixMs, quiet.ReplyUntilUnixMs, after.PendingUntilUnixMs, after.ReplyUntilUnixMs, peerHints.PendingUntilUnixMs, len(empty.Messages), after.Revision != quiet.Revision)
 		})
+	}
+}
+
+// awaitMessageWatch reads ready again whenever a Messages watch starts or
+// ends, until it holds or the test's deadline passes. A native wait holds its
+// gate slot before its watch starts.
+func awaitMessageWatch(t *testing.T, h *applicationsHost, ready func() bool) {
+	t.Helper()
+	end := testWait(t)
+	for {
+		moved := h.messageWatchChange()
+		if ready() {
+			return
+		}
+		select {
+		case <-moved:
+		case <-end:
+			return
+		}
 	}
 }

@@ -58,7 +58,7 @@ func TestVideoHandleContinuesAndTheOneServedVideoModelIsTheDefault(t *testing.T)
 		t.Fatal(err)
 	}
 	backend := &messagesBackend{Backend: oa, application: "oa-claude-integration", instance: "video", contextName: "video-context", status: new(messagesInboxStatus)}
-	server, err := newGatewayServer(backend, false)
+	server, err := newGatewayServer(t.Context(), backend, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestOpenCodeVideoHandleWaitsForNativeJobProgressAndEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := newGatewayServer(bound, false)
+	server, err := newGatewayServer(t.Context(), bound, false)
 	if err != nil {
 		t.Fatal(err)
 	}

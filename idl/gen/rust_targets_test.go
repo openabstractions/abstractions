@@ -70,8 +70,12 @@ func declaredRustTargets(t *testing.T) ([]rustTarget, bool) {
 		// rec.rs; its crate tests compile them (rust-logging src/tests.rs,
 		// src/async_writer/tests.rs, tests/readme.rs and tests/adopt.rs). A
 		// resolve-only line emits a crate root's typed resolvers, which the
-		// crate's own build compiles.
-		if !rust || slices.Contains(words, "--adopt-only") || slices.Contains(words, "--queued-only") || slices.Contains(words, "--resolve-only") {
+		// crate's own build compiles. An abi-only line emits the App Model
+		// binding that rust-appmodel-core builds, and a recipes line the
+		// short calls each rust-recipes crate builds over its API crate;
+		// neither is a Thrift wire generation.
+		if !rust || slices.Contains(words, "--adopt-only") || slices.Contains(words, "--queued-only") || slices.Contains(words, "--resolve-only") ||
+			slices.Contains(words, "--abi-only") || strings.HasSuffix(words[0], ".recipes.json") {
 			continue
 		}
 		def, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(words[0])))

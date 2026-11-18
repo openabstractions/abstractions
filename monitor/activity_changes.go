@@ -20,6 +20,7 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	"github.com/openabstractions/abstraction-watch/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -317,7 +318,7 @@ func inferenceOperatorSource(name string, sections []string) activitySource {
 		if err != nil {
 			return "", "", err
 		}
-		o, err := operator.ObserveOperator(ctx, after, waitMS)
+		o, err := operator.WithContext(ctx).ObserveOperator(after, waitMS)
 		return o.Outcome.String(), o.Next, err
 	})
 }
@@ -339,7 +340,7 @@ func accountActivitySource() activitySource {
 		if err != nil {
 			return "", "", err
 		}
-		o, err := operator.ObserveAccountInventory(ctx, after, waitMS)
+		o, err := operator.WithContext(ctx).ObserveAccountInventory(after, waitMS)
 		return o.Outcome.String(), o.Next, err
 	})
 }
@@ -350,7 +351,7 @@ func inventoryActivitySource(p *servicePanel) activitySource {
 		if err != nil {
 			return "", "", err
 		}
-		o, err := inventory.ObserveInventory(ctx, after, waitMS)
+		o, err := inventory.WithContext(ctx).ObserveInventory(after, waitMS)
 		return o.Outcome.String(), o.Next, err
 	})
 }
@@ -402,7 +403,7 @@ func notificationsActivitySource() activitySource {
 		if err != nil {
 			return "", 0, "", err
 		}
-		page, err := operator.ObserveContext(ctx, cursor, waitMS)
+		page, err := operator.WithContext(ctx).Observe(cursor, waitMS)
 		return page.Outcome.String(), len(page.Records) + len(page.Removed), page.Next, err
 	})
 }
@@ -569,21 +570,26 @@ func runtimeRecordSections(record logwire.Record) []string {
 	case event == elevatedActivityEvent || event == openLaterActivityEvent || event == rightsChangeActivityEvent ||
 		event == hostRetirementActivityEvent || event == hostBindingMismatchActivityEvent || event == waitingNoticeFailureActivityEvent ||
 		event == rightsIntegrityActivityEvent || event == rightsUnavailableActivityEvent || event == repinActivityEvent ||
-		event == connectRulesEvent || event == connectRemovedEvent || event == commandAllowedEvent,
+		event == connectRulesEvent || event == connectRemovedEvent || event == commandAllowedEvent || event == registrationRefusedEvent,
 		record.Msg == "abstraction.facade/appmodel@1" && record.Attrs["operation"] == "application.command":
 		return []string{"elevated"}
 	}
 	return nil
 }
 
-// agentExitActivitySources follow the enrolled programs the page shows.
-// Each program keeps its own history target and sealed cursor.
+// agentExitActivitySources follow the enrolled programs the page shows: the
+// connectors of the integration catalogue's entries. Each program keeps its
+// own history target and sealed cursor.
 func agentExitActivitySources(ctx context.Context, agent string) []activitySource {
 	if agent == "all" {
-		return append(agentExitActivitySources(ctx, string(setup.AgentClaude)), agentExitActivitySources(ctx, string(setup.AgentCodex))...)
+		var out []activitySource
+		for _, e := range integrations.All() {
+			out = append(out, agentExitActivitySources(ctx, e.Name)...)
+		}
+		return out
 	}
 	party := setup.AgentParty(agent)
-	if party != setup.AgentClaude && party != setup.AgentCodex {
+	if _, ok := integrations.Named(agent); !ok {
 		return nil
 	}
 	hold, cancel := context.WithTimeout(ctx, 5*time.Second)

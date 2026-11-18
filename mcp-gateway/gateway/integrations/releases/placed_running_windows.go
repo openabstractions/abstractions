@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
-	"strings"
 	"unsafe"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -31,7 +30,7 @@ func placedCopyRunning(ctx context.Context, path string) (bool, error) {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), image) {
+		if !fileid.SamePathName(windows.UTF16ToString(entry.ExeFile[:]), image) {
 			continue
 		}
 		program, ok := processProgram(entry.ProcessID)
@@ -96,7 +95,7 @@ func CopyExits(ctx context.Context, path string) (exited <-chan struct{}, runnin
 			release()
 			return nil, false, ctx.Err()
 		}
-		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), image) {
+		if !fileid.SamePathName(windows.UTF16ToString(entry.ExeFile[:]), image) {
 			continue
 		}
 		program, ok := processProgram(entry.ProcessID)

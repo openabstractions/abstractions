@@ -128,6 +128,7 @@ func (p *servicePanel) credentials(w http.ResponseWriter, r *http.Request) {
 	}
 	defer clear(secret)
 	ctx, cancel := panelCall(r)
+	ctx, cancel = panelStep(ctx, cancel)
 	defer cancel()
 	holder, err := panelMachine().ResolveCredentialsHolder(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -140,14 +141,14 @@ func (p *servicePanel) credentials(w http.ResponseWriter, r *http.Request) {
 	var result any
 	switch edit.Action {
 	case "":
-		result, err = holder.List(ctx, r.URL.Query().Get("cursor"), 32)
+		result, err = holder.WithContext(ctx).List(r.URL.Query().Get("cursor"), 32)
 	case "add":
-		result, err = holder.Store(ctx, "", cwire.Registration{Name: edit.Name, Kind: edit.Kind, Header: edit.Header,
+		result, err = holder.WithContext(ctx).Store("", cwire.Registration{Name: edit.Name, Kind: edit.Kind, Header: edit.Header,
 			Scope: cwire.Scope{Targets: edit.Targets, Consumers: edit.Consumers}, Expires: expires, Secret: secret})
 	case "rotate":
-		result, err = holder.Rotate(ctx, edit.ExpectedRevision, cwire.Rotation{Name: edit.Name, Expires: expires, Secret: secret})
+		result, err = holder.WithContext(ctx).Rotate(edit.ExpectedRevision, cwire.Rotation{Name: edit.Name, Expires: expires, Secret: secret})
 	case "revoke":
-		result, err = holder.Revoke(ctx, edit.ExpectedRevision, edit.Name)
+		result, err = holder.WithContext(ctx).Revoke(edit.ExpectedRevision, edit.Name)
 	}
 	if err != nil {
 		panelError(w, err)

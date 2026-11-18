@@ -1,0 +1,11 @@
+const CAPABILITY_TIMEOUT
+const CONTROL_CLOSING
+const CONTROL_PROOF_REFUSAL
+const HELLO_ANSWERED
+const HELLO_CAPABILITIES
+const LENGTH_MASK
+const ONE_WAY_FLAG
+class Refusal(ValueError)
+  __init__(word, offset)
+const SESSION_FLAG
+const SESSION_HELLO

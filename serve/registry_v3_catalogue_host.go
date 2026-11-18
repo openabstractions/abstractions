@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"strings"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 )
 
 const catalogueHostSource = "operator_catalogue"
@@ -25,7 +25,7 @@ func validCatalogueHosts(hosts map[string]catalogueHostRecord) bool {
 		return false
 	}
 	for name, record := range hosts {
-		if name == "" || record.Source != catalogueHostSource || !agentHex(record.Reference, 24) || !record.Image.valid() || !record.Image.signed() || record.Image.Code.Catalog {
+		if name == "" || record.Source != catalogueHostSource || !oasetup.AgentHex(record.Reference, 24) || !record.Image.valid() || !record.Image.signed() || record.Image.Code.Catalog {
 			return false
 		}
 		if record.PublisherKey != "" && !validCataloguePublisherKey(record.PublisherKey) {
@@ -36,8 +36,7 @@ func validCatalogueHosts(hosts map[string]catalogueHostRecord) bool {
 }
 
 func validCataloguePublisherKey(value string) bool {
-	digest, ok := strings.CutPrefix(value, "authenticode-dn-sha256:")
-	return ok && agentHex(digest, 32)
+	return validDeclaredSigner(value)
 }
 
 func sameCatalogueHost(existing, current catalogueHostRecord) bool {
@@ -47,7 +46,7 @@ func sameCatalogueHost(existing, current catalogueHostRecord) bool {
 // withKeptCatalogueEffect retains the original host handle until the exact
 // effect returns. snapshot must reread native enrollment and target identity
 // without taking a Book lock across dispatch.
-func withKeptCatalogueEffect(ctx context.Context, held *heldApplicationManifest, expected keptCatalogueEffectIdentity, snapshot func(context.Context) (keptCatalogueEffectIdentity, error), effect func() error) error {
+func withKeptCatalogueEffect(ctx context.Context, held *oasetup.HeldApplicationManifest, expected keptCatalogueEffectIdentity, snapshot func(context.Context) (keptCatalogueEffectIdentity, error), effect func() error) error {
 	if held == nil || snapshot == nil || effect == nil || expected.host == "" || expected.enrollment == "" || expected.target == "" {
 		return errors.New("applications: kept effect proof unavailable")
 	}

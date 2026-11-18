@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func messageConsentRecord(t *testing.T, run *selfRegisteredRun, subject rwire.Su
 	id := ""
 	if strings.HasPrefix(subject.Program, "remote:") {
 		h := &applicationsHost{directory: run.d, messageRights: run.f.a.rights}
-		if pending, err := h.pairedPermissionQuestion(subject, action, resource, strings.TrimPrefix(subject.Program, "remote:"), "Home PC", "agent.exe", &id); err != nil || !pending {
+		if pending, err := h.pairedPermissionQuestion(context.Background(), subject, action, resource, strings.TrimPrefix(subject.Program, "remote:"), "Home PC", "agent.exe", &id); err != nil || !pending {
 			t.Fatal("paired question", pending, err)
 		}
 	} else {
@@ -35,7 +36,7 @@ func messageConsentRecord(t *testing.T, run *selfRegisteredRun, subject rwire.Su
 }
 
 // AB-1m, VISION 2026-10-31: only the person allows one assistant to message
-// or wake another, on this computer or from a paired one. Every enrolled
+// or wake another, on this PC or from a paired one. Every enrolled
 // assistant, a party to the pair or not, reads forbidden on those questions,
 // never sees them listed, and leaves them pending without a permit.
 func TestMessageConsentQuestionsStayWithThePerson(t *testing.T) {
@@ -121,5 +122,34 @@ func TestMessagingPairAndStoredExactDelegation(t *testing.T) {
 				t.Fatal("delegation bypassed the preview limit after the pair ended", outcome)
 			}
 		})
+	}
+}
+
+// A program on this PC that sends to a paired one is asked about with
+// its image, so the person's Allow for an unsigned sender is saved.
+func TestLocalSenderToAPairedComputerKeepsItsAllow(t *testing.T) {
+	run := messagePartiesFixture(t)
+	a := run.f.a
+	a.book.SetAuditSeq(func() (uint64, string, error) { return a.rights.policy.AuditMark(context.Background()) })
+	sender := rwire.Subject{Account: run.f.answerer.Account, Program: filepath.Join(t.TempDir(), "sender.exe")}
+	asked := writeImage(t, sender.Account, sender.Program, []byte("an unsigned sender"), time.Now())
+	key, id := strings.Repeat("a", 64), ""
+	h := &applicationsHost{directory: run.d, messageRights: a.rights}
+	pending, err := h.pairedPermissionQuestion(run.ctx, sender, ActionApplicationMessage, messagePeerResource(key, "app:receiver"), key, "Home PC", "sender.exe", &id)
+	if err != nil || !pending {
+		t.Fatal(pending, err)
+	}
+	record, found, err := a.book.ApplicationRecord(id)
+	if err != nil || !found || record.AskerImage == nil || record.AskerImage.Digest != asked.Digest {
+		t.Fatalf("the question did not keep the asking image: %+v %v %v", record, found, err)
+	}
+	if _, outcome, err := a.book.AnswerLegacyApplicationAs(id, "allow", true, a.rights.self().Program, nil); err != nil || outcome != "answered" {
+		t.Fatal(outcome, err)
+	}
+	if flight := waitAllowFlight(t, a, id); flight.outcome != allowSaved {
+		t.Fatalf("completion %+v", flight)
+	}
+	if got := a.rights.decide(run.ctx, sender, ActionApplicationMessage, record.Permission.Targets[0].Resource); got.Outcome != rwire.DecisionOutcomePermitted {
+		t.Fatalf("the Allow is not in force: %+v", got)
 	}
 }

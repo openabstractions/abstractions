@@ -276,10 +276,7 @@ func TestOldImageKeepsItsPermitsWhileNewWaits(t *testing.T) {
 	a := &runtimeAsks{book: book, rights: r, report: func(err error) { t.Log(err) }, scope: "asks-owner-program@1:runtime", display: "runtime"}
 	r.firstUse, r.awaitQuestions, r.pendingQuestions = a.admitFirstUse, a.awaitQuestions, a.pendingQuestions
 	a.bindChangedProgram(r)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	self, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -590,5 +587,83 @@ func TestAdminConnectOfAChangedProgramKeepsNothingForThePerson(t *testing.T) {
 	}
 	if got := decide(never); got != rwire.DecisionOutcomeDenied {
 		t.Fatalf("the Never decides %v", got)
+	}
+}
+
+// connectionState is the Apps page's state of the fixture app.
+func (u *personFolderUpdate) connectionState(t *testing.T) applications.ConnectionState {
+	t.Helper()
+	rows, _, err := u.run.d.connectionsSnapshot(u.run.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Application == fixturePanelApp {
+			return row.State
+		}
+	}
+	t.Fatal("the Apps page has no row for the app")
+	return ""
+}
+
+// A changed app answered Not now reads waiting_for_you; Connect is the
+// Allow, and the next read is connected with every permit and Block kept.
+func TestChangedProgramWaitsForYouRow(t *testing.T) {
+	u := newPersonFolderUpdate(t, map[string]identity.Code{})
+	a := u.run.f.a
+	extra, never, decide := u.notNowRules(t)
+	entry := u.place(t, "n1")
+	id := u.askChanged(t, "n", "n1")
+	if _, outcome, err := a.book.AnswerApplication(id, "not_now"); err != nil || outcome != "answered" {
+		t.Fatal(outcome, err)
+	}
+	u.settled(t, id)
+	if got := u.connectionState(t); got != applications.ConnectionStateWaitingForYou {
+		t.Fatalf("after Not now the row reads %v", got)
+	}
+	if got := u.connect(t, entry.Revision); got.Outcome != applications.ConnectOutcomeApplied && got.Outcome != applications.ConnectOutcomeUnchanged {
+		t.Fatalf("Connect: %+v", got)
+	}
+	if got := u.connectionState(t); got == applications.ConnectionStateWaitingForYou {
+		t.Fatalf("after the Allow the row reads %v", got)
+	}
+	keptRules(t, "after the Connect", extra, never, decide)
+}
+
+// A changed app that is not allowed yet reads waiting_for_you however its
+// window ended: closed with no answer, or expired. An expired question is
+// no No; the app's next need asks again.
+func TestChangedProgramWaitsAfterAClosedOrExpiredWindow(t *testing.T) {
+	u := newPersonFolderUpdate(t, map[string]identity.Code{})
+	a := u.run.f.a
+	u.place(t, "n1")
+	id := u.askChanged(t, "n", "n1")
+	if got := u.connectionState(t); got != applications.ConnectionStateWaitingForYou {
+		t.Fatalf("with the window closed and no answer the row reads %v", got)
+	}
+	if err := a.book.SetKeyLifetime(asks.ProgramReviewKey, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	deadline := testWaitDeadline(t)
+	for {
+		if err := a.book.ExpireDue(); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := a.book.ApplicationRecord(id); err != nil || !found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the question did not expire")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := u.connectionState(t); got != applications.ConnectionStateWaitingForYou {
+		t.Fatalf("after the question expired the row reads %v", got)
+	}
+	if err := a.book.SetKeyLifetime(asks.ProgramReviewKey, asks.DefaultPendingLifetime); err != nil {
+		t.Fatal(err)
+	}
+	if again := u.askChanged(t, "n", "n1"); again == "" || again == id {
+		t.Fatalf("the next need did not ask again: %q", again)
 	}
 }

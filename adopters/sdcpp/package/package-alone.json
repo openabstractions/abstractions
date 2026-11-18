@@ -1,0 +1,38 @@
+{
+  "comment": "What this engine package ships, for release/preview.py --package: the provider source and manifest, which package/pack.py builds into the package root. The installed core's engine catalogue pins some files by SHA-256; a repair to one of them takes the whole update. The lane guest has no graphics card and no network, so no picture or video is made there. The check proves the package's files are installed and that openabstractions engine check accepts the installed root; making a picture stays unproved.",
+  "package": "sdcpp",
+  "short": "sdcpp",
+  "build": "engine-root",
+  "engine": "sdcpp",
+  "ships": [
+    {
+      "source": "adopters/sdcpp/go.mod"
+    },
+    {
+      "source": "adopters/sdcpp/cmd/"
+    },
+    {
+      "source": "adopters/sdcpp/manifest/"
+    },
+    {
+      "source": "adopters/sdcpp/manifest.go"
+    },
+    {
+      "source": "adopters/sdcpp/words.go"
+    },
+    {
+      "source": "adopters/sdcpp/encoder.go"
+    },
+    {
+      "source": "adopters/sdcpp/sets.go"
+    }
+  ],
+  "pinned_by": [
+    "openabstractions-flat/abstraction-provider-modelhost/go/reviewed/engine_catalog.json"
+  ],
+  "lane": {
+    "start": [],
+    "check": "engine-installed",
+    "engine": "sdcpp"
+  }
+}

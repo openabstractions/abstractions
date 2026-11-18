@@ -1,0 +1,11 @@
+using Reader = std::function<std::size_t(std::uint8_t* data, std::size_t n)>
+using Writer = std::function<void(const std::uint8_t* data, std::size_t n)>
+struct StepError : std::runtime_error
+  static constexpr std::string_view kNeedsNewer
+  std::string workflow, step, operation, cause
+  std::exception_ptr error
+struct AwaitPermissionInput
+  std::string question
+struct AwaitPermissionOutput
+  ::abstraction::asks::api::OwnQuestionState state
+AwaitPermissionOutput await_permission(Transport& permission_application, const AwaitPermissionInput& in)

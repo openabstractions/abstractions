@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"slices"
 	"strings"
 	"time"
@@ -101,20 +103,43 @@ func (g *applicationV3Gateway) observeOwn(ctx context.Context, c applicationV3Ca
 	return page
 }
 
-func ownsRegistrationImage(held *heldApplicationManifest, file applicationV3ManifestFile) bool {
+// ownRegistrationPageBound is the encoded bound of one own-registration
+// page, less room for its outcome, cursor and reason.
+const ownRegistrationPageBound = 1<<20 - 8<<10
+
+var errOwnRegistrationBound = errors.New("own registration page exceeds one frame")
+
+// ownRegistrationPageSize is the encoded size of a page of rows.
+func ownRegistrationPageSize(rows []applications.OwnRegistration) int {
+	page := applications.OwnRegistrationPage{Outcome: applications.OutcomePage, Registrations: rows}
+	raw, err := registrationEncoded(applications.EncodeOwnRegistrationPage, &page)
+	if err != nil {
+		return ownRegistrationPageBound + 1
+	}
+	return len(raw)
+}
+
+// ownsProgramRecord reports that held is the image a program record's
+// source names: the same program path and file key.
+func ownsProgramRecord(held *oasetup.HeldApplicationManifest, source applicationV3Source) bool {
+	key := applicationV3HeldKey(held)
+	return key != "" && key == source.FileKey && identity.SamePathName(applicationV3HeldProgram(held), source.Program)
+}
+
+func ownsRegistrationImage(held *oasetup.HeldApplicationManifest, file applicationV3ManifestFile) bool {
 	if applicationV3HeldKey(held) == "" || applicationV3HeldKey(held) != file.Source.FileKey ||
 		!identity.SamePathName(applicationV3HeldProgram(held), file.Source.Program) {
 		return false
 	}
 	if file.Source.signed() {
-		return heldSigned(held) && held.Code == file.Source.Code && held.Proof == file.Source.Proof &&
+		return oasetup.HeldSigned(held) && held.Code == file.Source.Code && held.Proof == file.Source.Proof &&
 			bytes.Equal(held.Bytes, file.Raw) && bytes.Equal(held.Panel, file.Panel)
 	}
-	return applicationImageUnsigned(held.Code, held.Proof) && applicationImageDigest(file.Image) &&
+	return oasetup.ApplicationImageUnsigned(held.Code, held.Proof) && applicationImageDigest(file.Image) &&
 		held.ImageSHA256 == file.Image && held.ImageSize == file.ImageSize
 }
 
-func (d *applicationDirectory) ownRegistrationRows(ctx context.Context, held *heldApplicationManifest) ([]applications.OwnRegistration, error) {
+func (d *applicationDirectory) ownRegistrationRows(ctx context.Context, held *oasetup.HeldApplicationManifest) ([]applications.OwnRegistration, error) {
 	if !d.lock(ctx) {
 		return nil, ctx.Err()
 	}
@@ -168,6 +193,23 @@ func (d *applicationDirectory) ownRegistrationRows(ctx context.Context, held *he
 				}
 				add(app.Name, record.Revision, state, keep)
 			}
+			if len(record.Spec.Providers) > 0 && len(record.Spec.Applications) == 0 && ownsProgramRecord(held, source) {
+				// A provider program reads its own facets with the models
+				// and recipes the person hosts with it.
+				first := registration.FacetReference{Kind: registration.FacetKindProvider, Name: record.Spec.Providers[0].Name}
+				condition := registrationConditionOf(s, programKey, first)
+				state := applications.OwnRegistrationStateDisabled
+				if !condition.Disabled && !approval.Removing && record.Verification != registration.VerificationMissing && record.Verification != registration.VerificationChanged {
+					switch {
+					case condition.Pending || s.programPending(programKey, record):
+						state = applications.OwnRegistrationStatePending
+					case record.State == registration.StateEnabled:
+						state = applications.OwnRegistrationStateKept
+					}
+				}
+				rows = append(rows, applications.OwnRegistration{Name: first.Name, Revision: record.Revision, State: state, Providers: record.Spec.Providers})
+				disclosed[first.Name] = true
+			}
 		}
 		for name, entry := range s.entries {
 			if covered[name] || !ownsRegistrationImage(held, s.files[name]) {
@@ -184,6 +226,10 @@ func (d *applicationDirectory) ownRegistrationRows(ctx context.Context, held *he
 		}
 		if len(rows) > 64 {
 			return errors.New("own registration page exceeds bound")
+		}
+		if size := ownRegistrationPageSize(rows); size > ownRegistrationPageBound {
+			runtimeWarning(fmt.Sprintf("applications: the own registrations of %s encode to %d bytes, above one frame; the call answers unavailable", applicationV3HeldProgram(held), size))
+			return errOwnRegistrationBound
 		}
 		return nil
 	})

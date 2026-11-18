@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"encoding/json"
 	"strings"
 	"testing"
@@ -51,13 +53,13 @@ func TestPermissionWildcardTargetStaysInDetails(t *testing.T) {
 func TestPairedMessagePermissionShowsClaimsWithoutPublisherAuthority(t *testing.T) {
 	peer := "remote:" + strings.Repeat("a", 64)
 	record := firstUseFixture("remote", peer, "abstraction.facade/application.message", "app:receiver")
-	record.Asker = "Paired computer \"Home PC\". Unverified program claim \"agent.exe\"."
+	record.Asker = "Paired PC \"Home PC\". Unverified program claim \"agent.exe\"."
 	permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: peer, Action: "abstraction.facade/application.message", Resource: "app:receiver"}}}
 	view := trayQuestionViewForPermission(record, trayPublisher{Trusted: true, Subject: "Must not transfer", Description: "Must not transfer"}, permission)
 	if view.Permission == nil || !strings.Contains(view.Content, "Home PC") || !strings.Contains(view.Permission.Content, "Unverified program claim \"agent.exe\"") || strings.Contains(view.Content, "Must not transfer") || strings.Contains(view.Permission.Publisher, "Must not transfer") || view.Permission.RequesterProgram != "" {
 		t.Fatal(view)
 	}
-	if !strings.Contains(view.Permission.Details, "paired computer to this receiver") {
+	if !strings.Contains(view.Permission.Details, "paired PC to this receiver") {
 		t.Fatal("display narrowed remote authority to the claim", view)
 	}
 	for _, exact := range []string{peer, "abstraction.facade/application.message", "app:receiver"} {
@@ -73,19 +75,19 @@ func TestPairedMessagePermissionShowsClaimsWithoutPublisherAuthority(t *testing.
 	}
 }
 
-// VISION 2026-10-31: the question allowing a paired computer to wake existing
+// VISION 2026-10-31: the question allowing a paired PC to wake existing
 // conversations names that computer and states the conversations' own access.
 func TestPairedAttachPermissionNamesPairedComputer(t *testing.T) {
 	peer := "remote:" + strings.Repeat("a", 64)
 	action, resource := "abstraction.facade/application.message_start", "app:codex/start:"+strings.Repeat("b", 64)
 	record := firstUseFixture("remote-start", peer, action, resource)
-	record.Asker = "Paired computer \"Home PC\"."
+	record.Asker = "Paired PC \"Home PC\"."
 	permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: peer, Action: action, Resource: resource}}}
 	view := trayQuestionViewForPermission(record, trayPublisher{Trusted: true, Subject: "Must not transfer", Description: "Must not transfer"}, permission)
 	if view.Permission == nil || !strings.Contains(view.Content, "Home PC") || strings.Contains(view.Content, "Must not transfer") || view.Permission.RequesterProgram != "" {
 		t.Fatal(view)
 	}
-	if view.Permission.Question != "Allow Paired computer to give “codex” tasks in your “codex” chats?" || !strings.Contains(view.Permission.Details, "paired computer to this receiver") {
+	if view.Permission.Question != "Allow Paired PC to give “codex” tasks in your “codex” chats?" || !strings.Contains(view.Permission.Details, "paired PC to this receiver") {
 		t.Fatal("paired attach question", view)
 	}
 }
@@ -117,8 +119,8 @@ func TestTrayQuestionViewNamesApplicationPublisherAndPlainAction(t *testing.T) {
 	program := `C:\apps\opencode\opencode.exe`
 	record := firstUseFixture("0123456789abcdef0123456789abcdef", program, "abstraction.inference/complete", "host:lemonade")
 	prompt := trayQuestionView(record, trayPublisher{Subject: "OpenAbstractions Test Signer", Trusted: true})
-	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Allow opencode (not registered) to use AI models?" {
-		t.Fatalf("prompt should be branded and name the application and action: %+v", prompt)
+	if prompt.Title != "opencode (not registered)" || prompt.Instruction != "Allow opencode (not registered) to use AI models?" {
+		t.Fatalf("the window and the prompt should name the application, and the prompt the action: %+v", prompt)
 	}
 	if prompt.Content != "" || !strings.Contains(prompt.Details, "Request: use AI models.") ||
 		!strings.Contains(prompt.Details, "Publisher: OpenAbstractions Test Signer (verified)") {
@@ -307,7 +309,7 @@ func TestTrayQuestionViewOtherQuestionsKeepServiceText(t *testing.T) {
 	}
 	// The catalogue's popup words, from the retained slots (architect popup
 	// ruling 2026-11-10, row 25).
-	worded := trayQuestionViewForContent(record, trayPublisher{}, nil, "", &askclient.CatalogueContent{Slots: map[string]string{"host": "huggingface.co"}})
+	worded := trayQuestionViewForContent(record, trayPublisher{}, nil, "", &asksapi.CatalogueContent{Slots: map[string]string{"host": "huggingface.co"}})
 	labels := []string{}
 	for _, choice := range worded.Choices {
 		labels = append(labels, choice.Label+"="+choice.Option)
@@ -424,8 +426,8 @@ func TestWindows11PermissionCardKeepsTypedIdentityAndSecretTarget(t *testing.T) 
 		card.Question != "Allow Recorded App to use your saved key “windows11-test-secret”?" {
 		t.Fatalf("typed card lost exact source: %+v", card)
 	}
-	if !strings.Contains(card.Details, "Access continues if the saved secret or its registration changes.") ||
-		card.Scope != "" || !strings.Contains(card.Details, "recreated registration with its current hosts/consumers") {
+	if !strings.Contains(card.Details, "Access continues when the saved secret is replaced and ends when it is deleted.") ||
+		card.Scope != "" || !strings.Contains(card.Details, "The grant follows rotation with the current hosts/consumers.") {
 		t.Fatalf("named scope must disclose current slot lifetime without generic boilerplate: %+v", card)
 	}
 	if strings.Contains(card.Question+card.Requester+card.Publisher+card.Scope+card.Effects, "administrator") ||

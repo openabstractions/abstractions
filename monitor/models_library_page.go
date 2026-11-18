@@ -1,7 +1,7 @@
 package main
 
 // libraryScript draws the Models page's Memory, In memory now, On this
-// computer, Can be added and engine rows, and runs the established setup's
+// computer, Suggested by installed engines and engine rows, and runs the established setup's
 // row (setup_step.go) in Used by default. It runs after inferenceScript, whose call, el,
 // node, serial, bytes, button, confirmed, localStep, local, modelsLive's
 // hooks and oaModelsUseFor (set by selection_page.go) it uses.
@@ -21,11 +21,11 @@ package main
 // A model row's caption is its size, its engine and its state; the folders
 // stay on the caption's title and under Technical details, and the Context
 // chooser sits in the row's controls (layout ruling 2026-11-10,
-// done/P-J1a.md).
+// decisions/P-J1a.md).
 const libraryScript = `<script>
 let libraryView=null,libraryDefaults={},librarySeq=0,libraryTimer=null;
 const libraryRows=new Map();
-// The groups of On this computer, in order. Model files is the one group
+// The groups of On this PC, in order. Model files is the one group
 // while the router cannot say what runs them.
 const libraryGroupWords=[['chat','Chat and coding'],['image','Pictures'],['video','Video'],['other','Other uses'],['none',''],['files','Model files']];
 const libraryPolicyUses=Object.keys(modelsDefaultPolicies);
@@ -51,12 +51,15 @@ function libraryRunsOn(m){const names=[],known=e=>Object.prototype.hasOwnPropert
 // libraryUseWords names what a model is for, as a first-time user reads it.
 const libraryUseWords={chat:'Chat and coding',image:'Pictures',video:'Video',embed:'Search',transcription:'Speech to text',speech:'Speech',live:'Live audio'};
 function libraryUsesText(uses){const words=[];for(const u of uses||[]){const w=libraryUseWords[u];if(w&&!words.includes(w))words.push(w)}return words.join(', ')}
+// libraryOfferedBy names the engines whose installed packages offer m, once
+// each, joined as libraryRunsOn joins them.
+function libraryOfferedBy(m){const names=[];for(const o of m.offers||[]){const n=oaEngineName(o.engine||o.modelHost);if(!names.includes(n))names.push(n)}return names.length?[names.join(' or ')]:[]}
 // libraryAddable is a model OpenAbstractions can download but has no copy of.
 function libraryAddable(m){return !!((libraryView||{}).catalog_known&&!m.ready&&!(m.objects||[]).length&&(m.offers||[]).length)}
 // libraryStoppedEngine is the engine that runs m when every engine that could
 // run it cannot start, so the model's own row says why it does not run.
 function libraryStoppedEngine(m){const natives=typeof libraryEngineNatives==='undefined'?[]:libraryEngineNatives,engines=(m.engines||[]).map(e=>natives.find(n=>n.name===e)).filter(Boolean);if(!engines.length||!engines.every(n=>libraryCannotStart.has(n.readiness)))return null;return {title:oaEngineName(engines[0].name)}}
-function libraryCaption(m){const known=(libraryView||{}).catalog_known,parts=[],uses=libraryUsesText(m.uses);if(libraryAddable(m)){const size=m.size||Math.max(0,...(m.offers||[]).map(o=>Number(o.size||o.Size||0)));return (uses?[uses]:[]).concat(size>0?[oaBytes(size)]:[],['Not on this computer']).join(' · ')}
+function libraryCaption(m){const known=(libraryView||{}).catalog_known,parts=[],uses=libraryUsesText(m.uses);if(libraryAddable(m)){const size=m.size||Math.max(0,...(m.offers||[]).map(o=>Number(o.size||o.Size||0)));return libraryOfferedBy(m).concat(uses?[uses]:[],size>0?[oaBytes(size)]:[],['Not on this PC']).join(' · ')}
  // Under Other uses the heading names no use, so the row says its own.
  if(uses&&!(m.uses||[]).some(u=>u==='chat'||u==='image'||u==='video'))parts.push(uses);if(m.size)parts.push(oaBytes(m.size));const down=libraryStoppedEngine(m);if(down)parts.push('Can\'t run now: '+down.title+' could not start');else if(known&&m.ready&&libraryRunsOn(m))parts.push(libraryRunsOn(m));const use=libraryDefaultUse(m);if(use)parts.push(libraryDefaultCaptions[use]);else if(known)parts.push(m.running?'In memory':m.ready?'Not in memory':'No engine runs it yet');// A model OpenAbstractions does not hold itself has no Remove here; the
  // row names who keeps its file.
@@ -91,7 +94,7 @@ async function libraryDownload(row,offer,primary){
  oaSetStatus(sid,'loading','Starting the download…');
  try{
   const r=await call('/inference/offer-download',{modelHost:offer.modelHost,model:offer.model,engine:offer.engine});
-  if(r.outcome==='started')oaSetStatus(sid,'ok','Downloading '+name+(r.size?', '+oaBytes(r.size):'')+'.');
+  if(r.outcome==='started'){row.saidDownloading=true;oaSetStatus(sid,'ok','Downloading '+name+(r.size?', '+oaBytes(r.size):'')+'.')}
   else if(r.outcome==='changed'){oaSetStatus(sid,'ok','This model changed; choose Download again.');await libraryRead()}
   else oaSetStatus(sid,'error',r.outcome==='refused'?'OpenAbstractions did not permit this Panel to download this model.':'The download could not start right now.');
  }catch(e){oaShowError(sid,e)}finally{libraryDownloadBusy(row,false)}
@@ -128,7 +131,7 @@ function libraryRow(){const row=node('div','oa-row'),text=node('div','oa-row-tex
 // libraryStep runs one model host step through Engines' one-step-at-a-time
 // runner, then reads the rows again.
 async function libraryStep(row,request,done){const reply=await localStep(row,request,done);for(const b of row.parts.control.children||[])if(b.dataset&&b.dataset.armed==='yes')disarm(b);await libraryRead();return reply}
-async function libraryUnhostCopies(model){for(const copy of(model.objects||[]).filter(o=>o.hosted)){const reply=await call('/setup/modelhost/unhost',{store:copy.store,id:copy.id,confirm:true});if(!reply.unhosted)throw Error('OpenAbstractions kept a hosted copy.')}return{unhosted:true}}
+async function libraryUnhostCopies(model){for(const copy of(model.objects||[]).filter(o=>o.hosted)){const reply=await call('/setup/modelhost/unhost',{store:copy.store,id:copy.id,confirm:true,models:[...new Set([model.key,...(model.names||[])].filter(Boolean))]});if(!reply.unhosted)throw Error('OpenAbstractions kept a hosted copy.')}return{unhosted:true}}
 function libraryButton(row,action){const name=()=>row.model.title||oaModelName(row.model.name);
  if(libraryUseButtons[action])return button(libraryUseButtons[action],()=>libraryUse(row,action));
  const b=button('Remove',null);b.onclick=confirmed(b,row,()=>libraryDefaultUse(row.model)?'Confirm to remove '+name()+' from OpenAbstractions; apps stop using it until Set up runs again, and its file stays where it is.':'Confirm to remove '+name()+' from OpenAbstractions; its file stays where it is.',()=>undefined,()=>libraryStep(row,()=>libraryUnhostCopies(row.model),()=>name()+' is removed from OpenAbstractions; its file stays where it is.'));return b}
@@ -156,7 +159,7 @@ async function libraryContextSave(row,select){const sid=row.parts.status.id;if(!
  const change={key:'model_context'};if(Object.keys(map).length)change.set={kind:'text_map',text_map:map};
  select.disabled=true;oaSetStatus(sid,'loading','Saving…');
  try{const saved=await call('/settings/typed',{revision:libraryContextUser.revision,changes:[change]});
-  if(saved.outcome==='applied')oaSetStatus(sid,'ok','The new size applies to the next conversation.');
+  if(saved.outcome==='applied')oaSetStatus(sid,'ok','The new size applies to the next chat.');
   else oaSetStatus(sid,'error',saved.outcome==='conflict'?'The choice changed elsewhere; try again.':saved.outcome==='not_permitted'?'This setting cannot be changed.':'OpenAbstractions could not save this choice right now.')}
  catch(e){modelsShowError(sid,e)}
  await libraryContextRead();libraryContextRow(row,row.model)}
@@ -176,6 +179,16 @@ function libraryUpdate(row,m){
   row.parts.control.replaceChildren(...(context?[context]:[]),...actions.map(a=>libraryButton(row,a)),...(primary?[libraryDownloadButton(row,primary,true)]:[]));
  }
  libraryModelDetails(row,m);
+ libraryDownloadState(row,m);
+}
+// A download of the model that Setup, the command line or another window
+// started shows as the person's own click leaves it.
+function libraryDownloadState(row,m){
+ if(!m.downloading){row.saidDownloading=false;return}
+ if(row.saidDownloading||row.downloadBusy)return;
+ row.saidDownloading=true;
+ const offer=libraryMainDownload(m)||(m.offers||[])[0]||{},size=Number(offer.size||m.size||0);
+ oaSetStatus(row.parts.status.id,'ok','Downloading '+(m.title||oaModelName(m.name))+(size?', '+oaBytes(size):'')+'.');
 }
 // librarySpeedText writes one setup's speed line; the setup is named only
 // when the model has more than one. librarySpeedLines shows up to three
@@ -200,8 +213,13 @@ function libraryTextRow(){const row=node('div','oa-row'),text=node('div','oa-row
 // loaded.
 function libraryRunningModel(r){return (libraryView.models||[]).find(m=>m.key===r.key||(m.names||[]).includes(r.name))||null}
 function libraryRunningRow(){const row=libraryTextRow();row.parts.speed=node('span','oa-row-caption');row.parts.used=node('span','oa-row-caption');row.children[0].append(row.parts.speed,row.parts.used);
- const control=node('div','oa-row-control'),free=node('button',null,'Free memory'),status=libraryStatusLine();free.type='button';free.hidden=true;free.onclick=e=>{if(e&&e.preventDefault)e.preventDefault();return libraryFree(row)};control.append(free);row.append(control,status);row.parts.free=free;row.parts.status=status;return row}
-// Free memory's answers in one sentence each (residents@1 Unload).
+ const control=node('div','oa-row-control'),free=node('button',null,'Unload'),status=libraryStatusLine();free.type='button';free.hidden=true;free.onclick=e=>{if(e&&e.preventDefault)e.preventDefault();return libraryUnloadPress(row)};control.append(free);row.append(control,status);row.parts.free=free;row.parts.status=status;return row}
+// Unload asks once before it frees the model: the confirmation says that
+// saved chats go on from where they were and how long a chat without a saved
+// copy takes to read again at the model's measured speed.
+function libraryUnloadAsk(r){const m=libraryRunningModel(r),speed=m&&(m.speeds||[])[0];return ['Confirm to unload '+(r.title||oaModelName(r.name))+'. Its saved chats go on from where they were, and the next answer reads only what is new.',speed&&speed.reread?speed.reread:''].filter(Boolean).join(' ')}
+function libraryUnloadPress(row){const b=row.parts.free;if(b.dataset.armed!=='yes'){b.dataset.armed='yes';b.textContent='Confirm';row.parts.status.textContent=libraryUnloadAsk(row.resident);row.parts.status.hidden=false;return}b.dataset.armed='';b.textContent='Unload';return libraryFree(row)}
+// Unload's answers in one sentence each (residents@1 Unload).
 const libraryFreeSaid={unloaded:c=>Number(c.Freed||0)>0?'Freed '+oaBytes(c.Freed)+'.':'The memory is free.',unloading:()=>'The memory is freed once the answer that is running now ends.',not_loaded:()=>'This model is no longer in memory.',unsupported:()=>'This engine cannot free its memory on request.',unavailable:()=>'The runtime could not obtain an outcome; nothing was changed. Try again.',forbidden:()=>'You hold no rule for this; nothing was changed.',kept:()=>'The memory stays in use; nothing was changed.'};
 async function libraryFree(row){const r=row.resident;if(!r)return;row.parts.free.disabled=true;row.parts.status.textContent='Waiting for your answer';row.parts.status.hidden=false;try{const c=await call('/models/free',{model:r.resident,['host']:r.engine});row.parts.status.textContent=c.Reason?String(c.Reason):Object.prototype.hasOwnProperty.call(libraryFreeSaid,c.Outcome)?libraryFreeSaid[c.Outcome](c):'The runtime gave an answer this Panel does not know; nothing may have changed.';row.parts.status.hidden=false}catch(e){row.parts.status.textContent=oaPlain(e&&e.message||e).line;row.parts.status.hidden=false}finally{row.parts.free.disabled=false}libraryRead()}
 // Last used: the newest answered request for each model in the request
@@ -221,10 +239,10 @@ function libraryMemoryHolder(h,titles){const parts=String(h.program||'').split(/
 function libraryMemoryRow(){const row=libraryTextRow();row.parts.meter=node('div');row.parts.note=node('span','oa-row-caption');row.children[0].append(row.parts.meter,row.parts.note);return row}
 function libraryMemoryRender(){const box=el('models-memory-rows'),v=libraryMemory;if(!v)return;const cards=(v.resources||[]).filter(r=>r&&/^card:/.test(String(r.resource||''))).map(r=>({card:r})),m=v.memory,rows=cards.slice();
  if(m&&m.total>0)rows.push({computer:m});
- if(!rows.length){box.replaceChildren(node('p','oa-empty','This computer reports no memory figures.'));return}
+ if(!rows.length){box.replaceChildren(node('p','oa-empty','This PC reports no memory figures.'));return}
  libraryClear(box);
  oaKeyedRows(box,rows,x=>x.card?x.card.resource:'computer',libraryMemoryRow,(row,x)=>{
-  if(x.computer){const used=x.computer.total-x.computer.available;row.parts.label.textContent='Computer memory';row.parts.caption.textContent=oaBytesOf(used,x.computer.total)+' in use';row.parts.meter.replaceChildren(oaMeter([{label:'Apps and Windows',amount:used}],x.computer.total));row.parts.note.hidden=true;return}
+  if(x.computer){const used=x.computer.total-x.computer.available;row.parts.label.textContent='PC memory';row.parts.caption.textContent=oaBytesOf(used,x.computer.total)+' in use';row.parts.meter.replaceChildren(oaMeter([{label:'Apps and Windows',amount:used}],x.computer.total));row.parts.note.hidden=true;return}
   const r=x.card,holders=(r.holders||[]).filter(h=>Number(h.amount)>0).sort((a,b)=>b.amount-a.amount),total=Number(r.capacity)||0,used=Number(r.held)||holders.reduce((n,h)=>n+Number(h.amount),0);
   row.parts.label.textContent=cards.length>1?oaResourceLabel(r.resource):'Graphics memory';
   row.parts.caption.textContent=total?oaBytesOf(used,total)+' in use':oaBytes(used)+' in use';
@@ -276,7 +294,7 @@ function libraryNativeRows(n){
  const state=loaded?'Runs '+(held.length>1?held.slice(0,-1).join(', ')+' and '+held[held.length-1]:held[0]):stopped?'Cannot start':packages.size>1?'':'Starts when an app asks';
  const plainWhy=n.why&&!/[a-z]:\\|\\\\|\/[\w.-]+\/|\.(exe|dll)\b/i.test(n.why)?n.why:'';
  const readinessWords={refused:'it was refused',unreachable:'it does not answer',not_ready:'it is not ready yet',disabled:'it is turned off'};
- const caption=stopped?(/^stopped\b/i.test(plainWhy)?plainWhy:'Stopped: '+(plainWhy||readinessWords[n.readiness]||'it could not start')):'On this computer'+(state?' · '+state:'');
+ const caption=stopped?(/^stopped\b/i.test(plainWhy)?plainWhy:'Stopped: '+(plainWhy||readinessWords[n.readiness]||'it could not start')):'On this PC'+(state?' · '+state:'');
  const reason=stopped?[n.why,'Readiness: '+n.readiness].filter(Boolean).join('\n'):'';
  if(!packages.size)return[{key:'native\n'+n.name,name:n.name,caption,details:reason,stopped}];
  return Array.from(packages.values(),pkg=>({
@@ -285,7 +303,7 @@ function libraryNativeRows(n){
  }));
 }
 function libraryRowDetails(row,raw){let d=row.parts.details;if(!raw){if(d)d.hidden=true;return}if(!d){d=node('details','oa-error-details');const s=node('summary',null,'Technical details'),pre=node('pre');d.append(s,pre);row.children[0].append(d);row.parts.details=d}d.hidden=false;d.children[1].textContent=raw}
-function libraryRenderEngines(){const box=el('models-engine-rows'),names=libraryEngineNatives.map(n=>n.name),hosts=libraryEngineHosts.filter(h=>!h.Entry.Hosted&&!names.includes(h.Entry.Name)),rows=hosts.map(h=>({key:'host\n'+h.Entry.Name,name:h.Entry.Name,caption:(h.Entry.Hosted?'Online service':'On this computer')+' · '+oaHostState(h.Up)})).concat(libraryEngineNatives.flatMap(libraryNativeRows));if(libraryEngineNativeError)rows.push({key:'native-error',label:'Engines cannot be read now.',caption:'',details:libraryEngineNativeError});if(!rows.length){box.replaceChildren(node('p','oa-empty','No engines yet.'));return}libraryClear(box);oaKeyedRows(box,rows,r=>r.key,libraryTextRow,(row,r)=>{row.parts.label.textContent=r.label||oaEngineName(r.name);row.parts.label.title=r.name||'';row.parts.caption.textContent=r.caption;libraryRowDetails(row,r.details);libraryStoppedLink(row,r.stopped)})}
+function libraryRenderEngines(){const box=el('models-engine-rows'),names=libraryEngineNatives.map(n=>n.name),hosts=libraryEngineHosts.filter(h=>!h.Entry.Hosted&&!names.includes(h.Entry.Name)),rows=hosts.map(h=>({key:'host\n'+h.Entry.Name,name:h.Entry.Name,caption:(h.Entry.Hosted?'Online service':'On this PC')+' · '+oaHostState(h.Up)})).concat(libraryEngineNatives.flatMap(libraryNativeRows));if(libraryEngineNativeError)rows.push({key:'native-error',label:'Engines cannot be read now.',caption:'',details:libraryEngineNativeError});if(!rows.length){box.replaceChildren(node('p','oa-empty','No engines yet.'));return}libraryClear(box);oaKeyedRows(box,rows,r=>r.key,libraryTextRow,(row,r)=>{row.parts.label.textContent=r.label||oaEngineName(r.name);row.parts.label.title=r.name||'';row.parts.caption.textContent=r.caption;libraryRowDetails(row,r.details);libraryStoppedLink(row,r.stopped)})}
 // libraryStoppedLink gives a stopped engine's row the one place that starts
 // it again: Services, where its readiness and Turn on are.
 function libraryStoppedLink(row,on){let c=row.parts.go;if(on&&!c){c=node('div','oa-row-control');const a=node('a',null,'Open Services');a.href='/registry?k='+encodeURIComponent(key||'');c.append(a);row.append(c);row.parts.go=c}if(c)c.hidden=!on}
@@ -295,4 +313,14 @@ el('models-providers').href='/registry?k='+encodeURIComponent(key||'');
 oaModelsFirstReads.push(libraryRead(),libraryMemoryRead(),libraryEngines(),setupStepReady);
 // The live reread (modelsLive) runs these hooks with live set.
 oaModelsHooks.push(live=>{if(live){libraryRead();libraryMemoryRead();libraryEngines();setupStepLoad()}});
+// librarySpeedsFollow follows speeds@1 Observe while the page is shown and
+// reads the model rows again when a new speed arrives.
+let librarySpeedsRun=null,librarySpeedsVersion='';
+function librarySpeedsPause(signal,ms){return new Promise(resolve=>{const timer=setTimeout(done,ms);function done(){clearTimeout(timer);signal.removeEventListener('abort',done);resolve()}signal.addEventListener('abort',done,{once:true})})}
+async function librarySpeedsFollow(run){while(!run.signal.aborted){try{const o=await call('/inference/speeds/observe?'+new URLSearchParams({version:librarySpeedsVersion}),undefined,run.signal);if(run.signal.aborted)return;if(o.outcome==='changed'){const first=!librarySpeedsVersion;librarySpeedsVersion=o.version||'';if(!first)await libraryRead()}else if(o.outcome!=='unchanged')await librarySpeedsPause(run.signal,5000)}catch(e){if(run.signal.aborted)return;await librarySpeedsPause(run.signal,5000)}}}
+function librarySpeedsStart(){if(librarySpeedsRun||document.visibilityState==='hidden'||typeof AbortController==='undefined')return;const run=new AbortController();librarySpeedsRun=run;librarySpeedsFollow(run).finally(()=>{if(librarySpeedsRun===run)librarySpeedsRun=null})}
+function librarySpeedsStop(){if(librarySpeedsRun){librarySpeedsRun.abort();librarySpeedsRun=null}}
+librarySpeedsStart();
+if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){window.addEventListener('pagehide',librarySpeedsStop);window.addEventListener('pageshow',librarySpeedsStart)}
+if(typeof document.addEventListener==='function')document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')librarySpeedsStop();else librarySpeedsStart()});
 </script>`

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -50,7 +51,7 @@ func (d *applicationDirectory) captureLegacyProgramEditImage(ctx context.Context
 	proof.held = held
 	proof.first = &applicationV3Source{Program: program, FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}
 	if held.Proof == identity.ProofUnsigned {
-		proof.first.ImageSHA256, err = registryHeldImageSHA256(ctx, held)
+		proof.first.ImageSHA256, err = oasetup.RegistryHeldImageSHA256(ctx, held)
 		if err != nil {
 			return proof, programUnverifiedReason
 		}
@@ -81,7 +82,7 @@ func (proof legacyProgramImageEdit) recheck(ctx context.Context, s *applicationV
 		return programUnverifiedReason
 	}
 	if proof.source.MachineCore {
-		held, ok := proof.held.(*heldApplicationManifest)
+		held, ok := proof.held.(*oasetup.HeldApplicationManifest)
 		if !ok {
 			return programUnverifiedReason
 		}

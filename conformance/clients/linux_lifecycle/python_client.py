@@ -18,13 +18,16 @@ from abstraction.ipc import FrameError  # noqa: E402
 from abstraction.facade.client import Machine, ResolutionError  # noqa: E402
 from abstraction.facade import Scope
 import abstraction.job.acceptance as job  # noqa: E402
+import abstraction.job.recipes as recipes  # noqa: E402
 import abstraction.download.request as download  # noqa: E402
 
 RECONCILIATION = ["abstraction.job/reconciliation@1"]
 
 
 def bind(seconds):
-    return Machine(deadline=time.monotonic() + seconds).resolve_job_operations(guarantees=RECONCILIATION, scope=Scope.LOCAL)
+    """The resolved job service's binding, under installation-selected trust."""
+    return Machine(deadline=time.monotonic() + seconds).resolve_service(
+        "abstraction.job/operations@1", guarantees=RECONCILIATION, scope=Scope.LOCAL)
 
 
 def report(label, result):
@@ -40,7 +43,7 @@ def main():
     if mode == "submit" and len(args) == 4:
         url, size, digest, key = args
         jobs = bind(15)
-        window = jobs.get_history_window()
+        window = job.RecoverableAcceptanceClient(jobs).get_history_window()
         identity = job.RequestIdentity(key=key, history_epoch=window.history_epoch)
         artifact = download.Artifact(digest="" if digest == "-" else digest, size=int(size))
         request = download.Request(artifact=artifact, sources=[download.Source(scheme="http", locator=url)])
@@ -48,22 +51,22 @@ def main():
                                     required_guarantees=RECONCILIATION)
         print("IDENTITY", identity.key, identity.history_epoch, flush=True)
         try:
-            report("ACCEPTED", jobs.submit(submission))
+            report("ACCEPTED", job.RecoverableAcceptanceClient(jobs).submit(submission))
         except FrameError as error:
             print("UNKNOWN frame", error.status, flush=True)
-            report("RECONCILED", bind(15).reconcile(identity))
+            report("RECONCILED", job.RecoverableAcceptanceClient(bind(15)).reconcile(identity))
         return 0
     if mode == "result" and len(args) == 4:
         key, epoch, operation, seconds = args
         deadline = time.monotonic() + int(seconds)
         jobs = bind(int(seconds))
         identity = job.RequestIdentity(key=key, history_epoch=epoch)
-        recovered = jobs.reconcile(identity)
+        recovered = job.RecoverableAcceptanceClient(jobs).reconcile(identity)
         report("RECONCILED", recovered)
         if recovered.outcome != "accepted" or recovered.receipt.operation_id != operation:
             return 4
         while True:
-            observed = jobs.observe_work(identity)
+            observed = job.OperationControlClient(jobs).observe_work(identity)
             if observed.outcome != "observed":
                 raise RuntimeError("operation unobservable: " + observed.outcome)
             if observed.snapshot.receipt.operation_id != operation:
@@ -77,7 +80,8 @@ def main():
                 raise RuntimeError("observation budget expired")
             time.sleep(0.1)
         output = io.BytesIO()
-        copied = jobs.copy_result(identity, output)
+        copied = recipes.copy_result(jobs, recipes.CopyResultInput(
+            identity=identity, owner=recovered.receipt.logical_owner, destination=output, parallel=16)).written
         body = output.getvalue()
         if copied != len(body):
             raise RuntimeError("copy count differs")

@@ -37,10 +37,6 @@ func TestSelfRegisteredConnectorNameReadsAsItself(t *testing.T) {
 	if got := messagePartyTitle(names, evil, name); got != "evil" {
 		t.Errorf("message party reads %q", got)
 	}
-	records := &applicationRequestRecords{publisher: func(string) string { return "Publisher: not verified." }}
-	if got := records.ownApplicationPublisher(evil); got != "Publisher: not verified." {
-		t.Errorf("pending request publisher %q", got)
-	}
 	// The same entry registered by Setup for a program outside its folder is
 	// no connector either.
 	names = newProgramTitler([]fwire.ApplicationEntry{{Scope: fwire.ScopeLocal,
@@ -120,10 +116,6 @@ func TestUnsignedFileUnderAFreeConnectorNameReadsAsItself(t *testing.T) {
 	if (*programTitler)(nil).oaOwnProgram(planted) {
 		t.Error("the planted file is own for the nil titler")
 	}
-	records := &applicationRequestRecords{publisher: func(string) string { return "Publisher: not verified." }}
-	if got := records.ownApplicationPublisher(planted); got != "Publisher: not verified." {
-		t.Errorf("the planted file lost its Publisher line: %q", got)
-	}
 	signedByPanelSigner(t, planted)
 	if got := newProgramTitler(nil).name(planted); got != "Codex" || !(*programTitler)(nil).oaOwnProgram(planted) {
 		t.Errorf("a signed image reads %q", got)
@@ -162,10 +154,6 @@ func TestDigestNamedCopyInConnectorFolderReadsAsItself(t *testing.T) {
 		}
 		if got := newProgramTitler(nil).name(copied); got == "Claude" || newProgramTitler(nil).oaOwnProgram(copied) {
 			t.Errorf("%s reads %q by its file alone", leaf, got)
-		}
-		records := &applicationRequestRecords{publisher: func(string) string { return "Publisher: not verified." }}
-		if got := records.ownApplicationPublisher(copied); got != "Publisher: not verified." {
-			t.Errorf("%s lost its Publisher line: %q", leaf, got)
 		}
 		// Setup's own registration of a Darwin digest image under its
 		// routing name reads as the agent. The file holds the complete digest.
@@ -251,8 +239,8 @@ func TestProviderProductTitlesNeedAShippedDeclaration(t *testing.T) {
 		state       providerState
 		title, does string
 	}{
-		{declared("lemonade-image", filepath.Join(machine, "lemonaded.exe"), evil, fwire.ProductStandingProduct), "Lemonade", "Pictures, speech and transcription"},
-		{declared("modelhost", filepath.Join(machine, "modelhostd.exe"), "installation", fwire.ProductStandingProduct), "llama.cpp", "Runs chat models on this device"},
+		{declared("lemonade-image", filepath.Join(machine, "lemonaded.exe"), evil, fwire.ProductStandingProduct), "Lemonade Image", "Pictures, transcription and speech"},
+		{declared("modelhost", filepath.Join(machine, "modelhostd.exe"), "installation", fwire.ProductStandingProduct), "llama.cpp", "Chat and embeddings"},
 		{declared("localai", filepath.Join(machine, "inventoryd.exe"), evil, fwire.ProductStandingThirdParty), "Localai", general},
 		{declared("localai", filepath.Join(machine, "inventoryd.exe"), evil, 0), "Localai", general},
 		{declared("lemonade-image", filepath.Join(machine, "lemonaded.exe"), "installation", 0), "Lemonade image", general},

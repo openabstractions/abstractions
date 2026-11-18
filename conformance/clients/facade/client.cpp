@@ -52,17 +52,17 @@ int main(int argc, char** argv) {
             machine = machine.with_server_expectation(oa_fixture::host(program));
         }
         if (mode == "absent") {
-            absent([&] { machine.resolve_logging_sink().write(record_of(0, "must not create local storage")); });
-            absent([&] { machine.resolve_config_reader().read({}); });
+            absent([&] { machine.resolve_logging_sink()->write(record_of(0, "must not create local storage")); });
+            absent([&] { machine.resolve_config_reader()->read({}); });
             absent([&] { machine.resolve_logging_reader().read(""); });
-            absent([&] { machine.resolve_config_editor().read_user(); });
+            absent([&] { machine.resolve_config_editor()->read_user(); });
             absent([&] { machine.resolve_router().models(); });
             absent([&] { machine.resolve_router().hosts(); });
             absent([&] { abstraction::router::PickRequest r; r.model = "qwen2.5"; machine.resolve_router().pick(r); });
             std::cout << "PASS: all facade services absent, no fallback\n";
             return 0;
         }
-        const auto config = machine.resolve_config_reader().read({});
+        const auto config = machine.resolve_config_reader()->read({});
         require(config.store == (mode == "changed" ? "changed by service owner" : "service-owned store"),
                 "facade did not read the service provider's configuration");
         require(config.origins.store.rung == "user" && !config.origins.store.path.empty(),
@@ -75,22 +75,22 @@ int main(int argc, char** argv) {
         }
         require(mode == "all", "unknown mode");
         auto editor = machine.resolve_config_editor();
-        const auto original = editor.read_user();
+        const auto original = editor->read_user();
         require(original.values.store == "service-owned store", "editor copied run or machine values");
         auto updated = original.values;
         updated.off["editor-proof"] = "temporary test setting";
-        const auto applied = editor.replace_user(original.revision, updated);
+        const auto applied = editor->replace_user(original.revision, updated);
         require(applied.outcome == "applied",
                 "revision-checked edit was not applied");
-        const auto conflict = editor.replace_user(original.revision, original.values);
+        const auto conflict = editor->replace_user(original.revision, original.values);
         require(conflict.outcome == "conflict",
                 "stale edit silently overwrote settings");
-        require(machine.resolve_config_reader().read({}).off.at("editor-proof") == "temporary test setting",
+        require(machine.resolve_config_reader()->read({}).off.at("editor-proof") == "temporary test setting",
                 "reader and editor disagree about service-owned settings");
-        const auto restored = editor.replace_user(applied.snapshot.revision, original.values);
+        const auto restored = editor->replace_user(applied.snapshot.revision, original.values);
         require(restored.outcome == "applied",
                 "failed to restore fixture settings");
-        machine.resolve_logging_sink().write(record_of(0, "facade to Go service\nsecond line \xE2\x98\x83", {{"binding", "facade"}, {"empty", ""}}));
+        machine.resolve_logging_sink()->write(record_of(0, "facade to Go service\nsecond line \xE2\x98\x83", {{"binding", "facade"}, {"empty", ""}}));
         const auto deadline=abstraction::ipc::Clock::now()+std::chrono::seconds(2);
         auto history=machine.resolve_logging_reader({},abstraction::facade::Scope::Local,deadline);
         abstraction::logging::Page page;

@@ -35,6 +35,17 @@ func registryTurnOnRows(list fwire.DeclarationList) map[string]registryProviderT
 }
 
 func turnOnRegistryProvider(ctx context.Context, registry *fwire.RegistryClient, name, revision string) (fwire.DeclarationChange, error) {
+	return setRegistryProvider(ctx, registry, name, revision, true)
+}
+
+// turnOffRegistryProvider is the person's Turn off of a provider that is on:
+// its program registration is disabled through SetEnabled, which takes back
+// what its Allow gave. A provider with no program registration is refused.
+func turnOffRegistryProvider(ctx context.Context, registry *fwire.RegistryClient, name, revision string) (fwire.DeclarationChange, error) {
+	return setRegistryProvider(ctx, registry, name, revision, false)
+}
+
+func setRegistryProvider(ctx context.Context, registry *fwire.RegistryClient, name, revision string, enabled bool) (fwire.DeclarationChange, error) {
 	legacy := registry.WithContext(ctx)
 	current, err := panelMachine().ResolveRegistryV3(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -61,14 +72,17 @@ func turnOnRegistryProvider(ctx context.Context, registry *fwire.RegistryClient,
 		return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeUnavailable}, nil
 	}
 	if page.Revision != revision || !slices.ContainsFunc(page.Declarations, func(row fwire.DeclarationState) bool {
-		return row.Declaration.Name == name && registryProviderOff(row)
+		return row.Declaration.Name == name && registryProviderOff(row) == enabled
 	}) {
 		return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeConflict, Reason: "revision", Revision: page.Revision}, nil
 	}
-	if selected == "" {
+	if selected == "" && enabled {
 		return legacy.TurnOnDeclaration(name, revision)
 	}
-	change, err := current.WithContext(ctx).SetEnabled(selected, registration.FacetReference{Kind: registration.FacetKindProvider, Name: name}, true)
+	if selected == "" {
+		return fwire.DeclarationChange{Outcome: fwire.DeclarationEditOutcomeUnavailable, Reason: "registration_review"}, nil
+	}
+	change, err := current.WithContext(ctx).SetEnabled(selected, registration.FacetReference{Kind: registration.FacetKindProvider, Name: name}, enabled)
 	if err != nil {
 		return fwire.DeclarationChange{}, err
 	}

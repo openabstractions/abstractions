@@ -2,16 +2,18 @@
 
 package main
 
-func applicationV3HeldKey(h *heldApplicationManifest) string {
+import "github.com/openabstractions/abstractions/serve/internal/oasetup"
+
+func applicationV3HeldKey(h *oasetup.HeldApplicationManifest) string {
 	if h == nil {
 		return ""
 	}
-	return h.key
+	return h.Key
 }
 
-func applicationV3HeldProgram(h *heldApplicationManifest) string {
+func applicationV3HeldProgram(h *oasetup.HeldApplicationManifest) string {
 	if h == nil {
 		return ""
 	}
-	return h.program
+	return h.Program
 }

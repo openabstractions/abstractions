@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,42 +13,7 @@ import (
 	"sort"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
-)
-
-// Installation declarations: the declaration files the installation places in
-// a directory named `declarations` beside the installed runtime executable,
-// read at start and listed as declared by the installation (facade
-// CONTRACT.md FAC-R7, VISION 2026-09-22 on optional features). The rule is the
-// operator siblings' rule: whatever directory holds `openabstractions` holds
-// them, so both layouts work with no post-install step.
-//
-//	Windows, per-user or machine   <install>\tools\declarations\<name>.json
-//	Linux and macOS, per-user      ~/.local/bin/declarations/<name>.json
-//
-// An operator never withdraws one: `Withdraw` and `RemoveHost` disable it by
-// name in <state>/declarations-disabled.json, so a reinstall that writes the
-// file again does not resurrect the operator's removal. A later `Declare` or
-// `AddHost` of that name enables it again.
-//
-// A shipped file cannot carry an absolute program path, because the install
-// location is chosen when the package is installed. A provider declaration
-// read from this directory may instead name its program as a bare file name
-// with no path separator, which resolves against the tools directory the
-// `declarations` directory sits beside: the same directory `operatorSiblings`
-// resolves the runtime's own operator programs against
-// (`serve/runtime_credentials.go`). The resolved absolute path replaces the
-// shipped name in the declaration the runtime reads, launches and names to
-// its rights rules; a name that resolves to no file is invalid, and the
-// report names the shipped name and the resolved path. An operator's own
-// declaration keeps the absolute-path rule; only a declaration read from
-// this directory resolves a bare name.
-const (
-	installationDeclarationsDir = "declarations"
-	// declaredByInstallation is the declared_by the runtime asserts for every
-	// declaration it read from that directory, whatever the file says.
-	declaredByInstallation = "installation"
-	// disabledDeclarationsFile records the names an operator withdrew.
-	disabledDeclarationsFile = "declarations-disabled.json"
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // Where a declaration came from. The order is its precedence, lowest first:
@@ -66,7 +32,7 @@ var installationDeclarationPath = func() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(filepath.Clean(exe)), installationDeclarationsDir), nil
+	return filepath.Join(filepath.Dir(filepath.Clean(exe)), oasetup.InstallationDeclarationsDir), nil
 }
 
 // disabledDeclarations is the names an operator withdrew, and the file's bytes
@@ -187,10 +153,36 @@ func (p *runtimeProviders) readInstalledDeclarationsObserved(digest io.Writer, e
 	if err != nil {
 		return nil, err
 	}
+	files = withInstalledResidency(p.installation, files)
 	for i := range files {
-		files[i].DeclaredBy, files[i].Source = declaredByInstallation, declarationSourceInstallation
+		files[i].DeclaredBy, files[i].Source = oasetup.DeclaredByInstallation, declarationSourceInstallation
 	}
-	return files, nil
+	return append(files, p.readPackageDeclarations(digest, evidence, declaredNames(files))...), nil
+}
+
+// withInstalledResidency is files with model residency's installation
+// declaration added when residencyd sits in the tools directory beside
+// declarationsDir and no file names residency: its state folder is the
+// person's own provider state, it holds memory and card:0, and it lends to
+// the shipped engines the runtime names at launch, on the endpoint the
+// runtime names. A registry line named
+// residency shadows it, and a person's turning residency off applies to it
+// by name.
+func withInstalledResidency(declarationsDir string, files []providerFile) []providerFile {
+	if slices.ContainsFunc(files, func(f providerFile) bool { return f.Declaration.Name == residencyName }) {
+		return files
+	}
+	tools := filepath.Dir(declarationsDir)
+	d := residencyDeclaration(hostSettings{program: filepath.Join(tools, residencyProgram)}, nil)
+	if d == nil || !identity.SamePathName(filepath.Dir(d.Program), filepath.Clean(tools)) {
+		return files
+	}
+	// The runtime names the supervised endpoint at launch, as for every
+	// installation declaration.
+	if i := slices.Index(d.Arguments, argEndpoint); i >= 0 && i+1 < len(d.Arguments) {
+		d.Arguments[i+1] = providerEndpointToken
+	}
+	return append(files, providerFile{Version: providerFileVersion, Declaration: declarationOf(*d)})
 }
 
 // resolveBundledProgram resolves a bare program name shipped in a

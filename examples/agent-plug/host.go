@@ -52,8 +52,8 @@ func Home() string {
 	if home := os.Getenv(HomeVariable); home != "" {
 		return home
 	}
-	config, err := os.UserConfigDir()
-	if err != nil {
+	config := plug.ReadPersonFolders().Config
+	if config == "" {
 		return ""
 	}
 	return filepath.Join(config, "example-agent")

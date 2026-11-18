@@ -15,6 +15,36 @@ enum AcquireOutcome
   Invalid
   Forbidden
 class DispatchError
+enum EndpointDescriptionOutcome
+  Described
+  Forbidden
+  Unavailable
+  Invalid
+  Unsupported
+enum EndpointProducerCheckState
+  Current
+  Repaired
+  Stale
+  Refused
+  Unverified
+enum EndpointRefusalAsk
+  Available
+  None
+enum EndpointRefusalDecision
+  Denied
+  NotGranted
+  PersonOnly
+enum EndpointRefusalSource
+  Rights
+  Credentials
+  License
+  Terms
+  Identity
+  Os
+enum EndpointServiceReadiness
+  Ready
+  NotReady
+  Unknown
 enum Evidence
   Verified
   Claimed
@@ -28,12 +58,14 @@ enum GroupChangeOutcome
   Unavailable
   Forbidden
 class LeasesClient
+  withDescription(description)
   acquireFor(subject, resource, amount, waitMs)
   acquire(resource, amount, waitMs)
   acquireRequest(request, resource, amount, waitMs)
   observePending(request, revision, waitMs)
   acquireFree(resource, amount)
   renew(lease)
+  renewWithUsed(lease, used)
   release(lease)
   observe(cursor, waitMs)
   answer(request, answer, reason)
@@ -84,6 +116,8 @@ object TableService {wireName, Client}
 enum YieldAnswer
   Yielded
   Refused
+string actionHold
+string actionYield
 function decode(data)
 function decodeAcquireFreeResult(data)
 function decodeAcquireResult(data)
@@ -139,6 +173,37 @@ function newAnswerCallResult()
   answer
 function newAnswerResult()
   recorded
+function newEndpointDescription()
+  outcome
+  program
+  version
+  services
+  refusal
+  reason
+  checks
+function newEndpointDescriptionResult()
+  value
+function newEndpointProducerCheck()
+  kind
+  copy
+  state
+  reason
+  checked
+function newEndpointRefusalDetail()
+  source
+  decision
+  ask
+  action
+  question
+  credential
+  retryAfterMs
+function newEndpointServiceState()
+  service
+  readiness
+  reason
+  guarantees
+  capabilities
+  definitionHash
 function newGroupChangeResult()
   outcome
   borrowers
@@ -154,6 +219,7 @@ function newHolder()
 function newHoldersResult()
   outcome
   state
+function newIdempotencyKey()
 function newLease()
   id
   resource
@@ -205,8 +271,12 @@ function newYieldRequest()
   lease
 function resolveResourceLeases(machine, options)
 function resolveResourceTable(machine, options)
+string resourceAwake
 const resourceErrorCodes
 string resourceLeasesContract
 string resourceTableContract
+string revokedReason
 function toJson(kind, value)
+string unloadApp
+string unloadPerson
 const yieldCauses

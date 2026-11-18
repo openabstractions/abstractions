@@ -54,13 +54,9 @@ func zipPackage(t *testing.T, dir string) (string, int64, string) {
 	return archive, int64(len(data)), hex.EncodeToString(sum[:])
 }
 
-// Stage E2's admission (ruling 46.4, design 3.8): a package installs from
-// the archive the Catalog pins into OA's engine folder, and the runtime
-// serves its serve-package declaration from there. The same package by
-// any other path, and an admitted folder whose manifest changed, stay
-// packages served by path; an archive other than the Catalog's installs
-// nothing.
-func TestCatalogPackageInstallsAndIsAdmittedOnlyFromTheEngineFolder(t *testing.T) {
+// A package installs from the archive the Catalog pins into OA's engine
+// folder; an archive other than the Catalog's installs nothing.
+func TestCatalogPackageInstallsOnlyFromItsPinnedArchive(t *testing.T) {
 	pkg := enginePackageFixture(t, "catalog-engine", "cpu")
 	manifest, err := os.ReadFile(filepath.Join(pkg, enginePackageManifest))
 	if err != nil {
@@ -88,22 +84,8 @@ func TestCatalogPackageInstallsAndIsAdmittedOnlyFromTheEngineFolder(t *testing.T
 	if want := filepath.Join(root, "catalog-engine", "0.1.0"); dir != want {
 		t.Fatalf("installed in %s, want %s", dir, want)
 	}
-	declaration := func(folder string) providerDeclaration {
-		return providerDeclaration{Name: "engine-catalog-engine", Program: filepath.Join(t.TempDir(), "modelhostd.exe"),
-			Arguments: []string{servePackageCommand, "--endpoint", providerEndpointToken, "--package", folder}}
-	}
-	var providers *runtimeProviders
-	if providers.refusesByPath(declaration(dir)) {
-		t.Fatal("the runtime refuses the admitted package")
-	}
-	if !providers.refusesByPath(declaration(pkg)) {
-		t.Fatal("the runtime serves the same package from its build folder")
-	}
-	if err := os.WriteFile(filepath.Join(dir, enginePackageManifest), append(manifest, ' '), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !providers.refusesByPath(declaration(dir)) {
-		t.Fatal("the runtime serves an admitted folder whose manifest changed")
+	if _, ok := admittedAt(dir, entry); !ok {
+		t.Fatal("the installed package's manifest is not the Catalog's")
 	}
 }
 
@@ -165,16 +147,5 @@ func TestCatalogArchiveIsFetchedThroughTheDownloadService(t *testing.T) {
 	wrong.Archive.SHA256 = strings.Repeat("1", 64)
 	if _, err := fetchEngineArchive(w, "engine install", source, machine, wrong, root, io.Discard); err == nil {
 		t.Fatal("bytes other than the Catalog's pin were fetched")
-	}
-}
-
-func TestEngineInstallLeavesCoreStagedPackagesToSetup(t *testing.T) {
-	var out, diagnostics bytes.Buffer
-	err := engineInstall([]string{"llama.cpp-vulkan"}, &out, &diagnostics)
-	if err == nil || !strings.Contains(diagnostics.String(), `the engine Catalog has no package "llama.cpp-vulkan"`) {
-		t.Fatalf("engine install llama.cpp-vulkan: %v %q", err, diagnostics.String())
-	}
-	if _, ok := catalogEntry("llama.cpp-vulkan", ""); !ok {
-		t.Fatal("the catalogue no longer lists llama.cpp-vulkan for Setup")
 	}
 }

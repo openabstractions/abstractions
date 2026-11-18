@@ -6,7 +6,6 @@ import (
 
 	inference "github.com/openabstractions/abstraction-inference/go"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // TestManagedBindingsDropRemovedDeclaration checks that a binding the last
@@ -26,17 +25,17 @@ func TestManagedBindingsDropRemovedDeclaration(t *testing.T) {
 
 // TestManagedBindingsKeepADeclarationThePassSkips checks that a router host
 // an earlier pass built still answers without the providers lock after a
-// later pass builds no host for its declaration, as while its program is
-// missing.
+// later pass builds no servable host for its declaration, as while its
+// program is missing.
 func TestManagedBindingsKeepADeclarationThePassSkips(t *testing.T) {
 	f := newDeclarerFixture(t)
-	d := setupDeclaration(product.ModelHost, f.program("modelhostd.exe"), t.TempDir())
+	d := setupDeclaration("example-image", f.program("example-provider.exe"), t.TempDir())
 	d.Contracts = []string{inference.Contract}
 	d.Models = []string{"model"}
 	d.Resources = []string{"card:0", "profile:chat"}
 	f.declare(t, f.program("Abstraction Panel.exe"), d)
 	f.p.mu.Lock()
-	supervisor := f.p.supervisors[product.ModelHost]
+	supervisor := f.p.supervisors["example-image"]
 	if supervisor != nil {
 		supervisor.endpoint = `\\.\pipe\modelhost-managed-skip`
 	}
@@ -45,7 +44,7 @@ func TestManagedBindingsKeepADeclarationThePassSkips(t *testing.T) {
 		t.Fatal("the declared model host has no supervisor")
 	}
 	hosts := f.p.nativeInferenceHosts()
-	i := slices.IndexFunc(hosts, func(h *router.Host) bool { return h.Name == product.ModelHost })
+	i := slices.IndexFunc(hosts, func(h *router.Host) bool { return h.Name == "example-image" })
 	if i < 0 {
 		t.Fatalf("the declared model host built no native router host: %v", hosts)
 	}
@@ -53,8 +52,12 @@ func TestManagedBindingsKeepADeclarationThePassSkips(t *testing.T) {
 	supervisor.mu.Lock()
 	supervisor.missing = true
 	supervisor.mu.Unlock()
-	if slices.ContainsFunc(f.p.nativeInferenceHosts(), func(h *router.Host) bool { return h.Name == product.ModelHost }) {
-		t.Fatal("the pass still built the model host while its program is missing")
+	// While the program is missing, the pass lists the models on a host that
+	// names the missing program and serves nothing.
+	if slices.ContainsFunc(f.p.nativeInferenceHosts(), func(h *router.Host) bool {
+		return h.Name == "example-image" && (h == built || h.Unavailable == nil || h.Unavailable() == "")
+	}) {
+		t.Fatal("the pass still built a servable model host while its program is missing")
 	}
 
 	f.p.mu.Lock()

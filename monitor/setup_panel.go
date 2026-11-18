@@ -6,7 +6,7 @@ import (
 	"errors"
 	jobwire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -120,7 +120,7 @@ type setupDisk struct {
 var setupInstallDisk = setup.InstallDisk
 
 // setupPictureEngine is a picture app's engine in a plan: the one the plan
-// uses, the one that fits this computer best, and the choices Change offers.
+// uses, the one that fits this PC best, and the choices Change offers.
 type setupPictureEngine struct {
 	App     setup.AppID   `json:"app"`
 	Engine  setup.AppID   `json:"engine"`
@@ -295,7 +295,7 @@ func fixedSetupEngine(engine setup.AppID) (setup.AppID, error) {
 }
 
 func (p *servicePanel) setupModelForEngine(ctx context.Context, engine setup.AppID) (setupModelController, setup.ModelPlan, error) {
-	plan, open, live, err := setup.FixedPictureController(p.pictureJournal(), engine)
+	plan, open, _, err := setup.FixedPictureController(p.pictureJournal(), engine)
 	if err != nil {
 		return nil, setup.ModelPlan{}, err
 	}
@@ -316,14 +316,7 @@ func (p *servicePanel) setupModelForEngine(ctx context.Context, engine setup.App
 	if err != nil {
 		return nil, setup.ModelPlan{}, err
 	}
-	if live {
-		return controller, controller.ReviewedPlan(), nil
-	}
-	if p.engineControllers == nil {
-		p.engineControllers = map[setup.AppID]setupModelController{}
-	}
-	p.engineControllers[engine] = controller
-	return controller, plan, nil
+	return controller, controller.ReviewedPlan(), nil
 }
 
 // engineInPlan is whether plan selects engine or installs its engine
@@ -367,7 +360,7 @@ func (p *servicePanel) setupRemoveEngine(w http.ResponseWriter, r *http.Request)
 		panelError(w, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Minute)
+	ctx, cancel := setupActionCall(r)
 	defer cancel()
 	state, err := setupStatus(ctx, runner, journal)
 	if err != nil {
@@ -638,7 +631,7 @@ func (p *servicePanel) setupState(w http.ResponseWriter, r *http.Request) {
 	reconcile := setupReconcileProviderRecords
 	go func() {
 		if err := reconcile(context.Background()); err != nil {
-			log.Printf("setup: %v", err)
+			slog.Warn("setup failed", "component", "setup", "cause", err)
 		}
 	}()
 }
@@ -714,7 +707,7 @@ func (p *servicePanel) setupComponentAction(w http.ResponseWriter, r *http.Reque
 		}
 		return
 	}
-	ctx, cancel := setupActionCall(r, phase, recovery)
+	ctx, cancel := setupActionCall(r)
 	defer cancel()
 	action := "advance"
 	if retry {
@@ -773,7 +766,7 @@ func setupSameRootRetry(componentID string, effect setup.Effect) bool {
 // earlier release. It is the explicit recovery action on such a plan; nothing
 // of that plan resumes.
 func (p *servicePanel) setupReconcilePrior(w http.ResponseWriter, r *http.Request, runner setup.Runner, journal setup.Journal, request setupChoiceRequest, current setupPanelStatus) {
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Minute)
+	ctx, cancel := setupActionCall(r)
 	defer cancel()
 	state, err := journal.Load(ctx)
 	if err != nil {
@@ -847,13 +840,7 @@ func (p *servicePanel) setupAdvanceNext(w http.ResponseWriter, r *http.Request) 
 		panelJSON(w, setupAdvanceNextReply{setupPanelStatus: current})
 		return
 	}
-	var phase setup.Phase
-	for _, component := range current.Components {
-		if component.ID == next {
-			phase = component.Effect.Phase
-		}
-	}
-	ctx, cancel := setupActionCall(r, phase, false)
+	ctx, cancel := setupActionCall(r)
 	defer cancel()
 	if err := p.runSetupAction(ctx, next, "advance", func() (setup.Status, error) {
 		return runner.AdvanceAutomaticComponent(ctx, next)
@@ -948,7 +935,7 @@ func (p *servicePanel) setupAddFeature(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "approved setup plan changed; review and approve it again", http.StatusConflict)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Minute)
+	ctx, cancel := setupActionCall(r)
 	defer cancel()
 	engine, err := fixedSetupEngine(request.Engine)
 	if err != nil {
@@ -1119,7 +1106,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "the approved picture setup plan changed; review and approve it again", http.StatusConflict)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Hour)
+	ctx, cancel := setupActionCall(r)
 	defer cancel()
 	var status setup.ModelStatus
 	switch action {
@@ -1212,29 +1199,22 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 				if due, err = setup.PictureDefaultDue(ctx, journal, plan, model); err == nil && !due {
 					pending = false
 					if markErr := setup.MarkPictureDefaultWritten(ctx, journal, plan); markErr != nil {
-						log.Printf("setup: %s picture default: %v", engine, markErr)
+						slog.Warn("{engine} picture default: {cause}", "component", "setup", "engine", engine, "cause", markErr)
 					}
 				}
 			}
 		}
 		if err != nil {
-			log.Printf("setup: %s picture default: %v", engine, err)
+			slog.Warn("{engine} picture default: {cause}", "component", "setup", "engine", engine, "cause", err)
 		}
 		if pending {
-			if err := setupImageDefault(ctx, model); err != nil {
-				http.Error(w, "the picture model is ready; making it the picture model for your apps failed: "+err.Error(), http.StatusConflict)
-				return
-			}
 			mark := setup.MarkStarterDefaultWritten(ctx, journal, engine)
 			if separateToggle {
 				mark = setup.MarkPictureDefaultWritten(ctx, journal, plan)
 			}
 			if mark != nil {
-				log.Printf("setup: %s picture default: %v", engine, mark)
+				slog.Info("{engine} picture default: {mark}", "component", "setup", "engine", engine, "mark", mark)
 			}
-		}
-		if err := setupFillImageDefault(ctx, journal); err != nil {
-			log.Printf("setup: %s picture default: %v", engine, err)
 		}
 	}
 	reply := setupModelReply{Engine: engine, EngineInstalled: installedSetupEngine(mainState, engine), Enabled: true, Available: true, SetupPlanID: mainState.Plan.ID, Plan: fixedPlan, Status: status, Progress: p.modelProgressSnapshot()}
@@ -1268,27 +1248,9 @@ func planAsset(plan setup.ModelPlan, id string) bool {
 	return false
 }
 
-func setupActionTimeout(phase setup.Phase, recovery bool) time.Duration {
-	if recovery || phase == setup.Verified || phase == setup.Installing || phase == setup.Uncertain ||
-		phase == setup.Staged || phase == setup.Checked || phase == setup.Installed || phase == setup.Failed {
-		// A reviewed portable app contains about 62k files and 6 GB expanded.
-		// Give extraction, interrupted-install reconciliation, an update's
-		// activation rehash and an earlier version's removal a finite window
-		// that fits slow user disks without tying it to the short status timeout.
-		return 90 * time.Minute
-	}
-	if phase == setup.Requested {
-		// A completed service download may still need a large verified staging copy.
-		return 30 * time.Minute
-	}
-	return 2 * time.Minute
-}
-
-// setupActionCall outlives the page's request: a step that installs or
-// checks a package finishes and records its phase when the person closes
-// the Panel or leaves the page. On 2026-11-08 a closed page cancelled the
-// shared engine component setup's journal transition after the component itself
-// was ready, and the plan stayed at staged.
-func setupActionCall(r *http.Request, phase setup.Phase, recovery bool) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(r.Context()), setupActionTimeout(phase, recovery))
+// setupActionCall is the context of a Setup step the person started: it
+// installs or checks a package to its end, also after the window closed. Only
+// the person's Cancel or the end of the Panel process ends it.
+func setupActionCall(r *http.Request) (context.Context, context.CancelFunc) {
+	return panelClick(r)
 }

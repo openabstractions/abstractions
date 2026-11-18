@@ -1,0 +1,16 @@
+type Raw string
+const MaxTreeManifestBytes
+type TreeFile struct
+  Path string
+  Size int64
+  SHA256 string
+type TreeManifest struct
+  Files []TreeFile
+func Encode(v *TreeManifest) []byte
+type Refusal struct
+  Word string
+  Offset int
+func (Refusal) Error() string
+func Decode(in []byte) (*TreeManifest, error)
+func ToJSON(v any) (out []byte, err error)
+func FromJSON(data []byte, v any) error

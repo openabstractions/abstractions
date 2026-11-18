@@ -7,6 +7,7 @@ import (
 	"fmt"
 	asks "github.com/openabstractions/abstraction-asks/go"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-identity/remote"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -39,6 +41,10 @@ type messageStartAttempt struct {
 	// Reason is why a start that did not end ready ended as it did. A
 	// refused start recorded without one predates it and is tried again.
 	Reason string `json:",omitempty"`
+	// RulesAt, on a work_not_allowed record, is the position of the
+	// person's rules read after the pass that recorded it made its rights
+	// reads (startReplaces).
+	RulesAt *rightspolicy.DecisionPosition `json:",omitempty"`
 	// Again is when an unsettled start may run again, and Tries how many
 	// times it ran without a final answer. A start that timed out, met a
 	// busy reservation or an app that has not bound yet waits for it.
@@ -200,14 +206,14 @@ func (h *applicationsHost) settleMessageStart(ctx context.Context, key string, r
 }
 
 // The delivery words stored records may carry from earlier releases. A
-// desktop_queue turn runs in the person's Codex app, where OA cannot stop it;
-// a read_only turn was a headless Codex resume while the app was closed.
+// desktop_queue turn runs in the person's desktop app, where OA cannot stop
+// it; a read_only turn was a headless resume while the app was closed.
 const (
 	messageStartDesktopQueue  = "desktop_queue"
 	messageStartReadOnly      = "read_only"
 	messageStartDeliveredCopy = "copy"
-	// messageStartResumed: a closed Claude chat answered in place while no
-	// Claude process ran.
+	// messageStartResumed: a closed chat answered in place while no host
+	// process ran.
 	messageStartResumed = "resumed"
 )
 
@@ -219,11 +225,15 @@ func validMessageStartDelivery(mode string) bool {
 // folder's last segment only.
 const messageStartFolderLimit = 256
 
-// Start states a person or the hop limit sets. Neither runs a turn, and the
-// question waits for an open inbox.
+// Start states that run no turn. The person and the hop limit set stopped and
+// hop_limit, and the question waits for an open inbox. work_not_allowed is a
+// message whose chat's program runs every woken turn with all its own tools
+// and whose sender the person has not let give it work. It is decided again
+// at each pass, and the person's Allow starts a turn for it.
 const (
-	messageStartStopped  = "stopped"
-	messageStartHopLimit = "hop_limit"
+	messageStartStopped        = "stopped"
+	messageStartHopLimit       = "hop_limit"
+	messageStartWorkNotAllowed = "work_not_allowed"
 )
 
 type messageStartCharge struct {
@@ -233,7 +243,7 @@ type messageStartCharge struct {
 
 func validMessageStart(start *messageStartAttempt, kind msg.Kind) bool {
 	_, resource := grants.MessageStartResource(start.Resource)
-	return (kind == msg.KindQuestion || kind == msg.KindNote) && resource && agentHex(start.Attempt, 32) && start.At > 0 && len(start.State) <= 64 && len(start.Folder) <= messageStartFolderLimit && utf8.ValidString(start.Folder) && (start.Delivery == "" || validMessageStartDelivery(start.Delivery))
+	return (kind == msg.KindQuestion || kind == msg.KindNote) && resource && oasetup.AgentHex(start.Attempt, 32) && start.At > 0 && len(start.State) <= 64 && len(start.Folder) <= messageStartFolderLimit && utf8.ValidString(start.Folder) && (start.Delivery == "" || validMessageStartDelivery(start.Delivery))
 }
 
 func messageStartAttemptID(key, token string) string {
@@ -277,7 +287,7 @@ func messageStartResourceWorded(receiver, wording string) string {
 	return "app:" + receiver + "/start:" + messageDigest(string(raw))
 }
 
-// messagePairedStartResource admits a paired computer's sender by its
+// messagePairedStartResource admits a paired PC's sender by its
 // runtime's pinned subject and current pairing generation, never by the
 // program name it claims. A new pairing asks again.
 func messagePairedStartResource(peerKey, generation, receiver string) string {
@@ -285,7 +295,7 @@ func messagePairedStartResource(peerKey, generation, receiver string) string {
 	return "app:" + receiver + "/start:" + messageDigest(string(raw))
 }
 
-// earlierPairedStartResource is a paired computer's start resource as 0.9.0
+// earlierPairedStartResource is a paired PC's start resource as 0.9.0
 // and its previews computed it.
 func earlierPairedStartResource(peerKey, generation string, target applicationMessageStartRequest) string {
 	raw, _ := json.Marshal(append(append([]any{"paired", peerKey, generation}, earlierStartTarget(target)...), messageStartWording()))
@@ -330,7 +340,7 @@ type messageStartConsent struct {
 	// earlier are the resources earlier releases computed for this sender
 	// and receiver. They are read only for a person's Never allow.
 	earlier []string
-	current  func(context.Context) error
+	current func(context.Context) error
 }
 
 func (h *applicationsHost) messageStartConsent(ctx context.Context, r *messageRecord, target applicationMessageStartRequest) (messageStartConsent, bool) {
@@ -364,7 +374,7 @@ func (h *applicationsHost) captureMessageStartConsent(ctx context.Context, r *me
 	if source.Outcome == applications.OutcomeUnavailable {
 		return messageStartConsent{}, errors.New("messages: startup sender enrollment unavailable")
 	}
-	if source.Enrollment == nil || source.Enrollment.State != applications.AgentEnrollmentStateEnrolled || !samePrograms(sourceImage.Program, r.Actor.Program) {
+	if source.Enrollment == nil || source.Enrollment.State != applications.AgentEnrollmentStateEnrolled || !oasetup.SamePrograms(sourceImage.Program, r.Actor.Program) {
 		return messageStartConsent{}, errMessageStartIneligible
 	}
 	captured := capturedMessageAgent(*source.Enrollment, sourceImage)
@@ -374,16 +384,16 @@ func (h *applicationsHost) captureMessageStartConsent(ctx context.Context, r *me
 	}
 	return messageStartConsent{subject: subject, resource: messageStartResource(target.Application), earlier: []string{earlierStartResourceWorded(captured, target, messageStartWording()),
 		earlierStartResourceWorded(captured, target, messageStartPreviousWording()), earlierStartLegacyResource(captured, target)}, current: func(checkCtx context.Context) error {
-			var image applicationAgentImage
-			native := h.directory.currentAgentEnrollmentImage(checkCtx, r.Actor.Application, &image)
-			if native.Outcome == applications.OutcomeUnavailable {
-				return errors.New("messages: startup sender enrollment unavailable")
-			}
-			if native.Enrollment == nil || capturedMessageAgent(*native.Enrollment, image) != captured {
-				return errors.New("messages: startup sender changed")
-			}
-			return nil
-		}}, nil
+		var image applicationAgentImage
+		native := h.directory.currentAgentEnrollmentImage(checkCtx, r.Actor.Application, &image)
+		if native.Outcome == applications.OutcomeUnavailable {
+			return errors.New("messages: startup sender enrollment unavailable")
+		}
+		if native.Enrollment == nil || capturedMessageAgent(*native.Enrollment, image) != captured {
+			return errors.New("messages: startup sender changed")
+		}
+		return nil
+	}}, nil
 }
 
 // messageStartDecision decides a start permit for consent. A start runs only
@@ -391,6 +401,39 @@ func (h *applicationsHost) captureMessageStartConsent(ctx context.Context, r *me
 // earlierDenied reports a "Never allow" given under an earlier form, which
 // stays in force: nobody is asked again. A permit given under an earlier
 // sentence does not carry over and is asked again once.
+// messageStartClaiming, when set, runs as a pass that decided its start
+// permitted is about to claim it. Only tests set it.
+var messageStartClaiming func(key string)
+
+// messageRulesPosition is the current position of the person's rules, read
+// ahead of a pass's rights reads. It reports false when the rules cannot be
+// read or keep no order.
+func (h *applicationsHost) messageRulesPosition(ctx context.Context) (rightspolicy.DecisionPosition, bool) {
+	if h.messageRights == nil || h.messageRights.policy == nil {
+		return rightspolicy.DecisionPosition{}, false
+	}
+	at, err := h.messageRights.policy.DecisionPositionContext(ctx)
+	return at, err == nil && at.Epoch != ""
+}
+
+// startReplaces reports whether a pass whose rights reads started at from,
+// and which read the message's start as read (nil when it read none), may
+// replace the work_not_allowed record prior with its claim. A pass that read
+// that very record replaces it: its rules reads came after the record's.
+// Otherwise prior's position decides: the pass's reads started at or after
+// the position read once the recording pass had made its reads, in the same
+// order of the rules. A pass that read older rules, a record without a
+// position (rules without an order, a record from an earlier release, an
+// open chat's record) or one from another order of the rules (a file reset
+// or replaced since) is no replacement; a pass that reads the record is.
+// No Allow is lost: the pass a commit triggers starts after that commit.
+func startReplaces(prior, read *messageStartAttempt, from rightspolicy.DecisionPosition, known bool) bool {
+	if read != nil && read.Attempt == prior.Attempt && read.State == prior.State && read.At == prior.At {
+		return true
+	}
+	return prior.RulesAt != nil && known && from.NotBefore(*prior.RulesAt)
+}
+
 func (h *applicationsHost) messageStartDecision(ctx context.Context, consent messageStartConsent) (decision rights.Decision, earlierDenied bool) {
 	decision = h.messageRights.decide(ctx, consent.subject, grants.ApplicationMessageStartAction, consent.resource)
 	if decision.Outcome != rights.DecisionOutcomeNotGranted {
@@ -515,10 +558,12 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		return err
 	}
 	// A paired sender may wake an existing conversation only; the recipe's own
-	// headless start stays with native senders on this computer.
+	// headless start stays with native senders on this PC.
 	if !messageStartKind(request.Kind.String()) || r.Actor.Remote != nil && !messageCanonicalChatContext(request.Context) || r.Alias || r.Control {
 		return nil
 	}
+	// The rules this pass reads stand at or after this position.
+	rulesFrom, rulesKnown := h.messageRulesPosition(ctx)
 	canonical := messageCanonicalChatContext(request.Context)
 	application := strings.TrimPrefix(request.To, "app:")
 	attach := request.Context
@@ -581,6 +626,13 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		copied.Start = nil
 		r = &copied
 	}
+	if r.Start != nil && r.Start.State == messageStartWorkNotAllowed && replaced.Attempt == "" {
+		// Decided again: a claim replaces this attempt.
+		replaced = *r.Start
+		copied := *r
+		copied.Start = nil
+		r = &copied
+	}
 	if r.Start != nil && r.Start.State != "" {
 		if canonical {
 			log.Printf("messages: no wake for %s chat %s: a start was already decided (%s)", request.To, request.Context, r.Start.State)
@@ -620,7 +672,12 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		return skip("the chat is open")
 	}
 	if canonical {
-		reconnecting, err := h.directory.chatReconnecting(ctx, application, attach)
+		// The chat waits at most until the message ends.
+		until := r.ExpiresUnixMs
+		if request.AnswerByUnixMs > 0 && request.AnswerByUnixMs < until {
+			until = request.AnswerByUnixMs
+		}
+		reconnecting, err := h.directory.chatReconnecting(ctx, application, attach, time.UnixMilli(until))
 		if err != nil {
 			return err
 		}
@@ -660,20 +717,50 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		return nil
 	}
 	session, known := applicationAttachSession{}, attach == ""
+	wakeAsks := false
+	// A woken turn's level is the level of the earliest waiting message the
+	// chat can hold; runLead is that
+	// message. A message the chat cannot hold starts no turn.
+	turnFull, runLead := false, ""
 	if canonical && target.Integration != nil {
+		if err := target.Integration.proofUnknown; err != nil {
+			// A proof that could not be read now is no answer: the start
+			// is decided again later, and nobody is asked.
+			return fmt.Errorf("messages: the declaration of %s could not be proven now: %w", application, err)
+		}
+		receiving := messageStateReceiver(r, request)
+		holdsReply := target.Integration.holdsReplyOnly()
+		// The declaration read when the start was prepared decides the
+		// turn's level and its wake.
+		wake := receiverWake{declared: target.Integration}
+		turnFull = h.messageToolLevel(ctx, r, receiving.Account, application, target.Descriptor.Program, wake)
+		runLead = key
+		if turnFull || holdsReply {
+			leadKey, _, leadFull, found, err := h.chatRunLead(ctx, receiving, target.Descriptor.Program, holdsReply, wake)
+			if err != nil {
+				return fmt.Errorf("messages: earliest waiting message of %s: %w", application, err)
+			}
+			if found {
+				turnFull, runLead = leadFull, leadKey
+			}
+		}
 		// An integration wakes its own chats. The decision reads the
 		// integration's published host version; outside tested, or with
 		// wake off, the question waits for the chat and nobody is asked.
-		on, err := h.decideIntegrationWake(ctx, r, application, target.Session, target)
+		on, askFullTools, err := h.decideIntegrationWake(ctx, r, application, target.Session, target, turnFull)
 		if err != nil {
 			// A wake decision that could not be read is no decision: the
 			// message is decided again when its app changes or the read
 			// succeeds.
 			return fmt.Errorf("messages: wake decision for %s: %w", application, err)
 		}
-		if !on {
+		if !on && !askFullTools {
 			return skip("wake is off for this sender")
 		}
+		// A wake that is off only for the sender's full-tools rule goes on
+		// through the start's other checks; the person is asked once they
+		// all permit the start.
+		wakeAsks = !on
 		session, known = applicationAttachSession{Context: attach}, true
 		// Activity names the chat's folder by its last element, read from
 		// the chat binding this runtime keeps; an unreadable binding leaves
@@ -728,14 +815,31 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		return h.flushMessageStartAudit(ctx, key, current)
 	}
 	decision, earlierDenied := h.messageStartDecision(ctx, consent)
+	if decision.Outcome == rights.DecisionOutcomeUnavailable {
+		return errors.New("messages: startup permission unavailable")
+	}
+	if wakeAsks {
+		// A reply-only message in a chat whose program keeps its own tools
+		// starts no turn and raises no start question. A local sender the
+		// start permit does not refuse gets the full-tools question once;
+		// the person's Allow starts a turn through this start path, start
+		// permit included.
+		if r.Actor.Remote == nil && !earlierDenied && (decision.Outcome == rights.DecisionOutcomePermitted || decision.Outcome == rights.DecisionOutcomeNotGranted) {
+			h.askWakeFullTools(ctx, r, application, target)
+		}
+		if err := h.recordWorkNotAllowed(ctx, key, r, resource, session.Folder, true); err != nil {
+			return err
+		}
+		return skip("wake is off for this sender")
+	}
 	if decision.Outcome == rights.DecisionOutcomeNotGranted {
 		if earlierDenied {
 			return nil
 		}
 		if r.Actor.Remote != nil {
-			// Attach from a paired computer stays off until the person here
+			// Attach from a paired PC stays off until the person here
 			// allows it, in a question naming that computer.
-			if _, err := h.pairedPermissionQuestion(subject, grants.ApplicationMessageStartAction, resource, r.Actor.Remote.PeerKey, r.Actor.Remote.PeerLabel, r.Actor.Remote.ProgramLabel, nil); err != nil && h.report != nil {
+			if _, err := h.pairedPermissionQuestion(ctx, subject, grants.ApplicationMessageStartAction, resource, r.Actor.Remote.PeerKey, r.Actor.Remote.PeerLabel, r.Actor.Remote.ProgramLabel, nil); err != nil && h.report != nil {
 				h.report(err)
 			}
 			return nil
@@ -744,9 +848,6 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			h.messageRights.firstUse(ctx, subject, func() asks.Publisher { return asks.Publisher{} }, grants.ApplicationMessageStartAction, resource)
 		}
 		return nil
-	}
-	if decision.Outcome == rights.DecisionOutcomeUnavailable {
-		return errors.New("messages: startup permission unavailable")
 	}
 	if decision.Outcome != rights.DecisionOutcomePermitted {
 		return nil
@@ -823,11 +924,28 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}
 		}()
 	}
+	if messageStartClaiming != nil {
+		messageStartClaiming(key)
+	}
 	attempt := &messageStartAttempt{Resource: resource, Attempt: messageStartAttemptID(key, r.Token), At: h.messages.now().UnixMilli(), Folder: session.Folder}
 	if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
-		if current.Start == nil {
+		var read *messageStartAttempt
+		if replaced.Attempt != "" {
+			read = &replaced
+		}
+		switch prior := current.Start; {
+		case prior == nil:
 			current.Start = attempt
-		} else if replaced.Attempt != "" && current.Start.Attempt == replaced.Attempt {
+		case prior.State == messageStartWorkNotAllowed && prior.Attempt == attempt.Attempt:
+			// This pass decided the start permitted, whatever record it read
+			// first (startReplaces).
+			if startReplaces(prior, read, rulesFrom, rulesKnown) {
+				attempt.Tries, attempt.Unreached, attempt.PresenceRetried = prior.Tries, prior.Unreached, prior.PresenceRetried
+				current.Start = attempt
+			}
+		case read != nil && prior.Attempt == read.Attempt && prior.State == read.State && prior.At == read.At:
+			// Only the exact start this pass read: a claim another pass made
+			// since stays, so one Allow wakes the chat once.
 			attempt.Tries, attempt.Unreached, attempt.PresenceRetried = replaced.Tries, replaced.Unreached, replaced.PresenceRetried
 			current.Start = attempt
 		}
@@ -839,6 +957,9 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		return err
 	}
 	if current.Start.Resource != resource || current.Start.State != "" {
+		if canonical && current.Start.State == messageStartWorkNotAllowed {
+			log.Printf("messages: no wake for %s chat %s: work_not_allowed stands; this pass read neither that record nor rules committed after it", application, attach)
+		}
 		return nil
 	}
 	charged, err := h.messages.chargeMessageStart(ctx, key, current)
@@ -879,6 +1000,14 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	// attempt leaves the in-flight set.
 	var turnEnd func(context.Context) bool
 	var wokenWake string
+	// turnMayRun is a wake whose helper may have started its turn.
+	turnMayRun := false
+	// turnHeldUntil is the lease end of the chat's started woken turn at
+	// another level, which this wake waits behind; zero when it waits for
+	// none.
+	var turnHeldUntil time.Time
+	// sameHeld is a wake at the level of a woken turn the chat already runs.
+	sameHeld := false
 	go func() {
 		defer h.messageStarts.end()
 		defer h.messageStartsInFlight.Delete(inFlight)
@@ -907,13 +1036,36 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			target.ExpiresUnixMs = r.ExpiresUnixMs
 			target.PerHour = settings.PerHour
 			if target.Integration != nil {
-				// The wake verb's pointer is this message's wake key in the
-				// receiving chat's inbox, which its helper reads as its ticket.
-				if target.Wake, err = h.messageWakeKey(ctx, key, current, request); err != nil {
-					return err
+				receiving := messageStateReceiver(current, request)
+				// A started woken turn of this chat keeps its level until it
+				// ends. A wake at another level waits as a busy one does. A
+				// wake at the same level keeps that turn's level, and takes it
+				// over with a lease of its own once its helper may start a turn.
+				heldFull, heldUntil, held := h.messages.startedTurn(ctx, receiving)
+				sameHeld = held && heldFull == turnFull
+				if held && heldFull != turnFull {
+					turnHeldUntil = heldUntil
+				} else {
+					// The wake verb's pointer is this message's wake key in
+					// the receiving chat's inbox, which its helper reads as
+					// its ticket.
+					if target.Wake, err = h.messageWakeKey(ctx, key, current, request); err != nil {
+						return err
+					}
+					wokenWake = target.Wake
+					h.beginWokenTurn(wokenWake, time.Now())
+					// The turn reads at its level from the wake on, also
+					// after a restart of the runtime. The record covers the
+					// wake once the helper has answered, below.
+					if !held {
+						if err := h.messages.startWokenTurn(ctx, receiving, target.Wake, "", turnFull); err != nil {
+							// No turn starts without its level on record.
+							h.messages.turnLevels.endOf(messageWakeBinding(receiving), target.Wake)
+							return err
+						}
+					}
+					h.messages.turnLevels.keepKey(target.Wake, turnFull)
 				}
-				wokenWake = target.Wake
-				h.wokenTurnOwners.Store(wokenWake, wokenTurnOwner{})
 			}
 			target.Origin = messageWakeChain(current)
 			target.Validate = func(checkCtx context.Context) error {
@@ -973,8 +1125,24 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}
 			var result applicationMessageStartResult
 			if target.Integration != nil {
-				result = h.wakeMessageReceiver(ctx, target)
+				if turnHeldUntil.IsZero() {
+					result = h.wakeMessageReceiver(ctx, target)
+				} else {
+					log.Printf("messages: %s chat %s runs a woken turn at the other tool level until it ends or %s; message %s waits for it", application, attach, turnHeldUntil.UTC().Format(time.RFC3339), key)
+					result = applicationMessageStartResult{State: "refused", Reason: "turn_level", Busy: true}
+				}
 				turnEnd = result.TurnEnd
+				turnMayRun = !result.Unreached && !result.NoStart && !result.Busy && result.State != "refused"
+				if sameHeld && turnMayRun {
+					// A second turn at the running turn's level may run: it
+					// holds that level on a lease of its own.
+					if err := h.messages.startWokenTurn(ctx, messageStateReceiver(current, request), target.Wake, "", turnFull); err != nil && h.report != nil {
+						h.report(fmt.Errorf("messages: woken turn level: %w", err))
+					}
+				}
+				if result.HostPID > 0 {
+					h.noteWokenTurnLaunch(wokenWake, identity.Process{PID: result.HostPID, StartTime: result.HostStarted})
+				}
 				// The helper has answered: its next wake may run.
 				h.endChatWake(helperWake, helperToken)
 			} else {
@@ -987,7 +1155,7 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			// chat's record, so no helper wakes the chat for it again.
 			if target.Wake != "" && result.State != "refused" {
 				receiving := messageStateReceiver(current, request)
-				if err := h.messages.recordChatWake(delivered, receiving.Account, receiving.Program, receiving.Context, target.Wake); err != nil && h.report != nil {
+				if err := h.messages.recordChatWake(delivered, receiving.Account, receiving.Program, receiving.Context, target.Wake, turnFull); err != nil && h.report != nil {
 					h.report(fmt.Errorf("messages: chat wake record: %w", err))
 				}
 			}
@@ -1077,6 +1245,11 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 						// gap its consecutive no-turn wakes give.
 						waited = true
 						again = messageWokenAgainAt(h.messages.now().UnixMilli(), waits)
+						if !turnHeldUntil.IsZero() {
+							// A wake behind another level's turn runs again by
+							// that turn's lease end at the latest.
+							again = min(again, turnHeldUntil.UnixMilli())
+						}
 						record.Start.State, record.Start.Again = "unknown", again
 					case chatWake != "" && (result.State == "unknown" || result.State == "refused" && !messageStartFinalRefusal(result.Reason)):
 						// A closed chat's turn that ended without an answer
@@ -1111,6 +1284,15 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 					}
 				}
 			}
+			if !turnHeldUntil.IsZero() {
+				// The turn's end hands this message back at once.
+				receiving := messageStateReceiver(current, request)
+				h.addChatWaiter(messageTurnWaitKey(receiving), messageExpiryIdentity{key, r.Token})
+				if heldFull, _, still := h.messages.startedTurn(delivered, receiving); !still || heldFull == turnFull {
+					// The turn ended while this message was being added.
+					h.releaseTurnWaiters(delivered, receiving)
+				}
+			}
 			current, err = h.messages.readRecord(delivered, key)
 			if err != nil || current == nil {
 				return err
@@ -1126,6 +1308,17 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			// ends it on every path.
 			settled()
 			h.finishWokenTurn(turnEnd, wokenWake, r.ExpiresUnixMs)
+			receiving := messageStateReceiver(r, request)
+			if err := h.messages.endWokenTurn(h.ctx, receiving); err != nil && h.report != nil {
+				h.report(fmt.Errorf("messages: woken turn end: %w", err))
+			}
+			h.offerNextRun(receiving, application, target.Descriptor.Program, target.Integration.holdsReplyOnly(), runLead, receiverWake{declared: target.Integration})
+		} else if wokenWake != "" && !turnMayRun {
+			// The wake started no turn: the level it set ends. A turn another
+			// wake began keeps its level.
+			if err := h.messages.endWokenTurnOf(h.ctx, messageStateReceiver(r, request), wokenWake); err != nil && h.report != nil {
+				h.report(fmt.Errorf("messages: woken turn end: %w", err))
+			}
 		}
 		if wokenWake != "" {
 			h.wokenTurnOwners.Delete(wokenWake)
@@ -1411,15 +1604,15 @@ func (s *messageStore) validateLegacyMessageStart(ctx context.Context, id messag
 	destination, named := messageApplicationResource(audit.To)
 	permitApp, permitted := grants.MessageStartResource(r.Start.Resource)
 	switch r.Start.State {
-	case "unknown", "ready", "refused", messageStartStopped, messageStartHopLimit:
+	case "unknown", "ready", "refused", messageStartStopped, messageStartHopLimit, messageStartWorkNotAllowed:
 	default:
 		return errLegacyStartAuditContradiction
 	}
 	if r.Profile != "messages-expired@1" || r.Alias || r.Control || r.Lost ||
 		!validMessageOrigin([]string{r.ID}) || r.AcceptedAt <= 0 || r.ExpiresUnixMs <= r.AcceptedAt ||
-		!agentHex(r.Pair, 32) || !validMessageStart(r.Start, kind) || r.Start.Attempt != messageStartAttemptID(id.key, id.token) ||
+		!oasetup.AgentHex(r.Pair, 32) || !validMessageStart(r.Start, kind) || r.Start.Attempt != messageStartAttemptID(id.key, id.token) ||
 		audit.ID != r.ID || audit.At != r.AcceptedAt || audit.ExpiresUnixMs != r.ExpiresUnixMs ||
-		!agentHex(audit.Epoch, 16) || !agentHex(audit.Digest, 32) || audit.Account == "" || len(audit.Account) > 4096 ||
+		!oasetup.AgentHex(audit.Epoch, 16) || !oasetup.AgentHex(audit.Digest, 32) || audit.Account == "" || len(audit.Account) > 4096 ||
 		audit.FromProgram == "" || len(audit.FromProgram) > 4096 || audit.ToProgram == "" || len(audit.ToProgram) > 4096 ||
 		audit.From == "" || !named || !permitted || destination != permitApp || !applicationContextName.MatchString(audit.FromContext) ||
 		!applicationContextName.MatchString(audit.ToContext) || audit.MetadataOnly || audit.Reference != nil ||

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -97,7 +98,7 @@ func TestSetupRuntimeCooldownReadsBookAnswerAcrossRestart(t *testing.T) {
 	q, d, book := setupBookFixture(t)
 	started := startSetupQuestion(t, q, d, "")
 	record, found, err := book.ApplicationRecord(started.Question)
-	if err != nil || !found || record.Key != asks.SetupModelsKey || !agentHex(record.About, 24) || !record.Pending() {
+	if err != nil || !found || record.Key != asks.SetupModelsKey || !oasetup.AgentHex(record.About, 24) || !record.Pending() {
 		t.Fatal(record, found, err)
 	}
 	answered := answerSetupQuestion(t, book, record.ID, "not_now")

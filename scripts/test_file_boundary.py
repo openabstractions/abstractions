@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from scripts.file_boundary import extended_path, remove_tree, relative_beneath_existing, windows_build_environment, same_existing_file
 from scripts import file_boundary as boundary
+from scripts.file_boundary_testkit import short_name
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from personfolders import setUpModule, tearDownModule  # noqa: F401
 
@@ -447,6 +448,77 @@ class FileBoundaryTests(unittest.TestCase):
             self.assertFalse(root.exists())
             self.assertEqual(sibling.read_bytes(), b"untouched")
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows ACLs')
+    def test_folder_sealed_to_read_and_run_removes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            root = parent / "owned"
+            sealed = root / "engines" / "stand-in"
+            sealed.mkdir(parents=True)
+            (sealed / "engine.exe").write_bytes(b"fixture")
+            sibling = parent / "keep.txt"
+            sibling.write_bytes(b"untouched")
+            user = os.environ["USERDOMAIN"] + "\\" + os.environ["USERNAME"]
+            subprocess.run(["icacls", str(sealed.parent), "/inheritance:r", "/grant:r", user + ":(OI)(CI)(RX)", "/Q"],
+                           check=True, stdout=subprocess.DEVNULL)
+            with self.assertRaises(PermissionError):
+                (sealed / "engine.exe").unlink()
+            remove_tree(root)
+            self.assertFalse(root.exists())
+            self.assertEqual(sibling.read_bytes(), b"untouched")
+
+    @staticmethod
+    def _sddl(path):
+        return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                               "(Get-Acl -LiteralPath '" + str(path).replace("'", "''") + "').Sddl"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    @staticmethod
+    def _seal(path):
+        user = os.environ["USERDOMAIN"] + "\\" + os.environ["USERNAME"]
+        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", user + ":(OI)(CI)(RX)", "/Q"],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows ACLs')
+    def test_sealed_root_removes_and_leaves_its_parent_acl(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary) / "parent"
+            root = parent / "owned"
+            (root / "inner").mkdir(parents=True)
+            (root / "inner" / "engine.exe").write_bytes(b"fixture")
+            self._seal(root)
+            # The parent refuses to delete its children: only the root's own
+            # ACL can let it go.
+            self._seal(parent)
+            try:
+                before = self._sddl(parent)
+                remove_tree(root)
+                self.assertFalse(root.exists())
+                self.assertEqual(self._sddl(parent), before)
+            finally:
+                subprocess.run(["icacls", str(parent), "/reset", "/T", "/Q"], stdout=subprocess.DEVNULL, check=False)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows ACLs and links')
+    def test_sealed_folder_with_a_link_leaves_the_target(self):
+        for kind in ("/J", "/D"):
+            with self.subTest(kind), tempfile.TemporaryDirectory() as temporary:
+                outside = Path(temporary) / "outside"
+                outside.mkdir()
+                (outside / "keep.txt").write_bytes(b"untouched")
+                root = Path(temporary) / "owned"
+                sealed = root / "engines"
+                sealed.mkdir(parents=True)
+                made = subprocess.run(["cmd", "/c", "mklink", kind, str(sealed / "link"), str(outside)],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if made.returncode:
+                    self.skipTest(f"mklink {kind} is unavailable")
+                target_acl, file_acl = self._sddl(outside), self._sddl(outside / "keep.txt")
+                self._seal(sealed)
+                remove_tree(root)
+                self.assertFalse(root.exists())
+                self.assertEqual((outside / "keep.txt").read_bytes(), b"untouched")
+                self.assertEqual((self._sddl(outside), self._sddl(outside / "keep.txt")), (target_acl, file_acl))
+
     def test_linked_root_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary)
@@ -484,3 +556,95 @@ class FileBoundaryTests(unittest.TestCase):
             finally:
                 outside.chmod(0o755)
                 sentinel.chmod(0o644)
+
+
+class PlaceTests(unittest.TestCase):
+    def test_a_place_holds_the_stored_text_and_key_and_never_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            place = boundary.place_of(str(folder / 'file.txt'))
+            self.assertEqual(place.text, str(folder / 'file.txt'))
+            self.assertEqual(place.key, boundary.key(str(folder / 'file.txt')))
+            self.assertIs(boundary.place_of(place), place)
+            with self.assertRaises(AttributeError):
+                place.text = 'other'
+            with self.assertRaises(FileNotFoundError):
+                place.file_id
+            (folder / 'file.txt').write_bytes(b'x')
+            os.link(folder / 'file.txt', folder / 'link.txt')
+            self.assertEqual(place.file_id, boundary.place_of(str(folder / 'link.txt')).file_id)
+            self.assertNotEqual(place.key, boundary.key(str(folder / 'link.txt')))
+
+    def test_inside_an_existing_folder_is_decided_by_file_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve() / 'Project'
+            (folder / 'src').mkdir(parents=True)
+            (folder / 'src' / 'main.py').write_bytes(b'x')
+            outside = Path(temp).resolve() / 'other'
+            outside.mkdir()
+            self.assertTrue(boundary.inside(str(folder / 'src' / 'main.py'), str(folder)))
+            self.assertTrue(boundary.inside(str(folder / 'new' / 'file.txt'), str(folder)))
+            self.assertFalse(boundary.inside(str(folder), str(folder)))
+            self.assertFalse(boundary.inside(str(outside), str(folder)))
+            self.assertFalse(boundary.inside(str(folder / '..' / 'other'), str(folder)))
+            if os.name == 'nt':
+                self.assertTrue(boundary.inside(str(folder / 'SRC' / 'MAIN.PY'), str(folder.parent / 'PROJECT')))
+                short = short_name(folder)
+                if short:
+                    self.assertTrue(boundary.inside(str(folder / 'src' / 'main.py'), short))
+                away, into = folder / 'away', Path(temp).resolve() / 'into'
+                for junction, target in ((away, outside), (into, folder)):
+                    subprocess.run(['cmd', '/c', 'mklink', '/J', str(junction), str(target)], check=True, capture_output=True)
+                try:
+                    self.assertTrue(boundary.inside(str(into / 'src' / 'main.py'), str(folder)))
+                    self.assertTrue(boundary.inside(str(folder / 'src' / 'main.py'), str(into)))
+                    self.assertFalse(boundary.inside(str(away / 'file.txt'), str(folder)))
+                finally:
+                    for junction in (away, into):
+                        os.rmdir(junction)
+
+    def test_inside_a_folder_not_yet_created_is_its_exact_spelling(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve() / 'later'
+            self.assertTrue(boundary.inside(str(folder / 'a' / 'b'), str(folder)))
+            self.assertFalse(boundary.inside(str(folder) + '-sibling', str(folder)))
+            if os.name == 'nt':
+                self.assertFalse(boundary.inside(str(folder.parent / 'LATER' / 'a'), str(folder)))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows share spellings')
+    def test_off_a_local_drive_nothing_is_folded_or_opened(self):
+        share = boundary.place_of('\\\\server\\share\\Folder\\file', off_local=True)
+        self.assertEqual(share.text, '\\\\server\\share\\Folder\\file')
+        self.assertTrue(boundary.same(share, boundary.place_of('//server/share/Folder/file', off_local=True)))
+        self.assertFalse(boundary.same(share, boundary.place_of('\\\\server\\share\\FOLDER\\file', off_local=True)))
+        folder = boundary.place_of('\\\\server\\share\\Folder', off_local=True)
+        self.assertTrue(boundary.inside(share, folder))
+        self.assertFalse(boundary.inside(share, boundary.place_of('\\\\server\\share\\FOLDER', off_local=True)))
+        with self.assertRaises(boundary.NotLocal):
+            share.file_id
+
+
+class StoredNameTests(unittest.TestCase):
+    def test_an_empty_or_relative_name_keys_as_itself(self):
+        for name in ('', 'relative/file.txt'):
+            self.assertEqual(boundary.key(name), name)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows name rules')
+    def test_a_verbatim_name_ending_in_a_dot_keeps_its_dot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plain = str(Path(temp, 'name'))
+            verbatim = str(extended_path(plain + '.'))
+            self.assertTrue(verbatim.endswith('name.'), verbatim)
+            self.assertEqual(boundary.key(plain + '.'), boundary.key(plain))
+            self.assertNotEqual(boundary.key(verbatim), boundary.key(plain))
+            self.assertEqual(boundary.key(str(extended_path(plain))), boundary.key(plain))
+            self.assertEqual(boundary.place_of(verbatim).text, verbatim)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows name rules')
+    def test_a_share_or_device_spelling_is_refused_before_any_open(self):
+        share = '\\\\server\\share\\file'
+        for name in (share, '\\\\.\\C:\\file', '\\??\\C:\\file', str(extended_path(share))):
+            with self.assertRaises(boundary.NotLocal):
+                boundary.same(name, 'C:\\file')
+            with self.assertRaises(boundary.NotLocal):
+                boundary.place_of(name)

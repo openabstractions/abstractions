@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +46,7 @@ func TestAdminConnectOfAnUpdateKeepsThePersonsPermissions(t *testing.T) {
 	}
 	manifest := starterManifest(starterRequest(grants.NotificationPostAction, `"account"`))
 	manifest.Name, manifest.Title = "admin-check", "Admin check"
-	if err := os.WriteFile(program+applicationManifestBeside, registration.EncodeManifest(manifest), 0o644); err != nil {
+	if err := os.WriteFile(program+oasetup.ApplicationManifestBeside, registration.EncodeManifest(manifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	folder := filepath.Join(root, "connect")

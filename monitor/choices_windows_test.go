@@ -1,8 +1,10 @@
-//go:build windows
+//go:build windows && !panel
 
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"fmt"
 	"os"
@@ -11,7 +13,6 @@ import (
 	"time"
 	"unsafe"
 
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstractions/monitor/win"
 
 	"golang.org/x/sys/windows"
@@ -123,7 +124,7 @@ func TestLiveChoiceTaskDialogPublicAnswerCloseAndStale(t *testing.T) {
 				send.Call(hwnd, 0x466, 8, 0)
 			case "stale":
 				decision, err := operator.AnswerChoiceContext(context.Background(), record.ID, "cancel")
-				if err != nil || decision.Outcome != askclient.ChoiceDecisionOutcomeAnswered {
+				if err != nil || decision.Outcome != asksapi.ChoiceDecisionOutcomeAnswered {
 					t.Fatalf("external answer %+v %v", decision, err)
 				}
 			}
@@ -135,10 +136,10 @@ func TestLiveChoiceTaskDialogPublicAnswerCloseAndStale(t *testing.T) {
 				t.Fatal("native prompt did not finish")
 			}
 			observed, err := app.ObserveContext(context.Background(), record.Request.RequestRef, 0)
-			want := askclient.ChoiceOutcomeAnswered
+			want := asksapi.ChoiceOutcomeAnswered
 			option := "cancel"
 			if mode == "close" {
-				want = askclient.ChoiceOutcomeDismissed
+				want = asksapi.ChoiceOutcomeDismissed
 				option = ""
 			}
 			if err != nil || observed.Outcome != want || observed.Answer == nil || observed.Answer.Option != option {

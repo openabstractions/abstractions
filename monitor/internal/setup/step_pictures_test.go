@@ -173,7 +173,7 @@ func TestStepPicturesJoinTheOneQuestion(t *testing.T) {
 	if len(starts) != 2 || starts[1] != "Setting up the default picture model: Downloading FLUX.2 Klein 4B, about 15 GB. Activity shows its progress. @op-picture" {
 		t.Fatalf("start notices = %v", starts)
 	}
-	if n := w.last(); n.Title != "Apps are ready" || n.Body != "Apps use Qwen3.6 35B and make pictures on this computer." {
+	if n := w.last(); n.Title != "Apps are ready" || n.Body != "Apps use Qwen3.6 35B and make pictures on this PC." {
 		t.Fatalf("last notice = %+v", n)
 	}
 	state, _ := w.step().Load(context.Background())
@@ -189,7 +189,7 @@ func TestStepPicturesJoinTheOneQuestion(t *testing.T) {
 	if f.configures != configures || f.selects != selects || f.transfer.reserves != 1 {
 		t.Fatalf("rerun caused effects: configures %d defaults %d reserves %d", f.configures, f.selects, f.transfer.reserves)
 	}
-	if n := w.last(); n.Title != "Already set up" || n.Body != "Apps use Qwen3.6 35B and make pictures on this computer." {
+	if n := w.last(); n.Title != "Already set up" || n.Body != "Apps use Qwen3.6 35B and make pictures on this PC." {
 		t.Fatalf("rerun notice = %+v", n)
 	}
 	// The person changing the picture default makes the step answer again.
@@ -301,7 +301,7 @@ func TestStepRemovalDuringPictureWorkHolds(t *testing.T) {
 			if outcome, err := s.Run(context.Background()); err != nil || outcome != stepSetUp || w.hosted != 1 || w.hostedNow || w.asked != 2 {
 				t.Fatalf("%s = %q, %v hosted %d asked %d", run, outcome, err, w.hosted, w.asked)
 			}
-			if n := w.last(); n.Title != "Apps are ready" || n.Body != "Apps make pictures on this computer." {
+			if n := w.last(); n.Title != "Apps are ready" || n.Body != "Apps make pictures on this PC." {
 				t.Fatalf("notice = %+v", n)
 			}
 			finish := f.with(w, w.step())
@@ -364,7 +364,7 @@ func TestStepPicturesFailureKeepsChatReady(t *testing.T) {
 	if outcome, err := f.with(w, w.step()).RunAndReport(context.Background()); err != nil || outcome != stepSetUp {
 		t.Fatalf("a picture failure hid a working chat model: %q, %v", outcome, err)
 	}
-	if n := w.last(); n.Title != "Apps are ready; couldn't finish setup" || n.Body != "Apps use Qwen3.6 35B on this computer. Pictures could not be set up. Open Models and choose Set up." {
+	if n := w.last(); n.Title != "Apps are ready; couldn't finish setup" || n.Body != "Apps use Qwen3.6 35B on this PC. Pictures could not be set up. Open Models and choose Set up." {
 		t.Fatalf("failure notice = %+v", n)
 	}
 	state, _ := w.step().Load(context.Background())
@@ -392,7 +392,7 @@ func TestStepPicturesFailureKeepsChatReady(t *testing.T) {
 	if outcome, err := s.RunAndReport(context.Background()); err != nil || outcome != stepSetUp {
 		t.Fatalf("a failed picture download hid a working chat model: %q, %v", outcome, err)
 	}
-	if n := w2.last(); n.Title != "Apps are ready; couldn't finish setup" || n.Body != "Apps use Qwen3.6 35B on this computer. The picture model download stopped before it finished. Open Models and choose Set up." {
+	if n := w2.last(); n.Title != "Apps are ready; couldn't finish setup" || n.Body != "Apps use Qwen3.6 35B on this PC. The picture model download stopped before it finished. Open Models and choose Set up." {
 		t.Fatalf("download failure notice = %+v", n)
 	}
 	// Trying again asks and resubmits the same failed download.

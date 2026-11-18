@@ -1,0 +1,59 @@
+pub type Raw
+pub enum Outcome
+  Page
+  Gap
+  Invalid
+  Forbidden
+  Unavailable
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod service_error_code
+  pub const HANDLER_ERROR: &str
+  pub const INVALID_RESULT: &str
+  pub const UNKNOWN_VERSION: &str
+  pub const UNKNOWN_SERVICE: &str
+  pub const UNKNOWN_METHOD: &str
+  pub const WRONG_MODE: &str
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
+pub struct WaitingPage
+  outcome: Outcome
+  ids: ::std::vec::Vec<::std::string::String>
+  next: ::std::string::String
+  complete: bool
+pub struct WaitingChange
+  outcome: Outcome
+  next: ::std::string::String
+pub fn encode(v: &WaitingPage) -> ::std::vec::Vec<u8>
+pub struct Refusal
+  word: &'static str
+  offset: usize
+pub fn decode(data: &[u8]) -> ::std::result::Result<WaitingPage, Refusal>
+pub trait JsonRecord: ::std::marker::Sized
+  fn to_json(&self) -> ::std::vec::Vec<u8>
+  fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal>
+pub use abstraction_frame::FrameTransport
+pub struct ServiceError
+  code: ::std::string::String
+  message: ::std::string::String
+pub enum CallError<E>
+  Transport(E)
+  Refusal(Refusal)
+  Dispatch(&'static str)
+  Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
+pub trait ResponderWait
+  type Error
+  fn list_waiting(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<WaitingPage, Self::Error>
+  fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<WaitingChange, Self::Error>
+pub struct ResponderWaitClient<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
+  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<WaitingChange,ListError<CallError<T::Error>,WaitingChange>>> + '_
+  pub fn list_waiting_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_waiting_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_waiting_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<::std::string::String>, ListError<CallError<T::Error>, WaitingPage>>

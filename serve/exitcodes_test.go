@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,24 +160,24 @@ func TestEveryHelpExitCodeComesFromTheTable(t *testing.T) {
 // now 1 and its 4 is 3; jobs' and download's 4 is 1, 6 is 4 and 7 is 6.
 func TestExitNamesKeepRulingTwentyFourNumbers(t *testing.T) {
 	for name, c := range map[string][2]int{
-		"done":                  {exitDone, 0},
-		"not now":               {exitNotNow, 1},
-		"misuse":                {exitUsage, 2},
-		"refused":               {exitRefused, 3},
-		"unknown":               {exitUnknown, 4},
-		"failed":                {exitFailed, 5},
-		"still waiting":         {exitWaiting, 6},
-		"interrupted":           {exitInterrupted, 130},
-		"runtime not resolved":  {exitNotResolved, 1},
-		"unavailable":           {exitUnavailable, 1},
-		"typed refusal":         {exitRefusedCall, 3},
-		"work ended":            {exitEnded, 5},
-		"uncertain":             {exitUncertain, 4},
-		"upgrade in progress":   {exitUpgradeInProgress, 1},
-		"virtualized profile":   {exitVirtualizedProfile, 3},
-		"migration conflict":    {exitConflict, 3},
-		"runtime job host":      {exitHostActive, 1},
-		"an unclassified error": {exitUnclassified, 1},
+		"done":                  {oasetup.ExitDone, 0},
+		"not now":               {oasetup.ExitNotNow, 1},
+		"misuse":                {oasetup.ExitUsage, 2},
+		"refused":               {oasetup.ExitRefused, 3},
+		"unknown":               {oasetup.ExitUnknown, 4},
+		"failed":                {oasetup.ExitFailed, 5},
+		"still waiting":         {oasetup.ExitWaiting, 6},
+		"interrupted":           {oasetup.ExitInterrupted, 130},
+		"runtime not resolved":  {oasetup.ExitNotResolved, 1},
+		"unavailable":           {oasetup.ExitUnavailable, 1},
+		"typed refusal":         {oasetup.ExitRefusedCall, 3},
+		"work ended":            {oasetup.ExitEnded, 5},
+		"uncertain":             {oasetup.ExitUncertain, 4},
+		"upgrade in progress":   {oasetup.ExitUpgradeInProgress, 1},
+		"virtualized profile":   {oasetup.ExitVirtualizedProfile, 3},
+		"migration conflict":    {oasetup.ExitConflict, 3},
+		"runtime job host":      {oasetup.ExitHostActive, 1},
+		"an unclassified error": {oasetup.ExitUnclassified, 1},
 	} {
 		if c[0] != c[1] {
 			t.Errorf("%s exits %d, want %d", name, c[0], c[1])
@@ -194,18 +195,18 @@ func TestExitNamesKeepRulingTwentyFourNumbers(t *testing.T) {
 // start's remaining failures exit failed (5); its upgrade refusal (1) and
 // virtualized refusal (3) keep their own codes.
 func TestStartOtherFailureExitsFailed(t *testing.T) {
-	h := startHooks{guard: func() error { return nil },
-		activate: func(context.Context) error { return context.DeadlineExceeded },
-		ready:    func(context.Context) (bool, error) { return false, nil }}
-	if got := exitStatus(failedOtherwise(startInstalled(context.Background(), h))); got != 5 {
+	h := oasetup.StartHooks{Guard: func() error { return nil },
+		Activate: func(context.Context) error { return context.DeadlineExceeded },
+		Ready:    func(context.Context) (bool, error) { return false, nil }}
+	if got := exitStatus(failedOtherwise(oasetup.StartInstalled(context.Background(), h))); got != 5 {
 		t.Fatalf("a start that failed exits %d, want 5", got)
 	}
 	for want, refusal := range map[int]error{
-		1: &exitError{exitUpgradeInProgress, errors.New("refused")},
-		3: &exitError{exitVirtualizedProfile, errors.New("refused")},
+		1: &oasetup.ExitError{Code: oasetup.ExitUpgradeInProgress, Err: errors.New("refused")},
+		3: &oasetup.ExitError{Code: oasetup.ExitVirtualizedProfile, Err: errors.New("refused")},
 	} {
-		h.activate = func(context.Context) error { return refusal }
-		if got := exitStatus(failedOtherwise(startInstalled(context.Background(), h))); got != want {
+		h.Activate = func(context.Context) error { return refusal }
+		if got := exitStatus(failedOtherwise(oasetup.StartInstalled(context.Background(), h))); got != want {
 			t.Fatalf("start refusal exits %d, want %d", got, want)
 		}
 	}

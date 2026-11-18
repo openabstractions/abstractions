@@ -33,7 +33,7 @@ func TestPermissionAllowReportsEnforcedOnceItsRuleLands(t *testing.T) {
 	if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
 		t.Fatal(out, err)
 	}
-	if held, err := client.ObserveContext(ctx, "enforced-access", 0); err != nil || held.Outcome != askswire.PermissionOutcomePending {
+	if held, err := client.WithContext(ctx).Observe("enforced-access", 0); err != nil || held.Outcome != askswire.PermissionOutcomePending {
 		t.Fatal("an Allow read before its rule landed", held, err)
 	}
 	seen, err := questions.ObserveContext(ctx, present.Next, 0)
@@ -49,7 +49,7 @@ func TestPermissionAllowReportsEnforcedOnceItsRuleLands(t *testing.T) {
 	if !states[askswire.OccurrenceStatePending] || !states[askswire.OccurrenceStateAnswered] || states[askswire.OccurrenceStateEnforced] {
 		t.Fatal("changes before the rule landed", seen.Changes)
 	}
-	waiting := make(chan askclient.OccurrenceChangePage, 1)
+	waiting := make(chan askswire.OccurrenceChangePage, 1)
 	go func() {
 		r, err := questions.ObserveContext(ctx, seen.Next, 30000)
 		if err != nil {
@@ -64,7 +64,7 @@ func TestPermissionAllowReportsEnforcedOnceItsRuleLands(t *testing.T) {
 	if edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, id, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal(edit, err)
 	}
-	var enforced askclient.OccurrenceChangePage
+	var enforced askswire.OccurrenceChangePage
 	select {
 	case enforced = <-waiting:
 	case <-testWait(t):
@@ -73,7 +73,7 @@ func TestPermissionAllowReportsEnforcedOnceItsRuleLands(t *testing.T) {
 	if len(enforced.Changes) != 1 || enforced.Changes[0].ID != id || enforced.Changes[0].State != askswire.OccurrenceStateEnforced {
 		t.Fatal("enforced change", enforced.Changes)
 	}
-	observed, err := client.ObserveContext(ctx, "enforced-access", 0)
+	observed, err := client.WithContext(ctx).Observe("enforced-access", 0)
 	if err != nil || observed.Outcome != askswire.PermissionOutcomePermitted || observed.PolicyRevision == "" {
 		t.Fatal("the asker did not read its rule standing", observed, err)
 	}

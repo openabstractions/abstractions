@@ -1,7 +1,9 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
@@ -26,7 +28,7 @@ func TestInstallMoveCarriesAnsweringRight(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeInstall(t, machine)
-	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -78,7 +80,7 @@ func TestInstallMoveCarriesTypedBlock(t *testing.T) {
 		t.Fatalf("fixture block: %s %v", block.Outcome, err)
 	}
 	removeInstall(t, machine)
-	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -121,5 +123,93 @@ func TestInstallMoveSkipsTypedPermitRemovedAfterSnapshot(t *testing.T) {
 	}
 	if read := r.policy.ReadSelectorRuleContext(ctx, moved, selection); read.Outcome != rwire.RuleReadOutcomeUnknown {
 		t.Fatalf("moved tool holds a typed rule: %+v", read)
+	}
+}
+
+// A typed answer's Allow carried to the moved tool keeps its question ID
+// and setter: Undo and Remove of the answer take it at both folders.
+func TestInstallMoveTypedAllowFollowsItsAnswer(t *testing.T) {
+	for _, way := range []string{"undo", "remove"} {
+		t.Run(way, func(t *testing.T) {
+			ctx := t.Context()
+			r, selection, machine, user := movedTypedFixture(t)
+			old := rwire.Subject{Account: r.owner, Program: filepath.Join(machine, "provider.exe")}
+			moved := rwire.Subject{Account: r.owner, Program: filepath.Join(user, "provider.exe")}
+			admit := func() error { return nil }
+			effect, err := r.policy.Definitions.PreparePermissionEffect(old, []rwire.PermissionSelection{selection}, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := strings.Repeat("c", 32)
+			revision, _, err := r.policy.SelectorSnapshotContext(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v, err := r.policy.ApplyPermissionEffect(ctx, revision, effect, rights.RuleEdit{By: r.self()}, id, []string{id}, admit); err != nil || v.Outcome != rwire.PolicyEditOutcomeApplied {
+				t.Fatalf("answer: %+v %v", v, err)
+			}
+			removeInstall(t, machine)
+			m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
+			if !ok {
+				t.Fatal("no repair rule")
+			}
+			var logged []string
+			r.repairMovedInstall(ctx, m, func(err error) { logged = append(logged, err.Error()) })
+			if read := r.policy.ReadSelectorRuleContext(ctx, moved, selection); read.Outcome != rwire.RuleReadOutcomeFound || read.Record == nil || !read.Record.Rule.Permit || read.Record.SetBy != r.self() {
+				t.Fatalf("typed Allow not carried with its setter: %+v %q", read, logged)
+			}
+			revision, _, err = r.policy.SelectorSnapshotContext(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var v rwire.SelectorEdit
+			if way == "undo" {
+				v, err = r.policy.UndoPermissionEffect(ctx, revision, effect, r.self(), id, admit)
+			} else {
+				v, err = r.policy.RemoveSelectorRuleContext(ctx, revision, old, effect.Selections[0], rights.RuleEdit{By: r.self()}, admit)
+			}
+			if err != nil || v.Outcome != rwire.PolicyEditOutcomeApplied {
+				t.Fatalf("%s: %+v %v", way, v, err)
+			}
+			for _, s := range []rwire.Subject{old, moved} {
+				if read := r.policy.ReadSelectorRuleContext(ctx, s, selection); read.Outcome != rwire.RuleReadOutcomeUnknown {
+					t.Fatalf("%s left the permit at %s: %+v", way, s.Program, read)
+				}
+			}
+		})
+	}
+}
+
+// A typed Block and Allow the person set in one batch edit both stand at the
+// moved tools after an install move.
+func TestInstallMoveCarriesBatchEditedTypedRules(t *testing.T) {
+	ctx := t.Context()
+	r, selection, machine, user := movedTypedFixture(t)
+	tool := func(dir, name string) rwire.Subject {
+		return rwire.Subject{Account: r.owner, Program: filepath.Join(dir, name)}
+	}
+	revision, _, err := r.policy.SelectorSnapshotContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := rwire.SelectorRulesEdit{ExpectedRevision: revision, Why: "person's edit", Set: []rwire.SelectorRule{
+		{Subject: tool(machine, "provider.exe"), Selection: selection, Permit: true},
+		{Subject: tool(machine, "picture.exe"), Selection: selection, Permit: false},
+	}}
+	if v, err := r.policy.EditSelectorRulesContext(ctx, edit, r.self(), func() error { return nil }); err != nil || v.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("batch edit: %+v %v", v, err)
+	}
+	removeInstall(t, machine)
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
+	if !ok {
+		t.Fatal("no repair rule")
+	}
+	var logged []string
+	r.repairMovedInstall(ctx, m, func(err error) { logged = append(logged, err.Error()) })
+	for name, permit := range map[string]bool{"provider.exe": true, "picture.exe": false} {
+		read := r.policy.ReadSelectorRuleContext(ctx, tool(user, name), selection)
+		if read.Outcome != rwire.RuleReadOutcomeFound || read.Record == nil || read.Record.Rule.Permit != permit {
+			t.Fatalf("%s not carried: %+v %q", name, read, logged)
+		}
 	}
 }

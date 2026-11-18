@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func TestASlowHelperAnswersTheStartCheck(t *testing.T) {
 	panelProgram := run.f.panel.Program
 	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, panelProgram) }
 	app, panel := exampleIntegrationDocuments(t)
-	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+	if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pin, _ := imagePin(t, program)
@@ -41,9 +42,9 @@ func TestASlowHelperAnswersTheStartCheck(t *testing.T) {
 	gateway := &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}
 	gateway.load = gateway.loadDeclaration
 	// The helper's own start takes slowHelperStart.
-	gateway.start = func(ctx context.Context, image ownedApplicationImage, _ ownedApplicationBinding, _ []string, _ func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
-		if image.close != nil {
-			_ = image.close()
+	gateway.start = func(ctx context.Context, image oasetup.OwnedApplicationImage, _ ownedApplicationBinding, _ []string, _ func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+		if image.Close != nil {
+			_ = image.Close()
 		}
 		select {
 		case <-time.After(slowHelperStart):

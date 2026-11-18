@@ -81,6 +81,8 @@ func holdProgram(ctx context.Context, program, signer string) (heldProgram, erro
 // startHeld holds command's program, checks its publisher against signer,
 // and starts it from the held file. The hold ends once the process has
 // started, so the program's own update can replace the file afterwards.
+// On Windows the program starts suspended and goes on only after its image
+// is compared with the held file.
 // bound ties the process to ctx; otherwise it outlives ctx.
 func startHeld(ctx context.Context, command Command, signer string, bound bool, stdin io.Reader, stdout, stderr io.Writer) (*exec.Cmd, error) {
 	if command.Program == "" {
@@ -99,10 +101,28 @@ func startHeld(ctx context.Context, command Command, signer string, bound bool, 
 		life = context.WithoutCancel(ctx)
 	}
 	cmd := childproc.Hidden(exec.CommandContext(life, path, command.Args...))
+	// A program that ended on its own before the caller's end is ended, not
+	// a failure to end it.
+	cmd.Cancel = func() error { return endProgram(cmd.Process) }
 	cmd.Env = append(os.Environ(), command.Env...)
 	cmd.Dir = command.Dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	startSuspended(cmd)
 	err = cmd.Start()
+	if err == nil {
+		mismatch := checkStartedFromHeld(ctx, cmd.Process, held.file)
+		if mismatch == nil {
+			mismatch = resumeStarted(cmd.Process)
+		}
+		if mismatch != nil {
+			slog.WarnContext(ctx, "agent plug ended the started program: it does not run the held file", "program", command.Program, "error", mismatch.Error())
+			//unchecked: the program is ended and waited for; the mismatch is the answer
+			_ = endProgram(cmd.Process)
+			//unchecked: the wait only reaps the ended program
+			_ = cmd.Wait()
+			err = fmt.Errorf("%w: the started program is not the held file: %v", ErrUnavailable, mismatch)
+		}
+	}
 	if closeErr := held.Close(); err == nil && closeErr != nil {
 		slog.InfoContext(ctx, "agent plug released its hold on the program late", "program", command.Program, "error", closeErr.Error())
 	}

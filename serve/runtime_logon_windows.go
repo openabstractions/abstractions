@@ -1,7 +1,8 @@
 package main
 
 import (
-	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+
 	"context"
 	"encoding/binary"
 	"errors"
@@ -9,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
 	"unicode/utf16"
 
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
@@ -19,28 +20,6 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const runtimeLogonKey = `Software\Microsoft\Windows\CurrentVersion\Run`
-const runtimeLogonName = "OpenAbstractions runtime"
-const presenterLogonName = "OpenAbstractions presenter"
-
-// presenterImage is the Asks presenter installed beside the runtime: the one
-// program that draws native questions and notifications. Before it, the
-// presenter entry started the Panel's background mode (legacyPresenterImage).
-const (
-	presenterImage       = "OpenAbstractions Presenter.exe"
-	legacyPresenterImage = "Abstraction Panel.exe"
-	presenterArguments   = "--background"
-)
-
-type logonValue struct {
-	kind uint32
-	data []byte
-}
-
-func (v logonValue) equal(other logonValue) bool {
-	return v.kind == other.kind && bytes.Equal(v.data, other.data)
-}
-
 type windowsLogonOps struct {
 	selection  func(context.Context) (bootstrap.Selection, error)
 	account    func() (string, error)
@@ -48,8 +27,8 @@ type windowsLogonOps struct {
 	executable func() (string, error)
 	plain      func(string) error
 	stat       func(string) (os.FileInfo, error)
-	read       func(string) (logonValue, bool, error)
-	write      func(string, logonValue) error
+	read       func(string) (oasetup.LogonValue, bool, error)
+	write      func(string, oasetup.LogonValue) error
 	remove     func(string) error
 }
 
@@ -70,13 +49,13 @@ func installedWindowsLogonOps() windowsLogonOps {
 			return u.User.Sid.String(), nil
 		},
 		guard: func() error {
-			if err := startGuard(); err != nil {
+			if err := oasetup.StartGuard(); err != nil {
 				return err
 			}
-			return refuseVirtualizedProfile("runtime login", bootstrap.CurrentProfileView)
+			return oasetup.RefuseVirtualizedProfile("runtime login", bootstrap.CurrentProfileView)
 		},
 		executable: os.Executable, plain: programfiles.CheckPlainPath, stat: os.Lstat,
-		read: readRuntimeLogonValue, write: writeRuntimeLogonValue, remove: removeRuntimeLogonValue,
+		read: oasetup.ReadRuntimeLogonValue, write: writeRuntimeLogonValue, remove: oasetup.RemoveRuntimeLogonValue,
 	}
 }
 
@@ -86,24 +65,10 @@ func readRuntimeLogon(ctx context.Context) (runtime, presenter bool, err error) 
 	return readWindowsLogon(ctx, installedWindowsLogonOps())
 }
 
-func runtimeLogonCommand(program, arguments string) (logonValue, error) {
-	command := windows.EscapeArg(program) + " " + arguments
-	// Run values have a documented 260-character command limit, including NUL.
-	units, err := syscall.UTF16FromString(command)
-	if err != nil || len(units) > 260 {
-		return logonValue{}, errors.New("runtime login command exceeds the Windows Run limit")
-	}
-	raw := make([]byte, len(units)*2)
-	for i, unit := range units {
-		binary.LittleEndian.PutUint16(raw[i*2:], unit)
-	}
-	return logonValue{registry.SZ, raw}, nil
-}
-
 // windowsLogonEntries validates this account's installation and returns the
 // two owned Run entries' names and exact values. presenter is false when the
 // installation has no presenter. It reads and writes no Run value.
-func windowsLogonEntries(ctx context.Context, ops windowsLogonOps) (names []string, values []logonValue, presenter bool, err error) {
+func windowsLogonEntries(ctx context.Context, ops windowsLogonOps) (names []string, values []oasetup.LogonValue, presenter bool, err error) {
 	names, values, _, presenter, err = windowsLogonEntriesWithLegacy(ctx, ops)
 	return names, values, presenter, err
 }
@@ -111,19 +76,19 @@ func windowsLogonEntries(ctx context.Context, ops windowsLogonOps) (names []stri
 // windowsLogonEntriesWithLegacy also returns, per entry, the value an earlier
 // version wrote that this installation replaces: the presenter entry once
 // started the Panel's background mode beside this runtime.
-func windowsLogonEntriesWithLegacy(ctx context.Context, ops windowsLogonOps) (names []string, values []logonValue, legacy []*logonValue, presenter bool, err error) {
+func windowsLogonEntriesWithLegacy(ctx context.Context, ops windowsLogonOps) (names []string, values []oasetup.LogonValue, legacy []*oasetup.LogonValue, presenter bool, err error) {
 	names, values, presenter, dir, err := windowsLogonCurrentEntries(ctx, ops)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
-	previous, err := runtimeLogonCommand(filepath.Join(dir, legacyPresenterImage), presenterArguments)
+	previous, err := oasetup.RuntimeLogonCommand(filepath.Join(dir, oasetup.LegacyPresenterImage), oasetup.PresenterArguments)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
-	return names, values, []*logonValue{nil, &previous}, presenter, nil
+	return names, values, []*oasetup.LogonValue{nil, &previous}, presenter, nil
 }
 
-func windowsLogonCurrentEntries(ctx context.Context, ops windowsLogonOps) (names []string, values []logonValue, presenter bool, dir string, err error) {
+func windowsLogonCurrentEntries(ctx context.Context, ops windowsLogonOps) (names []string, values []oasetup.LogonValue, presenter bool, dir string, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, false, "", err
 	}
@@ -146,16 +111,16 @@ func windowsLogonCurrentEntries(ctx context.Context, ops windowsLogonOps) (names
 		return nil, nil, false, "", err
 	}
 	server := filepath.Join(filepath.Dir(self), "openabstractions.exe")
-	if !samePrograms(selected.Server.Program, server) {
+	if !oasetup.SamePrograms(selected.Server.Program, server) {
 		return nil, nil, false, "", errors.New("runtime login executable differs from selected installation")
 	}
 	// Selection retains the MSI InstallLocation spelling used by uninstall.
 	// Native file identity admits this process's alias, not its sibling folder.
 	dir = filepath.Dir(selected.Server.Program)
-	programs := []string{filepath.Join(dir, windowlessName), filepath.Join(dir, presenterImage)}
-	arguments := []string{"serve supervisor", presenterArguments}
-	names = []string{runtimeLogonName, presenterLogonName}
-	values = make([]logonValue, 2)
+	programs := []string{filepath.Join(dir, oasetup.WindowlessName), filepath.Join(dir, oasetup.PresenterImage)}
+	arguments := []string{"serve supervisor", oasetup.PresenterArguments}
+	names = []string{oasetup.RuntimeLogonName, oasetup.PresenterLogonName}
+	values = make([]oasetup.LogonValue, 2)
 	presenter = true
 	for i, program := range programs {
 		if !filepath.IsAbs(program) || identity.LocalPath(program) != nil {
@@ -175,7 +140,7 @@ func windowsLogonCurrentEntries(ctx context.Context, ops windowsLogonOps) (names
 				return nil, nil, false, "", err
 			}
 		}
-		values[i], err = runtimeLogonCommand(program, arguments[i])
+		values[i], err = oasetup.RuntimeLogonCommand(program, arguments[i])
 		if err != nil {
 			return nil, nil, false, "", err
 		}
@@ -196,25 +161,25 @@ func readWindowsLogon(ctx context.Context, ops windowsLogonOps) (runtime, presen
 		if err != nil {
 			return false, false, err
 		}
-		in[i] = present && current.equal(values[i])
+		in[i] = present && current.Equal(values[i])
 	}
 	return in[0], in[1], nil
 }
 
 // logonImages are the programs each owned Run entry has started, runtime
 // first, presenter second.
-var logonImages = [2][]string{{windowlessName}, {presenterImage, legacyPresenterImage}}
+var logonImages = [2][]string{{oasetup.WindowlessName}, {oasetup.PresenterImage, oasetup.LegacyPresenterImage}}
 
 // logonLeftover reports whether value is an owned entry an earlier OA
 // installation left behind: a plain string command whose program is one of
 // that entry's images at an absolute local path that no longer exists.
-func logonLeftover(value logonValue, images []string, stat func(string) (os.FileInfo, error)) bool {
-	if value.kind != registry.SZ || len(value.data)%2 != 0 {
+func logonLeftover(value oasetup.LogonValue, images []string, stat func(string) (os.FileInfo, error)) bool {
+	if value.Kind != registry.SZ || len(value.Data)%2 != 0 {
 		return false
 	}
-	units := make([]uint16, len(value.data)/2)
+	units := make([]uint16, len(value.Data)/2)
 	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(value.data[i*2:])
+		units[i] = binary.LittleEndian.Uint16(value.Data[i*2:])
 	}
 	for len(units) > 0 && units[len(units)-1] == 0 {
 		units = units[:len(units)-1]
@@ -254,7 +219,7 @@ func reconcileWindowsLogon(ctx context.Context, enabled bool, ops windowsLogonOp
 		return err
 	}
 	// Validate both existing values before any mutation.
-	previous := make([]logonValue, 2)
+	previous := make([]oasetup.LogonValue, 2)
 	exists := make([]bool, 2)
 	wanted := []bool{enabled, enabled && panel}
 	for i := range names {
@@ -262,7 +227,7 @@ func reconcileWindowsLogon(ctx context.Context, enabled bool, ops windowsLogonOp
 		if err != nil {
 			return err
 		}
-		if exists[i] && !previous[i].equal(values[i]) && (legacy[i] == nil || !previous[i].equal(*legacy[i])) && !logonLeftover(previous[i], logonImages[i], ops.stat) {
+		if exists[i] && !previous[i].Equal(values[i]) && (legacy[i] == nil || !previous[i].Equal(*legacy[i])) && !logonLeftover(previous[i], logonImages[i], ops.stat) {
 			return fmt.Errorf("runtime login refuses foreign value %q", names[i])
 		}
 	}
@@ -274,10 +239,10 @@ func reconcileWindowsLogon(ctx context.Context, enabled bool, ops windowsLogonOp
 		if err != nil {
 			return err
 		}
-		if present != exists[i] || (present && !current.equal(previous[i])) {
+		if present != exists[i] || (present && !current.Equal(previous[i])) {
 			return fmt.Errorf("runtime login value %q changed before update", name)
 		}
-		if wanted[i] && (!present || !current.equal(values[i])) {
+		if wanted[i] && (!present || !current.Equal(values[i])) {
 			err = ops.write(name, values[i])
 		} else if !wanted[i] && present {
 			err = ops.remove(name)
@@ -289,120 +254,15 @@ func reconcileWindowsLogon(ctx context.Context, enabled bool, ops windowsLogonOp
 	return nil
 }
 
-func readRuntimeLogonValue(name string) (logonValue, bool, error) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, runtimeLogonKey, registry.QUERY_VALUE)
-	if errors.Is(err, registry.ErrNotExist) {
-		return logonValue{}, false, nil
-	}
-	if err != nil {
-		return logonValue{}, false, err
-	}
-	defer k.Close()
-	n, kind, err := k.GetValue(name, nil)
-	if errors.Is(err, registry.ErrNotExist) {
-		return logonValue{}, false, nil
-	}
-	if err != nil {
-		return logonValue{}, false, err
-	}
-	if n > 4096 {
-		return logonValue{}, false, errors.New("runtime login value is oversized")
-	}
-	raw := make([]byte, n)
-	n, kind, err = k.GetValue(name, raw)
-	if err != nil {
-		return logonValue{}, false, err
-	}
-	return logonValue{kind, raw[:n]}, true, nil
-}
-
-func writeRuntimeLogonValue(name string, value logonValue) error {
-	k, _, err := registry.CreateKey(registry.CURRENT_USER, runtimeLogonKey, registry.SET_VALUE)
+func writeRuntimeLogonValue(name string, value oasetup.LogonValue) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, oasetup.RuntimeLogonKey, registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer k.Close()
-	units := make([]uint16, len(value.data)/2)
+	units := make([]uint16, len(value.Data)/2)
 	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(value.data[i*2:])
+		units[i] = binary.LittleEndian.Uint16(value.Data[i*2:])
 	}
 	return k.SetStringValue(name, string(utf16.Decode(units[:len(units)-1])))
-}
-
-func removeRuntimeLogonValue(name string) error {
-	k, err := registry.OpenKey(registry.CURRENT_USER, runtimeLogonKey, registry.SET_VALUE)
-	if err != nil {
-		return err
-	}
-	defer k.Close()
-	return k.DeleteValue(name)
-}
-
-// The installer commit runs from its Binary table after installed files may
-// have gone. Its prior ToolsFolder is data, not a program to execute or probe.
-func removeInstalledRuntimeLogon(ctx context.Context, folder string) error {
-	if err := startGuard(); err != nil {
-		return err
-	}
-	if err := refuseVirtualizedProfile("remove login", bootstrap.CurrentProfileView); err != nil {
-		return err
-	}
-	return removeWindowsLogon(ctx, folder, readRuntimeLogonValue, removeRuntimeLogonValue)
-}
-
-func removeWindowsLogon(ctx context.Context, folder string, read func(string) (logonValue, bool, error), remove func(string) error) error {
-	// MSI's quoted-directory idiom ends in a dot so a final slash cannot escape
-	// the quote. Accept exactly that suffix plus ordinary canonical drive paths.
-	folder = strings.TrimSuffix(folder, `\.`)
-	volume := filepath.VolumeName(folder)
-	if !filepath.IsAbs(folder) || len(volume) != 2 || volume[1] != ':' || !((volume[0] >= 'A' && volume[0] <= 'Z') || (volume[0] >= 'a' && volume[0] <= 'z')) || filepath.Clean(folder) != folder || strings.Contains(folder, "/") || identity.LocalPath(folder) != nil {
-		return errors.New("remove login requires the prior canonical local-drive ToolsFolder")
-	}
-	var failures []error
-	for i, name := range []string{runtimeLogonName, presenterLogonName} {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(failures, err)...)
-		}
-		program, arguments := filepath.Join(folder, windowlessName), "serve supervisor"
-		if i == 1 {
-			program, arguments = filepath.Join(folder, presenterImage), presenterArguments
-		}
-		expected, err := runtimeLogonCommand(program, arguments)
-		if err != nil {
-			return errors.Join(append(failures, err)...)
-		}
-		// A presenter entry not reconciled since its upgrade still starts
-		// the Panel's background mode beside this runtime.
-		previous := expected
-		if i == 1 {
-			if previous, err = runtimeLogonCommand(filepath.Join(folder, legacyPresenterImage), presenterArguments); err != nil {
-				return errors.Join(append(failures, err)...)
-			}
-		}
-		value, present, err := read(name)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if !present {
-			continue
-		}
-		if !value.equal(expected) && !value.equal(previous) {
-			failures = append(failures, fmt.Errorf("remove login retained foreign value %q", name))
-			continue
-		}
-		current, present, err := read(name)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if !present || !current.equal(value) {
-			failures = append(failures, fmt.Errorf("remove login retained changed value %q", name))
-			continue
-		}
-		if err := remove(name); err != nil {
-			failures = append(failures, fmt.Errorf("remove login %q: %w", name, err))
-		}
-	}
-	return errors.Join(failures...)
 }

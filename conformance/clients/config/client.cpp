@@ -1,4 +1,5 @@
-#include <abstraction/config/client.hpp>
+#include <abstraction/config/rec.h>
+#include <abstraction/ipc/frame.hpp>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -16,7 +17,7 @@ struct InvalidArguments {
 static std::string handed_endpoint(){const char* value=std::getenv("ABSTRACTION_CONFIG_ENDPOINT");return value?value:"";}
 int main(int argc,char**argv){
  try{
-  require(argc>=2,"mode required");std::string mode=argv[1];config::Client client(handed_endpoint());
+  require(argc>=2,"mode required");std::string mode=argv[1];ipc::FrameTransport reader(handed_endpoint());config::ConfigReaderClient<ipc::FrameTransport> client(reader);
   // The caller's run overrides are explicit: override mode passes its store.
   config::RunOverrides overrides;if(mode=="override"&&argc>=3)overrides.store=argv[2];
   if(mode=="absent"){try{client.read(overrides);}catch(const ipc::FrameError&){std::cout<<"PASS absent\n";return 0;}throw std::runtime_error("local fallback on absent service");}

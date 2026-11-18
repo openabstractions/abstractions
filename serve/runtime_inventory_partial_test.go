@@ -65,9 +65,10 @@ func TestInventoryProvenanceParksEmptyAndWakesForRightsCommit(t *testing.T) {
 	eventuallyInTest(t, "the initial Inventory publication", func() bool {
 		return providers.pathFolders.Load() != nil
 	})
-	// The production selector checks whether Registry is attached, then
-	// enters its projection once. Neither is called by the fixture again.
-	const lookupsPerRefresh = 2
+	// The held-offer pass reads Registry once. The production selector checks
+	// whether Registry is attached, then
+	// enters its projection once. None is called by the fixture again.
+	const lookupsPerRefresh = 3
 	if got := directoryLookups.Load(); got < lookupsPerRefresh || got > 2*lookupsPerRefresh {
 		t.Fatalf("initial Registry directory lookups = %d, want %d", got, lookupsPerRefresh)
 	}
@@ -321,6 +322,14 @@ func TestInventoryRefreshRequestsHostRecoveryAfterOnlySourceRedials(t *testing.T
 		{Program: "fixture-inventoryd", Stores: []string{"huggingface"}, Reader: probe},
 	}}
 	ctx := t.Context()
+	// The runtime published its host view held for a damaged declaration: a
+	// pass's edit goes ahead on it, and a source redial asks for recovery.
+	if err := p.reconcileHostBindings(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	held := *p.hostBindings.current.Load()
+	held.held = true
+	p.hostBindings.current.Store(&held)
 	provenance.refresh(ctx, observation)
 	if probe.reads != 1 || !slices.Equal(provenance.unansweredSources, []string{observation.sources[0].Program}) {
 		t.Fatalf("sole failed source: %d reads, unanswered %v", probe.reads, provenance.unansweredSources)
@@ -385,7 +394,7 @@ func TestAnUnreadStoreKeepsWhatWasLastRead(t *testing.T) {
 	if len(gone) != 0 || missed["huggingface"] != 1 || missed["jan"] != 1 || missed["lmstudio"] != 0 {
 		t.Fatalf("gone %v, missed %v", gone, missed)
 	}
-	complete, _ := discoveredModels(current)
+	complete, _ := discoveredModels(current, nil)
 	if complete["huggingface"] || complete["jan"] || !complete["lmstudio"] {
 		t.Fatalf("complete stores %v, want lmstudio alone", complete)
 	}
@@ -424,7 +433,7 @@ func TestAStoreUnreadPastTheBoundCountsAsGone(t *testing.T) {
 	if !slices.Equal(gone, []string{"huggingface"}) || len(held) != 0 {
 		t.Fatalf("after %d unread refreshes: gone %v, held %v", missedLimit, gone, heldNames(held))
 	}
-	complete, found := discoveredModels(current)
+	complete, found := discoveredModels(current, nil)
 	if !complete["huggingface"] || len(found) != 0 {
 		t.Fatalf("a store past the bound reads complete %v with %v, want complete and empty", complete, found)
 	}
@@ -438,7 +447,7 @@ func TestAStoreUnreadPastTheBoundCountsAsGone(t *testing.T) {
 	if len(gone) != 0 || missed["huggingface"] != 0 || !slices.Equal(heldNames(held), []string{"huggingface:seed-1b"}) {
 		t.Fatalf("read again: gone %v, missed %v, held %v", gone, missed, heldNames(held))
 	}
-	if complete, found := discoveredModels(current); !complete["huggingface"] || len(found) != 1 {
+	if complete, found := discoveredModels(current, nil); !complete["huggingface"] || len(found) != 1 {
 		t.Fatalf("read again: complete %v, found %v", complete, found)
 	}
 }

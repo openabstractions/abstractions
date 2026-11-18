@@ -123,8 +123,11 @@ func TestTurnOnDuringRemovalWins(t *testing.T) {
 		t.Fatalf("turn off: %+v", out)
 	}
 	<-removal.started
-	// Turn on registers the app again from its installed image before it
-	// connects.
+	// Turn on takes the Turn off's record away and registers the app again
+	// from its installed image before it connects.
+	if result, ok := run.d.clearRemoval(t.Context(), "oa-codex-integration", ""); !ok || result.Outcome != applications.ConnectOutcomeApplied {
+		t.Fatalf("Turn on's Connect of the removed app: %+v %v", result, ok)
+	}
 	run.d.mu.Lock()
 	run.d.v3.files["oa-codex-integration"] = kept
 	run.d.mu.Unlock()

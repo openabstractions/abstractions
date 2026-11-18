@@ -2,9 +2,9 @@
 
 Phases, each a subcommand:
 
-  materialize  Check the source archive against native-inputs.json, extract it
+  materialize  Check the source archive against upstream/SOURCE.json, extract it
                into a new folder with no link, device or path escape, prove the
-               tree equals the upstream commit's, apply oa-native.patch, prove
+               tree equals the upstream commit's, apply the patch series, prove
                the patched tree, and place OA's generated loan receiver and its
                handle primitives from this checkout. Runs nothing from the
                source.
@@ -15,15 +15,11 @@ Phases, each a subcommand:
                flat stored ZIP with fixed times (the build ZIP) and write its
                receipt. Signing comes before this phase in the release build;
                the receipt records each file as it is packed.
-  repin        Write the build ZIP's receipt into ModelHost's chat engine
-               package (packages/llama.cpp-vulkan/oa-engine.json) and derive
+  repin        Write the build ZIP's receipt into the provider's engine
+               package manifest (manifest/oa-engine.json) and derive
                the installer's engine bundle from it with the pinned Visual
                C++ runtime (installer/modelhost_engine.py). The release build
                runs it after signing, so the package pins the signed bytes.
-
-build --product engine builds llama-oa-engine, OA's IPC engine program, for
-the Vulkan or HIP backend from the same patched tree (oa-engine/CMakeLists.txt
-wraps it unchanged); package/pack.py packs it as an engine package.
 
 The archive is untrusted until materialize has proved it; the patch and the
 OA headers are this checkout's. See README.md.
@@ -44,8 +40,13 @@ import zipfile
 
 
 HERE = Path(__file__).resolve().parent
+# The repository files the build reads: this checkout's root, or, in the
+# adopter's own repository, the copies the split puts under .installer/core.
+CHECKOUT = HERE / ".installer" / "core" if (HERE / ".installer" / "core").is_dir() else HERE.parent.parent
 INPUTS = HERE / "native-inputs.json"
-PATCH = HERE / "oa-native.patch"
+UPSTREAM = HERE / "upstream"
+SOURCE = UPSTREAM / "SOURCE.json"
+PATCH_NAME = re.compile(r"[0-9]{4}-[a-z0-9-]+\.patch\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 GIT_SHA = re.compile(r"[0-9a-f]{40}\Z")
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
@@ -53,11 +54,13 @@ ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 BUILD_ZIP = "llama-b13171-oa.3-build-win-vulkan-x64.zip"
 PACKAGE_VERSION = "b13171-oa.3"
 # The Linux x64 CPU server: one ZIP is both its build archive and its bundle.
-LINUX_ZIP = "llama-b13171-oa.1-linux-cpu-x64.zip"
+LINUX_ZIP = "llama-b13171-oa.3-linux-cpu-x64.zip"
 LINUX_REVIEW = "research/security-reviews/llama.cpp-b13171-linux-cpu-x64.md"
-MANIFEST = HERE.parent.parent / "openabstractions-flat" / "abstraction-provider-modelhost" / "go" / "reviewed" / "packages" / "llama.cpp-vulkan" / "oa-engine.json"
+MANIFEST = HERE / "manifest" / "oa-engine.json"
 
-sys.path.insert(0, str(HERE))
+# posix_native.py: the shared native recipe beside the pack tool, in the
+# checkout or under .installer/core.
+sys.path[:0] = [str(CHECKOUT / "adopters" / "engine-template"), str(CHECKOUT / "scripts")]
 import posix_native  # noqa: E402
 
 
@@ -74,16 +77,37 @@ def strict_object(pairs):
     return result
 
 
-def inputs(path: Path = INPUTS) -> dict:
+def source_pins(path: Path = SOURCE) -> tuple:
+    """The upstream source and the patch series of upstream/SOURCE.json, as the
+    recipe's upstream and oa_delta sections. oa_delta's sha256 is the SHA-256
+    of the series' pin lines, one "<sha256>  <file>" per patch in order."""
     value = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=strict_object)
-    upstream, delta, oa, build = value.get("upstream"), value.get("oa_delta"), value.get("oa_inputs"), value.get("build")
+    patches = value.get("patches")
+    if (value.get("schema") != 1 or not isinstance(patches, list) or not patches
+            or not all(isinstance(p, dict) and set(p) == {"file", "sha256"} and PATCH_NAME.fullmatch(p.get("file", ""))
+                       and SHA.fullmatch(p.get("sha256", "")) for p in patches)
+            or [p["file"] for p in patches] != sorted(p["file"] for p in patches)):
+        raise Refused("upstream/SOURCE.json names no ordered series of NNNN-<purpose>.patch files by SHA-256")
+    upstream = {"url": value.get("repository"), "release": value.get("tag"), "commit": value.get("commit", ""),
+                "tree": value.get("tree", ""), "source_archive": value.get("archive")}
+    lines = "".join("%s  %s\n" % (p["sha256"], p["file"]) for p in patches)
+    delta = {"series": patches, "sha256": hashlib.sha256(lines.encode("utf-8")).hexdigest(),
+             "expected_tree": value.get("patched_tree", ""), "files_changed": value.get("files_changed")}
+    return upstream, delta
+
+
+def inputs(path: Path = INPUTS, source: Path = SOURCE) -> dict:
+    value = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=strict_object)
+    if "upstream" in value or "oa_delta" in value:
+        raise Refused("native-inputs.json names the source; upstream/SOURCE.json holds it")
+    value["upstream"], value["oa_delta"] = source_pins(source)
+    upstream, delta, oa, build = value["upstream"], value["oa_delta"], value.get("oa_inputs"), value.get("build")
     archive = upstream.get("source_archive") if isinstance(upstream, dict) else None
     if (value.get("schema") != 1 or not isinstance(archive, dict)
             or not GIT_SHA.fullmatch(upstream.get("commit", "")) or not GIT_SHA.fullmatch(upstream.get("tree", ""))
             or not SHA.fullmatch(archive.get("sha256", "")) or type(archive.get("size")) is not int
             or not re.fullmatch(r"[A-Za-z0-9._-]+", archive.get("name", "")) or not re.fullmatch(r"[A-Za-z0-9._-]+", archive.get("top", ""))
-            or not isinstance(delta, dict) or delta.get("file") != PATCH.name
-            or not SHA.fullmatch(delta.get("sha256", "")) or not GIT_SHA.fullmatch(delta.get("expected_tree", ""))
+            or not GIT_SHA.fullmatch(delta.get("expected_tree", ""))
             or not isinstance(oa, list) or not oa
             or not isinstance(build, dict) or not isinstance(build.get("cmake"), list) or not isinstance(build.get("targets"), list)
             or not isinstance(build.get("outputs"), list) or not isinstance(build.get("licences"), list)):
@@ -97,8 +121,6 @@ def inputs(path: Path = INPUTS) -> dict:
                 or not safe_relative(entry["source"]) or not safe_relative(entry["dest"])):
             raise Refused("an OA input names a path outside its root")
     check_flags(build["cmake"])
-    if "oa_engine" in value:
-        check_engine(value["oa_engine"])
     return value
 
 
@@ -106,38 +128,6 @@ def check_flags(flags) -> None:
     for flag in flags:
         if not isinstance(flag, str) or not re.fullmatch(r"-D[A-Z0-9_]+=[A-Za-z0-9_.-]*", flag):
             raise Refused("a CMake flag is not a plain -DNAME=VALUE: %r" % (flag,))
-
-
-def check_engine(engine) -> None:
-    """The oa_engine section: staged inputs by safe relative paths, the
-    program among the outputs, the prompt check by plain names, and per
-    backend plain CMake flags, targets and outputs."""
-    names = re.compile(r"[A-Za-z0-9._-]+")
-    if (not isinstance(engine, dict) or not isinstance(engine.get("inputs"), list) or not engine["inputs"]
-            or not isinstance(engine.get("backends"), dict) or not engine["backends"]
-            or engine.get("program") not in engine.get("outputs", [])):
-        raise Refused("native-inputs.json's oa_engine section is malformed")
-    check = engine.get("check")
-    if (not isinstance(check, dict) or not all(isinstance(check.get(k), str) and names.fullmatch(check[k]) for k in ("target", "program"))
-            or not isinstance(check.get("vocabulary"), str) or not safe_relative(check["vocabulary"])):
-        raise Refused("native-inputs.json's oa_engine check names no plain program and vocabulary")
-    for entry in engine["inputs"]:
-        if (not isinstance(entry, dict) or set(entry) != {"source", "dest"} or not safe_relative(entry["source"])
-                or not safe_relative(entry["dest"]) or not entry["dest"].startswith("oa-engine/")):
-            raise Refused("an oa_engine input names a path outside its root")
-    for name, backend in engine["backends"].items():
-        if name not in ("vulkan", "hip") or not isinstance(backend, dict):
-            raise Refused("oa_engine names an unknown backend: %r" % (name,))
-        check_flags(backend.get("cmake", []) + backend.get("hip_cmake", []))
-        for word in engine["targets"] + engine["outputs"] + backend.get("targets", []) + backend.get("outputs", []) + backend.get("hip_targets", []):
-            if not isinstance(word, str) or not names.fullmatch(word):
-                raise Refused("an oa_engine target or output is not a plain name: %r" % (word,))
-        runtime = backend.get("runtime")
-        if runtime is not None:
-            if (not all(isinstance(f, str) and names.fullmatch(f) for f in runtime.get("files", []))
-                    or not all(safe_relative(f) for f in runtime.get("kernel_folders", []))
-                    or not names.fullmatch(runtime.get("kernel_match", ""))):
-                raise Refused("oa_engine's %s runtime names a file outside its folder" % name)
 
 
 def safe_relative(name) -> bool:
@@ -248,15 +238,18 @@ def materialize(archive: Path, work: Path, git: Path, checkout: Path, pin: dict)
     (work / "extract").rmdir()
     if git_tree(source, executable) != pin["upstream"]["tree"]:
         raise Refused("the extracted source is not the tree of commit " + pin["upstream"]["commit"])
-    if measured(PATCH)[1] != pin["oa_delta"]["sha256"]:
-        raise Refused("oa-native.patch differs from its pin")
+    series = [UPSTREAM / p["file"] for p in pin["oa_delta"]["series"]]
+    for patch, want in zip(series, pin["oa_delta"]["series"]):
+        if not patch.is_file() or measured(patch)[1] != want["sha256"]:
+            raise Refused("%s differs from its pin in upstream/SOURCE.json" % want["file"])
     git = Path(git)
     if not git.is_absolute() or not git.is_file():
         raise Refused("--git must name the git executable by its absolute path")
     env = {"PATH": "", "SystemRoot": os.environ.get("SystemRoot", ""), "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_GLOBAL": os.devnull, "HOME": str(work), "GIT_CEILING_DIRECTORIES": str(work)}
-    subprocess.run([str(git), "apply", "--check", "-p1", "--whitespace=error-all", str(PATCH)], cwd=source, env=env, check=True)
-    subprocess.run([str(git), "apply", "-p1", "--whitespace=error-all", str(PATCH)], cwd=source, env=env, check=True)
+    for patch in series:
+        subprocess.run([str(git), "apply", "--check", "-p1", "--whitespace=error-all", str(patch)], cwd=source, env=env, check=True)
+        subprocess.run([str(git), "apply", "-p1", "--whitespace=error-all", str(patch)], cwd=source, env=env, check=True)
     patched = git_tree(source, executable)
     if patched != pin["oa_delta"]["expected_tree"]:
         raise Refused("the patched source is the tree %s, not the expected tree %s" % (patched, pin["oa_delta"]["expected_tree"]))
@@ -264,8 +257,6 @@ def materialize(archive: Path, work: Path, git: Path, checkout: Path, pin: dict)
     receipt = {"schema": 1, "phase": "materialize", "archive": pin["upstream"]["source_archive"],
                "commit": pin["upstream"]["commit"], "tree": pin["upstream"]["tree"],
                "patch": pin["oa_delta"], "oa_inputs": placed}
-    if "oa_engine" in pin:
-        receipt["oa_engine"] = stage(work, checkout, pin["oa_engine"]["inputs"])
     (work / "materialize-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return receipt
 
@@ -333,107 +324,6 @@ def build(work: Path, pin: dict, vcvars: Path, cmake: Path, vulkan_sdk: Path) ->
     subprocess.run(["cmd.exe", "/d", "/c", str(script)], check=True)
 
 
-# --- the OA IPC engine ----------------------------------------------------
-
-def engine_build_dir(work: Path, backend: str) -> Path:
-    return Path(work) / ("engine-" + backend)
-
-
-def engine_script(work: Path, pin: dict, backend: str, vcvars: Path, cmake: Path, vulkan_sdk, hip_sdk) -> str:
-    """The .bat that builds llama-oa-engine for backend: vcvars64 by absolute
-    path, then oa-engine/CMakeLists.txt over the patched tree with Ninja and
-    the pinned options. HIP adds a second configure of the same tree with the
-    HIP SDK's clang that builds only ggml-hip.dll, the backend library
-    ggml loads beside the program, as upstream's Windows ROCm release does."""
-    work = Path(work)
-    engine = pin.get("oa_engine")
-    if not engine or backend not in engine["backends"]:
-        raise Refused("the recipe has no %s engine build" % backend)
-    spec = engine["backends"][backend]
-    tools = [vcvars, cmake] + ([vulkan_sdk] if backend == "vulkan" else [hip_sdk])
-    for tool in tools:
-        if tool is None or not Path(tool).is_absolute():
-            raise Refused("build tools are named by absolute path: %s" % tool)
-    if backend == "vulkan" and Path(vulkan_sdk).name != pin["build"]["vulkan_sdk"]:
-        raise Refused("the Vulkan SDK is not the pinned " + pin["build"]["vulkan_sdk"])
-    out = engine_build_dir(work, backend)
-    base = [f for f in pin["build"]["cmake"] if not f.startswith("-DGGML_VULKAN=")]
-    flags = base + spec.get("cmake", []) + build_info(pin) + [
-        "-DLLAMA_SOURCE=" + (work / "src").as_posix(),
-        "-DOA_ENGINE_INCLUDE=" + (work / "oa-engine" / "include").as_posix(),
-        "-DLLAMA_OA_INCLUDE=" + (work / "oa-include").as_posix()]
-    configure = " ".join(['"%s"' % cmake, "-S", '"%s"' % (work / "oa-engine"), "-B", '"%s"' % out,
-                          "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"] + ['"%s"' % a for a in flags])
-    targets = " ".join(engine["targets"] + spec.get("targets", []))
-    lines = ["@echo off", 'cd /d "%s"' % work, 'call "%s" >nul || exit /b 1' % vcvars]
-    if backend == "vulkan":
-        lines += ['set "VULKAN_SDK=%s"' % vulkan_sdk, 'set "PATH=%s\\Bin;%%PATH%%"' % vulkan_sdk]
-    check = engine["check"]
-    lines += [configure + " || exit /b 1",
-              '"%s" --build "%s" --target %s %s || exit /b 1' % (cmake, out, targets, check["target"]),
-              '"%s" "%s" || exit /b 1' % (out / "bin" / check["program"], work / "src" / check["vocabulary"])]
-    if backend == "hip":
-        hip = Path(hip_sdk)
-        llvm = hip / "lib" / "llvm" / "bin"
-        hip_out = work / "engine-hip-backend"
-        hip_flags = spec["hip_cmake"] + [
-            "-DCMAKE_C_COMPILER=" + (llvm / "clang.exe").as_posix(),
-            "-DCMAKE_CXX_COMPILER=" + (llvm / "clang++.exe").as_posix(),
-            "-DCMAKE_HIP_COMPILER=" + (llvm / "clang.exe").as_posix(),
-            "-DHIP_PATH=" + hip.as_posix(), "-DCMAKE_PREFIX_PATH=" + hip.as_posix(),
-            "-DLLAMA_OA_INCLUDE=" + (work / "oa-include").as_posix()]
-        lines += ['set "HIP_PATH=%s"' % hip, 'set "HIP_PLATFORM=amd"',
-                  'set "HIP_DEVICE_LIB_PATH=%s"' % (hip / "lib" / "llvm" / "amdgcn" / "bitcode"),
-                  'set "PATH=%s\\bin;%%PATH%%"' % hip,
-                  " ".join(['"%s"' % cmake, "-S", '"%s"' % (work / "src"), "-B", '"%s"' % hip_out,
-                            "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"] + ['"%s"' % a for a in hip_flags]) + " || exit /b 1",
-                  '"%s" --build "%s" --target %s || exit /b 1' % (cmake, hip_out, " ".join(spec["hip_targets"])),
-                  'copy /y "%s" "%s" >nul || exit /b 1' % (hip_out / "bin" / "ggml-hip.dll", out / "bin" / "ggml-hip.dll")]
-    return "\r\n".join(lines + ["exit /b 0", ""])
-
-
-def hip_runtime(hip_sdk: Path, runtime: dict) -> list:
-    """The ROCm runtime files the HIP build carries app-local, as (source,
-    relative destination) pairs: each pinned library from the SDK's bin
-    folder, and from each kernel folder beside them only the files naming the
-    pinned device target."""
-    bin_dir = Path(hip_sdk) / "bin"
-    files = []
-    for name in runtime["files"]:
-        source = bin_dir / name
-        if not source.is_file():
-            raise Refused("the HIP SDK lacks its runtime library " + name)
-        files.append((source, name))
-    for folder in runtime.get("kernel_folders", []):
-        root = bin_dir.joinpath(*PurePosixPath(folder).parts)
-        if not root.is_dir():
-            raise Refused("the HIP SDK lacks its kernel folder " + folder)
-        for path in sorted(root.iterdir()):
-            if path.is_file() and not path.is_symlink() and runtime["kernel_match"] in path.name:
-                files.append((path, folder + "/" + path.name))
-    return files
-
-
-def build_engine(work: Path, pin: dict, backend: str, vcvars: Path, cmake: Path, vulkan_sdk, hip_sdk, checkout: Path) -> None:
-    work = Path(work)
-    try:
-        receipt = json.loads((work / "materialize-receipt.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise Refused("materialize the pinned sources into --work before building") from error
-    if receipt.get("commit") != pin["upstream"]["commit"] or receipt.get("patch") != pin["oa_delta"]:
-        raise Refused("the materialized source receipt differs from this recipe")
-    stage(work, checkout, pin["oa_engine"]["inputs"])
-    script = work / ("build-engine-%s.bat" % backend)
-    script.write_text(engine_script(work, pin, backend, vcvars, cmake, vulkan_sdk, hip_sdk), encoding="utf-8", newline="")
-    subprocess.run(["cmd.exe", "/d", "/c", str(script)], check=True)
-    if backend == "hip":
-        out = engine_build_dir(work, backend) / "bin"
-        for source, relative in hip_runtime(hip_sdk, pin["oa_engine"]["backends"]["hip"]["runtime"]):
-            dest = out.joinpath(*PurePosixPath(relative).parts)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, dest)
-
-
 def verify_native_tree(source, pin, _receipt):
     if git_tree(source, None) != pin["oa_delta"]["expected_tree"]:
         raise Refused("the current source differs from the pinned patched llama.cpp tree")
@@ -443,7 +333,7 @@ def build_posix(args, pin):
     windows_flags = ("-DGGML_VULKAN=", "-DGGML_NATIVE=", "-DGGML_BACKEND_DL=",
                      "-DGGML_CPU_ALL_VARIANTS=", "-DGGML_OPENMP=")
     flags = [flag for flag in cmake_arguments(args.work.resolve(), pin) if not flag.startswith(windows_flags)]
-    posix_native.build(args, pin, flags, "llama-server", checkout=HERE.parent.parent, verify_source=verify_native_tree)
+    posix_native.build(args, pin, flags, "llama-server", checkout=CHECKOUT, verify_source=verify_native_tree)
 
 
 # --- the bundle -----------------------------------------------------------
@@ -481,10 +371,11 @@ def bundle(work: Path, name: str, pin: dict) -> dict:
     return receipt
 
 
-def pack_linux(work: Path, pin: dict, manifest: Path = MANIFEST) -> dict:
+def pack_linux(work: Path, pin: dict, manifest: Path = MANIFEST, recipe: Path = None) -> dict:
     """Pack the Linux CPU build's llama-server (mode 0755) and llama.cpp's
     licence text into work/LINUX_ZIP, sorted, stored, 1980 times, and pin it
-    as the package's linux/x64 build. The ZIP links only the C and C++
+    as the package's linux/x64 build and, when recipe names native-inputs.json,
+    as its linux_cpu bundle. The ZIP links only the C and C++
     runtimes the system carries, so it is both the archive and the bundle."""
     work = Path(work)
     program = work / "build" / "bin" / "llama-server"
@@ -512,6 +403,10 @@ def pack_linux(work: Path, pin: dict, manifest: Path = MANIFEST) -> dict:
              "review": LINUX_REVIEW}
     value["builds"] = [b for b in value["builds"] if (b["os"], b["arch"]) != ("linux", "x64")] + [build]
     Path(manifest).write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
+    if recipe is not None:
+        recorded = json.loads(Path(recipe).read_text(encoding="utf-8"), object_pairs_hook=strict_object)
+        recorded["linux_cpu"]["bundle"] = {"name": LINUX_ZIP, "size": size, "sha256": digest}
+        Path(recipe).write_text(json.dumps(recorded, indent=2) + "\n", encoding="utf-8", newline="\n")
     return build
 
 
@@ -525,7 +420,7 @@ def repin(work: Path, runtime: Path, manifest: Path = MANIFEST) -> dict:
     the build ZIP and the package's pinned Visual C++ runtime, read from
     runtime (the toolchain's VC\\Redist\\MSVC\\<version>\\x64\\<folder>).
     The weights part takes loans (KIT-PK3) and every other field stays."""
-    sys.path.insert(0, str(HERE.parent.parent / "installer"))
+    sys.path.insert(0, str(CHECKOUT / "installer"))
     import modelhost_engine as engine  # noqa: E402
     work = Path(work)
     receipt = json.loads((work / (BUILD_ZIP[:-4] + ".receipt.json")).read_text(encoding="utf-8"))
@@ -574,20 +469,18 @@ def main(argv=None) -> int:
     m.add_argument("--archive", required=True, type=Path)
     m.add_argument("--work", required=True, type=Path)
     m.add_argument("--git", required=True, type=Path)
-    m.add_argument("--checkout", default=HERE.parent.parent, type=Path)
+    m.add_argument("--checkout", default=CHECKOUT, type=Path)
     b = sub.add_parser("build")
     posix_native.add_build_arguments(b)
-    b.add_argument("--product", default="server", choices=("server", "engine"),
-                   help="llama-server, or llama-oa-engine, OA's IPC engine program (Windows)")
-    b.add_argument("--backend", default="vulkan", choices=("vulkan", "hip", "cpu"),
-                   help="the engine's backend; cpu is the Linux x64 server with no GPU")
-    b.add_argument("--hip-sdk", type=Path, help="the HIP SDK folder for --backend hip")
+    b.add_argument("--backend", default="vulkan", choices=("vulkan", "cpu"),
+                   help="the server's backend; cpu is the Linux x64 server with no GPU")
     z = sub.add_parser("bundle")
     z.add_argument("--work", required=True, type=Path)
     z.add_argument("--name", default=BUILD_ZIP)
     k = sub.add_parser("pack-linux", help="pack and pin the Linux x64 CPU server")
     k.add_argument("--work", required=True, type=Path)
     k.add_argument("--manifest", default=MANIFEST, type=Path)
+    k.add_argument("--recipe", type=Path, help="a copy of native-inputs.json whose linux_cpu bundle takes the new pin")
     r = sub.add_parser("repin")
     r.add_argument("--work", required=True, type=Path)
     r.add_argument("--runtime", required=True, type=Path)
@@ -598,24 +491,16 @@ def main(argv=None) -> int:
         if args.phase == "materialize":
             materialize(args.archive.resolve(), args.work.resolve(), args.git, args.checkout.resolve(), pin)
         elif args.phase == "build":
-            if args.product == "engine":
-                if args.platform != "windows-x64" or args.vcvars is None:
-                    b.error("the engine build is the Windows x64 recipe and needs --vcvars")
-                if (args.backend == "vulkan") != (args.vulkan_sdk is not None) or (args.backend == "hip") != (args.hip_sdk is not None):
-                    b.error("--backend vulkan takes --vulkan-sdk and --backend hip takes --hip-sdk")
-                build_engine(args.work.resolve(), pin, args.backend, args.vcvars, args.cmake, args.vulkan_sdk, args.hip_sdk, HERE.parent.parent)
-            elif args.backend == "cpu":
+            if args.backend == "cpu":
                 if args.platform != "linux-x64":
                     b.error("--backend cpu is the Linux x64 server build")
                 build_posix(args, pin)
-            elif args.backend != "vulkan" or args.hip_sdk is not None:
-                b.error("--backend hip builds the engine: add --product engine")
             elif args.platform == "windows-x64":
                 build(args.work.resolve(), pin, *posix_native.windows_tool_arguments(b, args))
             else:
                 build_posix(args, pin)
         elif args.phase == "pack-linux":
-            print(json.dumps(pack_linux(args.work.resolve(), pin, args.manifest.resolve())["bundle"]))
+            print(json.dumps(pack_linux(args.work.resolve(), pin, args.manifest.resolve(), args.recipe and args.recipe.resolve())["bundle"]))
         elif args.phase == "bundle":
             print(json.dumps(bundle(args.work.resolve(), args.name, pin)["bundle"]))
         else:

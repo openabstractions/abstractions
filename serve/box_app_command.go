@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -15,7 +16,7 @@ const boxAppUsage = `Usage: openabstractions box app <app> [on|off] [--endpoint 
 Show or set whether OpenAbstractions starts <app> in its box. on starts it
 in its box from its next start, off outside one. With neither, show the
 state and who set it: you, or the app's own declaration. An app OA ships
-with a box declared, OpenCode among them, starts in its box until you turn
+with a box declared starts in its box until you turn
 it off. Any other app starts outside a box until you turn it on. A running
 app keeps how it started.
 
@@ -31,7 +32,7 @@ transport failure or unavailable), 2 misuse, 3 refused.
 // ReadBox and SetBox.
 func boxAppCommand(args []string, output, diagnostics io.Writer) error {
 	const command = "box app"
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, boxAppUsage)
 		return err
 	}
@@ -86,7 +87,7 @@ func boxAppCommand(args []string, output, diagnostics io.Writer) error {
 	}
 	done()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	if options.asJSON {
 		if err := writeBoxAppJSON(output, app, state); err != nil {

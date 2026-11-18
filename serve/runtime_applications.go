@@ -10,6 +10,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"log"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -67,7 +68,7 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 		// An isolated runtime is not the installed one, so the installed
 		// lookup, which requires that, would refuse every enrollment
 		// (A-JRN2). It still excludes the installed shared gateway image when
-		// one is installed (done/JOURNEY-SCOPE.md 1). The person's Keep
+		// one is installed (decisions/JOURNEY-SCOPE.md 1). The person's Keep
 		// question still decides.
 		directory.agentExcluded = isolatedAgentGatewayExclusion
 	}
@@ -101,10 +102,25 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	directory.v3Attached = func(ctx context.Context) {
 		attached.Store(true)
 		sweepLost(ctx)
+		// The recorded Allows that waited for the registrations complete now.
+		if wake := policy.allowsWake; wake != nil {
+			wake()
+		}
 	}
+	policy.allowsReady = attached.Load
 	// A sweep that could not read a registration finishes on the next
 	// registration change once every registration is read.
+	directory.allowsRemoved = func(name, program string) error {
+		if release := policy.allowsRemoved; release != nil {
+			return release(name, program)
+		}
+		return nil
+	}
 	directory.registrationsChanged = func(ctx context.Context) {
+		// A recorded Allow waiting for a registration completes now.
+		if wake := policy.allowsWake; wake != nil {
+			wake()
+		}
 		if attached.Load() {
 			sweepLost(ctx)
 		}
@@ -128,10 +144,12 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	}
 	directory.nameHeldBy = policy.nameHeldBy
 	directory.nameRefused = policy.nameRefused
+	directory.nameHolder = policy.nameHolder
 	directory.heldPanelRegistered = policy.heldPanelRegistered(report)
 	directory.activity = policy.writeActivity
 	policy.turnedOff = directory.turnedOffProgram
 	directory.agentHostCarried = policy.agentHostCarried
+	directory.carryPackagePermits = policy.carryProgramPermits
 	directory.legacyProgramForgotten = policy.forgetLegacyProgram
 	listener, err := openApplicationsListener(endpoint, directory, policy.owner, report)
 	if err == nil {
@@ -157,6 +175,7 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 		directory.chatKeepCarry = listener.messages.carryChatsByKeep
 		directory.chatKeepNote = listener.messages.noteLauncherKeep
 		listener.messages.registeredBox = directory.registersOwnBox
+		wireActionApprovals(policy, listener, directory)
 		followBoxRemovals(listener.ctx, listener.messages)
 		composeMessageDiscovery(listener.ctx, directory, listener.messages, func(ctx context.Context, application string) bool {
 			settings, err := listener.readMessageStartSettings(ctx, application)
@@ -173,7 +192,13 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	return listener, endpoint, err
 }
 
-const registeredPanelWhy = "added when this app was first registered"
+// registeredPanelWhy is the reason of the Panel's read and activate rows for
+// an app it registered; the read row also covers the app's own page.
+const registeredPanelWhy = "added when this app was first registered; lets the Panel show the app and its page"
+
+// registeredPanelWhyBefore is the reason the same rows carry in records
+// written by earlier versions.
+const registeredPanelWhyBefore = "added when this app was first registered"
 
 // addPanelRegistrationPermissions runs after the directory releases its lock.
 // The same framed call proves the Panel before the edit and rechecks its
@@ -269,6 +294,7 @@ func composeMessageDiscovery(lifetime context.Context, directory *applicationDir
 		return discovery.sessions(ctx, application, true)
 	}
 	directory.messageAttachWarm = discovery.warm
+	directory.messageChatsChanged = discovery.changed
 	directory.messageAttachCurrent = discovery.current
 }
 func configureApplications(o *host.Options, h *applicationsHost, endpoint string) {
@@ -286,6 +312,18 @@ func configureApplications(o *host.Options, h *applicationsHost, endpoint string
 	if h.v3 != nil {
 		o.RightsActions = append(o.RightsActions, appmodel.CommandActions...)
 	}
+}
+
+// heldApplications stands in for an applications host whose store another
+// program held at the start: the runtime publishes its contracts not ready,
+// so a client hears not ready and tries again until the runtime starts again.
+type heldApplications struct{}
+
+func (heldApplications) Serve(ctx context.Context) error { <-ctx.Done(); return nil }
+func (heldApplications) Close() error                    { return nil }
+func (heldApplications) ApplicationsReady() bool         { return false }
+func (heldApplications) ApplicationContracts() []string {
+	return []string{applicationsV3Contract, applicationsOperatorContract, "abstraction.facade/messages@1"}
 }
 
 // Isolated runtimes never change installed login integration. The installed
@@ -355,4 +393,33 @@ func isolatedAgentGatewayExclusion(ctx context.Context, _ string, key string) (b
 		return false, err
 	}
 	return key == installed, ctx.Err()
+}
+
+// wireActionApprovals gives the rights the message threads, the watch
+// advance and the wake counter action approvals use.
+func wireActionApprovals(policy *runtimeRights, listener *applicationsHost, directory *applicationDirectory) {
+	policy.messageThreads = listener.messages.threads
+	policy.approvalAsked = listener.messages.advance
+	policy.serviceEvent = func(ctx context.Context, account, application, contextName, from string, e msg.ServiceEvent) {
+		actor, ok := directory.messageAccessNoticeActor(ctx, account, application, contextName)
+		if !ok {
+			return
+		}
+		if err := listener.messages.publishServiceEvent(ctx, actor, from, e); err != nil {
+			log.Printf("messages: service record %s %s for %s chat %s not written: %v", e.Service, e.State, application, contextName, err)
+		}
+	}
+	policy.approvalWake = func(ctx context.Context, application, askingProgram string, wake approvalWakeRow) bool {
+		settings, err := listener.readMessageStartSettings(ctx, application)
+		if err != nil {
+			log.Printf("asks: approval wake %s not offered: start settings unavailable: %v", wake.ID, err)
+			return false
+		}
+		repeats, err := listener.messages.configuredMessageLoopLimit(ctx, messageLoopPairKey(wake.Program, askingProgram))
+		if err != nil {
+			log.Printf("asks: approval wake %s not offered: reply limit unavailable: %v", wake.ID, err)
+			return false
+		}
+		return reserveApprovalWake(ctx, filepath.Join(directory.dir, applicationApprovalWakesFile), wake, settings.PerHour, repeats, directory.now())
+	}
 }

@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"time"
 
 	clicommand "github.com/openabstractions/abstractions/serve/command"
-	"golang.org/x/sys/windows"
 )
 
 // The user-mode supervisor runs in the person's signed-in session, and it
@@ -45,13 +45,13 @@ type presenterSupervision struct {
 // installedPresenterSupervision supervises the installed presenter.
 func installedPresenterSupervision(logf func(string, ...any)) presenterSupervision {
 	return presenterSupervision{
-		alive: presenterClaims{logf: logf, logged: map[string]clicommand.ClaimOwner{}}.alive,
+		alive: oasetup.PresenterClaims{Logf: logf, Logged: map[string]clicommand.ClaimOwner{}}.Alive,
 		image: func() (string, error) {
 			self, err := os.Executable()
 			if err != nil {
 				return "", err
 			}
-			image := filepath.Join(filepath.Dir(self), presenterImage)
+			image := filepath.Join(filepath.Dir(self), oasetup.PresenterImage)
 			info, err := os.Stat(image)
 			if err != nil {
 				return "", err
@@ -61,7 +61,7 @@ func installedPresenterSupervision(logf func(string, ...any)) presenterSupervisi
 			}
 			return image, nil
 		},
-		launch:        launchThroughShell,
+		launch:        oasetup.LaunchThroughShell,
 		shellElevated: desktopShellElevated,
 		guard:         hostUpgradeGuard,
 		every:         10 * time.Second,
@@ -70,82 +70,7 @@ func installedPresenterSupervision(logf func(string, ...any)) presenterSupervisi
 	}
 }
 
-func init() { presenterClaimHeld = installedPresenterAlive }
-
-// installedPresenterAlive reports whether this account's installed
-// presenter runs in this session.
-func installedPresenterAlive() bool { return presenterClaims{}.alive() }
-
-// presenterClaims reads the claims a presenter of this account holds for
-// endpoint ("" is the installed runtime) without holding them.
-type presenterClaims struct {
-	endpoint string
-	// owner reads whose an existing claim is; nil reads the object's owner.
-	owner func(string) clicommand.ClaimOwner
-	// running reports whether a presenter of this account runs in this
-	// session without its claim; nil scans the session's processes.
-	running func() bool
-	logf    func(string, ...any)
-	// logged keeps the last case logged for each claim, so each is logged
-	// once until it changes.
-	logged map[string]clicommand.ClaimOwner
-}
-
-// alive reports whether a presenter of this account holds its claim, or
-// the earlier claim that names no account, as an older presenter of this
-// account does during an update. A claim of another account, or one whose
-// owner cannot be read, counts as no presenter: the supervisor then starts
-// this account's own, and the case is logged once. While such a claim
-// stands, a presenter process of this account in this session counts as
-// running: the one started beside the claim runs without holding it.
-func (c presenterClaims) alive() bool {
-	owner := c.owner
-	if owner == nil {
-		owner = clicommand.ReadClaimOwner
-	}
-	account, err := clicommand.CurrentAccount()
-	if err != nil {
-		c.note("this account", clicommand.ClaimUnreadable)
-		return false
-	}
-	taken := false
-	for _, name := range []string{clicommand.QuestionPresenterClaim(account, c.endpoint), clicommand.EarlierQuestionPresenterClaim(c.endpoint)} {
-		got := owner(name)
-		c.note(name, got)
-		if got == clicommand.ClaimOwn {
-			return true
-		}
-		taken = taken || got == clicommand.ClaimForeign || got == clicommand.ClaimUnreadable
-	}
-	if !taken {
-		return false
-	}
-	if c.running != nil {
-		return c.running()
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	handles := clicommand.AccountProcesses(filepath.Join(filepath.Dir(self), presenterImage))
-	for _, h := range handles {
-		windows.CloseHandle(h)
-	}
-	return len(handles) > 0
-}
-
-func (c presenterClaims) note(name string, owner clicommand.ClaimOwner) {
-	if c.logf == nil || c.logged == nil || c.logged[name] == owner {
-		return
-	}
-	previous, seen := c.logged[name]
-	c.logged[name] = owner
-	if owner == clicommand.ClaimForeign || owner == clicommand.ClaimUnreadable {
-		c.logf("presenter claim %s is %s; it does not count as this account's presenter", name, owner)
-	} else if seen && (previous == clicommand.ClaimForeign || previous == clicommand.ClaimUnreadable) {
-		c.logf("presenter claim %s is %s now", name, owner)
-	}
-}
+func init() { presenterClaimHeld = oasetup.InstalledPresenterAlive }
 
 // run checks the presenter every interval until ctx ends and starts it when
 // none runs. A presenter that exits again before the next check doubles the
@@ -155,7 +80,7 @@ func (c presenterClaims) note(name string, owner clicommand.ClaimOwner) {
 func (s presenterSupervision) run(ctx context.Context) {
 	sleep := s.sleep
 	if sleep == nil {
-		sleep = sleepContext
+		sleep = oasetup.SleepContext
 	}
 	logf := s.logf
 	if logf == nil {
@@ -185,9 +110,9 @@ func (s presenterSupervision) run(ctx context.Context) {
 			err = s.guard()
 		}
 		if err == nil {
-			err = s.launch(image, filepath.Dir(image), presenterArguments)
+			err = s.launch(image, filepath.Dir(image), oasetup.PresenterArguments)
 		}
-		elevated := errors.Is(err, errShellElevated)
+		elevated := errors.Is(err, oasetup.ErrShellElevated)
 		if err != nil && s.shellElevated != nil {
 			elevated = s.shellElevated()
 		}

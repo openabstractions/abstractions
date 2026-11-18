@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net/url"
 	"slices"
 	"strings"
@@ -42,7 +43,7 @@ func (o *inferenceOperator) hostRuleList(caller inference.Subject, entry iwire.H
 	r := o.credentials.runtimeRights
 	by := rwire.Subject{Account: caller.Account, Program: caller.Program}
 	programs := slices.Clone(r.operators)
-	if !slices.ContainsFunc(programs, func(p string) bool { return samePrograms(p, caller.Program) }) {
+	if !slices.ContainsFunc(programs, func(p string) bool { return oasetup.SamePrograms(p, caller.Program) }) {
 		programs = append(programs, caller.Program)
 	}
 	var rules []declaredRule
@@ -190,14 +191,15 @@ func (c *rightsChanges) applyDeclaration(by rwire.Subject, change rwire.PolicyCh
 
 // requestDeclaration holds a declaration the person must confirm and asks
 // them, with asked in place of rights.change when it is set; apply runs on
-// the person's yes. It returns the request's state.
-func (c *rightsChanges) requestDeclaration(by rwire.Subject, who requester, change rwire.PolicyChange, asked *changeQuestion, apply func(context.Context) bool) rwire.ChangeRequestState {
+// the person's yes. A new question is posted only while caller, the asking
+// call, has not ended. It returns the request's state.
+func (c *rightsChanges) requestDeclaration(caller context.Context, by rwire.Subject, who requester, change rwire.PolicyChange, asked *changeQuestion, apply func(context.Context) bool) rwire.ChangeRequestState {
 	req, outcome := c.admitAsking(by, who, change, func(ctx context.Context) (rwire.ChangeRequestOutcome, string) {
 		if c.applyDeclaration(by, change, routeAllowed, func() bool { return apply(ctx) }) {
 			return rwire.ChangeRequestOutcomeApplied, ""
 		}
 		return rwire.ChangeRequestOutcomeUnavailable, ""
-	}, asked)
+	}, asked, func() bool { return caller.Err() == nil })
 	if req == nil {
 		return rwire.ChangeRequestState{Outcome: outcome}
 	}

@@ -12,6 +12,7 @@ import (
 // A closed boxed chat is known and unretired: it sees the message at its next
 // turn, so receiver_watching is true.
 func TestBoxedLauncherExactClosedLocatorAcceptsThroughNativeSend(t *testing.T) {
+	openCodeBoxPairing(t)
 	f := messagesObserveFixtureNamed(t, messageRosterHelper, "oa-opencode-integration.exe")
 	account, program := f.self.Account, f.otherProgram
 	chats := []messageRetainedChat{{VendorChat: "never opened", Title: "Retained"}}

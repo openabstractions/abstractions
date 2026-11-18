@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -299,7 +300,7 @@ func TestPermissionAdoptionKeepsStartupOutageThroughRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.otherRecord {
-				writeStateFile(t, filepath.Join(state, disabledDeclarationsFile), `[]`)
+				writeStateFile(t, filepath.Join(state, oasetup.DisabledDeclarationsFile), `[]`)
 			}
 			if tc.unreadable {
 				writeStateFile(t, fixture.path, "{")

@@ -77,6 +77,10 @@ func TestRefusalForAWaitingProviderNamesThePersonsQuestion(t *testing.T) {
 		"program:changed":      "qwen3.6-35b-a3b is set up. The program that runs it was updated and waits for the person's OK in the OpenAbstractions question. It starts once they allow it.",
 		"approval:pending":     "qwen3.6-35b-a3b is set up and waits for the person to allow the model host change in the OpenAbstractions question. It starts once they allow it.",
 		"host:program:changed": "qwen3.6-35b-a3b is set up. The program that runs it was updated and waits for the person's OK in the OpenAbstractions question. It starts once they allow it.",
+		// A held model whose engine's program check has not ended reads
+		// as an engine being checked, never as a model not set up.
+		"program:unverified":      "The engine for qwen3.6-35b-a3b isn't checked on this computer yet. Check it on the Set up engines page in OpenAbstractions Panel.",
+		"host:program:unverified": "The engine for qwen3.6-35b-a3b isn't checked on this computer yet. Check it on the Set up engines page in OpenAbstractions Panel.",
 	} {
 		if got := refusalSentence(ctx, word, "qwen3.6-35b-a3b", "chat"); got != want {
 			t.Fatalf("%s: %q", word, got)

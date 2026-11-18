@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -68,18 +70,26 @@ func removalRowName(store string, object content.Object) (string, string) {
 	return "Stored file", "file"
 }
 
-// storageRows reads one page of removal rows; tests replace it.
+// storageRows reads one page of removal rows; tests replace it. An error
+// means the list could not be read, which the page tells apart from an
+// empty list.
 var storageRows = readStorageRemovalRows
 
-func readStorageRemovalRows(ctx context.Context, cursor string) ([]storageRemovalRow, string) {
+// errRemovalListUnread names a removal list that could not be read.
+var errRemovalListUnread = errors.New("The list of removable files could not be read.")
+
+func readStorageRemovalRows(ctx context.Context, cursor string) ([]storageRemovalRow, string, error) {
 	transport, err := storageRemovalInventoryTransport(ctx)
 	if err != nil {
-		return nil, ""
+		return nil, "", fmt.Errorf("%w %w", errRemovalListUnread, err)
 	}
 	catalogue := content.NewInventorySourceClient(transport.WithContext(ctx))
 	page, err := catalogue.Snapshot(cursor, removalRowLimit)
-	if err != nil || page.Outcome != content.SourcePageOutcomePage || (!page.Complete && page.Continuation == "") || len(page.Stores) == 0 {
-		return nil, ""
+	if err != nil {
+		return nil, "", fmt.Errorf("%w %w", errRemovalListUnread, err)
+	}
+	if page.Outcome != content.SourcePageOutcomePage || (!page.Complete && page.Continuation == "") || len(page.Stores) == 0 {
+		return nil, "", fmt.Errorf("%w The inventory answered %s.", errRemovalListUnread, page.Outcome)
 	}
 	known := map[string]bool{}
 	for _, s := range page.Stores {
@@ -88,7 +98,7 @@ func readStorageRemovalRows(ctx context.Context, cursor string) ([]storageRemova
 		}
 	}
 	if !known[nativeRemovalStore] {
-		return nil, ""
+		return nil, "", fmt.Errorf("%w The inventory lists no %s store.", errRemovalListUnread, nativeRemovalStore)
 	}
 	var rows []storageRemovalRow
 	for _, item := range page.Objects {
@@ -118,7 +128,7 @@ func readStorageRemovalRows(ctx context.Context, cursor string) ([]storageRemova
 		}
 		rows = append(rows, row)
 	}
-	return rows, page.Continuation
+	return rows, page.Continuation, nil
 }
 
 // storageCandidates answers one page of removal rows.
@@ -134,7 +144,12 @@ func (p *servicePanel) storageCandidates(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := panelCall(r)
 	defer cancel()
-	rows, next := storageRows(ctx, cursor)
+	rows, next, err := storageRows(ctx, cursor)
+	if err != nil {
+		slog.Warn("storage removal list unread: {cause}", "component", "panel", "cause", err)
+		panelError(w, errRemovalListUnread)
+		return
+	}
 	if rows == nil {
 		rows = []storageRemovalRow{}
 	}

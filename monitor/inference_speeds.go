@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
@@ -16,8 +19,8 @@ import (
 )
 
 // The Panel reads model speeds from the runtime's speeds@1 service when the
-// Models page or the -inference-speeds command asks; nothing is kept or
-// polled between reads.
+// Models page or the -inference-speeds command asks. While the Models page is
+// open it follows speeds@1 Observe and reads the rows again on a change.
 
 const (
 	speedsContract = "abstraction.inference/speeds@1"
@@ -34,8 +37,11 @@ const (
 // details. Engine, Machine and Battery name the setup, and the page writes
 // them only when the model has more than one setup.
 type librarySpeedLine struct {
-	Text    string `json:"text"`
-	Tokens  string `json:"tokens,omitempty"`
+	Text   string `json:"text"`
+	Tokens string `json:"tokens,omitempty"`
+	// Reread says how long a chat model takes to read a long chat again
+	// when no saved copy of it is left, for the Unload confirmation.
+	Reread  string `json:"reread,omitempty"`
 	Engine  string `json:"engine,omitempty"`
 	Machine string `json:"device,omitempty"`
 	Battery bool   `json:"battery,omitempty"`
@@ -53,6 +59,57 @@ var readSpeeds = func(ctx context.Context) ([]speeds.Speed, error) {
 		transport.Timeout = time.Until(deadline)
 	}
 	return listSpeeds(speeds.NewSpeedsClient(transport))
+}
+
+// speedsObserveWait is the longest one Observe waits for a new speed. The
+// page asks again after each answer, so a wait costs nothing while idle.
+const speedsObserveWait = 25 * time.Second
+
+// observeSpeeds waits on speeds@1 until its list differs from version or the
+// wait ends. Tests replace it.
+var observeSpeeds = func(ctx context.Context, version string, waitMS int64) (speeds.SpeedObservation, error) {
+	binding, err := panelMachine().ResolveService(ctx, speedsContract, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return speeds.SpeedObservation{}, err
+	}
+	transport := binding.Transport()
+	if deadline, ok := ctx.Deadline(); ok {
+		transport.Timeout = time.Until(deadline)
+	}
+	return speeds.NewSpeedsClient(transport).Observe(version, waitMS)
+}
+
+// speedsObservation is the Models page's answer: the outcome word and the
+// version to pass back.
+type speedsObservation struct {
+	Outcome string `json:"outcome"`
+	Version string `json:"version"`
+}
+
+// observeSpeedsHandler answers /inference/speeds/observe?version=. A failed
+// wait answers "unavailable", and the page waits before it asks again.
+func (p *servicePanel) observeSpeedsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		return
+	}
+	version := r.URL.Query().Get("version")
+	if len(version) > 256 || !utf8.ValidString(version) {
+		http.Error(w, "invalid speeds version", http.StatusBadRequest)
+		return
+	}
+	ctx := r.Context()
+	observation, err := observeSpeeds(ctx, version, speedsObserveWait.Milliseconds())
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		//unchecked: the page keeps its last rows when this note is also lost
+		_ = p.log.record(ctx, slog.LevelInfo, "model speeds not followed", map[string]string{"panel.action": "models.speeds_unfollowed", "error": err.Error()})
+		panelJSON(w, speedsObservation{Outcome: "unavailable", Version: version})
+		return
+	}
+	panelJSON(w, speedsObservation{Outcome: observation.Outcome.String(), Version: observation.Version})
 }
 
 // listSpeeds reads every page of one list.
@@ -158,6 +215,32 @@ func speedTokens(s speeds.Speed) string {
 	return strings.Join(parts, " · ")
 }
 
+// rereadWords is the chat length the Unload confirmation names.
+const rereadWords = 100000
+
+// speedReread is the Unload confirmation's sentence about a chat read
+// again, with its time at the measured read speed when there is one.
+func speedReread(s speeds.Speed) string {
+	if s.Modality != "chat" {
+		return ""
+	}
+	read, ok := tokenRate(s, speeds.RateUnitInputTokens)
+	if !ok {
+		return "A chat without a saved copy is read again from the start."
+	}
+	minutes := float64(rereadWords) / wordsPerToken / read / 60
+	took := "less than a minute"
+	switch {
+	case minutes >= 90:
+		took = "about " + speedNumber(minutes/60) + " hours"
+	case minutes >= 1.5:
+		took = "about " + speedNumber(minutes) + " minutes"
+	case minutes >= 0.75:
+		took = "about a minute"
+	}
+	return "A chat without a saved copy is read again from the start: " + speedNumber(rereadWords) + " words take " + took + "."
+}
+
 // speedText is the Models page's words for one speed, per modality. It is
 // empty when the speed has no measure the page shows.
 func speedText(s speeds.Speed) string {
@@ -216,7 +299,7 @@ func speedLines(list []speeds.Speed) map[string][]librarySpeedLine {
 		if text == "" || len(lines) >= speedLinesPerModel {
 			continue
 		}
-		out[s.Model] = append(lines, librarySpeedLine{Text: text, Tokens: speedTokens(s), Engine: s.ServedBy.Engine, Machine: s.ServedBy.Machine,
+		out[s.Model] = append(lines, librarySpeedLine{Text: text, Tokens: speedTokens(s), Reread: speedReread(s), Engine: s.ServedBy.Engine, Machine: s.ServedBy.Machine,
 			Battery: s.Power != nil && *s.Power == speeds.PowerBattery})
 	}
 	return out

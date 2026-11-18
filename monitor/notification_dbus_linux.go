@@ -1,86 +1,30 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/binary"
-	"encoding/hex"
 	"errors"
-	"io"
 	"net"
-	"net/url"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/openabstractions/abstraction-resource/go/platform/dbus"
 	"golang.org/x/sys/unix"
 )
 
-// D-Bus framing for desktop notification calls and the Open Questions
-// signal. Each call shares its caller's deadline through the matching reply.
+// Desktop notification calls and the Open Questions signal on the platform
+// bus client. Each call shares its caller's deadline through the matching
+// reply.
 const (
 	linuxBusName    = "org.freedesktop.DBus"
 	linuxBusPath    = "/org/freedesktop/DBus"
 	linuxNoticeName = "org.freedesktop.Notifications"
 	linuxNoticePath = "/org/freedesktop/Notifications"
-	linuxBusFrame   = 16 << 10
 	linuxBusSignals = 32 // Maximum queued desktop actions.
 )
 
 var errLinuxBusFrame = errors.New("invalid desktop notification bus frame")
-
-type linuxBusAddress struct{ socket, guid string }
-
-func linuxSessionBusAddress(address string) (linuxBusAddress, error) {
-	for _, choice := range strings.Split(address, ";") {
-		params, ok := strings.CutPrefix(choice, "unix:")
-		if !ok {
-			continue
-		}
-		var selected linuxBusAddress
-		for _, pair := range strings.Split(params, ",") {
-			name, value, ok := strings.Cut(pair, "=")
-			if !ok || value == "" {
-				return linuxBusAddress{}, errLinuxBusFrame
-			}
-			switch name {
-			case "path", "abstract":
-				path, err := url.PathUnescape(value)
-				if err != nil || strings.ContainsRune(path, 0) || selected.socket != "" {
-					return linuxBusAddress{}, errLinuxBusFrame
-				}
-				if name == "abstract" {
-					path = "@" + path
-				} else if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-					return linuxBusAddress{}, errLinuxBusFrame
-				}
-				selected.socket = path
-			case "guid":
-				if selected.guid != "" || !validLinuxBusGUID(value) {
-					return linuxBusAddress{}, errLinuxBusFrame
-				}
-				selected.guid = strings.ToLower(value)
-			default:
-				return linuxBusAddress{}, errLinuxBusFrame
-			}
-		}
-		if selected.socket != "" {
-			return selected, nil
-		}
-	}
-	return linuxBusAddress{}, errNotificationSurfaceUnavailable
-}
-
-func validLinuxBusGUID(value string) bool {
-	if len(value) != 32 {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
-}
 
 func linuxBusUnique(name string) bool {
 	if len(name) < 4 || len(name) > 255 || name[0] != ':' || !strings.Contains(name, ".") {
@@ -97,11 +41,13 @@ func linuxBusUnique(name string) bool {
 }
 
 type linuxNoticeBus struct {
-	conn       net.Conn
-	replies    chan linuxBusReply
-	guid       string
-	client     string
-	serial     uint32
+	conn    *dbus.Conn
+	guid    string
+	client  string
+	actions chan<- linuxNoticeAction
+	// sequence numbers the signals in wire order; only the bus reader
+	// touches it.
+	sequence   uint64
 	watching   bool
 	closeMu    sync.Mutex
 	closeOwner string
@@ -123,13 +69,15 @@ type linuxNoticeClose struct {
 	sequence            uint64
 }
 
-func openLinuxNoticeBus(ctx context.Context, address linuxBusAddress, actions chan<- linuxNoticeAction) (*linuxNoticeBus, error) {
-	deadline, bounded := ctx.Deadline()
-	if !bounded {
+// openLinuxNoticeBus connects to the session bus at address. The bus must
+// run as this user, answer with the GUID the address names, and give this
+// connection a unique name.
+func openLinuxNoticeBus(ctx context.Context, address dbus.Address, actions chan<- linuxNoticeAction) (*linuxNoticeBus, error) {
+	if _, bounded := ctx.Deadline(); !bounded {
 		return nil, errLinuxBusFrame
 	}
 	var dial net.Dialer
-	conn, err := dial.DialContext(ctx, "unix", address.socket)
+	raw, err := dial.DialContext(ctx, "unix", address.Path)
 	if err != nil {
 		return nil, errNotificationSurfaceUnavailable
 	}
@@ -137,13 +85,13 @@ func openLinuxNoticeBus(ctx context.Context, address linuxBusAddress, actions ch
 	defer func() {
 		if !accepted {
 			//unchecked: failed bus handshake has no admitted state to release
-			_ = conn.Close()
+			_ = raw.Close()
 		}
 	}()
-	if err := conn.SetDeadline(deadline); err != nil {
-		return nil, err
+	if deadline, _ := ctx.Deadline(); raw.SetDeadline(deadline) != nil {
+		return nil, errNotificationSurfaceUnavailable
 	}
-	peer, err := conn.(*net.UnixConn).SyscallConn()
+	peer, err := raw.(*net.UnixConn).SyscallConn()
 	if err != nil {
 		return nil, err
 	}
@@ -154,30 +102,30 @@ func openLinuxNoticeBus(ctx context.Context, address linuxBusAddress, actions ch
 	}); err != nil || credentialErr != nil || credential == nil || credential.Pid <= 0 || int(credential.Uid) != os.Geteuid() {
 		return nil, errNotificationSurfaceUnavailable
 	}
-	uid := hex.EncodeToString([]byte(strconv.Itoa(os.Geteuid())))
-	if _, err := io.WriteString(conn, "\x00AUTH EXTERNAL "+uid+"\r\n"); err != nil {
-		return nil, err
-	}
-	r := bufio.NewReaderSize(conn, 256)
-	line, err := r.ReadSlice('\n')
-	guid, ok := strings.CutPrefix(strings.TrimSuffix(string(line), "\r\n"), "OK ")
-	if err != nil || !ok || !validLinuxBusGUID(guid) || address.guid != "" && !strings.EqualFold(address.guid, guid) {
+	bus := &linuxNoticeBus{actions: actions}
+	conn, err := dbus.NewConn(raw, os.Geteuid(), bus.signal)
+	if err != nil {
 		return nil, errNotificationSurfaceUnavailable
 	}
-	if _, err := io.WriteString(conn, "BEGIN\r\n"); err != nil {
-		return nil, err
+	if raw.SetDeadline(time.Time{}) != nil {
+		//unchecked: the connection is refused; its close has nothing to add
+		_ = conn.Close()
+		return nil, errNotificationSurfaceUnavailable
 	}
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		return nil, err
+	bus.conn, bus.guid = conn, conn.GUID()
+	if len(bus.guid) != 32 || address.GUID != "" && address.GUID != bus.guid {
+		//unchecked: a bus with another GUID is refused before any call
+		_ = conn.Close()
+		return nil, errNotificationSurfaceUnavailable
 	}
-	bus := &linuxNoticeBus{conn: conn, replies: make(chan linuxBusReply, 1), guid: strings.ToLower(guid)}
-	go bus.read(r, actions)
 	hello, err := bus.call(ctx, linuxBusName, linuxBusPath, linuxBusName, "Hello", "", nil, "s")
-	if err != nil {
-		return nil, err
+	client := ""
+	if err == nil {
+		client, _ = hello.Body[0].(string)
 	}
-	client, err := linuxBusSingleString(hello)
-	if err != nil || !linuxBusUnique(client) || hello.destination != client {
+	if err != nil || !linuxBusUnique(client) || hello.Destination != client {
+		//unchecked: the registration failure is the error returned
+		_ = conn.Close()
 		return nil, errLinuxBusFrame
 	}
 	bus.client = client
@@ -186,12 +134,12 @@ func openLinuxNoticeBus(ctx context.Context, address linuxBusAddress, actions ch
 }
 
 func (b *linuxNoticeBus) owner(ctx context.Context) (string, error) {
-	reply, err := b.call(ctx, linuxBusName, linuxBusPath, linuxBusName, "GetNameOwner", "s", linuxBusString(nil, linuxNoticeName), "s")
+	reply, err := b.call(ctx, linuxBusName, linuxBusPath, linuxBusName, "GetNameOwner", "s", []any{linuxNoticeName}, "s")
 	if err != nil {
 		return "", errNotificationSurfaceUnavailable
 	}
-	owner, err := linuxBusSingleString(reply)
-	if err != nil || !linuxBusUnique(owner) {
+	owner, _ := reply.Body[0].(string)
+	if !linuxBusUnique(owner) {
 		return "", errLinuxBusFrame
 	}
 	return owner, nil
@@ -202,118 +150,47 @@ func (b *linuxNoticeBus) watchNotices(ctx context.Context) error {
 		return nil
 	}
 	const match = "type='signal',path='" + linuxNoticePath + "',interface='" + linuxNoticeName + "'"
-	reply, err := b.call(ctx, linuxBusName, linuxBusPath, linuxBusName, "AddMatch", "s", linuxBusString(nil, match), "")
-	if err != nil {
+	if _, err := b.call(ctx, linuxBusName, linuxBusPath, linuxBusName, "AddMatch", "s", []any{match}, ""); err != nil {
 		return err
-	}
-	if !reply.body.complete() {
-		return errLinuxBusFrame
 	}
 	b.watching = true
 	return nil
 }
 
-func alignLinuxBus(p []byte, n int) []byte {
-	return append(p, make([]byte, (n-len(p)%n)%n)...)
-}
-
-func linuxBusNumber(p []byte, n uint32) []byte {
-	return binary.LittleEndian.AppendUint32(alignLinuxBus(p, 4), n)
-}
-
-func linuxBusString(p []byte, s string) []byte {
-	return append(append(linuxBusNumber(p, uint32(len(s))), s...), 0)
-}
-
-func linuxBusField(p []byte, id, kind byte, value string) []byte {
-	p = append(alignLinuxBus(p, 8), id, 1, kind, 0)
-	if kind == 'g' {
-		return append(append(append(p, byte(len(value))), value...), 0)
+// call makes one method call and accepts only a reply from dest, addressed
+// to this connection, whose body has the signature returns.
+func (b *linuxNoticeBus) call(ctx context.Context, dest, path, iface, name, signature string, body []any, returns string) (*dbus.Message, error) {
+	if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil {
+		return nil, errNotificationSurfaceUnavailable
 	}
-	return linuxBusString(p, value)
-}
-
-func (b *linuxNoticeBus) call(ctx context.Context, dest, path, iface, name, signature string, body []byte, returns string) (linuxBusReply, error) {
-	deadline, bounded := ctx.Deadline()
-	if !bounded || ctx.Err() != nil {
-		return linuxBusReply{}, errNotificationSurfaceUnavailable
-	}
-	if err := b.conn.SetWriteDeadline(deadline); err != nil {
-		return linuxBusReply{}, err
-	}
-	b.serial++
-	message := []byte{'l', 1, 0, 1}
-	message = linuxBusNumber(message, uint32(len(body)))
-	message = linuxBusNumber(message, b.serial)
-	message = linuxBusNumber(message, 0)
-	message = linuxBusField(message, 1, 'o', path)
-	message = linuxBusField(message, 2, 's', iface)
-	message = linuxBusField(message, 3, 's', name)
-	message = linuxBusField(message, 6, 's', dest)
-	if signature != "" {
-		message = linuxBusField(message, 8, 'g', signature)
-	}
-	binary.LittleEndian.PutUint32(message[12:], uint32(len(message)-16))
-	message = append(alignLinuxBus(message, 8), body...)
-	if n, err := b.conn.Write(message); err != nil || n != len(message) {
-		return linuxBusReply{}, errNotificationSurfaceUnavailable
-	}
-	select {
-	case <-ctx.Done():
-		return linuxBusReply{}, ctx.Err()
-	case reply, ok := <-b.replies:
-		if !ok || reply.serial != b.serial || reply.sender != dest || b.client != "" && reply.destination != b.client {
-			return linuxBusReply{}, errLinuxBusFrame
+	reply, err := b.conn.CallTyped(ctx, dest, path, iface, name, signature, body...)
+	if err != nil {
+		var callErr *dbus.CallError
+		if errors.As(err, &callErr) || ctx.Err() == nil {
+			return nil, errNotificationSurfaceUnavailable
 		}
-		if reply.kind == 3 {
-			return linuxBusReply{}, errNotificationSurfaceUnavailable
-		}
-		if reply.kind == 2 && reply.signature == returns {
-			return reply, nil
-		}
-		return linuxBusReply{}, errLinuxBusFrame
+		return nil, ctx.Err()
 	}
+	if reply.Sender != dest || b.client != "" && reply.Destination != b.client || reply.Signature != returns {
+		return nil, errLinuxBusFrame
+	}
+	return reply, nil
 }
 
-type linuxBusReply struct {
-	kind                           byte
-	serial                         uint32
-	sender, destination, signature string
-	path, iface, member            string
-	body                           linuxBusReader
-}
-
-// Only this reader consumes frames, including signals arriving between calls.
-// A signal cannot wait for the caller's lock or delay its reply.
-func (b *linuxNoticeBus) read(input io.Reader, actions chan<- linuxNoticeAction) {
-	defer close(b.replies)
-	var sequence uint64
-	for {
-		reply, err := readLinuxBusReply(input)
-		if err != nil {
-			return
-		}
-		sequence++
-		if reply.kind == 4 {
-			action, notify := reply.noticeAction(b)
-			if closed, ok := reply.noticeClose(sequence); ok && b.recordClose(closed) {
-				// The close stays pending even if the wakeup queue is full.
-				action, notify = linuxNoticeAction{bus: b}, true
-			}
-			if notify {
-				action.sequence = sequence
-				select {
-				case actions <- action:
-				default:
-				}
-			}
-			continue
-		}
+// signal runs on the bus reader for every signal, including those arriving
+// between calls. It never waits for the caller's lock or delays a reply.
+func (b *linuxNoticeBus) signal(m *dbus.Message) {
+	b.sequence++
+	action, notify := b.noticeAction(m)
+	if closed, ok := noticeClose(m, b.sequence); ok && b.recordClose(closed) {
+		// The close stays pending even if the wakeup queue is full.
+		action, notify = linuxNoticeAction{bus: b}, true
+	}
+	if notify {
+		action.sequence = b.sequence
 		select {
-		case b.replies <- reply:
+		case b.actions <- action:
 		default:
-			// The presenter permits only one outstanding call.
-			return
 		}
 	}
 }
@@ -346,179 +223,31 @@ func (b *linuxNoticeBus) takeCloses() ([]linuxNoticeClose, bool) {
 	return closed, !b.overflow
 }
 
-func (r linuxBusReply) noticeSignal(member, signature string) bool {
-	return r.kind == 4 && r.path == linuxNoticePath && r.iface == linuxNoticeName && r.member == member &&
-		r.signature == signature && linuxBusUnique(r.sender)
+func noticeSignal(m *dbus.Message, member, signature string) bool {
+	return m.Type == dbus.Signal && m.Path == linuxNoticePath && m.Interface == linuxNoticeName && m.Member == member &&
+		m.Signature == signature && linuxBusUnique(m.Sender)
 }
 
-func (r linuxBusReply) noticeAction(bus *linuxNoticeBus) (linuxNoticeAction, bool) {
-	if !r.noticeSignal("ActionInvoked", "us") {
+func (b *linuxNoticeBus) noticeAction(m *dbus.Message) (linuxNoticeAction, bool) {
+	if !noticeSignal(m, "ActionInvoked", "us") || len(m.Body) != 2 {
 		return linuxNoticeAction{}, false
 	}
-	id, key := r.body.number(), r.body.string()
-	if id == 0 || !strings.HasPrefix(key, "open-") || !r.body.complete() {
+	id, _ := m.Body[0].(uint32)
+	key, _ := m.Body[1].(string)
+	if id == 0 || !strings.HasPrefix(key, "open-") {
 		return linuxNoticeAction{}, false
 	}
-	return linuxNoticeAction{bus: bus, sender: r.sender, destination: r.destination, id: id, key: key}, true
+	return linuxNoticeAction{bus: b, sender: m.Sender, destination: m.Destination, id: id, key: key}, true
 }
 
-func (r linuxBusReply) noticeClose(sequence uint64) (linuxNoticeClose, bool) {
-	if !r.noticeSignal("NotificationClosed", "uu") {
+func noticeClose(m *dbus.Message, sequence uint64) (linuxNoticeClose, bool) {
+	// The closure reason, the second value, does not affect receipt retirement.
+	if !noticeSignal(m, "NotificationClosed", "uu") || len(m.Body) != 2 {
 		return linuxNoticeClose{}, false
 	}
-	id := r.body.number()
-	r.body.number() // Closure reason does not affect receipt retirement.
-	if id == 0 || !r.body.complete() {
+	id, _ := m.Body[0].(uint32)
+	if id == 0 {
 		return linuxNoticeClose{}, false
 	}
-	return linuxNoticeClose{sender: r.sender, destination: r.destination, id: id, sequence: sequence}, true
-}
-
-func readLinuxBusReply(input io.Reader) (linuxBusReply, error) {
-	var reply linuxBusReply
-	var head [16]byte
-	if _, err := io.ReadFull(input, head[:]); err != nil {
-		return reply, err
-	}
-	var order binary.ByteOrder
-	switch head[0] {
-	case 'l':
-		order = binary.LittleEndian
-	case 'B':
-		order = binary.BigEndian
-	default:
-		return reply, errLinuxBusFrame
-	}
-	size, fields := order.Uint32(head[4:]), order.Uint32(head[12:])
-	if head[3] != 1 || head[1] < 2 || head[1] > 4 || order.Uint32(head[8:]) == 0 || fields > linuxBusFrame || size > linuxBusFrame-fields {
-		return reply, errLinuxBusFrame
-	}
-	padded := (fields + 7) &^ 7
-	payload := make([]byte, padded+size)
-	if _, err := io.ReadFull(input, payload); err != nil {
-		return reply, err
-	}
-	for _, pad := range payload[fields:padded] {
-		if pad != 0 {
-			return reply, errLinuxBusFrame
-		}
-	}
-	header := linuxBusReader{bytes: payload[:fields], order: order}
-	seen := [256]bool{}
-	for header.at < len(header.bytes) {
-		header.align(8)
-		field := header.take(1)
-		if len(field) != 1 || seen[field[0]] || field[0] == 0 {
-			return reply, errLinuxBusFrame
-		}
-		seen[field[0]] = true
-		kind := header.signature()
-		switch field[0] {
-		case 1, 2, 3, 4, 6, 7:
-			if field[0] == 1 && kind != "o" || field[0] != 1 && kind != "s" {
-				return reply, errLinuxBusFrame
-			}
-			value := header.string()
-			switch field[0] {
-			case 1:
-				reply.path = value
-			case 2:
-				reply.iface = value
-			case 3:
-				reply.member = value
-			case 6:
-				reply.destination = value
-			case 7:
-				reply.sender = value
-			}
-		case 5, 9:
-			if kind != "u" {
-				return reply, errLinuxBusFrame
-			}
-			n := header.number()
-			if field[0] == 5 {
-				reply.serial = n
-			} else if n != 0 {
-				return reply, errLinuxBusFrame
-			}
-		case 8:
-			if kind != "g" {
-				return reply, errLinuxBusFrame
-			}
-			reply.signature = header.signature()
-		default:
-			return reply, errLinuxBusFrame
-		}
-		if header.invalid {
-			return reply, errLinuxBusFrame
-		}
-	}
-	reply.kind = head[1]
-	reply.body = linuxBusReader{bytes: payload[padded:], order: order}
-	return reply, nil
-}
-
-type linuxBusReader struct {
-	bytes   []byte
-	order   binary.ByteOrder
-	at      int
-	invalid bool
-}
-
-func (r *linuxBusReader) take(size int) []byte {
-	if r.invalid || size < 0 || size > len(r.bytes)-r.at {
-		r.invalid = true
-		return nil
-	}
-	read := r.bytes[r.at : r.at+size]
-	r.at += size
-	return read
-}
-
-func (r *linuxBusReader) align(n int) {
-	for _, pad := range r.take((n - r.at%n) % n) {
-		if pad != 0 {
-			r.invalid = true
-		}
-	}
-}
-
-func (r *linuxBusReader) number() uint32 {
-	r.align(4)
-	if value := r.take(4); len(value) == 4 {
-		return r.order.Uint32(value)
-	}
-	return 0
-}
-
-func (r *linuxBusReader) string() string { return r.terminated(int(r.number())) }
-
-func (r *linuxBusReader) signature() string {
-	if n := r.take(1); len(n) == 1 {
-		return r.terminated(int(n[0]))
-	}
-	return ""
-}
-
-func (r *linuxBusReader) terminated(n int) string {
-	if n < 0 || n >= len(r.bytes)-r.at {
-		r.invalid = true
-		return ""
-	}
-	v := r.take(n + 1)
-	if r.invalid || v[n] != 0 || strings.ContainsRune(string(v[:n]), 0) {
-		r.invalid = true
-		return ""
-	}
-	return string(v[:n])
-}
-
-func (r linuxBusReader) complete() bool { return !r.invalid && r.at == len(r.bytes) }
-
-func linuxBusSingleString(reply linuxBusReply) (string, error) {
-	text := reply.body.string()
-	if !reply.body.complete() {
-		return "", errLinuxBusFrame
-	}
-	return text, nil
+	return linuxNoticeClose{sender: m.Sender, destination: m.Destination, id: id, sequence: sequence}, true
 }

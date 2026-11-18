@@ -8,85 +8,47 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/openabstractions/abstraction-facade/go-core/childproc"
-	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	irecipes "github.com/openabstractions/abstraction-inference/go/abstraction/inference/recipes"
 	jobwire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
-	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
-	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
-	"github.com/openabstractions/abstraction-resource/go/instrument"
-	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
-	watch "github.com/openabstractions/abstraction-watch/go"
+	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 // engineCheckBudget is the whole check's default bound: the E1 target of
 // designs/0.9.0/engine-adoption.md, ten minutes.
 const engineCheckBudget = 10 * time.Minute
 
-// engineCheckIdle is the idle time the check's modelhostd unloads the engine
-// after. The exit record case waits for that unload when no yield ran.
-const engineCheckIdle = 30 * time.Second
-
 // engineCheckWhy is the provenance of the rules check writes.
 const engineCheckWhy = "engine check"
-
-// engineCheckModelhost is the modelhostd the runtime starts for the package:
-// the one beside this command. Tests name a build of their checkout.
-var engineCheckModelhost = func() string { return siblingProgram(modelHostProgram) }
-
-// The case names of the engine profile, in the report's order; each
-// contract in serves is a case named by its wire name, after listing.
-const (
-	caseManifest = "manifest"
-	caseInstall  = "install"
-	caseListing  = "listing (the runtime's model listing, router@1 Models)"
-	caseYield    = "yield"
-	caseExit     = "exit record"
-	caseSockets  = "sockets"
-	caseLoans    = "loans"
-)
 
 // engineCheck is one run of the engine profile against the check's own
 // isolated runtime.
 type engineCheck struct {
-	dir        string
-	forceYield bool
-	// extra are the serve-package arguments the check passes for the
-	// package's model: --part ROLE=PATH and --option NAME=VALUE.
+	dir string
+	// extra are --part ROLE=PATH and --option NAME=VALUE.
 	extra       []string
-	shared      engineShare
 	options     serviceOptions
 	diagnostics io.Writer
 
 	w        *waiting
 	machine  *client.Machine
 	manifest *engine.EngineManifest
-	// engineProgram is the installed engine's program, as modelhostd's
-	// install record names it inside its state folder.
-	engineProgram string
-
-	modelhost string
 	// self is this command's own program: the isolated runtime's program,
 	// its operator and the caller of each contract.
 	self     string
@@ -96,16 +58,23 @@ type engineCheck struct {
 	profiles []string
 	lastCall time.Time
 
-	// scratch holds the runtime's state and modelhostd's; release lets go
+	// scratch holds the runtime's state; release lets go
 	// of its lock. runtime is the check's own isolated runtime.
-	scratch   string
-	release   func()
-	runtime   *checkRuntime
-	hostState string
+	scratch string
+	release func()
+	runtime *checkRuntime
 
-	cases      map[string]*engineCase
-	order      []string
-	enginePIDs map[int]time.Time
+	// rootModels, rootProvider and rootWords are a package root's models,
+	// the one provider checked and the words each provider is given.
+	rootModels   []string
+	rootProvider string
+	rootWords    []string
+	// output is the folder --output names, where the answers of the calls
+	// are written; empty writes none.
+	output string
+
+	cases map[string]*engineCase
+	order []string
 }
 
 func newEngineCheck(r engineCheckRequest, diagnostics io.Writer) (*engineCheck, error) {
@@ -113,13 +82,12 @@ func newEngineCheck(r engineCheckRequest, diagnostics io.Writer) (*engineCheck, 
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{abs, r.share.dir} {
-		if info, err := os.Stat(dir); dir != "" && (err != nil || !info.IsDir()) {
-			return nil, fmt.Errorf("engine package %q is no folder", dir)
-		}
+	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("engine package %q is no folder", abs)
 	}
-	return &engineCheck{dir: abs, forceYield: r.yield, extra: r.extra, shared: r.share, options: r.options, diagnostics: diagnostics,
-		cases: map[string]*engineCase{}, enginePIDs: map[int]time.Time{}}, nil
+	return &engineCheck{dir: abs, extra: r.extra, options: r.options, diagnostics: diagnostics,
+		rootModels: r.models, rootProvider: r.provider, rootWords: r.words, output: r.output,
+		cases: map[string]*engineCase{}}, nil
 }
 
 // add lists a case as not reached; a step that reaches it sets its result.
@@ -160,91 +128,6 @@ func (c *engineCheck) report() engineCheckOutput {
 	return out
 }
 
-// run runs every case it can reach and returns the report, with the error a
-// runtime that did not start exits with.
-func (c *engineCheck) run(command string) (engineCheckOutput, error) {
-	c.w = newWaiting(c.options.budget)
-	defer c.w.stop()
-	c.add(caseManifest, "KIT-PK1")
-	c.add(caseInstall, "KIT-PK4", "MODELHOST-P1")
-	c.add(caseListing, "KIT-PK1", "MODELHOST-P2")
-	if !c.readManifest() {
-		c.add("contracts", "MODELHOST-P2")
-		c.addTail()
-		c.leaveIncomplete("the manifest did not pass")
-		return c.report(), nil
-	}
-	for _, contract := range c.manifest.Serves {
-		rules := []string{"MODELHOST-P2"}
-		if contract == inference.SpeechContract {
-			rules = append(rules, "MODELHOST-P3")
-		}
-		c.add(contract, rules...)
-	}
-	c.addTail()
-	c.loans()
-	if !c.prepare() {
-		c.leaveIncomplete("the package was not declared")
-		return c.report(), nil
-	}
-	defer c.cleanup()
-	if err := c.startRuntime(); err != nil {
-		c.leaveIncomplete("the check's own runtime did not start")
-		return c.report(), &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
-	}
-	if !c.grant() || !c.declare() {
-		c.leaveIncomplete("the package was not declared")
-		return c.report(), nil
-	}
-	c.listing()
-	// preload@1 evaluates the prefix a conversation opens with, so it runs
-	// on the engine before any other call used it.
-	calls := slices.Clone(c.manifest.Serves)
-	slices.SortStableFunc(calls, func(a, b string) int {
-		return boolOrder(b == inference.PreloadContract) - boolOrder(a == inference.PreloadContract)
-	})
-	for _, contract := range calls {
-		c.callContract(contract)
-	}
-	c.install()
-	c.sockets()
-	c.share()
-	c.yield()
-	c.exitRecord()
-	c.leaveIncomplete("an earlier case did not pass")
-	return c.report(), nil
-}
-
-func (c *engineCheck) addTail() {
-	c.add(caseYield, "RES-L9", "MODELHOST-P2")
-	c.add(caseExit, "MODELHOST-E1")
-	c.add(caseSockets, "INF-EL2", "KIT-PK4")
-	c.add(caseLoans, "KIT-MB7")
-	if c.shared.dir != "" {
-		c.add(caseShare, "RES-L9", "RES-T1")
-	}
-}
-
-// readManifest is the manifest case: the generated reader decodes
-// oa-engine.json and its binding is oa-ipc (KIT-PK1).
-func (c *engineCheck) readManifest() bool {
-	m, err := modelhost.ReadEnginePackage(c.dir)
-	if err != nil {
-		c.set(caseManifest, engineFail, "%v", err)
-		return false
-	}
-	c.manifest = m
-	if m.Binding.Kind != engine.EngineBindingKindOAIPC {
-		c.set(caseManifest, engineFail, "binding %s; the engine profile checks oa-ipc packages", m.Binding.Kind)
-		return false
-	}
-	c.provider = engineCheckProvider(m.Name)
-	c.profiles = packageProfiles(m.Serves)
-	c.set(caseManifest, enginePass, "%s %s by %s decodes with the generated reader; binding oa-ipc; serves %s",
-		m.Name, m.Version, m.Publisher, strings.Join(m.Serves, ", "))
-	return true
-}
-
 // packageProfiles are the router profiles a package's served contracts
 // give: chat@3 is chat, speech@1 speech and image@1 image.
 func packageProfiles(serves []string) []string {
@@ -270,96 +153,6 @@ func packageProfiles(serves []string) []string {
 // provider on.
 const imageContract = "abstraction.inference/image@1"
 
-// engineCheckProvider is the declaration name check gives a package: a
-// provider name (providerName: a-z, 0-9, _ and -, at most 64), each other
-// character of the package's name as -.
-func engineCheckProvider(name string) string {
-	var b strings.Builder
-	b.WriteString("engine-check-")
-	for _, r := range strings.ToLower(name) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('-')
-		}
-	}
-	return b.String()[:min(b.Len(), 64)]
-}
-
-// loans is KIT-MB7's case: the receiver cases of each part that declares a
-// loan kind. Modelhost lends no part to an oa-ipc package before stage E2.
-func (c *engineCheck) loans() {
-	var lent []string
-	for _, part := range c.manifest.Parts {
-		if slices.ContainsFunc(part.Loans, func(k engine.LoanKind) bool { return k != engine.LoanKindPath }) {
-			lent = append(lent, part.Role)
-		}
-	}
-	if len(lent) == 0 {
-		c.set(caseLoans, enginePass, "no part declares loans")
-		return
-	}
-	c.set(caseLoans, engineIncomplete, "parts %s declare loans; modelhost lends parts to an oa-ipc package from stage E2, and their receiver cases run then",
-		strings.Join(lent, ", "))
-}
-
-// prepare opens this platform's build of the package and names this
-// command's own program and account and the modelhostd beside it, before
-// any runtime starts.
-func (c *engineCheck) prepare() bool {
-	if self, err := os.Executable(); err == nil {
-		c.self = identity.CanonicalProgramPath(filepath.Clean(self))
-	}
-	if account, err := user.Current(); err == nil {
-		c.account = account.Uid
-	}
-	c.modelhost = engineCheckModelhost()
-	switch {
-	case c.modelhost == "":
-		c.set(caseInstall, engineIncomplete, "no %s beside this command", modelHostProgram)
-		return false
-	case c.account == "" || c.self == "":
-		c.set(caseInstall, engineIncomplete, "this command's own program or account could not be read")
-		return false
-	}
-	c.modelhost = identity.CanonicalProgramPath(filepath.Clean(c.modelhost))
-	if err := c.openPackage(); err != nil {
-		if c.w.ctx.Err() != nil {
-			c.set(caseInstall, engineIncomplete, "the check's time ended while %s opened the package", modelHostProgram)
-			return false
-		}
-		c.set(caseInstall, engineFail, "%v", err)
-		return false
-	}
-	c.resource = enginePackageResource(c.manifest)
-	return true
-}
-
-// openPackage has modelhostd open this platform's build of the package, as
-// serve-package would, before any runtime starts. A modelhostd without the
-// check-package command leaves the check to the install case.
-func (c *engineCheck) openPackage() error {
-	cmd := childproc.Hidden(exec.CommandContext(c.w.ctx, c.modelhost, "check-package", "--package", c.dir))
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	why := strings.TrimSpace(stderr.String())
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return nil
-	case errors.As(err, &exit) && exit.ExitCode() == 2 && strings.Contains(why, `unknown command "check-package"`):
-		//unchecked: a diagnostic line; the install case still checks the package
-		fmt.Fprintf(c.diagnostics, "engine check: %s has no check-package command; the install case opens the package\n", c.modelhost)
-		return nil
-	case errors.As(err, &exit) && exit.ExitCode() == 1 && why != "":
-		return errors.New(strings.TrimPrefix(why, "modelhostd check-package: "))
-	case why != "":
-		return fmt.Errorf("%s check-package: %s", c.modelhost, why)
-	}
-	return fmt.Errorf("%s check-package: %w", c.modelhost, err)
-}
-
 // startRuntime makes the scratch folder and starts the check's own isolated
 // runtime in it, and binds to that runtime as its program.
 func (c *engineCheck) startRuntime() error {
@@ -371,11 +164,7 @@ func (c *engineCheck) startRuntime() error {
 	}
 	var err error
 	if c.scratch, c.release, err = newEngineCheckScratch(ctx, report); err != nil {
-		return fmt.Errorf("the scratch folder: %w", err)
-	}
-	c.hostState = filepath.Join(c.scratch, "modelhost")
-	if err := os.Mkdir(c.hostState, 0o700); err != nil {
-		return fmt.Errorf("modelhostd's state folder: %w", err)
+		return scratchFault(err)
 	}
 	if c.runtime, err = startEngineCheckRuntime(ctx, c.self, c.scratch); err != nil {
 		if runtime.GOOS == "darwin" {
@@ -391,76 +180,19 @@ func (c *engineCheck) startRuntime() error {
 	return nil
 }
 
-// grant writes, as the operator of the check's own runtime and with no
-// expiry, the rules a person's answers to the first-use questions would
-// write for the caller of each contract (architect ruling 48.1): inference
-// complete on the provider, the write and read of output:speech for a speech
-// engine (INF-S7), and history.read on modelhostd's own records, which the
-// install and exit record cases read. The yield writes the hold it asks
-// with. modelhostd's hold on its resource is the runtime's own rule for a
-// declared provider (FAC-R3). The person's runtime is never touched.
-func (c *engineCheck) grant() bool {
-	rules := [][2]string{{inference.ActionComplete, inference.ResourceHost(c.provider)}}
-	if slices.Contains(c.manifest.Serves, inference.SpeechContract) {
-		rules = append(rules, [2]string{contentWriteAction, "output:" + router.ProfileSpeech}, [2]string{contentReadAction, "output:" + router.ProfileSpeech})
+// scratchFault is the error of a scratch folder that could not be made. A
+// shell inside a packaged app sees that app's private copy of the
+// account's folders; the error says where the check runs instead.
+func scratchFault(err error) error {
+	if layout.ReasonOf(err) == layout.VirtualizedProfile {
+		return fmt.Errorf("the scratch folder: %w\n%s", err, engineCheckPackagedShell)
 	}
-	if slices.Contains(c.manifest.Serves, imageContract) {
-		rules = append(rules, [2]string{contentWriteAction, "output:" + router.ProfileImage}, [2]string{contentReadAction, "output:" + router.ProfileImage})
-	}
-	for _, rule := range rules {
-		if err := c.permit(c.self, rule[0], rule[1]); err != nil {
-			c.set(caseInstall, engineIncomplete, "the rule for this command on the check's runtime: %v", err)
-			return false
-		}
-	}
-	if err := c.permitLogRead(c.modelhost); err != nil {
-		c.set(caseInstall, engineIncomplete, "the rule for this command to read %s's records on the check's runtime: %v", c.modelhost, err)
-		return false
-	}
-	return true
+	return fmt.Errorf("the scratch folder: %w", err)
 }
 
-// declare writes the package's provider declaration on the check's runtime,
-// the install case's first half.
-func (c *engineCheck) declare() bool {
-	d := fwire.Declaration{Name: c.provider, Program: c.modelhost, Endpoint: c.provider,
-		Arguments: []string{servePackageCommand, "--endpoint", providerEndpointToken, "--package", c.dir,
-			"--runtime-program", c.self, "--state", c.hostState, "--idle", engineCheckIdle.String()},
-		Transport: fwire.DeclarationTransportNative, Contracts: slices.Clone(c.manifest.Serves),
-		Guarantees: []string{inference.GuaranteeLocalOnly}, Models: []string{c.manifest.Name}, Activation: fwire.ActivationOnDemand}
-	d.Arguments = append(d.Arguments, c.extra...)
-	for _, profile := range c.profiles {
-		d.Resources = append(d.Resources, "profile:"+profile)
-	}
-	if card, ok := strings.CutPrefix(c.resource, "card:"); ok {
-		d.Resources = append(d.Resources, ResourceCard(card))
-	}
-	ctx, done := c.w.call()
-	defer done()
-	registry, err := c.machine.ResolveRegistry(ctx, client.Requirements{})
-	if err != nil {
-		c.set(caseInstall, engineIncomplete, "the check's runtime's registry: %v", err)
-		return false
-	}
-	list, err := registry.WithContext(ctx).Declarations()
-	if err == nil && list.Outcome != fwire.DeclarationListOutcomePage {
-		err = errors.New(list.Outcome.String())
-	}
-	if err != nil {
-		c.set(caseInstall, engineIncomplete, "the check's runtime's declarations: %v", err)
-		return false
-	}
-	change, err := registry.WithContext(ctx).Declare(list.Revision, d)
-	if err != nil {
-		c.set(caseInstall, engineIncomplete, "declaring %s: %v", c.provider, err)
-		return false
-	}
-	if change.Outcome != fwire.DeclarationEditOutcomeApplied {
-		c.set(caseInstall, engineFail, "the check's runtime refused the declaration of %s: %s %s", c.provider, change.Outcome, change.Reason)
-		return false
-	}
-	return true
-}
+// engineCheckPackagedShell is what a person whose shell runs inside a
+// packaged app does.
+const engineCheckPackagedShell = "Your terminal runs inside a packaged app, such as an app from the Microsoft Store, and engine check cannot make its scratch folder from there. Open Command Prompt or PowerShell from the Start menu and run the same command there."
 
 // permit writes program's rule on action and resource in the check's own
 // runtime, with no expiry: the runtime and its state end with the check.
@@ -603,100 +335,51 @@ func (c *engineCheck) cleanup() {
 	}
 }
 
-// listing reads the runtime's model listing, router@1 Models, for the
-// package's model on this provider under each profile its contracts give.
-func (c *engineCheck) listing() {
-	ctx, done := c.w.call()
-	defer done()
-	routes, err := c.machine.ResolveRouter(ctx, client.Requirements{Scope: client.ScopeLocal})
-	if err != nil {
-		c.set(caseListing, engineIncomplete, "the runtime's router: %v", err)
-		return
-	}
-	var listed []string
-	var last error
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Second) {
-		listed, last = nil, nil
-		snapshot, err := routes.ModelsContext(ctx, true)
-		if err != nil {
-			last = err
-		}
-		hostProfiles := map[string][]string{}
-		if hosts, err := routes.HostsContext(ctx, false); err == nil {
-			for _, h := range hosts.Hosts {
-				hostProfiles[h.Host] = h.Profiles
-			}
-		}
-		for _, family := range snapshot.Models {
-			for _, alias := range family.Names {
-				if alias.Host != c.provider || alias.Name != c.manifest.Name {
-					continue
-				}
-				profiles := alias.Profiles
-				if len(profiles) == 0 {
-					profiles = hostProfiles[alias.Host]
-				}
-				listed = append(listed, profiles...)
-			}
-		}
-		if last == nil && missingProfiles(c.profiles, listed) == nil || time.Now().After(deadline) || ctx.Err() != nil {
-			break
-		}
-	}
-	switch missing := missingProfiles(c.profiles, listed); {
-	case last != nil:
-		c.set(caseListing, engineIncomplete, "router@1 Models: %v", last)
-	case len(c.profiles) == 0:
-		c.set(caseListing, engineIncomplete, "serves names no contract engine check maps to a profile")
-	case missing != nil:
-		c.set(caseListing, engineFail, "%s on %s is not listed for %s (listed for %v)", c.manifest.Name, c.provider, strings.Join(missing, ", "), listed)
-	default:
-		c.set(caseListing, enginePass, "%s on %s is listed for %s", c.manifest.Name, c.provider, strings.Join(c.profiles, ", "))
-	}
-}
-
-func missingProfiles(want, listed []string) []string {
-	var missing []string
-	for _, p := range want {
-		if !slices.Contains(listed, p) {
-			missing = append(missing, p)
-		}
-	}
-	return missing
-}
-
 // callContract calls one contract through the runtime's inference service
 // over OA IPC, the mediation the HTTP gateway's own calls take.
 func (c *engineCheck) callContract(contract string) {
 	// The first call starts modelhostd, which installs the build, and then
-	// the engine.
-	ctx, cancel := context.WithTimeout(c.w.ctx, 3*time.Minute)
-	defer cancel()
+	// the engine; a large picture model alone takes minutes. The check's own
+	// --timeout is the bound.
+	ctx := c.w.ctx
 	switch contract {
 	case inference.ChatV3Contract:
+		times := startTimes()
 		text, served, err := c.chat(ctx, "Say hello.")
+		times.done()
 		switch {
 		case err != nil:
 			c.set(contract, engineFail, "%v", err)
 		case served != c.provider:
 			c.set(contract, engineFail, "the reply %q was served by %q, not %s", text, served, c.provider)
 		default:
-			c.set(contract, enginePass, "the runtime's chat@3 answered %q, served by %s", text, served)
+			written, err := c.keep(contract, ".txt", []byte(text))
+			if err != nil {
+				c.set(contract, engineFail, "the runtime's chat@4 answered %q, and --output could not hold it: %v", text, err)
+				return
+			}
+			c.set(contract, enginePass, "the runtime's chat@4 answered %q, served by %s%s%s", text, served, written, times)
 		}
+	case inference.Contract:
+		c.chat1Call(ctx)
 	case inference.SpeechContract:
-		speech, err := c.machine.ResolveInferenceSpeech(ctx, client.Requirements{Scope: client.ScopeLocal})
+		binding, err := c.machine.ResolveService(ctx, client.InferenceSpeechContract, client.Requirements{Scope: client.ScopeLocal})
 		if err != nil {
 			c.set(contract, engineIncomplete, "the runtime's speech@1: %v", err)
 			return
 		}
-		audio, reply, err := speech.Synthesize(ctx, iwire.SpeechRequest{Model: c.manifest.Name, Voice: "af_sky",
-			Text: "Hello from engine check.", Format: iwire.SpeechFormatWav, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}})
+		times := startTimes()
+		spoken, err := irecipes.Speak(ctx, binding.Transport(), irecipes.SpeakInput{Request: iwire.SpeechRequest{Model: c.manifest.Name, Voice: "af_sky",
+			Text: "Hello from engine check.", Format: iwire.SpeechFormatWav, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}}})
+		times.done()
 		c.lastCall = time.Now()
+		var audio []byte
+		for _, chunk := range spoken.Chunks {
+			audio = append(audio, chunk.Data...)
+		}
 		switch {
 		case err != nil:
 			c.set(contract, engineFail, "%v", err)
-		case reply.Outcome != iwire.ReplyOutcomeCompleted:
-			c.set(contract, engineFail, "speech ended %s: %s", reply.Outcome, reply.Reason)
 		case len(audio) == 0:
 			c.set(contract, engineFail, "speech completed with no audio")
 		default:
@@ -704,600 +387,314 @@ func (c *engineCheck) callContract(contract string) {
 			// the delivery's bytes through the provider's content-reader@1
 			// and they matched the relayed audio (INF-S7); it answers
 			// native:content or native:delivery otherwise.
-			c.set(contract, enginePass, "the runtime's speech@1 answered %d bytes of %s (%s), which it read through modelhost's content-reader@1",
-				len(audio), reply.Delivery.MediaType, reply.Delivery.Digest)
+			written, err := c.keep(contract, mediaExt(spoken.Reply.Delivery.MediaType), audio)
+			if err != nil {
+				c.set(contract, engineFail, "the runtime's speech@1 answered %d bytes, and --output could not hold them: %v", len(audio), err)
+				return
+			}
+			c.set(contract, enginePass, "the runtime's speech@1 answered %d bytes of %s (%s), which it read through modelhost's content-reader@1%s%s",
+				len(audio), spoken.Reply.Delivery.MediaType, spoken.Reply.Delivery.Digest, written, times)
 		}
 	case imageContract:
-		image, err := c.machine.ResolveInferenceImage(ctx, client.Requirements{Scope: client.ScopeLocal})
+		binding, err := c.machine.ResolveService(ctx, client.InferenceImageV2Contract, client.Requirements{Scope: client.ScopeLocal})
 		if err != nil {
-			c.set(contract, engineIncomplete, "the runtime's image@1: %v", err)
+			c.set(contract, engineIncomplete, "the runtime's image@2: %v", err)
 			return
 		}
-		results, reply, err := image.Generate(ctx, iwire.ImageRequest{Model: c.manifest.Name, Mode: iwire.ImageModeGenerate,
-			Prompt: "A red apple on a white table.", Size: "256x256", Count: 1,
-			Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}})
+		times := startTimes()
+		drawn, err := timedPicture(ctx, iwire.NewImageV2Client(binding.Transport()), iwire.ImageRequestV2{
+			Target: iwire.Target{Model: c.manifest.Name},
+			Content: iwire.ImageRequestContent{Mode: iwire.ImageModeGenerate, Prompt: "A red apple on a white table.", Size: "256x256", Count: 1,
+				Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}}}, times)
 		c.lastCall = time.Now()
 		switch {
 		case err != nil:
+			// A refusal or a failed picture names the service's reason
+			// (activating:<engine>, engine:loading) in the error.
 			c.set(contract, engineFail, "%v", err)
-		case reply.Outcome != iwire.ReplyOutcomeCompleted:
-			c.set(contract, engineFail, "image ended %s: %s", reply.Outcome, reply.Reason)
-		case len(results) != 1:
-			c.set(contract, engineFail, "image completed with %d results", len(results))
+		case len(drawn) != 1 || drawn[0] == nil:
+			c.set(contract, engineFail, "image completed with %d results%s", len(drawn), times)
 		default:
 			// The runtime completes a native image only after it read each
 			// delivery through modelhost's content-reader@1, where the
 			// relay copied it from the engine's.
-			d := results[0].Delivery
-			c.set(contract, enginePass, "the runtime's image@1 answered %d bytes of %s (%s), copied from the engine's content-reader@1",
-				d.Size, d.MediaType, d.Digest)
+			d := drawn[0].Delivery
+			body, err := c.readAnswer(ctx, d.Digest, d.Size)
+			if err != nil {
+				c.set(contract, engineFail, "the runtime's image@2 answered %s, and reading it back failed: %v", d.Digest, err)
+				return
+			}
+			written, err := c.keep(contract, mediaExt(d.MediaType), body)
+			if err != nil {
+				c.set(contract, engineFail, "the runtime's image@2 answered %s, and --output could not hold it: %v", d.Digest, err)
+				return
+			}
+			c.set(contract, enginePass, "the runtime's image@2 answered %d bytes of %s (%s), copied from the engine's content-reader@1, read back whole%s%s",
+				d.Size, d.MediaType, d.Digest, written, times)
 		}
 	case inference.EmbedContract:
-		c.embedCall(ctx)
+		c.timed(contract, func() { c.embedCall(ctx) })
 	case inference.PreloadContract:
-		c.preloadCall(ctx)
+		c.timed(contract, func() { c.preloadCall(ctx) })
 	case inference.VideoContract:
-		c.videoCall()
+		c.timed(contract, c.videoCall)
 	default:
 		c.set(contract, engineIncomplete, "engine check calls chat@3, embed@1, preload@1, speech@1, image@1 and video@1; %s has no call in the profile yet", contract)
 	}
 }
 
-// chat runs one chat@3 request to the package's model through the runtime
-// and returns the reply's text and the provider that served it.
+// readBack reads the delivery digest names from the runtime's content
+// store into w, verified against its digest, and compares its length with
+// size.
+func (c *engineCheck) readBack(ctx context.Context, digest string, size int64, w io.Writer) error {
+	store, err := c.machine.ResolveStorage(ctx, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return err
+	}
+	n, err := store.ReadVerified(ctx, digest, w)
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return fmt.Errorf("it holds %d bytes, and the answer said %d", n, size)
+	}
+	return nil
+}
+
+// chat1Call makes one chat@1 turn, as an app that speaks only chat@1 does,
+// on the generated chat@1 client.
+func (c *engineCheck) chat1Call(ctx context.Context) {
+	defer func() { c.lastCall = time.Now() }()
+	chat, err := c.machine.ResolveInferenceChat(ctx, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		c.set(inference.Contract, engineIncomplete, "the runtime's chat@1: %v", err)
+		return
+	}
+	times := startTimes()
+	text, reply, err := chat1Turn(ctx, chat, func(iwire.Part) { times.answered() }, iwire.Request{Model: c.manifest.Name,
+		Messages:   []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "Say hello."}}}},
+		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}})
+	times.done()
+	switch {
+	case err != nil:
+		c.set(inference.Contract, engineFail, "%v", err)
+	case reply.Outcome != iwire.ReplyOutcomeCompleted:
+		c.set(inference.Contract, engineFail, "chat@1 ended %s: %s", reply.Outcome, reply.Reason)
+	case reply.Host != c.provider:
+		c.set(inference.Contract, engineFail, "the reply %q was served by %q, not %s", text, reply.Host, c.provider)
+	default:
+		written, err := c.keep(inference.Contract, ".txt", []byte(text))
+		if err != nil {
+			c.set(inference.Contract, engineFail, "the runtime's chat@1 answered %q, and --output could not hold it: %v", text, err)
+			return
+		}
+		c.set(inference.Contract, enginePass, "the runtime's chat@1 answered %q, served by %s%s%s", text, reply.Host, written, times)
+	}
+}
+
+// chat1Turn starts one chat@1 request and reads its pages to the end: the
+// answer's text and the end delta's reply. A refusal at Start is a reply
+// with that outcome and reason. onPart, when set, sees each part delta as
+// it arrives.
+func chat1Turn(ctx context.Context, chat *iwire.ChatClient, onPart func(iwire.Part), request iwire.Request) (string, iwire.Reply, error) {
+	a, err := chat.WithContext(ctx).Start(request)
+	if err != nil {
+		return "", iwire.Reply{}, fmt.Errorf("chat@1 Start: %w", err)
+	}
+	if a.Outcome != iwire.StartOutcomeAccepted {
+		outcome, _ := iwire.ParseReplyOutcome(a.Outcome.String())
+		return "", iwire.Reply{Outcome: outcome, Reason: a.Reason}, nil
+	}
+	var text strings.Builder
+	for cursor := int64(0); ; {
+		page, err := chat.WithContext(ctx).Observe(a.Operation, cursor, 256, 65536, 5000)
+		if err != nil {
+			return text.String(), iwire.Reply{}, fmt.Errorf("chat@1 Observe: %w", err)
+		}
+		if page.Outcome != iwire.PageOutcomePage {
+			return text.String(), iwire.Reply{}, fmt.Errorf("chat@1 Observe: %s", page.Outcome)
+		}
+		for _, d := range page.Deltas {
+			if d.Kind == iwire.DeltaKindPart && d.Part != nil {
+				text.WriteString(d.Part.Text)
+				if onPart != nil {
+					onPart(*d.Part)
+				}
+			}
+			if d.Kind == iwire.DeltaKindEnd && d.End != nil {
+				return text.String(), *d.End, nil
+			}
+		}
+		if page.AtEnd {
+			return text.String(), iwire.Reply{}, errors.New("chat@1 Observe: the operation ended with no reply")
+		}
+		cursor = page.Next
+	}
+}
+
+// chat asks one chat@4 question of the package's model through the runtime
+// with the short call Answer and returns the answer's text and the provider
+// that served it.
 func (c *engineCheck) chat(ctx context.Context, prompt string) (string, string, error) {
 	defer func() { c.lastCall = time.Now() }()
-	chat, err := c.machine.ResolveInferenceChatV3(ctx, client.Requirements{Scope: client.ScopeLocal})
+	binding, err := c.machine.ResolveService(ctx, client.InferenceChatV4Contract, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
-		return "", "", fmt.Errorf("the runtime's chat@3: %w", err)
+		return "", "", fmt.Errorf("the runtime's chat@4: %w", err)
 	}
-	window, err := chat.GetHistoryWindow(ctx)
+	request, err := c.chatRequest(ctx, iwire.NewChatV4Client(binding.Transport()), prompt)
 	if err != nil {
-		return "", "", fmt.Errorf("chat@3 GetHistoryWindow: %w", err)
+		return "", "", err
+	}
+	answer, err := irecipes.Answer(ctx, binding.Transport(), irecipes.AnswerInput{Request: request})
+	if err != nil {
+		return "", "", err
+	}
+	var text strings.Builder
+	for _, part := range answer.Parts {
+		if part != nil && part.Kind == iwire.ChatPartKindText {
+			text.WriteString(part.Text)
+		}
+	}
+	served := ""
+	if answer.Result != nil && answer.Result.ServedBy != nil {
+		served = answer.Result.ServedBy.Server
+	}
+	return text.String(), served, nil
+}
+
+// chatStart starts one chat@4 request for prompt through the runtime.
+func (c *engineCheck) chatStart(ctx context.Context, prompt string) (*iwire.ChatV4Client, iwire.ChatAdmission, error) {
+	chat, err := c.machine.ResolveInferenceChatV4(ctx, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return nil, iwire.ChatAdmission{}, fmt.Errorf("the runtime's chat@4: %w", err)
+	}
+	request, err := c.chatRequest(ctx, chat, prompt)
+	if err != nil {
+		return nil, iwire.ChatAdmission{}, err
+	}
+	admission, err := chat.WithContext(ctx).Start(request)
+	if err != nil {
+		return nil, iwire.ChatAdmission{}, fmt.Errorf("chat@4 Start: %w", err)
+	}
+	if admission.Outcome != iwire.ChatStartOutcomeAccepted {
+		return nil, iwire.ChatAdmission{}, fmt.Errorf("chat@4 Start: %s %s", admission.Outcome, admission.Reason)
+	}
+	return chat, admission, nil
+}
+
+// chatRequest is one chat@4 request for prompt to the package's model, keyed
+// in the runtime's current history epoch.
+func (c *engineCheck) chatRequest(ctx context.Context, chat *iwire.ChatV4Client, prompt string) (iwire.RequestV4, error) {
+	window, err := chat.WithContext(ctx).GetHistoryWindow()
+	if err != nil {
+		return iwire.RequestV4{}, fmt.Errorf("chat@4 GetHistoryWindow: %w", err)
 	}
 	if window.Outcome != iwire.ChatHistoryOutcomeAvailable || window.Window == nil {
-		return "", "", fmt.Errorf("chat@3 GetHistoryWindow: %s", window.Outcome)
+		return iwire.RequestV4{}, fmt.Errorf("chat@4 GetHistoryWindow: %s", window.Outcome)
 	}
 	var key [12]byte
 	//unchecked: crypto/rand.Read never fails on supported platforms
 	_, _ = rand.Read(key[:])
-	admission, err := chat.Start(ctx, iwire.RequestV3{
+	return iwire.RequestV4{
 		Identity: jobwire.RequestIdentity{Key: "engine-check-" + hex.EncodeToString(key[:]), HistoryEpoch: window.Window.HistoryEpoch},
 		Target:   iwire.ChatTarget{Model: c.manifest.Name},
-		Content: iwire.ChatContent{Messages: []iwire.ChatMessage{{Role: iwire.RoleUser,
+		Content: iwire.ChatContentV4{Messages: []iwire.ChatMessage{{Role: iwire.RoleUser,
 			Parts: []iwire.ChatInputPart{{Kind: iwire.PartKindText, Text: prompt}}}},
 			Guarantees: []iwire.ChatGuarantee{iwire.ChatGuaranteeLocalOnly}},
-	})
+	}, nil
+}
+
+// chatPieces sets case to how many text pieces one chat@4 answer came in
+// and over what time: WARN when it was one piece, as an app then shows
+// nothing until the whole answer is there.
+func (c *engineCheck) chatPieces(ctx context.Context, name string) {
+	defer func() { c.lastCall = time.Now() }()
+	chat, admission, err := c.chatStart(ctx, "Say hello.")
 	if err != nil {
-		return "", "", fmt.Errorf("chat@3 Start: %w", err)
+		c.set(name, engineFail, "%v", err)
+		return
 	}
-	if admission.Outcome != iwire.ChatStartOutcomeAccepted {
-		return "", "", fmt.Errorf("chat@3 Start: %s %s", admission.Outcome, admission.Reason)
-	}
-	var text strings.Builder
+	pieces, began := 0, time.Now()
+	var first, last time.Time
 	for cursor := int64(0); ; {
-		page, err := chat.Observe(ctx, admission.Request, cursor, 64, 65536, 5000)
-		if err != nil {
-			return "", "", fmt.Errorf("chat@3 Observe: %w", err)
-		}
-		if page.Outcome != iwire.PageOutcomePage {
-			return "", "", fmt.Errorf("chat@3 Observe: %s", page.Outcome)
+		page, err := chat.WithContext(ctx).Observe(admission.Request, cursor, 64, 65536, observeWaitMS(ctx))
+		if err != nil || page.Outcome != iwire.PageOutcomePage {
+			c.set(name, engineFail, "chat@4 Observe: %v %s", err, page.Outcome)
+			return
 		}
 		for _, ev := range page.Events {
-			if ev.Kind == iwire.ChatEventKindPart && ev.Part != nil {
-				text.WriteString(ev.Part.Text)
+			if ev.Part != nil && ev.Part.Kind == iwire.ChatPartKindText {
+				if pieces == 0 {
+					first = time.Now()
+				}
+				pieces, last = pieces+1, time.Now()
 			}
-			if ev.Kind == iwire.ChatEventKindEnd && ev.End != nil {
-				served := ""
-				if ev.End.ServedBy != nil {
-					served = ev.End.ServedBy.Server
+			if ev.End != nil {
+				switch {
+				case ev.End.Outcome != iwire.ChatResultOutcomeCompleted:
+					c.set(name, engineFail, "chat@4 ended %s: %s", ev.End.Outcome, ev.End.Cause)
+				case pieces <= 1:
+					c.set(name, engineWarn, "the answer came in %d piece after %s; an app shows nothing until the whole answer is there. Add each piece as your model produces it.", pieces, last.Sub(began).Round(time.Millisecond))
+				default:
+					c.set(name, enginePass, "the answer came in %d pieces, the first after %s and the last %s later", pieces, first.Sub(began).Round(time.Millisecond), last.Sub(first).Round(time.Millisecond))
 				}
-				if ev.End.Outcome != iwire.ChatResultOutcomeCompleted {
-					return text.String(), served, fmt.Errorf("chat@3 ended %s: %s", ev.End.Outcome, ev.End.Cause)
-				}
-				return text.String(), served, nil
+				return
 			}
 		}
 		cursor = page.Next
 	}
 }
 
-// install is the install case's second half, read once a call started the
-// provider: the declaration is ready with every served contract described
-// ready, and modelhostd recorded the installed build (MODELHOST-P1).
-func (c *engineCheck) install() {
-	if k := c.cases[caseInstall]; k.Result != engineIncomplete || k.Reason != "not reached" {
-		return
-	}
-	ctx, done := context.WithTimeout(c.w.ctx, time.Minute)
-	defer done()
-	registry, err := c.machine.ResolveRegistry(ctx, client.Requirements{})
+// chatCancel cancels a chat@4 answer after its first piece. PASS when the
+// request then ends cancelled within the check's time, FAIL when the engine
+// runs on to its end.
+func (c *engineCheck) chatCancel(ctx context.Context, name string) {
+	defer func() { c.lastCall = time.Now() }()
+	chat, admission, err := c.chatStart(ctx, "Say hello.")
 	if err != nil {
-		c.set(caseInstall, engineIncomplete, "the runtime's registry: %v", err)
+		c.set(name, engineFail, "%v", err)
 		return
 	}
-	// registry@1 Observe answers when the declarations or their readings
-	// change, so readiness is read the moment the runtime records it.
-	var state *fwire.DeclarationState
-	cursor := ""
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		wait := max(min(time.Until(deadline), watch.MaxWait), 0)
-		observed, err := registry.WithContext(ctx).Observe(cursor, wait.Milliseconds())
-		if err == nil && observed.Outcome != fwire.DeclarationListOutcomePage {
-			err = fmt.Errorf("registry@1 Observe reads %s", observed.Outcome)
-		}
-		if err != nil {
-			c.set(caseInstall, engineIncomplete, "the runtime's declarations: %v", err)
+	cancelled := false
+	var asked time.Time
+	for cursor := int64(0); ; {
+		page, err := chat.WithContext(ctx).Observe(admission.Request, cursor, 64, 65536, observeWaitMS(ctx))
+		if err != nil || page.Outcome != iwire.PageOutcomePage {
+			c.set(name, engineFail, "chat@4 Observe: %v %s", err, page.Outcome)
 			return
 		}
-		cursor, state = observed.Cursor, nil
-		for i := range observed.Declarations {
-			if observed.Declarations[i].Declaration.Name == c.provider {
-				state = &observed.Declarations[i]
-			}
-		}
-		if state != nil && state.Readiness == fwire.DeclarationReadinessReady || !time.Now().Before(deadline) || ctx.Err() != nil {
-			break
-		}
-	}
-	if state == nil {
-		c.set(caseInstall, engineFail, "the runtime lists no declaration %s", c.provider)
-		return
-	}
-	if state.Readiness != fwire.DeclarationReadinessReady {
-		c.set(caseInstall, engineFail, "%s reads %s: %s", c.provider, state.Readiness, state.Why)
-		return
-	}
-	var described []string
-	for _, contract := range c.manifest.Serves {
-		i := slices.IndexFunc(state.Described, func(s fwire.ServiceState) bool { return s.Contract == contract })
-		if i < 0 || state.Described[i].Readiness != fwire.ServiceReadinessReady {
-			c.set(caseInstall, engineFail, "%s does not describe %s ready", c.provider, contract)
-			return
-		}
-		described = append(described, contract+"=ready")
-	}
-	records, err := c.modelhostRecords(ctx)
-	if err != nil {
-		c.set(caseInstall, engineIncomplete, "%s is ready; modelhostd's records were not read: %v", c.provider, err)
-		return
-	}
-	for _, r := range records {
-		msg, attrs := recordFields(r)
-		if msg == "engine package installed" && attrs["engine"] == c.manifest.Name && engineInsideFolder(c.hostState, attrs["folder"]) {
-			if program := filepath.Join(attrs["folder"], filepath.FromSlash(attrs["program"])); attrs["program"] != "" && engineInsideFolder(attrs["folder"], program) {
-				c.engineProgram = program
-			}
-			c.set(caseInstall, enginePass, "the runtime started modelhostd serve-package, which installed and proved %s %s in its engine folder (record at %s); %s describes %s",
-				c.manifest.Name, attrs["build"], r.Time, c.provider, strings.Join(described, ", "))
-			return
-		}
-	}
-	lastLine := "none"
-	if len(records) > 0 {
-		msg, _ := recordFields(records[len(records)-1])
-		lastLine = strconv.Quote(msg)
-	}
-	c.set(caseInstall, engineFail, "%s is ready, and modelhostd recorded no installed build of %s in %s (%s; its last line: %s)", c.provider, c.manifest.Name, c.hostState, recordsSeen(records), lastLine)
-}
-
-// modelhostRecords reads modelhostd's own records through the runtime's
-// application log reader, with this command's rights.
-func (c *engineCheck) modelhostRecords(ctx context.Context) ([]logwire.Record, error) {
-	reader, err := c.machine.ResolveLoggingReaderV2(ctx, client.Requirements{Scope: client.ScopeLocal})
-	if err != nil {
-		return nil, err
-	}
-	bound := reader.WithContext(ctx)
-	return readApplicationRecords(bound, bound, c.modelhostTarget())
-}
-
-func (c *engineCheck) modelhostTarget() logwire.ApplicationLogTarget {
-	return logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: identity.NormalizeSubjectProgram(c.modelhost)}
-}
-
-// modelhostRecordAfter reads modelhostd's memory ring after cursor, waiting
-// up to wait for a record when none is there; cursor "end" fixes the
-// current end without waiting. It returns the cursor after what it read,
-// or "" when the runtime keeps no memory ring.
-func (c *engineCheck) modelhostRecordAfter(ctx context.Context, cursor string, wait time.Duration) (string, error) {
-	reader, err := c.machine.ResolveLoggingReaderV2(ctx, client.Requirements{Scope: client.ScopeLocal})
-	if err != nil {
-		return "", err
-	}
-	page, err := reader.WithContext(ctx).ReadMemory(c.modelhostTarget(), cursor, 64, 65536, false, wait.Milliseconds())
-	if err != nil {
-		if unknownMethod(err) {
-			return "", nil
-		}
-		return "", err
-	}
-	switch page.Outcome {
-	case logwire.HistoryPageOutcomePage:
-		return page.Next, nil
-	case logwire.HistoryPageOutcomeUnsupported:
-		return "", nil
-	}
-	return "", historyOutcomeError(page.Outcome)
-}
-
-// enginePrograms names the installed engine's running processes.
-func (c *engineCheck) engineProcesses() (map[int]time.Time, error) {
-	if c.engineProgram == "" {
-		return nil, errors.New("modelhostd's install record names no engine program")
-	}
-	return engineTree(c.engineProgram)
-}
-
-// engineInsideFolder reports whether path lies inside folder, by file
-// identity (identity.Within); a folder that cannot be read answers false.
-func engineInsideFolder(folder, path string) bool {
-	if folder == "" || path == "" {
-		return false
-	}
-	inside, err := identity.Within(path, folder)
-	return err == nil && inside
-}
-
-// sockets is the socket check (INF-EL2): the engine's process tree, each
-// process running the installed program and those it started, holds no TCP
-// socket in any state and no bound UDP socket.
-func (c *engineCheck) sockets() {
-	if !c.anyContractPassed() {
-		return
-	}
-	tree, err := c.engineProcesses()
-	if err != nil {
-		c.set(caseSockets, engineIncomplete, "%v", err)
-		return
-	}
-	if len(tree) == 0 {
-		c.set(caseSockets, engineIncomplete, "no process runs %s", c.engineProgram)
-		return
-	}
-	for pid, started := range tree {
-		c.enginePIDs[pid] = started
-	}
-	if err := enginelaunch.CheckSocketOnly(nil, treeContains(tree)); err != nil {
-		c.set(caseSockets, engineFail, "%v", err)
-		return
-	}
-	c.set(caseSockets, enginePass, "the engine's tree, %s, holds no TCP or UDP socket", pidList(tree))
-}
-
-func (c *engineCheck) anyContractPassed() bool {
-	return slices.ContainsFunc(c.manifest.Serves, c.passed)
-}
-
-func treeContains(tree map[int]time.Time) identity.TreeContains {
-	return func(pid int, started time.Time) (bool, error) {
-		at, in := tree[pid]
-		return in && at.Equal(started), nil
-	}
-}
-
-func pidList(tree map[int]time.Time) string {
-	var pids []int
-	for pid := range tree {
-		pids = append(pids, pid)
-	}
-	slices.Sort(pids)
-	words := make([]string, len(pids))
-	for i, pid := range pids {
-		words[i] = "pid " + strconv.Itoa(pid)
-	}
-	return strings.Join(words, ", ")
-}
-
-// engineLease is modelhostd's lease on the engine's resource in the table,
-// or "".
-func (c *engineCheck) engineLease(ctx context.Context) (string, error) {
-	table, err := c.machine.ResolveResourceTable(ctx, client.Requirements{Scope: client.ScopeLocal})
-	if err != nil {
-		return "", err
-	}
-	state, err := table.HoldersContext(ctx, c.resource, true)
-	if err != nil {
-		return "", err
-	}
-	lease := ""
-	for _, row := range state.Holders {
-		if row.Lease != "" && identity.SameSubjectProgram(row.Program, c.modelhost) && (lease == "" || strings.Contains(row.Detail, c.manifest.Name)) {
-			lease = row.Lease
-		}
-	}
-	return lease, nil
-}
-
-// yield is the RES-L9 case: the loaded engine holds a lease on its
-// resource; asked for that resource, it stops and the lease is released;
-// the next call loads it again.
-func (c *engineCheck) yield() {
-	if !c.passed(inference.ChatV3Contract) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(c.w.ctx, 4*time.Minute)
-	defer cancel()
-	if _, _, err := c.chat(ctx, "Are you loaded?"); err != nil {
-		c.set(caseYield, engineFail, "loading the engine: %v", err)
-		return
-	}
-	before, err := c.engineLease(ctx)
-	if err != nil {
-		c.set(caseYield, engineIncomplete, "the resource table: %v", err)
-		return
-	}
-	if before == "" {
-		c.set(caseYield, engineFail, "the loaded engine holds no lease on %s", c.resource)
-		return
-	}
-	if !c.forceYield {
-		c.set(caseYield, engineIncomplete, "the loaded engine holds lease %s on %s; --yield=false skipped the yield, which asks every holder of %s on check's own runtime for it",
-			before, c.resource, c.resource)
-		return
-	}
-	tree, _ := c.engineProcesses()
-	for pid, started := range tree {
-		c.enginePIDs[pid] = started
-	}
-	if err := c.permit(c.self, resourceservice.ActionHold, c.resource); err != nil {
-		c.set(caseYield, engineIncomplete, "the rule for this command: %v", err)
-		return
-	}
-	leases, err := c.machine.ResolveResourceLeases(ctx, client.Requirements{Scope: client.ScopeLocal})
-	if err != nil {
-		c.set(caseYield, engineIncomplete, "the runtime's leases: %v", err)
-		return
-	}
-	table, err := c.machine.ResolveResourceTable(ctx, client.Requirements{Scope: client.ScopeLocal})
-	if err != nil {
-		c.set(caseYield, engineIncomplete, "the resource table: %v", err)
-		return
-	}
-	state, err := table.HoldersContext(ctx, c.resource, true)
-	if err != nil {
-		c.set(caseYield, engineIncomplete, "the resource table: %v", err)
-		return
-	}
-	// More than is free while the engine holds its grant, and no more than
-	// its yield frees: the lease service plans an eviction by the holders'
-	// grants (RES-L9), so the first ask is what the measured holders leave
-	// free plus half the engine's grant. Then the pool the lease service
-	// decides by, the machine's memory, or the capacity the instrument
-	// reports, largest first (RES-L2).
-	var amounts []int64
-	engineHeld := heldBy(state, before)
-	grant := grantOf(state, before)
-	if fits := state.Capacity - state.Held + grant/2; state.Capacity > 0 && grant > 0 && fits > 0 {
-		amounts = append(amounts, fits)
-	}
-	amounts = append(amounts, instrument.MachineMemory())
-	if state.Capacity > 0 && state.Capacity != instrument.MachineMemory() {
-		amounts = append(amounts, state.Capacity)
-	}
-	// The yield is the engine's stop and its lease's release, watched from
-	// the ask on, and counted only before the idle unload could stop it:
-	// modelhostd unloads an engine no call used for engineCheckIdle,
-	// counted from the call just made.
-	idleFrom := c.lastCall.Add(engineCheckIdle)
-	var releasedAt, stoppedAt time.Time
-	watched := make(chan struct{})
-	go func() {
-		defer close(watched)
-		for (releasedAt.IsZero() || stoppedAt.IsZero()) && time.Now().Before(idleFrom.Add(5*time.Second)) && ctx.Err() == nil {
-			if lease, err := c.engineLease(ctx); releasedAt.IsZero() && err == nil && lease != before {
-				releasedAt = time.Now()
-			}
-			alive, err := c.engineProcesses()
-			if stoppedAt.IsZero() && err == nil && !slices.ContainsFunc(keys(tree), func(pid int) bool { _, in := alive[pid]; return in }) {
-				stoppedAt = time.Now()
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
-	}()
-	answer, outcomes := "", []string{}
-	for _, amount := range amounts {
-		result, err := leases.AcquireContext(ctx, c.resource, amount, time.Minute)
-		if err != nil {
-			c.set(caseYield, engineIncomplete, "acquire %s: %v", c.resource, err)
-			return
-		}
-		if result.Lease != nil {
-			//unchecked: the lease expires unrenewed; the report stands
-			_, _ = leases.ReleaseContext(ctx, result.Lease.ID)
-		}
-		outcomes = append(outcomes, fmt.Sprintf("%d bytes: %s", amount, result.Outcome))
-		for _, row := range result.Asked {
-			if identity.SameSubjectProgram(row.Holder, c.modelhost) {
-				answer = row.Answer
-			}
-		}
-		if answer != "" {
-			break
-		}
-	}
-	if answer == "" {
-		c.set(caseYield, engineIncomplete, "asking for %s asked no modelhostd (%s); %s reads capacity %d, held %d, the engine %d under a grant of %d", c.resource, strings.Join(outcomes, "; "),
-			state.Instrument, state.Capacity, state.Held, engineHeld, grant)
-		return
-	}
-	if answer != resourceservice.AnswerYielded && answer != resourceservice.AnswerUnanswered {
-		c.set(caseYield, engineFail, "modelhostd answered %q when asked for %s", answer, c.resource)
-		return
-	}
-	// The lease service reads unanswered when its instrument sees no memory
-	// leave, as for an engine holding a few megabytes (RES-L3); the stop and
-	// the release are the engine's yield either way.
-	<-watched
-	released := !releasedAt.IsZero() && releasedAt.Before(idleFrom)
-	stopped := !stoppedAt.IsZero() && stoppedAt.Before(idleFrom)
-	if !released || !stopped {
-		c.set(caseYield, engineFail, "asked for %s, the lease service read modelhostd %s; within %s of the last call the lease was released %v and the engine stopped %v",
-			c.resource, answer, engineCheckIdle, released, stopped)
-		return
-	}
-	if _, _, err := c.chat(ctx, "Are you back?"); err != nil {
-		c.set(caseYield, engineFail, "the engine yielded, and the next call failed: %v", err)
-		return
-	}
-	after, err := c.engineLease(ctx)
-	if err != nil || after == "" || after == before {
-		c.set(caseYield, engineFail, "the engine yielded and answered again without a new lease on %s (%v)", c.resource, err)
-		return
-	}
-	c.set(caseYield, enginePass, "the loaded engine held lease %s on %s, %d bytes measured by %s; asked for %s, the engine stopped and its lease was released (the lease service read %s), and the next call loaded it again under lease %s",
-		before, c.resource, engineHeld, state.Instrument, c.resource, answer, after)
-}
-
-// heldBy is the verified bytes the rows crediting lease hold in state.
-func heldBy(state resourceclient.ResourceState, lease string) int64 {
-	var held int64
-	for _, row := range state.Holders {
-		if row.Evidence == resourceclient.EvidenceVerified && row.Lease == lease {
-			held += row.Amount
-		}
-	}
-	return held
-}
-
-// grantOf is the amount lease grants, from its holder's claimed row.
-func grantOf(state resourceclient.ResourceState, lease string) int64 {
-	for _, row := range state.Holders {
-		if row.Evidence == resourceclient.EvidenceClaimed && row.Lease == lease {
-			return row.Amount
-		}
-	}
-	return 0
-}
-
-func keys(m map[int]time.Time) []int {
-	out := make([]int, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
-}
-
-// exitRecord is the exit record case: modelhost's "engine exit" record of
-// an engine process the check saw (MODELHOST-E1), read through the
-// runtime's logs. With no yield it waits for the idle unload.
-func (c *engineCheck) exitRecord() {
-	if len(c.enginePIDs) == 0 {
-		return
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	if !c.passed(caseYield) {
-		deadline = c.lastCall.Add(engineCheckIdle + 45*time.Second)
-	}
-	var last error
-	var records []logwire.Record
-	// The memory ring's end is fixed before each full read, and the wait
-	// after it answers as soon as modelhostd writes past that end.
-	cursor := ""
-	for {
-		ctx, done := c.w.call()
-		var err error
-		if cursor == "" {
-			cursor, err = c.modelhostRecordAfter(ctx, "end", 0)
-		}
-		if err == nil {
-			records, err = c.modelhostRecords(ctx)
-		}
-		done()
-		last = err
-		for _, r := range records {
-			msg, attrs := recordFields(r)
-			pid, _ := strconv.Atoi(attrs["pid"])
-			if _, seen := c.enginePIDs[pid]; seen && msg == "engine exit" && attrs["engine"] == c.manifest.Name {
-				c.set(caseExit, enginePass, "modelhostd recorded engine exit of %s pid %d: %s, after %s ms (record at %s)",
-					c.manifest.Name, pid, attrs["end"], attrs["runtime_ms"], r.Time)
+		for _, ev := range page.Events {
+			if ev.End != nil {
+				switch {
+				case !cancelled:
+					c.set(name, engineFail, "the answer ended %s before the check could cancel it: produce it in pieces over time so an app can stop it", ev.End.Outcome)
+				case ev.End.Outcome == iwire.ChatResultOutcomeCancelled:
+					c.set(name, enginePass, "the request ended cancelled %s after Cancel", time.Since(asked).Round(time.Millisecond))
+				default:
+					c.set(name, engineFail, "after Cancel the engine ran on and ended %s: stop the request's work in cancel and end it cancelled", ev.End.Outcome)
+				}
 				return
 			}
-		}
-		if time.Now().After(deadline) || c.w.ctx.Err() != nil {
-			break
-		}
-		if cursor == "" {
-			// A runtime without a memory ring offers no wait: read again.
-			select {
-			case <-c.w.ctx.Done():
-			case <-time.After(2 * time.Second):
-			}
-			continue
-		}
-		wait := max(min(time.Until(deadline), watch.MaxWait), 0)
-		waiting, done := context.WithTimeout(c.w.ctx, wait+callBudget)
-		next, err := c.modelhostRecordAfter(waiting, cursor, wait)
-		done()
-		if err != nil {
-			last = err
-		}
-		cursor = next
-	}
-	if last != nil {
-		c.set(caseExit, engineIncomplete, "modelhostd's records were not read: %v", last)
-		return
-	}
-	c.set(caseExit, engineFail, "no engine exit record of %s (%s) by %s (%s)", c.manifest.Name, pidList(c.enginePIDs), deadline.Format(time.RFC3339), recordsSeen(records))
-}
-
-// recordsSeen names the records a case read, for its reason.
-func recordsSeen(records []logwire.Record) string {
-	seen := map[string]int{}
-	var order []string
-	for _, r := range records {
-		if seen[r.Msg] == 0 {
-			order = append(order, r.Msg)
-		}
-		seen[r.Msg]++
-	}
-	words := make([]string, len(order))
-	for i, msg := range order {
-		words[i] = fmt.Sprintf("%q x%d", msg, seen[msg])
-	}
-	return fmt.Sprintf("read %d records of modelhostd: %s", len(records), strings.Join(words, ", "))
-}
-
-// recordFields is a record's message and attributes. A provider whose
-// logging did not reach the runtime writes its records as text lines on
-// standard error, which the runtime keeps as the provider's records, one
-// line each: key=value pairs in log/slog's text form. Such a line is read
-// back into its message and attributes.
-func recordFields(r logwire.Record) (string, map[string]string) {
-	if !strings.HasPrefix(r.Msg, "time=") || !strings.Contains(r.Msg, " msg=") {
-		return r.Msg, r.Attrs
-	}
-	attrs := map[string]string{}
-	for rest := r.Msg; rest != ""; {
-		rest = strings.TrimLeft(rest, " ")
-		key, value, found := strings.Cut(rest, "=")
-		if !found || key == "" || strings.ContainsAny(key, " \"") {
-			break
-		}
-		if strings.HasPrefix(value, "\"") {
-			end := 1
-			for end < len(value) && value[end] != '"' {
-				if value[end] == '\\' {
-					end++
+			if ev.Part != nil && !cancelled {
+				cancelled, asked = true, time.Now()
+				if _, err := chat.WithContext(ctx).Cancel(admission.Request); err != nil {
+					c.set(name, engineFail, "chat@4 Cancel: %v", err)
+					return
 				}
-				end++
 			}
-			if end >= len(value) {
-				break
-			}
-			unquoted, err := strconv.Unquote(value[:end+1])
-			if err != nil {
-				break
-			}
-			attrs[key], rest = unquoted, value[end+1:]
-			continue
 		}
-		word, after, _ := strings.Cut(value, " ")
-		attrs[key], rest = word, after
+		cursor = page.Next
 	}
-	msg := attrs["msg"]
-	delete(attrs, "msg")
-	return msg, attrs
+}
+
+// observeWaitMS is one Observe wait within ctx's time, at most the 30 s
+// chat@4 allows.
+func observeWaitMS(ctx context.Context) int64 {
+	wait := int64(30000)
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, max(int64(time.Until(deadline)/time.Millisecond), 0))
+	}
+	return wait
 }
 
 // boolOrder is 1 for true and 0 for false.

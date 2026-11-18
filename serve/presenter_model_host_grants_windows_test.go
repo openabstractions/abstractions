@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -61,44 +60,10 @@ func (k *keptModelHost) servingBinding(t *testing.T) string {
 	return binding
 }
 
-// Preview 0.9.0-preview.20261206.5: after the upgrade the Presenter's start
-// duty registered the kept model host again through the standing carry, the
-// serving binding changed while other start-up edits overlapped, and the
-// person's chat grants stayed bound to the old registration. The carried
-// successor keeps the grant. A widened re-registration records no carry: it
-// waits for the person's Keep and its predecessor keeps serving.
+// A widened re-registration of the kept model host records no carry: it
+// waits for the person's Keep and its predecessor keeps serving with the
+// app's grant.
 func TestStandingCarryKeepsAnAppsModelHostGrant(t *testing.T) {
-	t.Run("carried", func(t *testing.T) {
-		k, presenter := upgradedModelHost(t)
-		// An earlier start's Presenter declared the kept host, so both
-		// registrations have product standing (host-allow-binding).
-		_, kept := k.facet(t)
-		if out := k.reregister(t, presenter, withEngine(t, kept, filepath.Join(t.TempDir(), "llama-server.exe"))); out.Outcome != registration.OutcomeApplied || out.Reason != "" {
-			t.Fatalf("the earlier start's registration: %+v", out)
-		}
-		app := k.grantedApp(t)
-		_, kept = k.facet(t)
-		before := k.servingBinding(t)
-		// At start another authority edit overlaps the Presenter's: its
-		// write follows the Presenter's out of order, so the chain of
-		// named edits no longer proves the move on its own.
-		b := k.registry.providers.hostBindings
-		overlap := k.registry.providers.startHostBindingEditFor(&hostAuthorityEdit{bindings: b}, false)
-		if overlap == nil {
-			t.Fatal("overlapping edit refused")
-		}
-		out := k.reregister(t, presenter, withEngine(t, kept, filepath.Join(t.TempDir(), "llama-server.exe")))
-		overlap(t.Context())
-		if out.Outcome != registration.OutcomeApplied || out.Reason != "" {
-			t.Fatalf("the Presenter's re-registration: %+v", out)
-		}
-		if after := k.servingBinding(t); after == "" || after == before {
-			t.Fatalf("the carried registration serves binding %q, before %q", after, before)
-		}
-		if after := k.servingBinding(t); !k.appBoundTo(t, app, after) {
-			t.Fatalf("the app's grant did not follow the carry to %q", after)
-		}
-	})
 	t.Run("widened", func(t *testing.T) {
 		k, presenter := upgradedModelHost(t)
 		app := k.grantedApp(t)

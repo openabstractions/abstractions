@@ -1,0 +1,42 @@
+{
+  "name": "oa-claude-integration",
+  "panel": {
+    "sections": [
+      {
+        "id": "connection",
+        "title": "Connection",
+        "kind": "status",
+        "context": "connection",
+        "setup": true
+      },
+      {
+        "id": "actions",
+        "title": "Connection",
+        "kind": "commands",
+        "context": "connection",
+        "commands": [
+          "connection.update",
+          "connection.remove"
+        ]
+      },
+      {
+        "id": "assistant",
+        "title": "Assistant",
+        "kind": "agent"
+      }
+    ]
+  },
+  "agent_host": {
+    "program": "app/claude.exe",
+    "signer": "authenticode-dn-sha256:a9cec3ad6811fea0ba15f22adabc730c5fc0bf918bdf21d8aa2ae7c679b2b937",
+    "package_family": "Claude_pzs8sxrjxfjjc",
+    "other_names": ["Claude Code"],
+    "tested": {
+      "lowest": "2.1.317",
+      "highest": "2.1.321"
+    }
+  },
+  "wake": {
+    "limits_host_tools": true
+  }
+}

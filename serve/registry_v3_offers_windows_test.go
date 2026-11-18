@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"strings"
 	"testing"
@@ -24,10 +25,7 @@ func TestRegistryOffersNativeHolderAndStoredPaging(t *testing.T) {
 	d := registration1459Directory(t, state)
 	d.owner = caller.Account
 	runtime.operator.credentials.runtimeRights.applications = d
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	held, err := openRegistryProgramImage(t.Context(), fileid.Self, program)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +33,7 @@ func TestRegistryOffersNativeHolderAndStoredPaging(t *testing.T) {
 	defer held.Close()
 	image := applicationV3Source{Program: applicationV3HeldProgram(held), FileKey: applicationV3HeldKey(held),
 		Code: held.Code, Proof: held.Proof}
-	image.ImageSHA256, err = registryHeldImageSHA256(t.Context(), held)
+	image.ImageSHA256, err = oasetup.RegistryHeldImageSHA256(t.Context(), held)
 	if err != nil {
 		t.Fatal(err)
 	}

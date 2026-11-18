@@ -39,10 +39,7 @@ import (
 func TestInstalledPanelReadsRuntimeRecordsAsThePerson(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	folder := t.TempDir()
 	// The runtime and another app are programs of their own; this test
 	// program reads as the Panel, the CLI and an app.

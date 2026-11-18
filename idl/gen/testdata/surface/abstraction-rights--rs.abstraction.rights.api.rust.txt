@@ -459,6 +459,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait Authorization
   type Error
   fn decide_for_at_least_revision(&self, subject: Subject, action: ::std::string::String, resource: ::std::string::String, at_least_revision: ::std::string::String) -> ::std::result::Result<RevisionDecision, Self::Error>
@@ -468,6 +472,9 @@ pub trait Authorization
 pub struct AuthorizationClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn list_action_descriptions_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_action_descriptions_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_action_descriptions_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<DescribedAction>, ListError<CallError<T::Error>, DescriptionPage>>
 pub trait AuthorizationOperator
   type Error
   fn observe_policy(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<PolicyObservation, Self::Error>
@@ -506,6 +513,12 @@ pub trait SelectorAuthorization
 pub struct SelectorAuthorizationClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn list_permission_definitions_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_permission_definitions_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_permission_definitions_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<SelectorPermissionDefinition>, ListError<CallError<T::Error>, PermissionDefinitionPage>>
+  pub fn list_permission_bundles_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_permission_bundles_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_permission_bundles_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<PermissionBundleDefinition>, ListError<CallError<T::Error>, PermissionBundlePage>>
 pub trait SelectorAuthorizationOperator
   type Error
   fn edit_selector_rules(&self, edit: SelectorRulesEdit) -> ::std::result::Result<SelectorRulesResult, Self::Error>
@@ -520,6 +533,9 @@ pub trait SelectorAuthorizationOperator
 pub struct SelectorAuthorizationOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn list_selector_rules_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_selector_rules_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_selector_rules_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<SelectorRuleRecord>, ListError<CallError<T::Error>, SelectorRulePage>>
 pub fn encode_request_document(v: &Request) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_request_document(data: &[u8]) -> ::std::result::Result<Request, Refusal>
 pub fn encode_app_metadata_document(v: &AppMetadata) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>

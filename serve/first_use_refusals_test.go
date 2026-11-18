@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"image"
 	"image/png"
 	"io"
@@ -30,9 +31,9 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstraction-inference/adapters/go/gateway"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
-	"github.com/openabstractions/abstraction-inference/adapters/go/gateway"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -305,7 +306,7 @@ func TestFirstUseRefusalsNamePendingQuestions(t *testing.T) {
 			}
 			var want []string
 			for _, q := range records {
-				if q.Pending() && samePrograms(q.About, program) {
+				if q.Pending() && oasetup.SamePrograms(q.About, program) {
 					want = append(want, q.ID)
 				}
 			}

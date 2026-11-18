@@ -4,23 +4,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"path/filepath"
 	"strings"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-storage/go/digest"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
-
-// pyTorchPackage is the PyTorch engine package's engines.tsv id.
-const pyTorchPackage = "pytorch"
 
 const (
 	BF16ModelID                = "user.LocalApprovedKlein"
 	bf16Revision               = "5f526678002e43af5551dadb73ce2e8c91b43afe"
-	bf16License                = "Apache-2.0"
-	bf16LicenseURL             = "https://www.apache.org/licenses/LICENSE-2.0"
-	backendLicense             = "MIT"
-	backendLicenseURL          = "https://opensource.org/license/mit"
 	backendExpandedBytes int64 = 114122885
 	// Leave headroom for private metadata, partial files and other disk use.
 	bf16DiskHeadroom = 2 << 30
@@ -86,8 +81,8 @@ type ModelPlan struct {
 	// archive is freed.
 	PeakBytes int64        `json:"peak_bytes"`
 	Assets    []ModelAsset `json:"assets"`
-	// EngineArgs are the llama-server arguments the plan's model is hosted
-	// with, from ModelHost's reviewed list (MODELHOST-L5). They change no
+	// EngineArgs are the engine arguments the plan's model is hosted with,
+	// from the chat package's reviewed list. They change no
 	// download, so they stay out of the plan's identity and journals.
 	EngineArgs []string `json:"-"`
 }
@@ -112,39 +107,23 @@ func (p ModelPlan) PictureEngine() AppID {
 	return SelectionEngine
 }
 
-// TheNoiseModelPlan reuses the reviewed Klein files. The engine archive is
-// approved through the package plan, separately from these model files.
-func TheNoiseModelPlan() ModelPlan {
-	plan := ApprovedBF16Plan()
-	if plan.ID == "" {
-		return plan
-	}
-	plan.ID = ""
-	plan.Engine, plan.Model = TheNoise, "flux_klein"
-	plan.Name = "FLUX.2 Klein on TheNoise (processor)"
-	plan.Assets = plan.Assets[1:]
-	plan.Licenses = []string{plan.Assets[0].License}
-	plan.DownloadBytes = 0
-	for _, asset := range plan.Assets {
-		plan.DownloadBytes += asset.Download.Bytes
-	}
-	plan.PeakBytes = plan.DownloadBytes + bf16DiskHeadroom
-	encoded, _ := json.Marshal(plan)
-	id := sha256.Sum256(encoded)
-	plan.ID = hex.EncodeToString(id[:])
-	return plan
-}
-
 const pictureBackendAssetID = "backend"
 
+// ApprovedBF16Plan is the starter picture plan. Its file labels, licence page
+// and engine backend come from the picture package's recorded identity of
+// BF16ModelID, which keeps the plan ID earlier releases recorded.
 func ApprovedBF16Plan() ModelPlan {
-	m, ok := reviewedPictureModel(pictureOfferSpec{id: BF16ModelID, labels: [3]string{"FLUX.2 Klein BF16 main weights", "FLUX.2 Klein text encoder", "FLUX.2 Klein VAE"}})
+	spec, identity, ok := recordedPictureSpec(BF16ModelID)
+	if !ok || len(identity.Assets) != 1 || identity.Assets[0].ID != pictureBackendAssetID {
+		slog.Info("the starter picture offer {b_f16_model_i_d} has no recorded identity with its backend", "component", "setup", "b_f16_model_i_d", BF16ModelID)
+		return ModelPlan{}
+	}
+	m, ok := reviewedPictureModel(spec)
 	if !ok || m.files[0].revision != bf16Revision {
 		return ModelPlan{}
 	}
-	assets := []ModelAsset{
-		{ID: pictureBackendAssetID, Path: "sd-master-462d675-bin-win-vulkan-x64.zip", License: backendLicense, LicenseURL: backendLicenseURL, Download: PinnedDownload{URL: "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-843-462d675/sd-master-462d675-bin-win-vulkan-x64.zip", SHA256: "b9248856707de2e125538ede8a7dc71a9d800bba67e469e60881dae2a5a1c0a2", Bytes: 38865230, Label: "Reviewed stable-diffusion.cpp Vulkan backend"}},
-	}
+	backend := identity.Assets[0]
+	assets := []ModelAsset{backend}
 	for _, file := range m.files {
 		stage, ok := strings.CutPrefix(file.path, "split_files/")
 		if !ok || file.repository != m.files[0].repository || file.revision != bf16Revision {
@@ -153,7 +132,7 @@ func ApprovedBF16Plan() ModelPlan {
 		assets = append(assets, m.asset(file, stage))
 	}
 	plan := ModelPlan{Model: BF16ModelID, Repository: m.files[0].repository, Revision: bf16Revision,
-		Licenses: []string{m.license.Name, backendLicense}, Assets: assets}
+		Licenses: []string{m.license.Name, backend.License}, Assets: assets}
 	for _, asset := range assets {
 		plan.DownloadBytes += asset.Download.Bytes
 	}
@@ -194,8 +173,8 @@ func (m pictureModel) asset(file pictureModelFile, path string) ModelAsset {
 }
 
 // reviewedPictureModel reads offer's model from the picture engine
-// package's declaration of its offers (models.json, as the catalog carries
-// it): its title, licence name and pinned files.
+// package's models.json, as the catalog carries it: its title, licence name
+// and pinned files.
 func reviewedPictureModel(offer pictureOfferSpec) (pictureModel, bool) {
 	declared, ok := catalogOffer(string(ModelPlan{}.PictureEngine()), offer.id)
 	if !ok {
@@ -220,7 +199,7 @@ func declaredPictureModel(offer pictureOfferSpec, declared registration.ModelOff
 	roles := [3]string{"main", "text_encoder", "vae"}
 	assetIDs := [3]string{"main", "encoder", "vae"}
 	m := pictureModel{id: declared.Model, name: declared.Title, source: offer.source,
-		license: pictureLicense{Name: declared.License, URL: bf16LicenseURL, Text: offer.licenseText}}
+		license: pictureLicense{Name: declared.License, URL: offer.licenseURL, Text: offer.licenseText}}
 	for i, file := range declared.Files {
 		pinned, ok := huggingFaceFile(file)
 		if !ok || file.Role != roles[i] {
@@ -249,36 +228,72 @@ func huggingFaceFile(file registration.OfferFile) (pictureModelFile, bool) {
 	return pictureModelFile{repository: repository, revision: revision, path: path, sha256: sum, bytes: file.Artifact.Size}, true
 }
 
-// pictureOfferSpec is Setup's review of one offered picture model: its ID,
-// the label of each file, its model card and one sentence on its licence.
+// pictureOfferSpec is the identity an earlier release recorded for one
+// picture offer: its ID, the label of each file by role, its model card, its
+// licence page and one sentence on its licence. The package's models.json
+// records it under recorded_identities.
 type pictureOfferSpec struct {
-	id                  string
-	labels              [3]string
-	source, licenseText string
+	id                              string
+	labels                          [3]string
+	source, licenseText, licenseURL string
 }
 
-var zImageOffer = pictureOfferSpec{
-	id:          "user.Z-Image-Turbo",
-	labels:      [3]string{"Z-Image-Turbo BF16 main weights", "Z-Image-Turbo text encoder", "Z-Image-Turbo VAE"},
-	source:      "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
-	licenseText: "Tongyi-MAI publishes Z-Image-Turbo, Black Forest Labs the FLUX.1 autoencoder and Qwen the Qwen3-4B text encoder, each under the Apache License 2.0; Comfy-Org repackages the three files. The licence permits commercial use, changes and redistribution with the licence and notices kept.",
+// recordedPictureIdentity is one recorded_identities member of the picture
+// package's models.json.
+type recordedPictureIdentity struct {
+	Source      string            `json:"source"`
+	LicenseText string            `json:"license_text"`
+	LicenseURL  string            `json:"license_url"`
+	Labels      map[string]string `json:"labels"`
+	// Assets are the files beside the model's own that the recorded plan
+	// downloads, such as the starter plan's engine backend.
+	Assets []ModelAsset `json:"assets"`
 }
 
-var pictureOffers = []pictureOfferSpec{
-	zImageOffer,
-	{id: "user.Qwen-Image-2512", labels: [3]string{"Qwen-Image-2512 Q5_0 main weights", "Qwen2.5-VL-7B-Instruct text encoder", "Qwen-Image VAE"},
-		source:      "https://huggingface.co/Qwen/Qwen-Image-2512",
-		licenseText: "Qwen publishes Qwen-Image-2512, its autoencoder and the Qwen2.5-VL-7B-Instruct text encoder under the Apache License 2.0; Unsloth quantises the model and the encoder to GGUF, and Comfy-Org repackages the autoencoder. The licence permits commercial use, changes and redistribution with the licence and notices kept."},
+// recordedPictureSpec reads the recorded identity of the picture package's
+// offer model.
+func recordedPictureSpec(model string) (pictureOfferSpec, recordedPictureIdentity, bool) {
+	raw, ok := product.CatalogRecordedIdentities(string(ModelPlan{}.PictureEngine()))[model]
+	if !ok {
+		return pictureOfferSpec{}, recordedPictureIdentity{}, false
+	}
+	var identity recordedPictureIdentity
+	if err := json.Unmarshal(raw, &identity); err != nil {
+		slog.Warn("the recorded identity of the picture offer {model} cannot be read: {cause}", "component", "setup", "model", model, "cause", err)
+		return pictureOfferSpec{}, recordedPictureIdentity{}, false
+	}
+	spec := pictureOfferSpec{id: model, source: identity.Source, licenseText: identity.LicenseText, licenseURL: identity.LicenseURL}
+	for i, role := range [3]string{"main", "text_encoder", "vae"} {
+		spec.labels[i] = identity.Labels[role]
+	}
+	return spec, identity, true
+}
+
+// pictureOffers are the picture package's image offers other than the
+// starter that carry a recorded identity, in its models.json order. An
+// offer whose identity cannot be read is left out with one log line.
+func pictureOffers() []pictureOfferSpec {
+	var out []pictureOfferSpec
+	for _, offer := range catalogImageOffers(string(ModelPlan{}.PictureEngine())) {
+		if offer.Model == BF16ModelID {
+			continue
+		}
+		if spec, _, ok := recordedPictureSpec(offer.Model); ok {
+			out = append(out, spec)
+		}
+	}
+	return out
 }
 
 // PictureModelChoices are the reviewed plans of the picture models offered
 // beside the starter model, for Setup to show with their sizes and licences.
-// Each runs on the starter plan's stable-diffusion.cpp backend. Setup offers
+// Each runs on the starter plan's engine backend. Setup offers
 // them once the starter model is prepared and stages each through the
 // provider's model add verb.
 func PictureModelChoices() []ModelPlan {
-	plans := make([]ModelPlan, 0, len(pictureOffers))
-	for _, offer := range pictureOffers {
+	offers := pictureOffers()
+	plans := make([]ModelPlan, 0, len(offers))
+	for _, offer := range offers {
 		m, ok := reviewedPictureModel(offer)
 		if !ok {
 			continue
@@ -302,57 +317,63 @@ func pictureOfferPlan(m pictureModel) ModelPlan {
 	return plan
 }
 
-// codingModel is one single-file coding model the model catalogue
-// (abstraction-model service/catalog.json) pins, by its Hugging Face file.
-type codingModel struct {
-	model, title, repo, revision, file, sha256, licenseText string
-	size                                                    int64
+// codingModels are the chat offers of the default chat package, the
+// recommended one first, each with the identity earlier releases recorded
+// for it. An offer without a recorded identity, or whose one file is no
+// pinned Hugging Face snapshot, is left out with one log line.
+func codingModels() []codingModel {
+	pkg, ok := DefaultEnginePackage(ModalityChat)
+	if !ok {
+		return nil
+	}
+	var out []codingModel
+	for _, offer := range pkg.OffersOf(ModalityChat) {
+		m, ok := pkg.codingModel(offer)
+		if !ok {
+			slog.Warn("the chat offer {model} of {pkg} is left out: it has no recorded identity or no single pinned file", "component", "setup", "model", offer.Model, "pkg", pkg.Name)
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
-const qwen4LicenseText = "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance."
-
-// codingModels are the catalogue's coding model files, the recommended one
-// first: Qwen4 35B Q4_K_M. The others are
-// the Qwen4 Q6_K quantisation, the Heretic abliterated build of Qwen4, and
-// Qwen3.6 35B, the recommended model of 0.9.0. Licence classification is
-// source attributed; no license-body digest or installed speed verdict is
-// asserted.
-var codingModels = []codingModel{
-	{model: "Qwen4-35B-A3B", title: "Qwen4 35B", repo: "lmstudio-community/Qwen4-35B-A3B-GGUF", revision: "bfb8d610311d828f233e15a756c7e99210ec1bf2",
-		file: "Qwen4-35B-A3B-Q4_K_M.gguf", sha256: "f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b",
-		licenseText: qwen4LicenseText, size: 36078191840},
-	{model: "Qwen4-35B-A3B-Q6_K", title: "Qwen4 35B", repo: "lmstudio-community/Qwen4-35B-A3B-GGUF", revision: "bfb8d610311d828f233e15a756c7e99210ec1bf2",
-		file: "Qwen4-35B-A3B-Q6_K.gguf", sha256: "b860432fed533a378616651e9b5da6d5c675c0de2ab0a6cfebdcf3999c42ce2b",
-		licenseText: qwen4LicenseText, size: 51308755424},
-	{model: "Qwen4-35B-A3B-Heretic", title: "Qwen4 35B Heretic", repo: "synthetic0x/Qwen4-35B-A3B-Heretic-GGUF", revision: "92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5",
-		file: "Qwen4-35B-A3B-Heretic-Q4_K_M.gguf", sha256: "412000bbbca3f164ba0912a88ee0b6e24758221f40274ca7c73871738c2276d5",
-		licenseText: qwen4LicenseText, size: 36007915232},
-	{model: "Qwen3.6-35B-A3B", title: "Qwen3.6 35B", repo: "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", revision: "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
-		file: "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", sha256: "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
-		licenseText: "Retained first-run source records classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.", size: 22853663008},
+// codingModel is one single-file chat offer with its recorded identity.
+type codingModel struct {
+	model, title, repo, revision, file, sha256, licenseText, licenseURL, source string
+	licenses                                                                    []string
+	size                                                                        int64
 }
 
 // CodingModelPlan is the recommended coding model.
 func CodingModelPlan() ModelPlan {
-	return codingPlan(codingModels[0], "Recommended coding model")
+	models := codingModels()
+	if len(models) == 0 {
+		return ModelPlan{}
+	}
+	return codingPlan(models[0], "Recommended coding model")
 }
 
 // OtherCodingModelPlans are the catalogue's other coding models, in catalogue
-// order. Setup finds a copy of each already on this computer.
+// order. Setup finds a copy of each already on this PC.
 func OtherCodingModelPlans() []ModelPlan {
 	var out []ModelPlan
-	for _, m := range codingModels[1:] {
+	models := codingModels()
+	if len(models) == 0 {
+		return nil
+	}
+	for _, m := range models[1:] {
 		out = append(out, codingPlan(m, "Coding model"))
 	}
 	return out
 }
 
 // CodingModelPlanByID is the coding plan id names as a release recommended it:
-// the current one, or an earlier release's (0.9.0 recommended Qwen3.6 35B).
+// the current one, or an earlier release's.
 // An upgraded account's answer names its plan, and Setup reads that model's
 // file and hosting from it.
 func CodingModelPlanByID(id string) (ModelPlan, bool) {
-	for _, m := range codingModels {
+	for _, m := range codingModels() {
 		if p := codingPlan(m, "Recommended coding model"); p.ID == id {
 			return p, true
 		}
@@ -370,10 +391,14 @@ func StepModelPlan(state StepState, reviewed ModelPlan) ModelPlan {
 }
 
 func codingPlan(m codingModel, name string) ModelPlan {
+	license := ""
+	if len(m.licenses) > 0 {
+		license = m.licenses[0]
+	}
 	p := ModelPlan{Model: m.model, Name: name, Repository: m.repo, Revision: m.revision,
-		Source: "https://huggingface.co/" + m.repo, LicenseText: m.licenseText,
-		Licenses: []string{"Apache-2.0"}, DownloadBytes: m.size, PeakBytes: m.size + bf16DiskHeadroom,
-		Assets: []ModelAsset{{ID: "coding", Role: "coding", Path: m.file, License: "Apache-2.0", LicenseURL: bf16LicenseURL,
+		Source: m.source, LicenseText: m.licenseText,
+		Licenses: m.licenses, DownloadBytes: m.size, PeakBytes: m.size + bf16DiskHeadroom,
+		Assets: []ModelAsset{{ID: "coding", Role: "coding", Path: m.file, License: license, LicenseURL: m.licenseURL,
 			Download: PinnedDownload{URL: "https://huggingface.co/" + m.repo + "/resolve/" + m.revision + "/" + m.file,
 				SHA256: m.sha256, Bytes: m.size, Label: name}}}}
 	encoded, _ := json.Marshal(p)

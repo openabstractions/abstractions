@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -119,9 +121,9 @@ func TestPromptBuildersCarryTheLevel(t *testing.T) {
 		{"CLI rights change", trayQuestionViewForPermission(record, trayPublisher{}, permission(cli, "abstraction.rights/selector.manage", "rules")), promptLevelOrange},
 		{"verified question", trayQuestionViewForAsker(record, verified, nil, app), promptLevelBlue},
 		{"unattributed question", trayQuestionViewForAsker(record, trayPublisher{}, nil, ""), promptLevelYellow},
-		{"verified app choice", trayChoiceView(askclient.ChoiceRecord{ID: "c", Asker: app, Publisher: "OpenCode Inc.", PublisherTrusted: true,
+		{"verified app choice", trayChoiceView(asksapi.ChoiceRecord{ID: "c", Asker: app, Publisher: "OpenCode Inc.", PublisherTrusted: true,
 			ProgramDescription: "OpenCode", ProgramOriginalName: "opencode.exe"}, nil), promptLevelBlue},
-		{"unverified app choice", trayChoiceView(askclient.ChoiceRecord{ID: "c", Asker: app}, nil), promptLevelYellow},
+		{"unverified app choice", trayChoiceView(asksapi.ChoiceRecord{ID: "c", Asker: app}, nil), promptLevelYellow},
 	} {
 		if tc.view.Level != tc.want {
 			t.Errorf("%s: level %s, want %s", tc.name, tc.view.Level, tc.want)
@@ -161,8 +163,8 @@ func TestPromptLevelIgnoresApplicationWords(t *testing.T) {
 	if view.Level != promptLevelYellow {
 		t.Fatalf("application words chose level %s", view.Level)
 	}
-	choice := trayChoiceView(askclient.ChoiceRecord{ID: "c", Asker: "OpenAbstractions",
-		Request: askclient.ChoiceRequest{Title: "OpenAbstractions system request"}}, nil)
+	choice := trayChoiceView(asksapi.ChoiceRecord{ID: "c", Asker: "OpenAbstractions",
+		Request: asksapi.ChoiceRequest{Title: "OpenAbstractions system request"}}, nil)
 	if choice.Level != promptLevelYellow {
 		t.Fatalf("an app choice titled as OpenAbstractions chose level %s", choice.Level)
 	}

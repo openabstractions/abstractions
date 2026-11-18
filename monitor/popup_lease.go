@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/openabstractions/abstraction-identity/clock"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,7 +46,7 @@ func claimPopup(ctx context.Context, operator *askclient.Operator, id string) (*
 		return nil, false, nil
 	}
 	if claim.Outcome != leasewire.LeaseOutcomeHeld || claim.ID == "" || claim.Token == "" ||
-		!time.Now().Before(time.UnixMilli(claim.ExpiresMs)) || id != "" && claim.ID != id {
+		!time.Now().Before(clock.DeadlineMs(claim.ExpiresMs)) || id != "" && claim.ID != id {
 		return nil, false, fmt.Errorf("could not show the question: %v", claim.Outcome)
 	}
 	return &popupLease{operator: operator, claim: claim}, false, nil
@@ -61,7 +62,10 @@ func (l *popupLease) run(ctx context.Context, present func(context.Context) pres
 	// presented, so the next claim takes another question and the page opens
 	// once for this one.
 	failed := ctx.Err() == nil && result.Err != nil && (result.Outcome == presentUnavailable || result.Outcome == presentFailed)
-	l.operator.PresenterContext(release).Release(l.claim.Token, failed || l.shown.Load() && result.Outcome != presentDeferred)
+	// An answer the person gave counts as shown even when the lease was lost
+	// at the click: the question is not offered again while its answer runs.
+	shown := l.shown.Load() || result.savePending()
+	l.operator.PresenterContext(release).Release(l.claim.Token, failed || shown && result.Outcome != presentDeferred)
 	return result
 }
 
@@ -71,7 +75,7 @@ func (p *questionPresenter) askPopup(ctx context.Context, occurrence bookOccurre
 		return p.surface.Ask(occurrence)
 	}
 	l := presentation.lease
-	expires := time.UnixMilli(l.claim.ExpiresMs)
+	expires, expiresMs := clock.DeadlineMs(l.claim.ExpiresMs), l.claim.ExpiresMs
 	if occurrence.ID() != l.claim.ID || !time.Now().Before(expires) || ctx.Err() != nil {
 		return "", errPromptNotShown
 	}
@@ -86,8 +90,9 @@ func (p *questionPresenter) askPopup(ctx context.Context, occurrence bookOccurre
 	started := make(chan struct{})
 	done := make(chan struct{})
 	var lost atomic.Bool
+	base := time.Now()
 	var validThrough atomic.Int64
-	validThrough.Store(l.claim.ExpiresMs)
+	validThrough.Store(int64(expires.Sub(base)))
 	go func() {
 		defer close(done)
 		timer := time.NewTimer(time.Until(expires))
@@ -120,7 +125,7 @@ func (p *questionPresenter) askPopup(ctx context.Context, occurrence bookOccurre
 			next, err := l.operator.PresenterContext(call).Renew(l.claim.Token)
 			finish()
 			if err != nil || next.Outcome != leasewire.LeaseOutcomeHeld || next.ID != l.claim.ID ||
-				next.Token != l.claim.Token || !time.Now().Before(expires) || next.ExpiresMs <= expires.UnixMilli() {
+				next.Token != l.claim.Token || !time.Now().Before(expires) || next.ExpiresMs <= expiresMs {
 				if err == nil || show.Err() == nil || ctx.Err() != nil {
 					lost.Store(true)
 					presentation.cancel()
@@ -128,20 +133,23 @@ func (p *questionPresenter) askPopup(ctx context.Context, occurrence bookOccurre
 				}
 				return
 			}
-			expires = time.UnixMilli(next.ExpiresMs)
-			validThrough.Store(next.ExpiresMs)
+			expires, expiresMs = clock.DeadlineMs(next.ExpiresMs), next.ExpiresMs
+			validThrough.Store(int64(expires.Sub(base)))
 		}
 	}()
 	var start sync.Once
+	watch := watchWindowHandoff(p.stalled, occurrence.ID(), expires)
 	option, err := screen.AskLeased(show, occurrence, func() bool {
-		call, finish := context.WithDeadline(show, time.UnixMilli(l.claim.ExpiresMs))
+		watch.taken()
+		call, finish := context.WithDeadline(show, clock.DeadlineMs(l.claim.ExpiresMs))
 		defer finish()
 		result, err := l.operator.PresenterContext(call).Start(l.claim.Token)
 		return err == nil && result.Outcome == leasewire.LeaseOutcomeHeld && call.Err() == nil
-	}, func() { start.Do(func() { close(started) }) })
+	}, func() { watch.confirmed(); start.Do(func() { close(started) }) })
+	watch.confirmed()
 	cancel()
 	<-done
-	if lost.Load() || ctx.Err() != nil || time.Now().UnixMilli() >= validThrough.Load() {
+	if lost.Load() || ctx.Err() != nil || int64(time.Since(base)) >= validThrough.Load() {
 		return "", errPromptNotShown
 	}
 	if err == nil {
@@ -181,6 +189,12 @@ type leaseStep struct {
 // presentLeasedQuestion claims the session's presentation slot for the next
 // presentable occurrence and presents it under the lease.
 func presentLeasedQuestion(ctx context.Context, p *questionPresenter) leaseStep {
+	return presentLeasedQuestionFor(ctx, p, "")
+}
+
+// presentLeasedQuestionFor claims and presents the question id, or the
+// Book's next automatic question when id is empty.
+func presentLeasedQuestionFor(ctx context.Context, p *questionPresenter, id string) leaseStep {
 	read, cancel := context.WithTimeout(ctx, trayCallBudget)
 	operator, err := p.operator(read)
 	cancel()
@@ -191,7 +205,7 @@ func presentLeasedQuestion(ctx context.Context, p *questionPresenter) leaseStep 
 	if !ok {
 		return leaseStep{state: leaseUnavailable, result: presentResult{Outcome: presentUnavailable, Err: errors.New("asks presenter requires the local operator transport")}}
 	}
-	lease, legacy, err := claimPopup(ctx, native, "")
+	lease, legacy, err := claimPopup(ctx, native, id)
 	switch {
 	case errors.Is(err, errPopupLeaseBusy):
 		return leaseStep{state: leaseBusy, operator: native}
@@ -206,7 +220,7 @@ func presentLeasedQuestion(ctx context.Context, p *questionPresenter) leaseStep 
 	if lease == nil {
 		return leaseStep{state: leaseIdle, operator: native}
 	}
-	id := lease.claim.ID
+	id = lease.claim.ID
 	result := lease.run(ctx, func(ctx context.Context) presentResult {
 		read, cancel := context.WithTimeout(ctx, trayCallBudget)
 		defer cancel()
@@ -339,7 +353,7 @@ func deliverPopupHold(ctx context.Context, native *askclient.Operator) {
 	n := presenterNotice{Title: "Questions paused", Body: string(app) + " is asking too often; its questions are paused.", Action: noticeReviewQuestions,
 		Key: presenterNoticePrefix + "hold-" + notice.Token, ExpiresMs: notice.ExpiresMs}
 	if err := postPresenterNotice(ctx, n); err != nil {
-		log.Printf("native question hold notice: %v", err)
+		slog.Warn("native question hold notice failed", "component", "native question hold notice", "cause", err)
 		return
 	}
 	client.AckHoldNotice(notice.Token)

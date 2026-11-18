@@ -34,8 +34,8 @@ func TestDeclaredBoxNamesItsOwnProgram(t *testing.T) {
 		t.Fatalf("the pinned signed box program was refused: %v", err)
 	}
 	defer held.Close()
-	if !identity.SameSubjectProgram(held.program, program) || source.Code != code || !source.signed() {
-		t.Fatalf("the held box program %q, source %+v", held.program, source)
+	if !identity.SameSubjectProgram(held.Program, program) || source.Code != code || !source.signed() {
+		t.Fatalf("the held box program %q, source %+v", held.Program, source)
 	}
 
 	wrong := "authenticode-dn-sha256:" + strings.Repeat("0", 64)

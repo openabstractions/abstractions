@@ -61,7 +61,7 @@ func main() {
 	})
 	s := api.Submission{Identity: api.RequestIdentity{Key: "downgrade-key", HistoryEpoch: window.HistoryEpoch}, Kind: "download", Spec: spec}
 	v, err := accept.Submit(s)
-	if err != nil || v.Outcome != "accepted" {
+	if err != nil || v.Outcome.String() != "accepted" {
 		fail("submit: %+v %v", v, err)
 	}
 	report := map[string]any{"mode": mode, "operation": v.Receipt.OperationID}
@@ -82,7 +82,7 @@ func main() {
 		}
 		s.Identity.Attempt = 1
 		retry, err := accept.Submit(s)
-		if err != nil || retry.Outcome != "accepted" {
+		if err != nil || retry.Outcome.String() != "accepted" {
 			fail("retry: %+v %v", retry, err)
 		}
 		report["retry"] = retry.Receipt.OperationID
@@ -97,7 +97,7 @@ func main() {
 			if err != nil {
 				fail("observe: %v", err)
 			}
-			if o.Snapshot != nil && o.Snapshot.State == "complete" {
+			if o.Snapshot != nil && o.Snapshot.State.String() == "complete" {
 				break
 			}
 			if time.Now().After(deadline) {

@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && !panel
 
 package main
 
@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,26 +49,38 @@ func TestQuestionPresenterExcludesRepeatedStartupAndReleasesOnClose(t *testing.T
 }
 
 func TestQuestionPopupDefersSecondPresenterUntilFirstCloses(t *testing.T) {
-	// Use a real, isolated kernel slot while another presenter attempts to show.
+	// A real, isolated kernel slot: the second presenter claims it while the
+	// first shows, and shows only once the first closed.
 	path := filepath.Join(t.TempDir(), "question")
+	claiming := make(chan struct{})
+	var once sync.Once
 	claim := func(ctx context.Context) (func(), error) { return cas.LockContext(ctx, path, false) }
-	first := withQuestionPopup(t.Context(), claim, false, func(ctx context.Context) presentResult {
-		second := withQuestionPopup(ctx, claim, false, func(context.Context) presentResult {
-			t.Fatal("second popup was presented while the first held the slot")
-			return presentResult{}
-		})
-		if second.Outcome != presentDeferred {
-			t.Fatal(second)
+	secondClaim := func(ctx context.Context) (func(), error) {
+		once.Do(func() { close(claiming) })
+		return claim(ctx)
+	}
+	var closed atomic.Bool
+	second := make(chan presentResult, 1)
+	first := withQuestionPopup(t.Context(), claim, func(context.Context) presentResult {
+		go func() {
+			second <- withQuestionPopup(t.Context(), secondClaim, func(context.Context) presentResult {
+				if !closed.Load() {
+					t.Error("second popup was presented while the first held the slot")
+				}
+				return presentResult{Outcome: presentAnswered}
+			})
+		}()
+		<-claiming
+		if held, err := cas.LockHeld(path); err != nil || !held {
+			t.Errorf("the first popup must hold the slot: held=%t err=%v", held, err)
 		}
+		closed.Store(true)
 		return presentResult{Outcome: presentStale, ClosedElsewhere: true}
 	})
 	if first.Outcome != presentStale {
 		t.Fatal(first)
 	}
-	next := withQuestionPopup(t.Context(), claim, false, func(context.Context) presentResult {
-		return presentResult{Outcome: presentAnswered}
-	})
-	if next.Outcome != presentAnswered {
+	if next := <-second; next.Outcome != presentAnswered {
 		t.Fatal(next)
 	}
 }

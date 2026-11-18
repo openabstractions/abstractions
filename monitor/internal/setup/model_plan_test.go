@@ -38,7 +38,7 @@ func TestCodingPlanBindsRetainedArtifactAndLicense(t *testing.T) {
 // manifest in the private workspace.
 func selectionProviderPackagingManifest(t *testing.T) string {
 	t.Helper()
-	return privateInput(t, "..", "..", "..", "openabstractions-flat", "abstraction-provider-lemonade", "packaging", "windows-amd64.json")
+	return privateInput(t, "..", "..", "..", "adopters", "lemonade", "provider", "packaging", "windows-amd64.json")
 }
 
 // The provider's reviewed packaging manifest owns these release pins. The
@@ -257,18 +257,18 @@ func TestProviderOwnedPictureFactsPreserveApprovedPlanIDs(t *testing.T) {
 }
 
 func TestPictureOfferBindsTheModelDeclarationLicense(t *testing.T) {
-	declaration, ok := catalogOffer(string(SelectionEngine), zImageOffer.id)
+	declaration, ok := catalogOffer(string(SelectionEngine), zImageOffer().id)
 	if !ok {
 		t.Fatal("reviewed offer has no model declaration")
 	}
 	before := PictureModelChoices()[0]
 	declaration.License = "LicenseRef-ReviewedFixture"
-	model, ok := declaredPictureModel(zImageOffer, declaration)
+	model, ok := declaredPictureModel(zImageOffer(), declaration)
 	if !ok {
 		t.Fatal("declaration was refused")
 	}
 	after := pictureOfferPlan(model)
-	if after.ID == before.ID || after.Model != before.Model || after.LicenseText != zImageOffer.licenseText ||
+	if after.ID == before.ID || after.Model != before.Model || after.LicenseText != zImageOffer().licenseText ||
 		len(after.Licenses) != 1 || after.Licenses[0] != declaration.License {
 		t.Fatalf("plan did not bind the changed terms while preserving the model: %+v", after)
 	}
@@ -284,7 +284,7 @@ func TestPictureOfferBindsTheModelDeclarationLicense(t *testing.T) {
 }
 
 func TestUpgradeOfferHidesAfterNotNowToThisOffer(t *testing.T) {
-	earlier := codingPlan(codingModels[1], "Recommended coding model").ID
+	earlier := codingPlan(codingModels()[1], "Recommended coding model").ID
 	journal := []byte(`{"approved":true,"plan_id":"` + earlier + `"}`)
 	state := StepState{Progress: stepDeclined, DeclinedPlanID: earlier}
 	if _, ok := UpgradeOffer(state, journal); !ok {
@@ -295,3 +295,6 @@ func TestUpgradeOfferHidesAfterNotNowToThisOffer(t *testing.T) {
 		t.Fatal("the declined offer is still shown")
 	}
 }
+
+// zImageOffer is the recorded identity of the recommended picture offer.
+func zImageOffer() pictureOfferSpec { return pictureOffers()[0] }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 
@@ -41,7 +42,7 @@ func readMessageExpiryHead(raw []byte) (messageExpiryHead, error) {
 		return h, errors.New("messages: invalid expiry head")
 	}
 	for _, token := range []string{h.First, h.Last, h.Page} {
-		if token != "" && !agentHex(token, 24) {
+		if token != "" && !oasetup.AgentHex(token, 24) {
 			return h, errors.New("messages: invalid expiry page identity")
 		}
 	}
@@ -52,11 +53,11 @@ func readMessageExpiryPage(raw []byte) (messageExpiryPage, error) {
 	if raw == nil {
 		return p, nil
 	}
-	if err := messageStoredJSON(raw, &p); err != nil || p.Profile != "messages-expiry-page@1" || p.Entries == nil || len(p.Entries) > messageExpiryPageEntries || p.Next != "" && !agentHex(p.Next, 24) {
+	if err := messageStoredJSON(raw, &p); err != nil || p.Profile != "messages-expiry-page@1" || p.Entries == nil || len(p.Entries) > messageExpiryPageEntries || p.Next != "" && !oasetup.AgentHex(p.Next, 24) {
 		return p, errors.New("messages: invalid expiry page")
 	}
 	for _, ref := range p.Entries {
-		if !agentHex(ref.Key, 32) || ref.Token == "" || ref.ExpiresUnixMs <= 0 {
+		if !oasetup.AgentHex(ref.Key, 32) || ref.Token == "" || ref.ExpiresUnixMs <= 0 {
 			return p, errors.New("messages: invalid expiry reference")
 		}
 	}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,20 +29,20 @@ func TestHeldPackageCatalogIsNotKnown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func(path string) ([]byte, error) { return readPackageCatalog(t.Context(), path) }
-	held := readCatalogFolder(dir, []string{"release.sha256"}, read, t.Logf)
+	read := func(path string) ([]byte, error) { return oasetup.ReadPackageCatalog(t.Context(), path) }
+	held := oasetup.ReadCatalogFolder(dir, []string{"release.sha256"}, read, t.Logf)
 	_ = windows.CloseHandle(h)
-	err = held.vouch("0000000000000000000000000000000000000000000000000000000000000000")
-	if !errors.Is(err, errCatalogUnread) || readingOf(err) != trustNotKnown {
+	err = held.Vouch("0000000000000000000000000000000000000000000000000000000000000000")
+	if !errors.Is(err, oasetup.ErrCatalogUnread) || readingOf(err) != trustNotKnown {
 		t.Fatalf("a held catalog: %v", err)
 	}
-	gone := readCatalogFolder(dir, []string{"gone.sha256"}, read, t.Logf)
-	if err := gone.vouch("00"); !errors.Is(err, errNotListed) {
+	gone := oasetup.ReadCatalogFolder(dir, []string{"gone.sha256"}, read, t.Logf)
+	if err := gone.Vouch("00"); !errors.Is(err, oasetup.ErrNotListed) {
 		t.Fatalf("a catalog that is gone: %v", err)
 	}
-	free := readCatalogFolder(dir, []string{"release.sha256"}, read, t.Logf)
-	if free.unread != nil && !errors.Is(free.unread, errCatalogNotMachineOwned) {
-		t.Fatalf("the free catalog was not read: %v", free.unread)
+	free := oasetup.ReadCatalogFolder(dir, []string{"release.sha256"}, read, t.Logf)
+	if free.Unread != nil && !errors.Is(free.Unread, oasetup.ErrCatalogNotMachineOwned) {
+		t.Fatalf("the free catalog was not read: %v", free.Unread)
 	}
 }
 
@@ -70,14 +71,14 @@ func TestHeldHigherFloorCatalogVouchesNothing(t *testing.T) {
 	defer windows.CloseHandle(h)
 	// The machine-owned check is the reader's; this test reads the bytes.
 	read := func(path string) ([]byte, error) {
-		data, err := readPackageCatalog(t.Context(), path)
-		if errors.Is(err, errCatalogNotMachineOwned) {
+		data, err := oasetup.ReadPackageCatalog(t.Context(), path)
+		if errors.Is(err, oasetup.ErrCatalogNotMachineOwned) {
 			return os.ReadFile(path)
 		}
 		return data, err
 	}
-	catalogs := readCatalogFolder(dir, []string{"newer.sha256", "older.sha256"}, read, t.Logf)
-	if err := catalogs.vouch(digest); !errors.Is(err, errCatalogUnread) {
+	catalogs := oasetup.ReadCatalogFolder(dir, []string{"newer.sha256", "older.sha256"}, read, t.Logf)
+	if err := catalogs.Vouch(digest); !errors.Is(err, oasetup.ErrCatalogUnread) {
 		t.Fatalf("a digest below the held catalog's floor: %v", err)
 	}
 }

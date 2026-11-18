@@ -191,6 +191,14 @@ inline constexpr bool operator!=(ChatHistoryOutcome value, std::string_view name
 inline constexpr bool operator==(std::string_view name, ChatHistoryOutcome value)
 inline constexpr bool operator!=(std::string_view name, ChatHistoryOutcome value)
 inline const std::vector<std::string> kChatHistoryOutcomeNames
+enum class TimingOutcome {Available, Unknown, Invalid, Forbidden, Unavailable}
+inline constexpr std::string_view wire_name(TimingOutcome value)
+inline std::optional<TimingOutcome> parse_timing_outcome(std::string_view name)
+inline constexpr bool operator==(TimingOutcome value, std::string_view name)
+inline constexpr bool operator!=(TimingOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, TimingOutcome value)
+inline constexpr bool operator!=(std::string_view name, TimingOutcome value)
+inline const std::vector<std::string> kTimingOutcomeNames
 enum class PreloadOutcome {Evaluated, Loaded, Busy, Refused, NotPermitted, UnsupportedFeature, NoHost, Unavailable, Invalid, Forbidden}
 inline constexpr std::string_view wire_name(PreloadOutcome value)
 inline std::optional<PreloadOutcome> parse_preload_outcome(std::string_view name)
@@ -303,6 +311,10 @@ inline constexpr bool operator!=(AuditOutcome value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, AuditOutcome value)
 inline constexpr bool operator!=(std::string_view name, AuditOutcome value)
 inline const std::vector<std::string> kAuditOutcomeNames
+inline const std::vector<std::string> kCostBasisNames
+inline constexpr std::string_view kCostBasisReported
+inline constexpr std::string_view kCostBasisListed
+inline constexpr std::string_view kCostBasisSubscription
 enum class ProgramBudgetReadOutcome {Page, Invalid, Forbidden, Unavailable, Unsupported}
 inline constexpr std::string_view wire_name(ProgramBudgetReadOutcome value)
 inline std::optional<ProgramBudgetReadOutcome> parse_program_budget_read_outcome(std::string_view name)
@@ -747,6 +759,11 @@ struct ChatHistoryRead
   ChatHistoryOutcome outcome
   std::optional<::abstraction::job::acceptance::HistoryWindow> window
   std::optional<::abstraction::rights::api::RefusalDetail> refusal
+struct Timing
+  std::optional<std::int64_t> load_ms
+struct TimingRead
+  TimingOutcome outcome
+  std::optional<Timing> timing
 struct PreloadReply
   PreloadOutcome outcome
   std::string reason
@@ -937,6 +954,10 @@ struct RequestEntry
   std::vector<std::string> unavailable_hosts
   std::string selection
   std::optional<std::string> placement
+  std::optional<Cost> cost
+  std::optional<std::string> cost_basis
+  std::optional<ServedBy> served_by
+  std::string host_reason
 struct RequestPage
   AuditOutcome outcome
   std::vector<RequestEntry> entries
@@ -1134,6 +1155,10 @@ inline std::string to_json(const ChatCancellation& v)
 inline ChatCancellation from_json<ChatCancellation>(std::string_view data)
 inline std::string to_json(const ChatHistoryRead& v)
 inline ChatHistoryRead from_json<ChatHistoryRead>(std::string_view data)
+inline std::string to_json(const Timing& v)
+inline Timing from_json<Timing>(std::string_view data)
+inline std::string to_json(const TimingRead& v)
+inline TimingRead from_json<TimingRead>(std::string_view data)
 inline std::string to_json(const PreloadReply& v)
 inline PreloadReply from_json<PreloadReply>(std::string_view data)
 inline std::string to_json(const EmbedRequest& v)
@@ -1268,6 +1293,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct Chat
   virtual Admission start(const Request& request)
   virtual DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
@@ -1458,11 +1488,13 @@ struct Image
   virtual Admission start(const ImageRequest& request)
   virtual DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
   virtual Cancellation cancel(const std::string& operation)
+  virtual TimingRead get_timing(const std::string& operation)
 template<class Transport>struct ImageClient : Image
   Transport& transport_
   Admission start(const ImageRequest& request) override
   DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms) override
   Cancellation cancel(const std::string& operation) override
+  TimingRead get_timing(const std::string& operation) override
 struct ImageService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -1479,12 +1511,14 @@ struct ImageV2
   virtual AdmissionV2 start(const ImageRequestV2& request)
   virtual DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
   virtual Cancellation cancel(const std::string& operation)
+  virtual TimingRead get_timing(const std::string& operation)
 template<class Transport>struct ImageV2Client : ImageV2
   Transport& transport_
   AdmissionV2 start_with_guarantees(const ImageRequestV2& request, const std::vector<std::string>& guarantees) override
   AdmissionV2 start(const ImageRequestV2& request) override
   DeltaPage observe(const std::string& operation, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms) override
   Cancellation cancel(const std::string& operation) override
+  TimingRead get_timing(const std::string& operation) override
 struct ImageV2Service
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -1679,6 +1713,10 @@ inline std::string encode_chat_cancellation(const ChatCancellation& v)
 inline ChatCancellation decode_chat_cancellation(std::string_view in)
 inline std::string encode_chat_history_read(const ChatHistoryRead& v)
 inline ChatHistoryRead decode_chat_history_read(std::string_view in)
+inline std::string encode_timing(const Timing& v)
+inline Timing decode_timing(std::string_view in)
+inline std::string encode_timing_read(const TimingRead& v)
+inline TimingRead decode_timing_read(std::string_view in)
 inline std::string encode_preload_reply(const PreloadReply& v)
 inline PreloadReply decode_preload_reply(std::string_view in)
 inline std::string encode_embed_request(const EmbedRequest& v)

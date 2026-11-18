@@ -22,6 +22,6 @@ func init() {
 	self = identity.CanonicalProgramPath(filepath.Clean(self))
 	testOperatorDirect = func(peer *identity.Peer) bool {
 		subject, err := credservice.SubjectFromPeer(peer)
-		return err == nil && samePrograms(subject.Program, self)
+		return err == nil && identity.SameSubjectProgram(subject.Program, self)
 	}
 }

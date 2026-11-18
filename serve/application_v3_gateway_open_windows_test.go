@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,6 +47,13 @@ func agentOpenFixture(t *testing.T, class appmodel.CommandClass, kept bool) (*ap
 		agent1478Wait(t, run, "fixture", "enrolled")
 	}
 	f.manifest.Verbs = []registrationwire.ActivationVerb{{Name: "open", Class: class, InputSchema: `{"type":"object","properties":{},"additionalProperties":false}`}}
+	// An open's start runs the runtime's own reads (the app's running
+	// processes, its kept manifest, the requester's image) inside the
+	// target's readiness deadline. The fixture declares the time the test
+	// has, up to the 30 s a manifest may declare, as the shipped apps
+	// declare 15 to 30 s: the 1 s of the shared fixture ran out in those
+	// reads on a loaded PC and read as identity_refused or forbidden.
+	f.manifest.Host.ReadinessDeadlineMs = int32(min(openTestWait(t).Milliseconds(), manifestReadinessMaxMs))
 	f.mu.Lock()
 	f.answer = func(name string, _ json.RawMessage) []byte {
 		if name != "open" {
@@ -88,6 +96,10 @@ func waitOpen(t *testing.T, done <-chan openReceived) openReceived {
 		return openReceived{}
 	}
 }
+
+// manifestReadinessMaxMs is the largest readiness_deadline_ms a manifest
+// may declare (abstraction-facade/go/manifest).
+const manifestReadinessMaxMs = 30000
 
 // openTestWait is how long an open test's caller, its polls and its wait for
 // an answer last: the time the test has left, at most a minute. The fixture
@@ -171,7 +183,7 @@ func stopFixture(f *applicationV3GatewayFixture) (launches, starts *atomic.Int32
 	f.g.directory.instances = map[string]applicationLease{}
 	f.g.directory.mu.Unlock()
 	f.g.directory.startAttempt = func(string, bool) { launches.Add(1) }
-	f.g.start = func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+	f.g.start = func(context.Context, oasetup.OwnedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 		starts.Add(1)
 		return nil, errors.New("fixture start")
 	}
@@ -302,6 +314,23 @@ func TestApplicationV3GatewayAgentOpenStartsNothingBeforeAllow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A target app titled like a protected name is named by its program's file
+// name in the Open question, as every other question names it.
+func TestOpenQuestionShowsALookAlikeTargetsFileName(t *testing.T) {
+	f, permission := agentOpenFixture(t, appmodel.CommandClassReveal, true)
+	f.mu.Lock()
+	f.manifest.Title = "Claude"
+	f.mu.Unlock()
+	stopFixture(f)
+	done, question := beginOpen(t, f, permission, 96)
+	stem := programFileStem(f.subject.Program)
+	if strings.Contains(question.Text, "Claude") || !strings.HasPrefix(question.Text, "Open "+stem+"? ") {
+		t.Fatalf("the Open question %q, want the file name %q", question.Text, stem)
+	}
+	answerOpen(t, permission, question.ID, "refuse")
+	waitOpen(t, done)
 }
 
 // A routine permit written for the agent, as an answering assistant's Allow
@@ -488,7 +517,7 @@ func TestApplicationV3GatewayOpenAnswerWaitIsBounded(t *testing.T) {
 	}
 }
 
-// done/APP-LAUNCH-JOB.md ruling 2: the Panel holds application.activate
+// decisions/APP-LAUNCH-JOB.md ruling 2: the Panel holds application.activate
 // and no command rule. Its Open asks nothing: a running app answers ready, a
 // stopped one reaches the start. A stored deny on the verb's class refuses.
 // R20c showed the Panel's own "Access to ComfyUI" Allow on every first Open.

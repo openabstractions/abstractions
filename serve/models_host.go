@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log/slog"
 	"os"
@@ -35,10 +36,9 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
@@ -55,13 +55,11 @@ const (
 	modelHostName = product.ModelHost
 	// modelHostProgram is the provider's program, installed beside the
 	// runtime's own operator programs.
+	// leaves with modelhostd (S7)
 	modelHostProgram = "modelhostd"
 	// modelHostEmbed is the embedding profile this provider publishes when the
 	// engine was started with embeddings.
 	modelHostEmbed = "abstraction.inference/embed@1"
-	// pytorchName is the declaration name 0.9.0's models host wrote for an
-	// engine package's provider (product.DiffusersModelsHost).
-	pytorchName = product.DiffusersModelsHost
 	// residencyProgram is model residency (oa:residency, provider kit
 	// KIT-MR1), the model host's lender, installed beside modelhostd by the
 	// ModelHost feature.
@@ -86,6 +84,9 @@ const (
 	argEngineArg      = "--engine-arg"
 	argRuntimeProgram = "--runtime-program"
 	argState          = "--state"
+	// argModelStore names the model store residencyd keeps its span records
+	// in (residencyd serve --model-store PATH): the starting runtime's own.
+	argModelStore     = "--model-store"
 	argVideoModel     = "--video-model"
 	argVideoKind      = "--video-kind"
 	argVideoEngine    = "--video-engine"
@@ -102,9 +103,19 @@ const (
 	keyWrapEndpoint = "credentials-v1"
 )
 
-// videoKindSdCpp is the video engine kind modelhostd serves (its
-// --video-kind).
-const videoKindSdCpp = "sdcpp"
+// videoKindWord is the shape of a --video-kind value: a word the core passes
+// to the provider program unread.
+var videoKindWord = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// videoKindOf is the video kind a line writes: the one it was given or
+// carried, else the kind an earlier model host line wrote (moved_options.json
+// line_defaults).
+func (m hostMedia) videoKindOf() string {
+	if m.videoKind != "" {
+		return m.videoKind
+	}
+	return moved.LineDefaults[argVideoKind]
+}
 
 // hostMedia is the sd-server video this command sets beside the chat models
 // (modelhost README "Video").
@@ -113,6 +124,9 @@ type hostMedia struct {
 	// serves no video.
 	videoModel  string
 	videoEngine string
+	// videoKind is the provider's word for the engine the video runs on,
+	// passed to the provider as its --video-kind; empty is the line default.
+	videoKind string
 	// engineArgs are sd-server's extra arguments (modelhostd serve
 	// --video-engine-arg), which a hand-made declaration may carry.
 	engineArgs []string
@@ -151,6 +165,9 @@ type hostSettings struct {
 	// state is the model host's private state folder, where engine install
 	// wrote the engine folder's record; empty is the provider's default.
 	state string
+	// modelStore is the starting runtime's model store, where residencyd
+	// keeps its span records; empty is residencyd's default.
+	modelStore string
 	// media is the sd-server video the provider also serves.
 	media hostMedia
 	// card is the number of the card the engines load into; empty is 0. The
@@ -212,14 +229,14 @@ func modelsHostCommand(command string, args []string, output, diagnostics io.Wri
 // The platform choice governs CLI availability. Engine checks and declarations
 // still use the host operating system.
 func modelsHostCommandOn(goos, command string, args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, modelsUsage)
 		return err
 	}
 	// Declaring a hosted model names a provider this platform cannot start;
 	// listing and removing what an earlier version declared still work.
 	if command == "models host" && nativeProviderLimit != "" {
-		return &exitError{exitRefusedCall, fmt.Errorf("%s: %s", command, nativeProviderLimit)}
+		return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: %s", command, nativeProviderLimit)}
 	}
 	if moved := movedOption(args); moved != "" {
 		return movedOptionMistake(diagnostics, command, moved)
@@ -230,7 +247,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	flags.Usage = func() {} // the flag package's own per-error usage call must print nothing
 	var options serviceOptions
 	options.bind(flags)
-	engine := flags.String("engine", "", "absolute path of the llama-server that modelhostd engine install staged")
+	engine := flags.String("engine", "", "the engine path an earlier model host line named; the provider serves the engine of its own package")
 	program := flags.String("program", "", "the model host provider's program")
 	providerEndpointName := flags.String("provider-endpoint", "", "the provider's own OA endpoint name; the declaration's own, else modelhost")
 	resourceEndpoint := flags.String("resource-endpoint", "", "where abstraction.resource/leases@1 answers")
@@ -242,11 +259,12 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	flags.Var(&engineArgs, "engine-arg", "one extra argument for the engine")
 	stateDir := flags.String("state", "", "the model host's state folder, where engine install recorded the engine")
 	videoModel := flags.String("video-model", "", "the video model set the model host serves")
-	videoKind := flags.String("video-kind", "", "sdcpp, the engine the video runs on")
+	videoKind := flags.String("video-kind", "", "the provider's word for the engine the video runs on")
 	videoEngine := flags.String("video-engine", "", "absolute path of the sd-server engine install staged")
-	getVideo := flags.Bool("get", false, "get the pinned sd-server and the video set's files through download jobs first")
+	getVideo := flags.Bool("get", false, "download the installed engine package's video model files through download jobs")
 	credential := flags.String("credential", "", "a registered Hugging Face credential for gated video files")
 	card := flags.String("card", "", "the card the engines load into")
+	engineID := flags.String("engine-id", "", "the engine ID of the installed engine package that hosts the model")
 	planOnly := flags.Bool("plan", false, "print the registry edits this command would make, as JSON, and write nothing")
 	positional, err := parsePositional(flags, args)
 	if err != nil {
@@ -257,8 +275,8 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	if contentGiven && *contentPin == "" {
 		return flagMistake(diagnostics, command, modelsUsage, "--content requires a reviewed catalogue SHA-256")
 	}
-	if *getVideo && (*videoModel == "" || *videoEngine != "") {
-		return flagMistake(diagnostics, command, modelsUsage, "--get takes --video-model SET of an sd-server set, and no --video-engine")
+	if *getVideo && (*videoModel == "" || *videoEngine != "" || *videoKind != "") {
+		return flagMistake(diagnostics, command, modelsUsage, "--get takes --video-model SET of an installed engine package, and no --video-kind or --video-engine")
 	}
 	if *credential != "" && (!*getVideo || !validCredentialName(*credential)) {
 		return flagMistake(diagnostics, command, modelsUsage, "--credential names a registered credential and goes with --get")
@@ -300,8 +318,8 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	if *stateDir != "" && !filepath.IsAbs(*stateDir) {
 		return flagMistake(diagnostics, command, modelsUsage, "--state must be an absolute path")
 	}
-	if *videoKind != "" && *videoKind != videoKindSdCpp {
-		return flagMistake(diagnostics, command, modelsUsage, "--video-kind is sdcpp")
+	if *videoKind != "" && !videoKindWord.MatchString(*videoKind) {
+		return flagMistake(diagnostics, command, modelsUsage, "--video-kind is one lowercase word")
 	}
 	if *card != "" {
 		if !validHostCardNumber(*card) {
@@ -311,24 +329,6 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	if *videoEngine != "" && !filepath.IsAbs(*videoEngine) {
 		return flagMistake(diagnostics, command, modelsUsage, "--video-engine must be an absolute path")
 	}
-	// An engine named on the command line is proven against the model
-	// host's pin, with its state folder and engine arguments, before any
-	// runtime is asked (modelhost MODELHOST-L3, MODELHOST-L5).
-	proven := ""
-	if command == "models host" && *engine != "" && len(positional) == 1 {
-		hostProgram := *program
-		if hostProgram == "" {
-			hostProgram = siblingProgram(modelHostProgram)
-		}
-		if hostProgram != "" {
-			first := hostSettings{program: hostProgram, engine: *engine, state: *stateDir, extra: engineArgs}
-			if err := proveHostEngine(command, first, diagnostics); err != nil {
-				return err
-			}
-			proven = first.proof()
-		}
-	}
-
 	w := newWaiting(options.budget)
 	defer w.stop()
 	machine, source, err := options.machine(diagnostics, command, modelsUsage)
@@ -336,15 +336,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		return err
 	}
 	if *getVideo {
-		hostProgram := *program
-		if hostProgram == "" {
-			hostProgram = siblingProgram(modelHostProgram)
-		}
-		staged, err := getVideoSet(w, command, source, machine, *videoModel, hostProgram, *stateDir, *credential, output)
-		if err != nil {
-			return err
-		}
-		*videoEngine = staged
+		return getVideoSet(w, command, source, machine, *videoModel, *credential, output)
 	}
 	call, done := w.call()
 	registry, err := machine.ResolveRegistryV2(call, client.Requirements{})
@@ -358,8 +350,144 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 	if err != nil {
 		return notResolved(command, source, err)
 	}
+	if !mediaFlags {
+		// The installed engine package's registration holds the person's
+		// models; its own declaration starts its engine. A model host line an
+		// earlier version wrote stays as it is until the package takes it
+		// over, and these words no longer edit it.
+		if ownProgram := hostProgramWords(*engine, *program, *stateDir); len(ownProgram) > 0 {
+			return flagMistake(diagnostics, command, modelsUsage, strings.Join(ownProgram, ", ")+
+				" named the model host program and engine an earlier version started; the installed engine package now starts its own. Leave them out, and pass engine words with --engine-arg")
+		}
+		if len(engineArgs) > 0 && command != "models host" {
+			return flagMistake(diagnostics, command, modelsUsage, "--engine-arg goes with models host")
+		}
+		// With --plan the package edit is printed for the Panel to write.
+		var packageEditor providerRegistrationEditor = registryV3Editor{typedRegistry}
+		packageOutput := output
+		var packagePlan *modelHostPlan
+		if *planOnly {
+			packagePlan = &modelHostPlan{Steps: []modelHostPlanStep{}}
+			packageEditor, packageOutput = modelHostPlanTyped{registryV3Editor{typedRegistry}, packagePlan}, io.Discard
+		}
+		planned := func(err error) error {
+			if packagePlan == nil {
+				return err
+			}
+			return packagePlan.write(err, output)
+		}
+		call, done = w.call()
+		records, err := readAllRegistrations(call, registryV3Editor{typedRegistry})
+		done()
+		if err != nil {
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+		}
+		switch {
+		case command == "models host":
+			store, id, ok := strings.Cut(positional[0], "/")
+			if !ok || store == "" || id == "" {
+				return flagMistake(diagnostics, command, modelsUsage, "name the object as <store>/<id>, the way the inventory names it")
+			}
+			// The recipe binds the manifest id the catalogue lists, so a file
+			// name or locator keeps its alias through the inventory's
+			// refreshes. An object the catalogue does not list yet is
+			// recorded as named.
+			name, given := *as, id
+			found, object, _, err := lookupHostedObject(w, options, diagnostics, command, store, id)
+			if errors.Is(err, errAmbiguousObject) {
+				return err
+			}
+			if err == nil && object != "" {
+				id = object
+				if name == "" {
+					name = found
+				}
+			} else if err != nil {
+				slog.Info("models host: the catalogue could not be read; the object is recorded as named", "command", command, "store", store, "error", err)
+			}
+			if name == "" {
+				name = id
+			}
+			if digestModelName.MatchString(name) {
+				return flagMistake(diagnostics, command, modelsUsage, "the model would be listed by a file digest; name it with --as")
+			}
+			call, done = w.call()
+			defer done()
+			// The file name the person gave states the format when the
+			// manifest id does not.
+			format := formatOfName(given)
+			if format == "" {
+				format = addedObjectFormat(call, func(ctx context.Context) (storeLister, error) {
+					inventory, err := machine.ResolveStorageInventory(ctx, client.Requirements{})
+					if err != nil {
+						return nil, err
+					}
+					return inventory.WithContext(ctx), nil
+				}, store, id)
+			}
+			req := packageHostRequest{command: command, engineID: *engineID, name: name, store: store, object: id, content: *contentPin, format: format, engineArgs: engineArgs}
+			// The runtime's own pass may write the package between this
+			// read and the edit; the edit is made again on a fresh read.
+			for attempt := 1; ; attempt++ {
+				err := hostInPackage(call, packageEditor, records, req, packageOutput, diagnostics)
+				if !errors.Is(err, errPackageRevision) || attempt == packageEditAttempts {
+					return planned(err)
+				}
+				slog.Info("models host: the package changed while the edit was made; reading it again", "attempt", attempt)
+				if records, err = readAllRegistrations(call, registryV3Editor{typedRegistry}); err != nil {
+					return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+				}
+			}
+		case command == "models unhost":
+			store, id, ok := strings.Cut(positional[0], "/")
+			if ok && store != "" && id != "" {
+				call, done = w.call()
+				handled, err := unhostFromPackage(call, packageEditor, records, command, store, id, packageOutput)
+				done()
+				if handled {
+					return planned(err)
+				}
+				// A model hosted by its file name is recorded by the manifest id
+				// the catalogue lists for it.
+				_, object, _, err := lookupHostedObject(w, options, diagnostics, command, store, id)
+				if errors.Is(err, errAmbiguousObject) {
+					return err
+				}
+				if err == nil && object != "" && object != id {
+					call, done = w.call()
+					handled, err := unhostFromPackage(call, packageEditor, records, command, store, object, packageOutput)
+					done()
+					if handled {
+						return planned(err)
+					}
+				}
+			}
+			if !ok || store == "" || id == "" {
+				return flagMistake(diagnostics, command, modelsUsage, "name the object as <store>/<id>, the way the inventory names it")
+			}
+			call, done = w.call()
+			legacy := legacyHostHolds(call, registry, store, id)
+			done()
+			if !legacy {
+				return refusal(command, "unknown", store+"/"+id+" is not hosted")
+			}
+			// Only the model host line an earlier version wrote holds the
+			// model: it leaves that line, whose other models and words stay.
+		case command == "models hosts":
+			call, done = w.call()
+			hosted := packageHosted(call, records)
+			done()
+			if len(hosted) > 0 {
+				if options.asJSON {
+					return writeJSON(output, hosted)
+				}
+				return printHosted(output, hostSettings{}, hosted)
+			}
+		}
+	}
 	// run reads the declarations and writes the model host's one
-	// declaration from them. A registry that changed in between answers
+	// declaration from them: the video set an earlier line serves, and the
+	// models it lists. A registry that changed in between answers
 	// conflict before anything was withdrawn; run then reads again once.
 	run := func() error {
 		var legacyEditor modelHostRegistryEditor = registryV2Editor{registry}
@@ -375,7 +503,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		writer, snapshotErr := newModelHostRegistryWriter(call, legacyEditor, typedEditor)
 		done()
 		if snapshotErr != nil {
-			return &exitError{exitNotResolved, snapshotErr}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: snapshotErr}
 		}
 		call, done = w.call()
 		page, err := registry.WithContext(call).DeclarationsPinned()
@@ -385,7 +513,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		}
 		done()
 		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 		}
 		if list.Outcome != wire.DeclarationListOutcomePage {
 			return refusal(command, list.Outcome.String(), "")
@@ -431,7 +559,11 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 				// locator the person hosted the object by names the same
 				// object through the inventory. An object the inventory
 				// cannot resolve stays "not hosted" below.
-				if _, object, _, err := lookupHostedObject(w, options, diagnostics, command, store, id); err == nil && object != "" {
+				_, object, _, err := lookupHostedObject(w, options, diagnostics, command, store, id)
+				if errors.Is(err, errAmbiguousObject) {
+					return err
+				}
+				if err == nil && object != "" {
 					kept = slices.DeleteFunc(kept, func(m hostedModel) bool { return m.Store == store && m.Object == object })
 				}
 			}
@@ -468,21 +600,21 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		}
 		var said []string
 		if mediaFlags {
-			media, mistake := settings.media.with(*videoModel, *videoEngine)
+			media, mistake := settings.media.with(*videoModel, *videoKind, *videoEngine)
 			if mistake != "" {
 				return flagMistake(diagnostics, command, modelsUsage, mistake)
 			}
 			settings.media = media
 		}
 		if settings.program == "" && (len(positional) == 1 || len(models) > 0 || settings.media.hostVideo()) {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: no %s beside this command; pass --program", command, modelHostProgram)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: no %s beside this command; pass --program", command, modelHostProgram)}
 		}
 		if mediaFlags {
 			if err := proveVideoEngine(command, settings, diagnostics); err != nil {
 				return err
 			}
 			if settings.media.hostVideo() {
-				said = append(said, "serving video "+settings.media.videoModel+" on "+videoKindSdCpp)
+				said = append(said, "serving video "+settings.media.videoModel+" on "+settings.media.videoKindOf())
 			}
 		}
 		if len(settings.dropped) > 0 {
@@ -499,11 +631,11 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			// (abstraction-model CONTRACT.md MODEL-C2).
 			found, object, digest, err := lookupHostedObject(w, options, diagnostics, command, store, id)
 			if err != nil {
-				var exit *exitError
+				var exit *oasetup.ExitError
 				if errors.As(err, &exit) {
 					return err
 				}
-				return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+				return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 			}
 			if found == "" {
 				return refusal(command, "unknown_object", "no store called "+store+" holds "+id)
@@ -523,7 +655,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			if contentGiven {
 				var err error
 				call, done := w.call()
-				pin, err = catalogueContent(call, *contentPin, digest)
+				pin, err = catalogueContent(call, nil, *contentPin, digest)
 				done()
 				if err != nil {
 					return flagMistake(diagnostics, command, modelsUsage, err.Error())
@@ -543,17 +675,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			})
 			models = append(models, hostedModel{Name: name, Store: store, Object: id, Content: pin})
 			sort.Slice(models, func(i, j int) bool { return models[i].Name < models[j].Name })
-			said = append([]string{fmt.Sprintf("hosting %s/%s as %s with %s", store, given, name, settings.engine)}, said...)
-		}
-		if len(models) > 0 {
-			if settings.engine == "" {
-				return flagMistake(diagnostics, command, modelsUsage, "--engine names the llama-server that modelhostd engine install staged from the pinned llama.cpp archive; nothing is downloaded and nothing is looked for")
-			}
-			if settings.proof() != proven {
-				if err := proveHostEngine(command, settings, diagnostics); err != nil {
-					return err
-				}
-			}
+			said = append([]string{fmt.Sprintf("hosting %s/%s as %s", store, given, name)}, said...)
 		}
 		if plan != nil {
 			return plan.write(declareHost(w, writer, list, settings, models, command, io.Discard, true, ""), output)
@@ -578,15 +700,18 @@ func retryHostConflict(run func() error) error {
 
 // with applies this command's video flags over what the declaration already
 // carried. The mistake is a configuration that cannot run.
-func (m hostMedia) with(videoModel, videoEngine string) (hostMedia, string) {
+func (m hostMedia) with(videoModel, videoKind, videoEngine string) (hostMedia, string) {
 	if videoModel != "" {
 		m.videoModel = videoModel
+	}
+	if videoKind != "" {
+		m.videoKind = videoKind
 	}
 	if videoEngine != "" {
 		m.videoEngine = videoEngine
 	}
 	if m.videoModel != "" && m.videoEngine == "" {
-		return m, "--video-engine names the sd-server that modelhostd engine install --kind sdcpp staged"
+		return m, "--video-engine names the video engine the provider's engine install staged"
 	}
 	return m, ""
 }
@@ -600,8 +725,10 @@ func (m hostMedia) waitingSaid() string {
 		return "The model host is updated. The change starts once you allow the model host change in the OpenAbstractions question."
 	}
 	title := m.videoModel
-	if set, ok := modelhost.ModelSetNamed(m.videoModel); ok {
-		title, _, _ = strings.Cut(set.DisplayTitle(), " (")
+	for _, offer := range product.DefaultPackageOffers(router.ProfileVideo) {
+		if offer.Model == m.videoModel && offer.Title != "" {
+			title, _, _ = strings.Cut(offer.Title, " (")
+		}
 	}
 	return title + " is set up. It starts once you allow the model host change in the OpenAbstractions question."
 }
@@ -613,7 +740,7 @@ func proveVideoEngine(command string, settings hostSettings, diagnostics io.Writ
 	if m.videoModel == "" || m.videoEngine == "" {
 		return nil
 	}
-	args := []string{"engine", "check", "--kind", videoKindSdCpp, "--engine", m.videoEngine}
+	args := []string{"engine", "check", "--kind", m.videoKindOf(), "--engine", m.videoEngine}
 	if settings.state != "" {
 		args = append(args, argState, settings.state)
 	}
@@ -637,9 +764,9 @@ func proveVideoEngine(command string, settings hostSettings, diagnostics io.Writ
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return flagMistake(diagnostics, command, modelsUsage, fmt.Sprintf("the sdcpp video engine is refused engine:none: %s", first))
+			return flagMistake(diagnostics, command, modelsUsage, fmt.Sprintf("the %s video engine is refused engine:none: %s", m.videoKindOf(), first))
 		}
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %s cannot check the sdcpp video engine: %s", command, settings.program, first)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %s cannot check the %s video engine: %s", command, settings.program, m.videoKindOf(), first)}
 	}
 	return nil
 }
@@ -721,76 +848,6 @@ func runtimeLeaseEndpoint(ctx context.Context, machine *client.Machine) (string,
 		return "", errors.New("the runtime answered with no endpoint")
 	}
 	return endpoint, nil
-}
-
-// proof names what one engine check proved: the program, the engine, the
-// state folder and the engine arguments.
-func (s hostSettings) proof() string {
-	return strings.Join(append([]string{s.program, s.engine, s.state}, s.extra...), "\x00")
-}
-
-// proveHostEngine asks the model host program the declaration will launch
-// whether engine is its pinned llama.cpp release, with the same proof a call
-// makes before its lease (modelhost MODELHOST-L3), reading the record in the
-// declaration's state folder and checking the declaration's engine arguments
-// against the reviewed list (MODELHOST-L5). The provider owns the pin and the
-// list; this command carries no copy of either.
-func proveHostEngine(command string, settings hostSettings, diagnostics io.Writer) error {
-	program, engine := settings.program, settings.engine
-	if !filepath.IsAbs(program) {
-		return flagMistake(diagnostics, command, modelsUsage, "--program must be an absolute path")
-	}
-	if !filepath.IsAbs(engine) {
-		return flagMistake(diagnostics, command, modelsUsage, "--engine must be an absolute path")
-	}
-	if _, err := os.Stat(engine); err != nil {
-		return flagMistake(diagnostics, command, modelsUsage, fmt.Sprintf("no engine at %s", engine))
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	releaseSettings, guardErr := selectedStateGuard(ctx, settings.state)
-	if guardErr != nil {
-		return guardErr
-	}
-	defer releaseSettings()
-	var stderr strings.Builder
-	args := []string{"engine", "check", "--engine", engine}
-	if settings.state != "" {
-		args = append(args, argState, settings.state)
-	}
-	for _, extra := range settings.extra {
-		args = append(args, argEngineArg, extra)
-	}
-	check := childproc.Hidden(exec.CommandContext(ctx, program, args...))
-	check.Stdout, check.Stderr = io.Discard, &stderr
-	err := check.Run()
-	if err == nil {
-		return nil
-	}
-	reason := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stderr.String()), "modelhostd engine check:"))
-	var exit *exec.ExitError
-	// The model host's own words can quote the engine's output; they are
-	// shown only as redact.Line makes them.
-	if errors.As(err, &exit) && exit.ExitCode() == 1 && reason != "" {
-		// The model host's refusal begins with its word; the line names it once.
-		reason = strings.TrimSpace(strings.TrimPrefix(reason, "engine:none:"))
-		return flagMistake(diagnostics, command, modelsUsage,
-			fmt.Sprintf("--engine %s is refused engine:none: %s", engine, redact.Line(reason, 0)))
-	}
-	// engine check exits 2 naming an engine argument outside the reviewed
-	// list; that is this command's flag mistake.
-	if errors.As(err, &exit) && exit.ExitCode() == 2 && strings.Contains(reason, "engine argument outside the reviewed list") {
-		first, _, _ := strings.Cut(reason, "\n")
-		return flagMistake(diagnostics, command, modelsUsage, "--engine-arg is refused: "+redact.Line(first, 0))
-	}
-	// Any other outcome is a model host that cannot answer engine check,
-	// usually one older than the pin; its first line says why.
-	first, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
-	if first = redact.Line(first, 0); first == "" {
-		first = err.Error()
-	}
-	return &exitError{exitNotResolved, fmt.Errorf("%s: %s has no `engine check`; install the current model host provider (%s)",
-		command, program, first)}
 }
 
 // siblingProgram is one of the runtime's operator programs, beside this
@@ -962,8 +1019,10 @@ func readServeArguments(args []string) (hostSettings, []hostedModel) {
 		case argVideoModel:
 			settings.media.videoModel = value
 		case argVideoKind:
-			if value != videoKindSdCpp {
+			if _, gone := movedOptions[name+"="+value]; gone {
 				settings.dropped = append(settings.dropped, name, value)
+			} else {
+				settings.media.videoKind = value
 			}
 		case argVideoEngine:
 			settings.media.videoEngine = value
@@ -1103,7 +1162,7 @@ func hostArguments(settings hostSettings, models []hostedModel, runtimePrograms 
 		}
 	}
 	if media := settings.media; media.hostVideo() {
-		arguments = append(arguments, argVideoKind, videoKindSdCpp, argVideoModel, media.videoModel)
+		arguments = append(arguments, argVideoKind, media.videoKindOf(), argVideoModel, media.videoModel)
 		if media.videoEngine != "" {
 			arguments = append(arguments, argVideoEngine, media.videoEngine)
 			for _, arg := range media.engineArgs {
@@ -1428,7 +1487,7 @@ func newModelHostRegistryWriter(ctx context.Context, legacy modelHostRegistryEdi
 func (w *modelHostRegistryWriter) WriteConfigured(ctx context.Context, spec registration.RegistrationSpec) (wire.DeclarationChange, error) {
 	var matched *registration.Registration
 	for i := range w.current {
-		if samePrograms(w.current[i].Spec.Program, spec.Program) {
+		if oasetup.SamePrograms(w.current[i].Spec.Program, spec.Program) {
 			if matched != nil {
 				return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeInvalid, Reason: "registration:ambiguous:program"}, nil
 			}
@@ -1513,7 +1572,7 @@ func (step declarationStep) apply(w *waiting, registry modelHostRegistryEditor, 
 		note = step.who + " declaration is updated"
 	}
 	if err != nil {
-		return nil, "", &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return nil, "", &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	if change.Outcome == wire.DeclarationEditOutcomeConflict && first {
 		return nil, "", &hostConflict{refusal(command, change.Outcome.String(), change.Reason)}
@@ -1521,7 +1580,7 @@ func (step declarationStep) apply(w *waiting, registry modelHostRegistryEditor, 
 	if id, pending := strings.CutPrefix(change.Reason, "pending:"); pending && change.Outcome == wire.DeclarationEditOutcomeForbidden {
 		// A declaration without product standing from the command line is a
 		// request the person confirms (architect ruling (3) of 2026-11-22).
-		return nil, "", &exitError{exitWaiting, fmt.Errorf("%s: pending: confirm it in the OpenAbstractions popup, then run this again; follow it with: openabstractions rights requests --follow %s", command, id)}
+		return nil, "", &oasetup.ExitError{Code: oasetup.ExitWaiting, Err: fmt.Errorf("%s: pending: confirm it in the OpenAbstractions popup, then run this again; follow it with: openabstractions rights requests --follow %s", command, id)}
 	}
 	if change.Outcome != wire.DeclarationEditOutcomeApplied {
 		return nil, "", refusal(command, change.Outcome.String(), change.Reason)
@@ -1537,7 +1596,9 @@ type hostConflict struct{ err error }
 func (c *hostConflict) Error() string { return c.err.Error() }
 func (c *hostConflict) Unwrap() error { return c.err }
 
-func modelHostRuntimePrograms() ([]string, error) {
+// modelHostRuntimePrograms is the programs a model host line admits as its
+// runtime: this program and its runtime siblings. Tests replace it.
+var modelHostRuntimePrograms = func() ([]string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -1545,11 +1606,11 @@ func modelHostRuntimePrograms() ([]string, error) {
 	self = identity.CanonicalProgramPath(filepath.Clean(self))
 	programs := []string{self}
 	if runtime.GOOS == "windows" {
-		for _, name := range oaProgramFiles(oaRuntimeProgramStems) {
+		for _, name := range oasetup.OaProgramFiles(oasetup.OaRuntimeProgramStems) {
 			sibling := filepath.Join(filepath.Dir(self), name)
 			if _, err := os.Stat(sibling); err == nil {
 				sibling = identity.CanonicalProgramPath(sibling)
-				if !slices.ContainsFunc(programs, func(p string) bool { return samePrograms(p, sibling) }) {
+				if !slices.ContainsFunc(programs, func(p string) bool { return oasetup.SamePrograms(p, sibling) }) {
 					programs = append(programs, sibling)
 				}
 			}
@@ -1581,34 +1642,68 @@ func lookupHostedObject(w *waiting, options serviceOptions, diagnostics io.Write
 	// read once more, fresh.
 	for _, fresh := range []bool{false, true} {
 		call, done := w.call()
-		snapshot, err := routes.ModelsContext(call, fresh)
+		snapshot, err := routes.WithContext(call).Models(fresh)
 		done()
 		if err != nil {
 			return "", "", "", err
 		}
-		if name, object, digest, ok := catalogueObjectNamed(snapshot.Models, store, id); ok {
+		name, object, digest, ok, err := catalogueObjectNamed(snapshot.Models, store, id)
+		if err != nil {
+			return "", "", "", &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: %w", command, err)}
+		}
+		if ok {
 			return name, object, digest, nil
 		}
 	}
 	return "", "", "", nil
 }
 
-// catalogueObjectNamed is the one-object entry of store that id names by its
-// object id or its store name, among the catalogue's families.
-func catalogueObjectNamed(families []routerclient.Family, store, id string) (string, string, string, bool) {
+// errAmbiguousObject marks a display name two catalogue objects of one store
+// carry.
+var errAmbiguousObject = errors.New("several objects carry this name")
+
+// catalogueObjectNamed is the one-object entry of store that id names, among
+// the catalogue's families: the object whose id is id, else the one object
+// whose store name is id. Two objects of that name return
+// errAmbiguousObject with their ids.
+func catalogueObjectNamed(families []routerclient.Family, store, id string) (string, string, string, bool, error) {
+	type match struct {
+		f routerclient.Family
+		o routerclient.ModelObject
+	}
+	var named []match
 	for _, f := range families {
 		for _, o := range f.Objects {
-			if o.Domain != "" || o.Store != store || o.Object == "" || (o.Object != id && o.Name != id) {
+			if o.Domain != "" || o.Store != store || o.Object == "" {
 				continue
 			}
-			name := o.Name
-			if name == "" {
-				name = id
+			if o.Object == id {
+				return catalogueMatch(f, o, id)
 			}
-			return catalogueHostedName(name, f, o), o.Object, o.Digest, true
+			if o.Name == id && !slices.ContainsFunc(named, func(m match) bool { return m.o.Object == o.Object }) {
+				named = append(named, match{f, o})
+			}
 		}
 	}
-	return "", "", "", false
+	switch len(named) {
+	case 0:
+		return "", "", "", false, nil
+	case 1:
+		return catalogueMatch(named[0].f, named[0].o, id)
+	}
+	ids := make([]string, 0, len(named))
+	for _, m := range named {
+		ids = append(ids, m.o.Object)
+	}
+	return "", "", "", false, fmt.Errorf("%w: %s/%s is the name of %s; name one by its id", errAmbiguousObject, store, id, strings.Join(ids, " and "))
+}
+
+func catalogueMatch(f routerclient.Family, o routerclient.ModelObject, id string) (string, string, string, bool, error) {
+	name := o.Name
+	if name == "" {
+		name = id
+	}
+	return catalogueHostedName(name, f, o), o.Object, o.Digest, true, nil
 }
 
 // catalogueHostedName is plainHostedName over what the catalogue states. The
@@ -1682,7 +1777,7 @@ func hostedManifestNamed(m content.Manifest, id string) bool {
 
 func printHosted(output io.Writer, settings hostSettings, models []hostedModel) error {
 	if settings.media.hostVideo() {
-		if _, err := fmt.Fprintln(output, "serving video "+settings.media.videoModel+" on "+videoKindSdCpp); err != nil {
+		if _, err := fmt.Fprintln(output, "serving video "+settings.media.videoModel+" on "+settings.media.videoKindOf()); err != nil {
 			return err
 		}
 	}
@@ -1690,8 +1785,10 @@ func printHosted(output io.Writer, settings hostSettings, models []hostedModel) 
 		_, err := fmt.Fprintln(output, "no model is hosted")
 		return err
 	}
-	if _, err := fmt.Fprintf(output, "engine: %s\n", settings.engine); err != nil {
-		return err
+	if settings.engine != "" {
+		if _, err := fmt.Fprintf(output, "engine: %s\n", settings.engine); err != nil {
+			return err
+		}
 	}
 	table := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
 	//unchecked: table buffers in memory; the write to the underlying output surfaces at Flush, which is checked below
@@ -1929,4 +2026,31 @@ func droppedFlagNames(dropped []string) []string {
 		}
 	}
 	return names
+}
+
+// hostProgramWords are the flags given that named a model host program, its
+// engine or its state folder.
+func hostProgramWords(engine, program, state string) []string {
+	var words []string
+	for _, f := range [][2]string{{"--engine", engine}, {"--program", program}, {"--state", state}} {
+		if f[1] != "" {
+			words = append(words, f[0])
+		}
+	}
+	return words
+}
+
+// legacyHostHolds reports whether the model host line an earlier version
+// wrote lists store/id. A registry that cannot be read reports false.
+func legacyHostHolds(ctx context.Context, registry *wire.RegistryV2Client, store, id string) bool {
+	page, err := registry.WithContext(ctx).DeclarationsPinned()
+	if err != nil {
+		return false
+	}
+	list := wire.DeclarationList{Outcome: page.Outcome, Revision: page.Revision}
+	for _, entry := range page.Declarations {
+		list.Declarations = append(list.Declarations, entry.State)
+	}
+	_, models := readHostDeclaration(list)
+	return slices.ContainsFunc(models, func(m hostedModel) bool { return m.Store == store && m.Object == id })
 }

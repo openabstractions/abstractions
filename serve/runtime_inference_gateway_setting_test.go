@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net"
 	"net/http"
-	"os"
 	"os/user"
 	"path/filepath"
 	"strings"
@@ -29,6 +29,7 @@ import (
 // returned stop is called or the test ends.
 func startInferenceRuntime(t *testing.T, options runtimeFlags) func() {
 	t.Helper()
+	skipWithoutScreenSession(t)
 	writeStateFile(t, filepath.Join(options.stateDir, "credentials", credentialsBackendFile), "file-0600\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
@@ -119,12 +120,12 @@ func TestGatewaySettingOpensAndClosesTheWindowAcrossRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := operator.Gateway(call)
+	state, err := operator.WithContext(call).Gateway()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"0.0.0.0:8793", "192.168.0.2:8793", "localhost:8793", "[::1]:8793", "127.0.0.1:0"} {
-		change, err := operator.SetGateway(call, state.Revision, true, bad)
+		change, err := operator.WithContext(call).SetGateway(state.Revision, true, bad)
 		if err != nil || change.Outcome.String() != "invalid" || change.Reason != "address" {
 			t.Fatalf("SetGateway %s: %+v %v", bad, change, err)
 		}
@@ -148,10 +149,7 @@ func TestGatewaySettingOpensAndClosesTheWindowAcrossRestarts(t *testing.T) {
 
 	// A caller without host.manage: deny the rule this operator program holds by
 	// installation, then every gateway call is forbidden.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -172,15 +170,15 @@ func TestGatewaySettingOpensAndClosesTheWindowAcrossRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state, err := operator.Gateway(call); err != nil || state.Outcome.String() != "forbidden" || state.Revision != "" {
+	if state, err := operator.WithContext(call).Gateway(); err != nil || state.Outcome.String() != "forbidden" || state.Revision != "" {
 		t.Fatalf("Gateway without host.manage: %+v %v", state, err)
 	}
-	if change, err := operator.SetGateway(call, "", true, address); err != nil || change.Outcome.String() != "forbidden" {
+	if change, err := operator.WithContext(call).SetGateway("", true, address); err != nil || change.Outcome.String() != "forbidden" {
 		t.Fatalf("SetGateway without host.manage: %+v %v", change, err)
 	}
 	_, err = runInference(t, append([]string{"gateway", "on", "--address", address}, endpoint...)...)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitRefusedCall || !strings.Contains(err.Error(), "forbidden") {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitRefusedCall || !strings.Contains(err.Error(), "forbidden") {
 		t.Fatalf("gateway on without host.manage: %v", err)
 	}
 	if listening(address) {

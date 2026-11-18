@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -206,6 +207,8 @@ type exampleWakeFlow struct {
 	// newChat retains another chat of the integration and returns its
 	// context.
 	newChat func(id string) string
+	// storeRoot is the message store's folder.
+	storeRoot string
 }
 
 func newExampleWakeFlow(t *testing.T, folder string) *exampleWakeFlow {
@@ -228,7 +231,7 @@ func newExampleWakeFlowOf(t *testing.T, folder string, app, panel []byte) *examp
 // registered under name with these documents.
 func newExampleWakeFlowNamed(t *testing.T, folder, name string, app, panel []byte) *exampleWakeFlow {
 	return newExampleWakeFlowImageNamed(t, folder, name, func(program string) {
-		if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+		if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -273,10 +276,7 @@ func newExampleWakeFlowImageNamed(t *testing.T, folder, name string, write func(
 		t.Fatalf("the wake declaration: %+v %v", declared, ok)
 	}
 	// The person enrolls the integration and a sending agent.
-	sender, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	sender := testProgram(t)
 	agent1478Register(t, run, "sender", sender)
 	for _, enrolled := range []string{"sender", name} {
 		exampleIntegrationEnroll(t, run, enrolled)
@@ -289,11 +289,16 @@ func newExampleWakeFlowImageNamed(t *testing.T, folder, name string, write func(
 			t.Fatal(err)
 		}
 	}
+	// The runtime orders its rules' commits, as composeRights does.
+	if err := policy.policy.EnableRevisionDecisions(rightsRevisionLabel(nil)); err != nil {
+		t.Fatal(err)
+	}
 	actor := messageActor{Account: policy.owner, Program: sender, Application: "sender", Context: "source"}
 	if err := policy.policy.Set(rights.Subject{Account: actor.Account, Program: actor.Program}, ActionApplicationMessage, "app:"+name, true); err != nil {
 		t.Fatal(err)
 	}
-	store, err := openMessageStore(t.TempDir(), time.Now)
+	storeRoot := t.TempDir()
+	store, err := openMessageStore(storeRoot, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +352,7 @@ func newExampleWakeFlowImageNamed(t *testing.T, folder, name string, write func(
 		}
 		return other
 	}
-	return &exampleWakeFlow{run: run, h: h, store: store, helper: helper, policy: policy, actor: actor, program: program, chat: chat, later: later, send: send, sendIn: sendIn, newChat: newChat}
+	return &exampleWakeFlow{run: run, h: h, store: store, helper: helper, policy: policy, actor: actor, program: program, chat: chat, later: later, send: send, sendIn: sendIn, newChat: newChat, storeRoot: storeRoot}
 }
 
 // exampleIntegrationWakeFlow registers, enrolls and wakes the example
@@ -404,7 +409,12 @@ func exampleIntegrationWakeFlow(t *testing.T, folder string) {
 	calls := helper.calls()
 	pointer, err := store.wakeForRecord(run.ctx, messageActor{Account: r.Actor.Account, Program: r.Receiver, Context: chat}, key, r)
 	if err != nil || len(calls) != 1 || calls[0].Context != chat || calls[0].Pointer != pointer || pointer == "" || calls[0].LimitHostTools {
-		t.Fatalf("wake calls %v, pointer %q %v", calls, pointer, err)
+		current, _ := store.readRecord(run.ctx, key)
+		var start *messageStartAttempt
+		if current != nil {
+			start = current.Start
+		}
+		t.Fatalf("wake calls %v, pointer %q %v; the start's record %+v", calls, pointer, err, start)
 	}
 	if current, err := store.readRecord(run.ctx, key); err != nil || current.Start == nil || current.Start.State != "ready" {
 		t.Fatalf("the woken start's record: %+v %v", current, err)

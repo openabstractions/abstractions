@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"reflect"
@@ -22,7 +24,7 @@ func typedPermissionEffectUnconfirmed(answered grants.PermissionAnswered, err er
 }
 
 type presenterPermissionOperator interface {
-	ReadPermissionDetailsContext(context.Context, string) (askclient.TypedPermissionDetails, error)
+	ReadPermissionDetailsContext(context.Context, string) (asksapi.TypedPermissionDetails, error)
 	ListPermissionsContext(context.Context, string, int64) (askclient.OperatorPage, error)
 	ListAllPermissionsContext(context.Context) ([]askclient.RecordMetadata, error)
 	AnswerPermissionIfPendingContext(context.Context, string, string) (askclient.OperatorDecision, error)
@@ -86,26 +88,26 @@ func (r *panelPermissionRules) UndoPermissionEffectContext(ctx context.Context, 
 
 // The strict public reader validates the full effect, digest, display alignment
 // and receiving account. This route never attempts a legacy question method.
-func (p *questionPresenter) readShownPermission(ctx context.Context, shown askclient.RecordMetadata) (askclient.TypedPermissionDetails, presentResult) {
+func (p *questionPresenter) readShownPermission(ctx context.Context, shown askclient.RecordMetadata) (asksapi.TypedPermissionDetails, presentResult) {
 	ctx, cancel := context.WithTimeout(ctx, p.callBudget())
 	defer cancel()
 	operator, err := p.permissionOperator(ctx)
 	if err != nil {
-		return askclient.TypedPermissionDetails{}, presentResult{Outcome: presentUnavailable, Err: err}
+		return asksapi.TypedPermissionDetails{}, presentResult{Outcome: presentUnavailable, Err: err}
 	}
 	details, err := readTypedPermissionDetails(ctx, operator, p.account, shown.ID)
 	read := details.Question.Question
 	if err != nil {
-		return askclient.TypedPermissionDetails{}, presentResult{Outcome: presentUnavailable, Err: err}
+		return asksapi.TypedPermissionDetails{}, presentResult{Outcome: presentUnavailable, Err: err}
 	}
 	if read.Outcome == askclient.OperatorQuestionOutcomeUnknown {
-		return askclient.TypedPermissionDetails{}, presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeUnknown, ClosedElsewhere: true}
+		return asksapi.TypedPermissionDetails{}, presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeUnknown, ClosedElsewhere: true}
 	}
 	if read.Outcome != askclient.OperatorQuestionOutcomeFound || read.Record == nil {
-		return askclient.TypedPermissionDetails{}, presentResult{Outcome: presentUnavailable}
+		return asksapi.TypedPermissionDetails{}, presentResult{Outcome: presentUnavailable}
 	}
 	if read.Record.Option != "" || !sameQuestionContent(shown, *read.Record) {
-		return askclient.TypedPermissionDetails{}, presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeConflict, ClosedElsewhere: true, Recorded: read.Record.Option}
+		return asksapi.TypedPermissionDetails{}, presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeConflict, ClosedElsewhere: true, Recorded: read.Record.Option}
 	}
 	return details, presentResult{Outcome: presentAnswered}
 }
@@ -133,6 +135,8 @@ func (p *questionPresenter) presentPermission(ctx context.Context, record askcli
 	if err != nil {
 		return presentResult{Outcome: presentFailed, Err: err}
 	}
+	answered := newAnsweredDelivery()
+	occurrence = occurrence.withAnswered(answered)
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	var watching sync.WaitGroup
 	var mu sync.Mutex
@@ -145,19 +149,29 @@ func (p *questionPresenter) presentPermission(ctx context.Context, record askcli
 				mu.Lock()
 				stale = true
 				mu.Unlock()
+				if p.session.Revision() == revision && p.session.Unlocked() {
+					undoable := false
+					if shown.Effect != nil {
+						targets, _, app := grants.ApplicationPermissionRules(*shown.Effect)
+						undoable = app && grants.FirstUseTier(targets[0].Action, targets[0].Resource, grants.TierFacts{}).Answerable()
+					}
+					if view, ok := p.answeredStateFor(watchCtx, record, prompt, undoable); ok && answered.deliver(view) {
+						return
+					}
+				}
 				p.surface.Dismiss()
 			}
 		}()
 	}
-	// The window keeps the question open with its buttons disabled while
-	// the answer is recorded, then shows the result (ASK-INWINDOW-RESULT).
-	commit := newAnswerCommit(p.resultWait(), p.resultHoldFor(), func(option string) (presentResult, string) {
+	// The window closes on the click; the answer and its save run on.
+	commit := newAnswerCommit(func(option string) presentResult {
 		// This click's own answer must not read as one given elsewhere. The
 		// answer re-reads the question and refuses any change while shown.
 		stopWatch()
 		watching.Wait()
-		result := p.commitPermission(ctx, record, shown, option, revision, names)
-		return result, answerResultSentence(result.Requester, option, result)
+		// The answer outlives the window, its lease and the presentation:
+		// only the end of the process ends it.
+		return p.commitPermission(context.WithoutCancel(ctx), record, shown, option, revision, names)
 	})
 	occurrence = occurrence.withCommit(commit)
 	option, err := p.askPopup(ctx, occurrence)
@@ -185,7 +199,7 @@ func (p *questionPresenter) presentPermission(ctx context.Context, record askcli
 }
 
 // commitPermission sends the person's option for the typed permission shown.
-func (p *questionPresenter) commitPermission(ctx context.Context, record askclient.RecordMetadata, shown askclient.TypedPermissionDetails, option string, revision uint64, names *programTitler) presentResult {
+func (p *questionPresenter) commitPermission(ctx context.Context, record askclient.RecordMetadata, shown asksapi.TypedPermissionDetails, option string, revision uint64, names *programTitler) presentResult {
 	requester := permissionRequesterTitle(names, shown)
 	if !slices.Contains(record.Options, option) {
 		return presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeInvalid, Requester: requester}
@@ -203,7 +217,7 @@ func (p *questionPresenter) commitPermission(ctx context.Context, record askclie
 
 // permissionRequesterTitle is the asking app's title: a message question's
 // sender, else the effect's subject program.
-func permissionRequesterTitle(names *programTitler, shown askclient.TypedPermissionDetails) string {
+func permissionRequesterTitle(names *programTitler, shown asksapi.TypedPermissionDetails) string {
 	if shown.Effect == nil {
 		return ""
 	}
@@ -216,7 +230,7 @@ func permissionRequesterTitle(names *programTitler, shown askclient.TypedPermiss
 
 // messagePermissionAnsweredSentence is what the person's click did to a
 // message question, in its own titles; "" for any other permission.
-func messagePermissionAnsweredSentence(names *programTitler, shown askclient.TypedPermissionDetails, option string) string {
+func messagePermissionAnsweredSentence(names *programTitler, shown asksapi.TypedPermissionDetails, option string) string {
 	if shown.Effect == nil {
 		return ""
 	}
@@ -228,38 +242,39 @@ func messagePermissionAnsweredSentence(names *programTitler, shown askclient.Typ
 	return grants.MessagePermissionAnswered(sender, receivers, option == "allow")
 }
 
-func (p *questionPresenter) answerPermission(ctx context.Context, record askclient.RecordMetadata, shown askclient.TypedPermissionDetails, option string, revision uint64) presentResult {
-	ctx, cancel := context.WithTimeout(ctx, p.callBudget())
-	defer cancel()
-	current, checked := p.readShownPermission(ctx, record)
-	if checked.Outcome != presentAnswered {
-		checked.ClosedElsewhere = false
-		return checked
-	}
-	if !reflect.DeepEqual(shown, current) {
-		return presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeConflict}
-	}
-	if p.session.Revision() != revision || !p.session.Unlocked() {
-		return presentResult{Outcome: presentDeferred}
-	}
-	operator, err := p.permissionOperator(ctx)
-	if err != nil {
-		return presentResult{Outcome: presentUnavailable, Err: err}
-	}
-	if p.session.Revision() != revision || !p.session.Unlocked() {
-		return presentResult{Outcome: presentDeferred}
-	}
+// answerPermission sends the person's option for the typed permission shown
+// and saves an Allow, without a time limit of the presenter's. It ends when
+// the answer and its save are on record, when the runtime refuses them, or
+// when the question no longer exists. A failed call waits for the runtime
+// and reads the question again: an answer whose reply was lost but which
+// the runtime recorded goes on to its save.
+func (p *questionPresenter) answerPermission(ctx context.Context, record askclient.RecordMetadata, shown asksapi.TypedPermissionDetails, option string, revision uint64) presentResult {
 	var rules grants.PermissionRuleOperator = &panelPermissionRules{}
 	if p.permissionRules != nil {
 		rules = p.permissionRules()
 	}
-	answered, err := grants.AnswerPermissionQuestion(ctx, operator, rules, p.account, record.ID, option)
-	return presentResult{Outcome: presentAnswered, TypedAnswered: &answered, Err: err}
+	return permissionAnswer{
+		operator: p.permissionOperator, rules: rules, account: p.account, id: record.ID, option: option, session: p.session,
+		pending: func(current asksapi.TypedPermissionDetails) bool {
+			return sameQuestionContent(record, *current.Question.Question.Record) && reflect.DeepEqual(shown, current)
+		},
+		same: func(current asksapi.TypedPermissionDetails) bool {
+			return sameQuestionContent(record, *current.Question.Question.Record) && samePermissionEffect(shown, current)
+		},
+		deferred: func() bool { return p.session.Revision() != revision || !p.session.Unlocked() },
+	}.settle(ctx)
+}
+
+// samePermissionEffect reports that two reads of a typed permission carry the
+// same effect and display, whatever their question's answer state.
+func samePermissionEffect(a, b asksapi.TypedPermissionDetails) bool {
+	a.Question, b.Question = askclient.AttributedQuestion{}, askclient.AttributedQuestion{}
+	return reflect.DeepEqual(a, b)
 }
 
 // watchPermission re-reads the typed permission on each change to it until
 // ctx ends, and reports true once it changed in any way from the one shown.
-func (p *questionPresenter) watchPermission(ctx context.Context, feed occurrenceFeed, record askclient.RecordMetadata, shown askclient.TypedPermissionDetails) bool {
+func (p *questionPresenter) watchPermission(ctx context.Context, feed occurrenceFeed, record askclient.RecordMetadata, shown asksapi.TypedPermissionDetails) bool {
 	for feed.next(ctx, record.ID, p.session) {
 		current, checked := p.readShownPermission(ctx, record)
 		if ctx.Err() != nil || checked.Outcome == presentUnavailable {

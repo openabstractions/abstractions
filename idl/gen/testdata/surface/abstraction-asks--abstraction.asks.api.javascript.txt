@@ -1,3 +1,7 @@
+enum ActionApprovalKind
+  OutsideFolder
+  RepeatedCall
+  Other
 enum AnswerKind
   Question
   Choice
@@ -18,6 +22,7 @@ class ChoiceApplicationClient
   answer(requestRef, option, ifPending)
   dismiss(requestRef)
   shareChoice(request, assistantOptions)
+  askActionApproval(requestRef, pendingUntilMs, action)
   acknowledge(requestRef, answer)
 object ChoiceApplicationService {wireName, Client}
 enum ChoiceDecisionOutcome
@@ -52,6 +57,8 @@ enum ChoiceState
   Dismissed
   Expired
 class DispatchError
+class ListRefusal
+class ListRestart
 enum NotificationActivation
   App
   OpenActivity
@@ -78,11 +85,17 @@ enum NotificationDelivery
   OperationEnd
 class NotificationOperatorClient
   listNotifications(cursor, limit)
+  listNotificationsPages(limit)
+  listNotificationsItems(limit)
+  listNotificationsAll(limit)
   readNotification(id)
   act(id, action, presentation)
   dismiss(id)
   withdrawProgram(program)
   listNotifiers(cursor, limit)
+  listNotifiersPages(limit)
+  listNotifiersItems(limit)
+  listNotifiersAll(limit)
   observe(cursor, waitMs)
   observePages(cursor, waitMs)
 object NotificationOperatorService {wireName, Client}
@@ -155,13 +168,31 @@ enum OperatorRetirementOutcome
   Invalid
   Forbidden
   Unavailable
+enum OwnQuestionOutcome
+  Page
+  Invalid
+  Forbidden
+  Unavailable
+enum OwnQuestionState
+  Pending
+  Allowed
+  Refused
+  Never
+  Expired
+  None
+  Changed
 class PermissionApplicationClient
   request(request)
   observe(requestKey, waitMs)
+  observeOwnQuestions(cursor, waitMs, question)
+  observeOwnQuestionsPages(cursor, waitMs, question)
   observeQuestion(id, waitMs)
 object PermissionApplicationService {wireName, Client}
 class PermissionOperatorClient
   listPermissions(cursor, limit)
+  listPermissionsPages(limit)
+  listPermissionsItems(limit)
+  listPermissionsAll(limit)
   readPermissionDetails(id)
   answerPermissionIfPending(id, option)
 object PermissionOperatorService {wireName, Client}
@@ -183,11 +214,20 @@ object QuestionApplicationService {wireName, Client}
 class QuestionOperatorClient
   readQuestionContent(id)
   listAnswerContents(cursor, limit)
+  listAnswerContentsPages(limit)
+  listAnswerContentsItems(limit)
+  listAnswerContentsAll(limit)
   listChoices(cursor, limit)
+  listChoicesPages(limit)
+  listChoicesItems(limit)
+  listChoicesAll(limit)
   readChoice(id)
   answerChoice(id, option, ifPending)
   dismissChoice(id)
   listQuestions(cursor, limit)
+  listQuestionsPages(limit)
+  listQuestionsItems(limit)
+  listQuestionsAll(limit)
   answerQuestion(id, option)
   retireQuestion(id)
   readAttributedQuestion(id)
@@ -195,14 +235,28 @@ class QuestionOperatorClient
   readQuestionAsker(id)
   answerQuestionIfPending(id, option)
   listAnswers(cursor, limit)
+  listAnswersPages(limit)
+  listAnswersItems(limit)
+  listAnswersAll(limit)
   observe(cursor, waitMs)
   observePages(cursor, waitMs)
 object QuestionOperatorService {wireName, Client}
 class QuestionResponderClient
   listAnswerable(cursor, limit)
+  listAnswerablePages(limit)
+  listAnswerableItems(limit)
+  listAnswerableAll(limit)
   answer(id, option)
   listChoices(cursor, limit)
+  listChoicesPages(limit)
+  listChoicesItems(limit)
+  listChoicesAll(limit)
   requestAnswering()
+  listActionApprovals(context, cursor, limit)
+  listActionApprovalsPages(context, limit)
+  listActionApprovalsItems(context, limit)
+  listActionApprovalsAll(context, limit)
+  answerActionApproval(context, id, option)
   answerChoice(id, option)
 object QuestionResponderService {wireName, Client}
 class Refusal
@@ -230,11 +284,14 @@ string asksPermissionContract
 string asksPermissionOperatorContract
 string asksResponderContract
 function decode(data)
+function decodeActionApproval(data)
 function decodeAnswer(data)
 function decodeAnswerContent(data)
 function decodeAnswerContentPage(data)
 function decodeAnswerEntry(data)
 function decodeAnswerEntryPage(data)
+function decodeAnswerableActionApproval(data)
+function decodeAnswerableActionApprovalPage(data)
 function decodeAnswerableChoice(data)
 function decodeAnswerableChoicePage(data)
 function decodeApplicationQuestion(data)
@@ -268,6 +325,8 @@ function decodeOperatorDecision(data)
 function decodeOperatorPage(data)
 function decodeOperatorQuestion(data)
 function decodeOperatorRetirement(data)
+function decodeOwnQuestion(data)
+function decodeOwnQuestionPage(data)
 function decodePendingQuestion(data)
 function decodePermissionDisplay(data)
 function decodePermissionDisplaySelection(data)
@@ -287,11 +346,14 @@ function decodeResponderDecision(data)
 function decodeResponseMetadata(data)
 function decodeTypedPermissionDetails(data)
 function encode(v)
+function encodeActionApproval(v)
 function encodeAnswer(v)
 function encodeAnswerContent(v)
 function encodeAnswerContentPage(v)
 function encodeAnswerEntry(v)
 function encodeAnswerEntryPage(v)
+function encodeAnswerableActionApproval(v)
+function encodeAnswerableActionApprovalPage(v)
 function encodeAnswerableChoice(v)
 function encodeAnswerableChoicePage(v)
 function encodeApplicationQuestion(v)
@@ -325,6 +387,8 @@ function encodeOperatorDecision(v)
 function encodeOperatorPage(v)
 function encodeOperatorQuestion(v)
 function encodeOperatorRetirement(v)
+function encodeOwnQuestion(v)
+function encodeOwnQuestionPage(v)
 function encodePendingQuestion(v)
 function encodePermissionDisplay(v)
 function encodePermissionDisplaySelection(v)
@@ -344,6 +408,13 @@ function encodeResponderDecision(v)
 function encodeResponseMetadata(v)
 function encodeTypedPermissionDetails(v)
 function fromJson(kind, data)
+function newActionApproval()
+  kind
+  tool
+  targets
+  call
+  context
+  subagent
 function newAnswer()
   id
   pending
@@ -380,6 +451,19 @@ function newAnswerEntryPage()
   next
   complete
   completeSinceMs
+function newAnswerableActionApproval()
+  id
+  asker
+  context
+  pendingUntilMs
+  options
+  action
+  wake
+function newAnswerableActionApprovalPage()
+  outcome
+  approvals
+  next
+  complete
 function newAnswerableChoice()
   id
   asker
@@ -544,6 +628,14 @@ function newOperatorQuestion()
 function newOperatorRetirement()
   outcome
   record
+function newOwnQuestion()
+  id
+  state
+  pendingUntilMs
+function newOwnQuestionPage()
+  outcome
+  questions
+  next
 function newPendingQuestion()
   observation
   pendingUntilMs

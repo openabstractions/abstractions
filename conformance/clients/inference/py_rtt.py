@@ -14,11 +14,11 @@ if len(sys.argv) != 4:
     raise SystemExit(0 if sys.argv[1:] == ["--help"] else 2)
 
 from abstraction.ipc import FrameTransport, Library
-from abstraction.inference.client import Chat
+import chat1
 import abstraction.inference.api as api
 
 endpoint, model, calls = sys.argv[1], sys.argv[2], int(sys.argv[3])
-chat = Chat(FrameTransport(Library(), endpoint, timeout=10.0))
+chat = api.ChatClient(FrameTransport(Library(), endpoint, timeout=10.0))
 request = api.Request(model=model, guarantees=[api.RequestGuarantee.LOCAL_ONLY],
                       messages=[api.Message(role=api.Role.USER, parts=[api.Part(kind=api.PartKind.TEXT, text="rtt")])])
 starts, observes, firsts = [], [], []
@@ -32,7 +32,7 @@ for _ in range(calls):
     observes.append(time.perf_counter() - began)
     chat.cancel(admission.operation)
     began = time.perf_counter()
-    stream = chat.stream(request)
+    stream = chat1.stream(chat, request)
     for delta in stream:
         if delta.kind == api.DeltaKind.PART:
             firsts.append(time.perf_counter() - began)

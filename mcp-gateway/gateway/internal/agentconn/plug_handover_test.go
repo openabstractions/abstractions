@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +21,7 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 )
 
@@ -211,10 +210,10 @@ func plugSuccessorFixture(settle func(*firstPresence)) (*handover.Successor, <-c
 	}}, exited
 }
 
-// A successor whose first presence never settles holds the watch's
-// hand-over only for the admission wait. The chat stays with the old
-// program, the successor is ended, and the next published version is tried.
-func TestImageWatchEndsSuccessorThatNeverSettles(t *testing.T) {
+// A successor whose first presence has not settled keeps the watch's
+// hand-over for as long as it runs: no clock ends it. The chat stays with
+// the old program meanwhile, and the host's end stops the successor.
+func TestImageWatchKeepsAnUnsettledSuccessorUntilTheHostEnds(t *testing.T) {
 	saved := agentToolAdmissionWait
 	agentToolAdmissionWait = testBound(t) / 100
 	t.Cleanup(func() { agentToolAdmissionWait = saved })
@@ -223,18 +222,8 @@ func TestImageWatchEndsSuccessorThatNeverSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	launches := make(chan (<-chan struct{}), 2)
-	var count int
-	var mu sync.Mutex
 	launch := func(context.Context) (*handover.Successor, error) {
-		mu.Lock()
-		count++
-		first := count == 1
-		mu.Unlock()
-		successor, exited := plugSuccessorFixture(func(p *firstPresence) {
-			if !first {
-				p.settle(nil)
-			}
-		})
+		successor, exited := plugSuccessorFixture(func(*firstPresence) {})
 		launches <- exited
 		return successor, nil
 	}
@@ -259,41 +248,42 @@ func TestImageWatchEndsSuccessorThatNeverSettles(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the watch started no successor")
 	}
-	select {
-	case <-first:
-	case <-ctx.Done():
-		t.Fatal("a successor that never settled was not ended")
+	// The old program serves the host while the successor has not settled,
+	// past the admission wait that once ended the hand-over.
+	for i := 2; i < 6; i++ {
+		go func() {
+			_, _ = io.WriteString(host, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/list"}`, i)+"\n")
+		}()
+		if line, err := local.ReadString('\n'); err != nil || !strings.Contains(line, fmt.Sprintf(`"id":%d`, i)) {
+			t.Fatal("the old program lost the chat", line, err)
+		}
+		select {
+		case <-first:
+			t.Fatal("a successor that still runs was ended before it settled")
+		default:
+		}
+		select {
+		case <-time.After(agentToolAdmissionWait):
+		case <-ctx.Done():
+			t.Fatal("the test ran out of time")
+		}
 	}
 	if s.HandedOver() {
 		t.Fatal("an unsettled successor took the chat")
 	}
-	// The old program still serves the host.
-	go func() {
-		_, _ = io.WriteString(host, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`+"\n")
-	}()
-	if line, err := local.ReadString('\n'); err != nil || !strings.Contains(line, `"id":2`) {
-		t.Fatal("the old program lost the chat", line, err)
+	_ = host.Close()
+	select {
+	case <-first:
+	case <-ctx.Done():
+		t.Fatal("the host's end did not stop the unsettled successor")
 	}
-	// A later version at the same path is tried.
-	replacement := program + ".new"
-	if err := os.WriteFile(replacement, []byte("release N+2"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(replacement, program); err != nil {
-		t.Fatal(err)
+	if s.HandedOver() {
+		t.Fatal("an unsettled successor took the chat at the host's end")
 	}
 	select {
 	case <-launches:
-	case <-ctx.Done():
-		t.Fatal("the next version was not tried")
-	}
-	for !s.HandedOver() {
-		select {
-		case <-ctx.Done():
-			t.Fatal("the next version did not take the chat")
-		default:
-			runtime.Gosched()
-		}
+		t.Fatal("the host's end started another successor")
+	default:
 	}
 }
 

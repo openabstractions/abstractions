@@ -265,7 +265,7 @@ func (g *applicationV3Gateway) prepareOpenLater(ctx context.Context, c applicati
 		return nil
 	}
 	return &applicationV3PendingOpen{subject: c.subject, peer: c.peer, desktop: desktop, agent: agent,
-		application: k.manifest.Name, title: k.manifest.Title, keepIdentity: k.keepIdentity, revision: k.revision, digest: k.digest, program: k.program,
+		application: k.manifest.Name, title: g.targetTitle(ctx, k), keepIdentity: k.keepIdentity, revision: k.revision, digest: k.digest, program: k.program,
 		request: request, class: class}
 }
 

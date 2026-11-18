@@ -3,18 +3,18 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -43,58 +43,39 @@ func readIntegrations(t *testing.T, p *servicePanel) map[string]setupIntegration
 	return rows
 }
 
-// integrationFixtureImage is an enrolled connector at the helper file the
-// connection writers install.
-type integrationFixtureImage struct{ program string }
-
-func (i integrationFixtureImage) Program() string             { return i.program }
-func (i integrationFixtureImage) FileKey() string             { return "fixture" }
-func (i integrationFixtureImage) Check(context.Context) error { return nil }
-func (i integrationFixtureImage) Close() error                { return nil }
-
-// helperProgram is the connector file the agent-integrations installer
-// writes for party on this platform.
-func helperProgram(party setup.AgentParty) string {
-	leaf := integrations.HelperOf(string(party))
-	if runtime.GOOS == "windows" {
-		leaf += ".exe"
-	} else if runtime.GOOS == "darwin" {
-		leaf += "-" + strings.Repeat("ab", 32)
-	}
-	return filepath.Join(os.TempDir(), "agent-integrations", leaf)
+// stubAppStates has the runtime answer rows as this test's app states.
+func stubAppStates(t *testing.T, rows ...applications.ApplicationConnection) {
+	t.Helper()
+	saved := appStates
+	t.Cleanup(func() { appStates = saved })
+	appStates = func(context.Context) ([]applications.ApplicationConnection, error) { return rows, nil }
 }
 
-func stubEnrolled(t *testing.T, enrolled ...setup.AgentParty) {
-	t.Helper()
-	old := integrationEnrolledImage
-	t.Cleanup(func() { integrationEnrolledImage = old })
-	integrationEnrolledImage = func(_ context.Context, party setup.AgentParty) (agentImage, bool) {
-		for _, e := range enrolled {
-			if e == party {
-				return integrationFixtureImage{helperProgram(party)}, true
-			}
-		}
-		return nil, false
+// connectedHelpers are the runtime's rows of every helper, connected.
+func connectedHelpers() []applications.ApplicationConnection {
+	var rows []applications.ApplicationConnection
+	for _, base := range integrations.Helpers() {
+		rows = append(rows, applications.ApplicationConnection{Application: base, Title: base, State: applications.ConnectionStateConnected})
 	}
+	return rows
 }
 
 // Catalog and Apps read every integration from the same list, through the
-// served routes: the desktop app from the program it declares and its
-// enrollment, Claude and Codex from presence and enrollment. Each row names
+// served routes: presence from the declared agent host, and the connection
+// from the runtime's states. Each row names
 // the flow its button runs. An agent its own installer installs has no row
-// until it is on this computer.
+// until it is on this PC.
 func TestSetupIntegrationsListEveryIntegrationInEachState(t *testing.T) {
 	stubOverviewMachine(t)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal}
-	stubEnrolled(t)
 
 	rows := readIntegrations(t, p)
 	if row, listed := rows["opencode"]; listed {
 		t.Fatalf("an agent its own installer installs, before it is installed: %+v", row)
 	}
 	for id, want := range map[string]setupIntegration{
-		"claude": {Title: "Claude Code", State: "get", Page: "/connections/claude", Download: "https://claude.com/download"},
+		"claude": {Title: "Claude", State: "get", Page: "/connections/claude", Download: "https://claude.com/download"},
 		"codex":  {Title: "Codex", State: "get", Page: "/connections/codex", Download: "https://chatgpt.com/download/"},
 	} {
 		got := rows[id]
@@ -103,9 +84,7 @@ func TestSetupIntegrationsListEveryIntegrationInEachState(t *testing.T) {
 		}
 	}
 
-	declareTestDesktopApp(t, setup.OpenCode)
-	desktopProgramPresent = func(setup.OfficialProgram) bool { return true }
-	integrationAgentPresent = func(_ context.Context, party string) bool { return party == "claude" || party == "codex" }
+	integrationAgentPresent = func(context.Context, string) bool { return true }
 	rows = readIntegrations(t, p)
 	if rows["opencode"].State != "connect" || !rows["opencode"].Installed {
 		t.Fatalf("installed, not connected: %+v", rows["opencode"])
@@ -117,7 +96,7 @@ func TestSetupIntegrationsListEveryIntegrationInEachState(t *testing.T) {
 	}
 
 	integrationAgentPresent = func(context.Context, string) bool { return false }
-	stubEnrolled(t, setup.AgentOpenCode, setup.AgentClaude, setup.AgentCodex)
+	stubAppStates(t, connectedHelpers()...)
 	rows = readIntegrations(t, p)
 	for _, id := range []string{"opencode", "claude", "codex"} {
 		if got := rows[id]; got.State != "manage" || !got.Installed || !got.Connected {
@@ -132,10 +111,8 @@ func TestSetupIntegrationsListEveryIntegrationInEachState(t *testing.T) {
 	}
 }
 
-// The names each integration's writers register reach both pages: Apps shows
-// one row per connected integration and none of its registered entries
-// beside it, and Catalog one row per integration
-// (integrations_names_page_test.js).
+// The names each integration's writers register reach Catalog as one row per
+// integration (integrations_names_page_test.js).
 func TestIntegrationWriterNamesShowEachAppOnce(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -144,20 +121,16 @@ func TestIntegrationWriterNamesShowEachAppOnce(t *testing.T) {
 	stubOverviewMachine(t)
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal}
-	stubEnrolled(t, setup.AgentOpenCode, setup.AgentClaude, setup.AgentCodex)
-	declareTestDesktopApp(t, setup.OpenCode)
-	desktopProgramPresent = func(setup.OfficialProgram) bool { return true }
+	stubAppStates(t, connectedHelpers()...)
 	got := installHandlerFor(p.handler("setup-test-key"))("GET", "/setup/integrations", "")
 	if got.Code != http.StatusOK {
 		t.Fatalf("GET /setup/integrations: %d %s", got.Code, got.Body.String())
 	}
-	// The names the writers register: agentConnectionSetup's
-	// agentImageApplication for each enrolled connector, and the installed
+	// The names the writers register: each helper's name, and the installed
 	// OpenCode manifest's party name.
 	registered := []map[string]string{{"name": string(installedConnection().party), "title": "OpenCode"}}
-	for _, party := range []setup.AgentParty{setup.AgentOpenCode, setup.AgentClaude, setup.AgentCodex} {
-		base := integrations.HelperOf(string(party))
-		registered = append(registered, map[string]string{"name": agentImageApplication(integrationFixtureImage{helperProgram(party)}, base), "title": appPageTitleForParty(party)})
+	for _, party := range []setup.AgentParty{setup.AgentParty("opencode"), setup.AgentParty("claude"), setup.AgentParty("codex")} {
+		registered = append(registered, map[string]string{"name": integrations.HelperOf(string(party)), "title": appPageTitleForParty(party)})
 	}
 	registered = append(registered, map[string]string{"name": "notes", "title": "Notes"})
 	fixture := map[string]any{"integrations": json.RawMessage(got.Body.Bytes()), "registered": registered}
@@ -206,7 +179,7 @@ func TestIntegrationRenderFixtures(t *testing.T) {
 		t.Skip("inert screenshot output is opt-in")
 	}
 	for name, page := range map[string]struct{ active, title, markup string }{
-		"setup.html": {"setup", "Set up engines", setupPage},
+		"setup.html": {"setup", "Open Catalog", setupPage},
 		"apps.html":  {"status", "Apps", servicePage},
 	} {
 		r := httptest.NewRequest("GET", "http://127.0.0.1/?platform=windows", nil)
@@ -218,50 +191,172 @@ func TestIntegrationRenderFixtures(t *testing.T) {
 	}
 }
 
-// An agent never connected on this account reads Get or Connect with no
-// attention. A failure of OpenAbstractions' own helper still reads Needs
-// attention (preview .7 upgrade from 0.8.1).
-func TestSetupIntegrationsNeverConnectedAgentNeedsNoAttention(t *testing.T) {
+// Each agent's row says what the runtime's check of the app's own settings
+// says, and nothing of the Panel's own reads. A failure the helper reported
+// reads Needs attention with the helper's own sentence, also where the
+// Panel finds no enrolled connector of its own (an isolated runtime, a
+// connector folder it cannot read). A connection the runtime has not checked
+// yet reads not connected, and the app's own row then says Connecting.
+func TestTheAgentRowSaysWhatTheRuntimesCheckSays(t *testing.T) {
 	stubOverviewMachine(t)
-	oldIsolated := agentHomeIsolated
-	agentHomeIsolated = func() bool { return false }
-	old := integrationEnrolledImage
-	t.Cleanup(func() {
-		agentHomeIsolated, integrationEnrolledImage = oldIsolated, old
-		agentReadBlocked.Delete("claude")
-		agentReadBlocked.Delete("codex")
-	})
-	absent := fmt.Errorf("%w: %w", setup.ErrAgentNotConnected, os.ErrNotExist)
-	integrationEnrolledImage = func(ctx context.Context, party setup.AgentParty) (agentImage, bool) {
-		switch party {
-		case setup.AgentClaude:
-			noteIntegrationReadFailure(ctx, party, absent)
-		case setup.AgentCodex:
-			noteIntegrationReadFailure(ctx, party, os.ErrNotExist)
-		}
-		return nil, false
-	}
-	agentReadBlocked.Store("claude", "OpenAbstractions is missing its connection helper.")
+	integrationAgentPresent = func(context.Context, string) bool { return true }
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	rows := readIntegrations(t, &servicePanel{setupJournal: &journal})
-	if row := rows["claude"]; row.Attention != "" || row.State != "get" {
-		t.Fatalf("never connected Claude: %+v", row)
+	p := &servicePanel{setupJournal: &journal}
+	detail := "Claude Code's settings block OpenAbstractions' messages (mcp__openabstractions). Remove that rule in Claude Code to receive messages here."
+	for _, state := range []applications.ApplicationConnection{
+		{State: applications.ConnectionStateConnected},
+		{State: applications.ConnectionStateFailed, Reason: detail},
+		{State: applications.ConnectionStateCouldntCheck, Reason: "Its OpenAbstractions helper did not answer."},
+		{State: applications.ConnectionStateNeedsRestart},
+		{State: applications.ConnectionStateConnecting},
+		{State: applications.ConnectionStateTurnedOff},
+		{State: applications.ConnectionStateNotTurnedOn},
+		{State: applications.ConnectionStateAppMissing},
+	} {
+		var states []applications.ApplicationConnection
+		for _, base := range integrations.Helpers() {
+			row := state
+			row.Application, row.Title = base, base
+			states = append(states, row)
+		}
+		stubAppStates(t, states...)
+		rows := readIntegrations(t, p)
+		for _, base := range integrations.Helpers() {
+			party := integrations.NameOf(base)
+			row, listed := rows[party]
+			want := state
+			want.Application, want.Title = base, base
+			line, _, _ := appWords(want)
+			switch state.State {
+			case applications.ConnectionStateConnected:
+				if !row.Connected || row.State != "manage" || row.Attention != "" {
+					t.Errorf("%s %s: %+v", party, state.State, row)
+				}
+			case applications.ConnectionStateFailed, applications.ConnectionStateCouldntCheck, applications.ConnectionStateNeedsRestart:
+				if row.Connected || row.State != "connect" || row.Attention != line {
+					t.Errorf("%s %s: %+v, want attention %q", party, state.State, row, line)
+				}
+			case applications.ConnectionStateAppMissing:
+				if listed && (row.Connected || row.Installed || row.Attention != "") {
+					t.Errorf("%s %s: %+v", party, state.State, row)
+				}
+			default:
+				if row.Connected || row.State != "connect" || row.Attention != "" {
+					t.Errorf("%s %s: %+v", party, state.State, row)
+				}
+			}
+		}
 	}
-	if row := rows["codex"]; row.Attention != "OpenAbstractions is missing its connection helper." {
-		t.Fatalf("missing helper: %+v", row)
+	if line, _, _ := appWords(applications.ApplicationConnection{State: applications.ConnectionStateFailed, Reason: detail}); line != detail {
+		t.Fatalf("a failed check reads %q in place of the helper's sentence", line)
 	}
 }
 
-// declareTestDesktopApp has app declare an official program for this test's
-// Setup reads, as its kept Panel manifest's agent_host would.
-func declareTestDesktopApp(t *testing.T, app setup.AppID) setup.OfficialProgram {
-	t.Helper()
-	saved := setupDeclaredHosts
-	t.Cleanup(func() { setupDeclaredHosts = saved })
-	host := setup.OfficialProgram{LocalAppData: "Programs/" + string(app) + "/" + string(app) + ".exe",
-		Signer: "authenticode-dn-sha256:" + strings.Repeat("0", 64), UninstallKey: string(app) + "-uninstall"}
-	setupDeclaredHosts = func(context.Context, setup.Catalog) map[setup.AppID]setup.OfficialProgram {
-		return map[setup.AppID]setup.OfficialProgram{app: host}
+// After a factory reset an app's settings still start an earlier helper but
+// no enrollment exists, and the runtime reads the app as not turned on: each
+// installed agent's row offers Connect, with no Needs attention.
+func TestSetupIntegrationsOldEntryWithoutEnrollmentOffersConnect(t *testing.T) {
+	stubOverviewMachine(t)
+	integrationAgentPresent = func(context.Context, string) bool { return true }
+	parties := map[string]bool{}
+	var states []applications.ApplicationConnection
+	for _, base := range integrations.Helpers() {
+		parties[integrations.NameOf(base)] = true
+		states = append(states, applications.ApplicationConnection{Application: base, Title: base, State: applications.ConnectionStateNotTurnedOn})
 	}
-	return host
+	stubAppStates(t, states...)
+	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
+	rows := readIntegrations(t, &servicePanel{setupJournal: &journal})
+	for party := range parties {
+		if row := rows[party]; row.Connected || row.State != "connect" || row.Attention != "" {
+			t.Errorf("%s with an old entry and no enrollment: %+v", party, row)
+		}
+	}
+}
+
+// Each Apps row of a connected integration follows the runtime's state of
+// the app it registers, in the Apps page's own words.
+func TestSetupIntegrationsFollowTheRuntimesConnection(t *testing.T) {
+	stubOverviewMachine(t)
+	failed := applications.ApplicationConnection{Application: "oa-claude-integration", Title: "Claude Code", State: applications.ConnectionStateFailed, Reason: "Claude Code's settings start another program."}
+	off := applications.ApplicationConnection{Application: "oa-codex-integration", Title: "Codex", State: applications.ConnectionStateTurnedOff}
+	connected := applications.ApplicationConnection{Application: "oa-opencode-integration", Title: "OpenCode", State: applications.ConnectionStateConnected}
+	appStates = func(context.Context) ([]applications.ApplicationConnection, error) {
+		return []applications.ApplicationConnection{failed, off, connected}, nil
+	}
+	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
+	rows := readIntegrations(t, &servicePanel{setupJournal: &journal})
+	for _, state := range []applications.ApplicationConnection{failed, off, connected} {
+		// Each state names the app the integration registers.
+		row := rows[strings.TrimSuffix(strings.TrimPrefix(state.Application, "oa-"), "-integration")]
+		line, _, _ := appWords(state)
+		switch state.State {
+		case applications.ConnectionStateConnected:
+			if !row.Connected || row.State != "manage" || row.Attention != "" {
+				t.Errorf("connected %s: %+v", state.Application, row)
+			}
+		case applications.ConnectionStateTurnedOff:
+			if row.Connected || row.State != "connect" || row.Attention != "" {
+				t.Errorf("turned-off %s: %+v", state.Application, row)
+			}
+		default:
+			if row.Connected || row.State != "connect" || row.Attention != line {
+				t.Errorf("failed %s: %+v, want attention %q", state.Application, row, line)
+			}
+		}
+	}
+}
+
+// OpenCode connected by an installer holds no enrolled connector, and this
+// build carries no integration package: OpenCode Desktop registers under its
+// party name, the Connection package under its helper name. The runtime finds
+// the registered app connected, so the Apps and Catalog rows read connected
+// and the Setup row's package sentence gives way to that state.
+func TestSetupIntegrationsInstallerConnectedOpenCodeReadsConnected(t *testing.T) {
+	stubOverviewMachine(t)
+	saved := appStates
+	t.Cleanup(func() { appStates = saved })
+	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
+	p := &servicePanel{setupJournal: &journal}
+	for _, name := range []string{string(installedConnection().party), integrations.HelperOf("opencode")} {
+		state := applications.ConnectionStateConnected
+		appStates = func(context.Context) ([]applications.ApplicationConnection, error) {
+			return []applications.ApplicationConnection{{Application: name, Title: "OpenCode", State: state}}, nil
+		}
+		if row := readIntegrations(t, p)["opencode"]; !row.Connected || row.State != "manage" {
+			t.Fatalf("OpenCode connected as %s on Apps: %+v", name, row)
+		}
+		state = applications.ConnectionStateTurnedOff
+		if row := readIntegrations(t, p)["opencode"]; row.Connected {
+			t.Fatalf("turned-off %s on Apps reads connected: %+v", name, row)
+		}
+	}
+}
+
+// When the runtime does not answer, an installed agent's row reads that it
+// could not be checked, never Not connected; and among an integration's
+// registered apps a state that needs attention speaks over a connected one.
+func TestAnUnansweredRuntimeReadsCouldntCheck(t *testing.T) {
+	stubOverviewMachine(t)
+	integrationAgentPresent = func(context.Context, string) bool { return true }
+	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
+	p := &servicePanel{setupJournal: &journal}
+	saved := appStates
+	t.Cleanup(func() { appStates = saved })
+	appStates = func(context.Context) ([]applications.ApplicationConnection, error) {
+		return nil, errors.New("the runtime did not answer")
+	}
+	for party, row := range readIntegrations(t, p) {
+		want := "Couldn't check " + row.Title + " just now."
+		if row.Connected || row.Attention != want {
+			t.Errorf("%s: %+v, want attention %q", party, row, want)
+		}
+	}
+	base := integrations.Helpers()[0]
+	if state, _ := integrationState([]applications.ApplicationConnection{
+		{Application: base, State: applications.ConnectionStateConnected},
+		{Application: base + "-2", State: applications.ConnectionStateNeedsRestart},
+	}); state.State != applications.ConnectionStateNeedsRestart {
+		t.Errorf("a connected state speaks over one that needs attention: %+v", state)
+	}
 }

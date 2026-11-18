@@ -6,7 +6,6 @@ import (
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // standingKeepCarries is "" when a typed re-registration of program key
@@ -31,7 +30,6 @@ import (
 //
 // Every other re-registration waits for the person's Keep as before.
 func (s *applicationV3Registrations) standingKeepCarries(p *runtimeProviders, key, declaredBy string, old registration.Registration, next registration.RegistrationSpec, image *applicationV3Source) string {
-	approval := s.programApprovals[key]
 	prior := s.programSources[key]
 	switch {
 	case p == nil || image == nil:
@@ -44,16 +42,8 @@ func (s *applicationV3Registrations) standingKeepCarries(p *runtimeProviders, ke
 			return "declarer without standing for " + facet.Name
 		}
 	}
-	switch {
-	case old.State != registration.StateEnabled || s.programPending(key, old) || approval.Removing:
-		return "record not enabled or pending"
-	case old.Verification != registration.VerificationVerified && old.Verification != registration.VerificationUnverified:
-		return "record image " + old.Verification.String()
-	case !(approval.KeptGeneration != "" && approval.KeptGeneration == old.Epoch) && !(prior.MachineCore && approval.KeptGeneration == ""):
-		return "record not kept"
-	case prior.FileKey == "" || prior.FileKey != image.FileKey || prior.Code != image.Code || prior.Proof != image.Proof ||
-		prior.ImageSHA256 != "" && image.ImageSHA256 != "" && prior.ImageSHA256 != image.ImageSHA256:
-		return "image differs from the held image"
+	if why := s.keptAsHeld(key, old, image, false); why != "" {
+		return why
 	}
 	for _, facet := range next.Providers {
 		i := slices.IndexFunc(old.Spec.Providers, func(v registration.ProviderFacet) bool { return v.Name == facet.Name })
@@ -74,7 +64,7 @@ func (s *applicationV3Registrations) standingKeepCarries(p *runtimeProviders, ke
 func (p *runtimeProviders) declaresWithStanding(declaredBy, program, name string) bool {
 	f := providerFile{Version: providerFileVersion, Source: declarationSourceOperator, DeclaredBy: declaredBy,
 		Declaration: providerDeclaration{Name: name, Program: program}}
-	return p.shippedProgram(f) && product.ListsDeclarer(program, name, p.declarerComponent(f))
+	return p.shippedProgram(f) && (standingListsDeclarer(program, name, p.declarerComponent(f)) || p.packageDeclarer(f))
 }
 
 // standingWidensNothing is "" when next serves what kept serves with at
@@ -156,4 +146,30 @@ func standingPairs(flat []string) [][2]string {
 		out = append(out, [2]string{flat[i], flat[i+1]})
 	}
 	return out
+}
+
+// keptAsHeld is "" when the record at key is enabled, nothing about it is
+// pending or being removed, its image is neither changed nor missing, the
+// person's Keep names its epoch (or the installer holds the per-machine core
+// image with no Keep, or, with installed, the record is an installation's,
+// which installing kept), and image is the image the record holds; otherwise
+// the condition that failed.
+func (s *applicationV3Registrations) keptAsHeld(key string, old registration.Registration, image *applicationV3Source, installed bool) string {
+	approval := s.programApprovals[key]
+	prior := s.programSources[key]
+	switch {
+	case image == nil:
+		return "no image"
+	case old.State != registration.StateEnabled || s.programPending(key, old) || approval.Removing:
+		return "record not enabled or pending"
+	case old.Verification != registration.VerificationVerified && old.Verification != registration.VerificationUnverified:
+		return "record image " + old.Verification.String()
+	case !(approval.KeptGeneration != "" && approval.KeptGeneration == old.Epoch) && !(prior.MachineCore && approval.KeptGeneration == "") &&
+		!(installed && old.Source == registration.SourceInstallation && approval.KeptGeneration == ""):
+		return "record not kept"
+	case prior.FileKey == "" || prior.FileKey != image.FileKey || prior.Code != image.Code || prior.Proof != image.Proof ||
+		prior.ImageSHA256 != "" && image.ImageSHA256 != "" && prior.ImageSHA256 != image.ImageSHA256:
+		return "image differs from the held image"
+	}
+	return ""
 }

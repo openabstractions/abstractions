@@ -33,10 +33,6 @@ var (
 	agentReadmitFirstDelay  = time.Second
 )
 
-func runNativeAgentPresenceWithStatus(ctx context.Context, machine *client.Machine, application, contextName string, ready func(string), status *messagesInboxStatus, beforeWithdraw ...func()) error {
-	return runNativeAgentPresenceAttempt(ctx, machine, application, contextName, ready, status, false, beforeWithdraw...)
-}
-
 // runNativeAgentPresenceAttempt resolves and verifies the native services as
 // at helper start, announces a new instance and opens the context.
 func runNativeAgentPresenceAttempt(ctx context.Context, machine *client.Machine, application, contextName string, ready func(string), status *messagesInboxStatus, readmit bool, beforeWithdraw ...func()) error {

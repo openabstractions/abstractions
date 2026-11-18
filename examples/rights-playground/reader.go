@@ -29,18 +29,18 @@ func readSecret(ctx context.Context, c connection, label string, out io.Writer) 
 	if err != nil {
 		return errors.New("Read unavailable: required reader@1 route did not resolve")
 	}
-	return readWithClient(ctx, reader, f, out)
+	return readWithClient(reader.WithContext(ctx), f, out)
 }
 
 type secretReader interface {
-	Read(context.Context, string) (wire.SecretReadResult, error)
+	Read(string) (wire.SecretReadResult, error)
 }
 
 // Raw Read is disclosed to this app, unlike Use. Compare the dummy value
 // privately and wipe this app's returned copy on every outcome. Evidence
 // contains only a label/outcome; no value or derivative enters output.
-func readWithClient(ctx context.Context, reader secretReader, f fixture, out io.Writer) error {
-	result, err := reader.Read(ctx, f.name)
+func readWithClient(reader secretReader, f fixture, out io.Writer) error {
+	result, err := reader.Read(f.name)
 	if result.Value != nil {
 		defer func() {
 			for i := range result.Value.Secret {

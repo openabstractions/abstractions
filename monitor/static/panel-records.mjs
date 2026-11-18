@@ -19,7 +19,24 @@ export async function decode(family, name, raw) {
  const owner = await codec(family), value = owner['decode'+name](encoder.encode(raw));
  const view = JSON.parse(decoder.decode(owner['encode'+name](value)));
  original.set(view, raw);
+ reportDefaults(family + '.' + name, raw, view);
  return view;
+}
+// reportDefaults writes one Panel log line for each top-level field the
+// decoder filled with its default because the record left it out, once per
+// record type and field.
+const defaultsLogged = new Set();
+export function reportDefaults(where, raw, view) {
+ let given;
+ try { given = JSON.parse(raw); } catch (_) { return; }
+ if (!given || typeof given !== 'object' || Array.isArray(given) || !view || typeof view !== 'object') return;
+ for (const field of Object.keys(view)) {
+  if (Object.prototype.hasOwnProperty.call(given, field)) continue;
+  const line = where + ': missing field ' + field + ' reads as its default';
+  if (defaultsLogged.has(line)) continue;
+  defaultsLogged.add(line);
+  if (typeof globalThis.oaReportPanelFailure === 'function') globalThis.oaReportPanelFailure(where, line);
+ }
 }
 export async function encode(family, name, value) {
  const owner = await codec(family), parsed = owner['decode'+name](encoder.encode(JSON.stringify(value)));

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log/slog"
 	"os"
@@ -54,10 +55,7 @@ type runtimeImageRead struct {
 func TestRuntimeImageReadsTheRuntimeLogAsAnOrdinaryProgram(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	folder := t.TempDir()
 	r := testRights(t, t.TempDir())
 	sink, closeSink, err := runtimeLogSink(filepath.Join(folder, "logging", "records.jsonl"))
@@ -237,10 +235,7 @@ func TestRuntimeImageSecondProcess(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	machine := client.New(listen.Endpoint(endpoint))
 	target := logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: program}
 	reads := map[string]runtimeImageRead{}
@@ -332,8 +327,8 @@ func runtimeImageActivity(t *testing.T, endpoint, program string) runtimeImageRe
 	err := activityCommand([]string{"--app", program, "--json", "--endpoint", endpoint,
 		"--runtime-program", program, "--timeout", "20s"}, &output, io.Discard)
 	if err != nil {
-		var refusal *exitError
-		if !errors.As(err, &refusal) || refusal.code != exitRefusedCall || output.Len() != 0 {
+		var refusal *oasetup.ExitError
+		if !errors.As(err, &refusal) || refusal.Code != oasetup.ExitRefusedCall || output.Len() != 0 {
 			t.Fatalf("Activity refusal: %s, %v", output.Bytes(), err)
 		}
 		return runtimeImageRead{Outcome: "not_permitted"}

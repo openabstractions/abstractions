@@ -72,10 +72,22 @@ func hostResultLimit(host HostChat) int {
 	return max(0, limit.ResultLimit())
 }
 
+// HostChatTurnStart is a Host that says whether it states how each chat
+// turn started, before the turn's calls answer. A Host without it states none,
+// and its chats answer no action approval.
+type HostChatTurnStart interface {
+	StatesTurnStart() bool
+}
+
 // HostChatToolLimit is a Host that says whether a woken turn limits its
 // program's own tools. A Host without it is taken to limit them.
 type HostChatToolLimit interface {
 	LimitsHostTools() bool
+}
+
+func hostStatesTurnStart(host HostChat) bool {
+	s, ok := host.(HostChatTurnStart)
+	return ok && s.StatesTurnStart()
 }
 
 // HostChatTurnStarter is a HostChat that can start a turn for a message in
@@ -148,7 +160,7 @@ func ServeHostChatOn(ctx context.Context, host HostChat, application string, mac
 		return err
 	}
 	_, formerEnd := formerChatEndOf(host)
-	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host), personTurn: true, resultLimit: hostResultLimit(host)}, formerEnd: formerEnd})
+	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host), personTurn: true, resultLimit: hostResultLimit(host), statesTurnStart: hostStatesTurnStart(host)}, formerEnd: formerEnd})
 	record := diagnostic.New(ctx, state, recordProgram(program))
 	record.SetParent(ctx)
 	defer record.Close()
@@ -174,6 +186,7 @@ func ServeHostChatOn(ctx context.Context, host HostChat, application string, mac
 	defer status.admission.Retire()
 	messages, err := newMessagesBackendWithStatus(backend, machine, application, "", contextName, status)
 	if err == nil {
+		messages.(*messagesBackend).agentNames = sessionAgentNames
 		err = serveAgentConnection(ctx, func(ctx context.Context) {
 			superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, stop func()) error {
 				return stdio.presenceAttempt(func(ready func(string)) error {
@@ -181,7 +194,7 @@ func ServeHostChatOn(ctx context.Context, host HostChat, application string, mac
 				})(ready)
 			}, status, time.After, time.Now)
 		}, messages, func(ctx context.Context, backend gateway.Backend) error {
-			server, err := newGatewayServer(backend, false, false)
+			server, err := newGatewayServer(ctx, backend, false, false)
 			if err != nil {
 				return err
 			}
@@ -266,6 +279,10 @@ func hostChatServe(host HostChat) func(context.Context, *mcp.Server, *messagesBa
 							log.Printf("agent plug: %s waits for the runtime: %v", tool.Params.Name, err)
 							return hostChatAdmissionAnswer(b), nil
 						}
+						if errors.Is(err, errChatOther) {
+							log.Printf("agent plug: %s comes from another chat than the one this connection serves", tool.Params.Name)
+							return hostChatOtherThread(), nil
+						}
 						log.Printf("agent plug: %s names no chat: %v", tool.Params.Name, err)
 						return hostChatUnavailable("This call names no chat of the agent program. Use OpenAbstractions from a chat of a connected agent program."), nil
 					}
@@ -321,6 +338,9 @@ type hostChatBinding struct {
 	// startChat is the chat it named, if any.
 	startRead chan struct{}
 	startChat atomic.Pointer[wire.ChatBinding]
+	// boundChat is the chat this receiver recorded on the relay for a
+	// successor, cleared when the receiver closes.
+	boundChat string
 	// opened is set once the chat's inbox has opened.
 	opened atomic.Bool
 	// lifecycle is set when the host's host pieces call the lifecycle
@@ -493,6 +513,10 @@ func (h *hostChatBinding) bindChat(call context.Context, binding wire.ChatBindin
 		}
 		h.stop = release
 		h.opened.Store(true)
+		if !h.lifecycle {
+			agentStdioFrom(h.lifetime).relay().BindThread(binding.ChatID)
+			h.boundChat = binding.ChatID
+		}
 		if h.endStart != nil {
 			h.endStart()
 		}
@@ -595,11 +619,36 @@ func (h *hostChatBinding) presentAdapter(key string) string {
 	return adapter.present(key)
 }
 
+// presentAdapterFromCall is presentAdapter for a key a tool call carries.
+// The key pairs a host piece with its chat; who answers another app's
+// approval the runtime decides from a start it holds. A host that hands its
+// key at start latches no first key from a call, which its model can make
+// as well: the call only matches the key latched at start.
+func (h *hostChatBinding) presentAdapterFromCall(key string) string {
+	if handsKeyAtStart(h.host) && !h.adapter().latched() {
+		return "refused"
+	}
+	return h.presentAdapter(key)
+}
+
 // adapter is the host piece's latched key holder, or nil.
 func (h *hostChatBinding) adapter() *messagesAdapter {
 	h.b.chatMu.Lock()
 	defer h.b.chatMu.Unlock()
 	return h.b.adapter
+}
+
+// openReceiver is the chat's open receiver, or nil once the chat ended.
+func (h *hostChatBinding) openReceiver() *messagesBackend {
+	h.mu.Lock()
+	open := !h.retired && h.stop != nil
+	h.mu.Unlock()
+	if !open {
+		return nil
+	}
+	h.b.chatMu.Lock()
+	defer h.b.chatMu.Unlock()
+	return h.b.chatReceiver
 }
 
 // release closes the chat's receiver. A later bind opens it again.
@@ -621,7 +670,12 @@ func (h *hostChatBinding) close(retire bool) {
 	h.loopCancel = nil
 	done := h.loopDone
 	h.loopDone = nil
+	bound := h.boundChat
+	h.boundChat = ""
 	h.mu.Unlock()
+	if bound != "" {
+		agentStdioFrom(h.lifetime).relay().UnbindThread(bound)
+	}
 	if stop != nil {
 		stop()
 	}
@@ -710,6 +764,8 @@ func hostChatWakeRunner(ctx context.Context, host HostChat, receiver *messagesBa
 		if state == nil || state.Pointer == nil || state.Reserve == nil {
 			return cliResult{}, &queueNotStarted{cause: errors.New("host chat wake state unavailable")}
 		}
+		// The runtime offers a wake only for messages this chat's turn may
+		// read at a level its program can hold.
 		// The runtime offers each wake once, for a message newer than the last
 		// one it recorded. An earlier pointer may still wait in the program's
 		// queue, or its turn may have read without the ticket; this wake gets
@@ -718,6 +774,7 @@ func hostChatWakeRunner(ctx context.Context, host HostChat, receiver *messagesBa
 		if err != nil {
 			return cliResult{}, &queueNotStarted{cause: err}
 		}
+		receiver.replyOnly.PointerIssued()
 		text, promptErr := state.Pointer(request, ticket, page.WakeSender)
 		if promptErr != nil || text == "" {
 			return cliResult{}, &queueNotStarted{cause: errors.Join(promptErr, errors.New("host chat wake pointer unavailable"))}
@@ -800,6 +857,17 @@ func hostChatAdmissionAnswer(b *messagesBackend) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, StructuredContent: out, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
 }
 
+// hostChatOtherThreadReason is the reason a call from another chat of the
+// agent program answers, such as a sub-agent's thread.
+const hostChatOtherThreadReason = "This thread isn't the chat connected to OpenAbstractions. Ask the main chat to send it."
+
+// hostChatOtherThread answers a call whose _meta names a valid chat other
+// than the one the connection serves.
+func hostChatOtherThread() *mcp.CallToolResult {
+	raw, _ := json.Marshal(map[string]string{"outcome": "not_permitted", "reason": hostChatOtherThreadReason})
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
+}
+
 func hostChatUnavailable(detail string) *mcp.CallToolResult {
 	raw, _ := json.Marshal(map[string]string{"outcome": "unavailable", "reason": "chat_owner_unavailable", "detail": detail})
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
@@ -853,7 +921,7 @@ func addHostChatTools(server *mcp.Server, chat *hostChatBinding) {
 		if watch != nil && (arguments.AdapterKey == "" || !messagesAdapterKeyPattern.MatchString(watch.Watch) || watch.Watch == arguments.AdapterKey) {
 			return answer("invalid", nil), nil
 		}
-		if arguments.AdapterKey != "" && chat.presentAdapter(arguments.AdapterKey) != "accepted" {
+		if arguments.AdapterKey != "" && chat.presentAdapterFromCall(arguments.AdapterKey) != "accepted" {
 			return answer("refused", map[string]string{"reason": "adapter_key"}), nil
 		}
 		stdio := currentProcessAgentStdio()
@@ -877,6 +945,16 @@ func addHostChatTools(server *mcp.Server, chat *hostChatBinding) {
 		}
 		if chatReceivingPresence(call, receiver) != nil {
 			return hostChatAdmissionAnswer(receiver), nil
+		}
+		// A chat that ended while the start waited is answered as ended; a
+		// receiver the runtime replaced meanwhile answers in its place.
+		if current := chat.openReceiver(); current == nil {
+			return answer("unavailable", map[string]string{"reason": "chat_ended"}), nil
+		} else if current != receiver {
+			if chatReceivingPresence(call, current) != nil {
+				return hostChatAdmissionAnswer(current), nil
+			}
+			receiver = current
 		}
 		if arguments.ChatTitle != "" {
 			receiver.status.setChatTitle(hostChatTitle(arguments.ChatTitle))
@@ -934,6 +1012,7 @@ func addHostChatTools(server *mcp.Server, chat *hostChatBinding) {
 		server.AddTool(&mcp.Tool{Name: ToolChatEnd, Description: "Called by the agent program when a chat closes. Messages for the chat then wait or wake it.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"adapter_key": key}, "additionalProperties": false}}, endHandler)
 	}
 	addFormerChatEnd(server, chat, endHandler)
+	addHostHeldActionTool(server, chat)
 }
 
 // startChatHeadersWatch starts the headers push an accepted oa_chat_start

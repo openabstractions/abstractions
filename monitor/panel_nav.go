@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"net/http"
 	"strconv"
@@ -144,7 +146,7 @@ func followWaitingCount(ctx context.Context, cursor string, wait int64) navBadge
 	}
 	waiting := 0
 	for _, change := range present.Changes {
-		if change.State == askclient.OccurrenceStatePending {
+		if change.State == asksapi.OccurrenceStatePending {
 			waiting++
 		}
 	}
@@ -197,7 +199,7 @@ func (p *servicePanel) navJSONHandler(w http.ResponseWriter, r *http.Request) {
 
 // landingPath is where the Panel opens (P-J1a): Get started while a setup
 // component the person chose is unfinished, and Apps otherwise, also on a
-// fresh install. Get started leads with this device's pages before the AI
+// fresh install. Get started leads with this PC's pages before the AI
 // choices; Apps names the failure in its health banner when the runtime
 // cannot list apps.
 func (p *servicePanel) landingPath(ctx context.Context) string {

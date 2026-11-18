@@ -25,8 +25,8 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-job/go/abstraction/job/recipes"
 	logging "github.com/openabstractions/abstraction-logging/go"
-	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // machine selects the installed runtime. Tests supply a verified fixture binding.
@@ -140,16 +140,16 @@ func runInput(args []string, out io.Writer, stdin *os.File) error {
 	if err != nil {
 		return err
 	}
-	jobs, err := selected.ResolveJobAcceptance(ctx, facade.Requirements{})
+	jobs, err := selected.ResolveService(ctx, client.JobAcceptanceContract, facade.Requirements{})
 	if err != nil {
 		return fmt.Errorf("no download service on this machine: %w", err)
 	}
-	fmt.Fprintf(out, "downloads go to : %s\n", jobs.Endpoint())
+	fmt.Fprintf(out, "downloads go to : %s\n", jobs.Transport().Endpoint)
 	size, err := strconv.ParseInt(args[1], 10, 64)
 	if err != nil {
 		return err
 	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		return err
 	}
@@ -181,11 +181,16 @@ func runInput(args []string, out io.Writer, stdin *os.File) error {
 		return fmt.Errorf("logging request: %w", err)
 	}
 	spec := request.Encode(&request.Request{Artifact: request.Artifact{Size: size, Digest: args[2]}, Sources: []request.Source{{Scheme: "http", Locator: args[0]}}})
-	accepted, err := jobs.Submit(ctx, api.Submission{Identity: requestID, Kind: "download", Spec: spec})
-	if err != nil {
-		if accepted, err = jobs.Reconcile(ctx, requestID); err != nil {
+	var accepted api.AcceptanceResult
+	submitted, err := recipes.Submit(ctx, jobs.Transport(), recipes.SubmitInput{Submission: api.Submission{Identity: requestID, Kind: "download", Spec: spec}, Guarantees: jobs.Reference().Guarantees, Owner: window.LogicalOwner})
+	if err == nil {
+		accepted = api.AcceptanceResult{Outcome: api.AcceptanceOutcomeAccepted, Receipt: submitted.Receipt}
+	} else {
+		known, err := recipes.Reconcile(ctx, jobs.Transport(), recipes.ReconcileInput{Identity: requestID, Owner: window.LogicalOwner})
+		if err != nil {
 			return err
 		}
+		accepted = known.Result
 	}
 	if accepted.Outcome != api.AcceptanceOutcomeAccepted || accepted.Receipt == nil {
 		if err := event("download not accepted: "+accepted.Outcome.String(), ""); err != nil {
@@ -223,43 +228,35 @@ func runInput(args []string, out io.Writer, stdin *os.File) error {
 		}
 		acknowledge = ack
 	}
-	follower := watch.Follow(ctx, "", func(ctx context.Context, after string) func(func(api.WorkObservation, error) bool) {
-		return jobs.FollowWorkPages(ctx, requestID, after, 1000)
-	}, func(page api.WorkObservation) (string, bool) {
-		return page.Next, page.Outcome == api.WorkObservationOutcomeGap
-	})
-	defer follower.Close()
-	for {
-		observed, err := follower.Next(ctx)
+	// The operations service shares the acceptance endpoint; a follow waits
+	// up to the job's next change.
+	operations := jobs.Transport().WithWait(30 * time.Second)
+	var last *api.OperationSnapshot
+	for state, err := range recipes.Follow(ctx, operations, recipes.FollowInput{Identity: requestID, Owner: window.LogicalOwner}) {
 		if err != nil {
 			return err
 		}
-		if observed.Outcome == api.WorkObservationOutcomeUnchanged {
-			continue
-		}
-		if observed.Snapshot == nil {
-			return fmt.Errorf("download unobservable: %s", observed.Outcome)
-		}
-		switch observed.Snapshot.State {
-		case api.WorkStateComplete:
-			message, copyErr := deliver(ctx, selected, jobs, requestID, args[0], *destination, size, args[2], *askBeforeReplace, out, input)
-			if message != "" {
-				if err := event(message, accepted.Receipt.OperationID); err != nil {
-					return err
-				}
-			}
-			if copyErr == nil && acknowledge != nil {
-				// The copy is done; the service no longer needs to replay the choice.
-				return acknowledge()
-			}
-			return copyErr
-		case api.WorkStateFailed, api.WorkStateCancelled:
-			ended := observed.Snapshot.State.String() + failureDetail(observed.Snapshot)
-			if err := event("download ended: "+ended, accepted.Receipt.OperationID); err != nil {
+		last = state
+	}
+	switch last.State {
+	case api.WorkStateComplete:
+		message, copyErr := deliver(ctx, selected, operations, requestID, window.LogicalOwner, args[0], *destination, size, args[2], *askBeforeReplace, out, input)
+		if message != "" {
+			if err := event(message, accepted.Receipt.OperationID); err != nil {
 				return err
 			}
-			return fmt.Errorf("download %s", ended)
 		}
+		if copyErr == nil && acknowledge != nil {
+			// The copy is done; the service no longer needs to replay the choice.
+			return acknowledge()
+		}
+		return copyErr
+	default:
+		ended := last.State.String() + failureDetail(last)
+		if err := event("download ended: "+ended, accepted.Receipt.OperationID); err != nil {
+			return err
+		}
+		return fmt.Errorf("download %s", ended)
 	}
 }
 

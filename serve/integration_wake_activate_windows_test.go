@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestIntegrationWakeIsTheRuntimesOwnVerb(t *testing.T) {
 	panelProgram := run.f.panel.Program
 	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, panelProgram) }
 	app, panel := exampleIntegrationDocuments(t)
-	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+	if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pin, _ := imagePin(t, program)
@@ -68,7 +69,7 @@ func TestIntegrationWakeWithoutDeclarationStaysTheRuntimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+	if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pin, _ := imagePin(t, program)
@@ -101,7 +102,7 @@ func TestIntegrationWakeCommandIsRefusedThroughCall(t *testing.T) {
 	app, panel := exampleIntegrationDocuments(t)
 	register := func(app []byte) legacy.ApplicationOutcome {
 		t.Helper()
-		if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+		if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		pin, _ := imagePin(t, program)
@@ -135,7 +136,7 @@ func TestIntegrationWakeStartsItsHostBesideOpenChats(t *testing.T) {
 	panelProgram := run.f.panel.Program
 	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, panelProgram) }
 	app, panel := exampleIntegrationDocuments(t)
-	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+	if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pin, _ := imagePin(t, program)
@@ -158,9 +159,9 @@ func TestIntegrationWakeStartsItsHostBesideOpenChats(t *testing.T) {
 	started := errors.New("host started")
 	gateway := &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}
 	gateway.load = gateway.loadDeclaration
-	gateway.start = func(_ context.Context, image ownedApplicationImage, _ ownedApplicationBinding, _ []string, _ func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
-		if image.close != nil {
-			_ = image.close()
+	gateway.start = func(_ context.Context, image oasetup.OwnedApplicationImage, _ ownedApplicationBinding, _ []string, _ func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+		if image.Close != nil {
+			_ = image.Close()
 		}
 		return nil, started
 	}

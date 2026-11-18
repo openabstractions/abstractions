@@ -24,10 +24,7 @@ import (
 // installation. The Sandbox lane proves the real placement.
 func developerMachineForTest(t *testing.T) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	install := commonFolder(filepath.Dir(self), t.TempDir())
 	identity.IdentityTestDeveloperMachine(t, true, install, func(string) error { return nil })
 }
@@ -48,7 +45,8 @@ func commonFolder(a, b string) string {
 // keepDeclaredOpenCodeFixture keeps OpenCode's declaring image, an unsigned
 // developer build beside the test binary, whose box declaration pins
 // program at hostProgram under the account's local application data with a
-// vendor key; program's bytes count as signed with that key.
+// vendor key; program's bytes count as signed with that key. Its Panel
+// carries an agent section, as the shipped OpenCode declaration does.
 func keepDeclaredOpenCodeFixture(t *testing.T, options runtimeFlags, applicationHost *applicationsHost, program, hostProgram string) {
 	t.Helper()
 	signer := "authenticode-dn-sha256:" + strings.Repeat("3c", 32)
@@ -66,7 +64,8 @@ func keepDeclaredOpenCodeFixture(t *testing.T, options runtimeFlags, application
 	declaring := copyTestBinaryTo(t, t.TempDir(), "oa-opencode-integration")
 	app := registration.EncodeManifest(&registration.Manifest{Version: "applications@3", Name: "opencode", Title: "OpenCode",
 		Host: registration.HostRecipe{ReadinessDeadlineMs: 1000}, Offers: appmodel.CommandDeclaration{Version: "appmodel@1"}})
-	panel := registration.EncodePanelManifest(&registration.PanelManifest{Name: "opencode", Box: &registration.BoxDeclaration{
+	panel := registration.EncodePanelManifest(&registration.PanelManifest{Name: "opencode", Panel: &registration.PanelDeclaration{
+		Sections: []registration.PanelSection{{ID: "assistant", Title: "Assistant", Kind: registration.PanelSectionKindAgent}}}, Box: &registration.BoxDeclaration{
 		Widenings: []registration.BoxWidening{
 			{Kind: "ancestor-attributes", Reason: "The app reads the attributes of every folder above it"},
 			{Kind: "write-attributes", Reason: "The app opens every module it imports with write-attributes access"}},

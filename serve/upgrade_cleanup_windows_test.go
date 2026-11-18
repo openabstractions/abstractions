@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,18 +18,18 @@ import (
 // Use only an owned temporary namespace. The existing exclusion fixture owns
 // source/installer trust; storage, CAS locks, record read/removal and finalizer
 // are the production implementations. No installed folder or machine ACL is used.
-func removalScopeFixture(t *testing.T) (*testExclusion, string, string, processIdentity) {
+func removalScopeFixture(t *testing.T) (*testExclusion, string, string, oasetup.ProcessIdentity) {
 	t.Helper()
 	x := newTestExclusion(t)
 	path := filepath.Join(x.dir, "abstraction", "upgrade-v1", "exclusion.json")
-	x.env.path = func(string) (string, error) { return path, nil }
-	x.env.lock = func(ctx context.Context, path, _ string) (func(), error) {
+	x.env.Path = func(string) (string, error) { return path, nil }
+	x.env.Lock = func(ctx context.Context, path, _ string) (func(), error) {
 		return cas.LockContext(ctx, filepath.Join(filepath.Dir(path), "admission"), false)
 	}
-	x.env.read = readExclusionFile
-	x.env.remove = removeExclusionFile
-	x.env.retire = func(ctx context.Context, path, scope string) error {
-		return retireUpgradeAdmissionWithOwner(ctx, path, scope, func(owner *windows.SID, _ string) error {
+	x.env.Read = oasetup.ReadExclusionFile
+	x.env.Remove = oasetup.RemoveExclusionFile
+	x.env.Retire = func(ctx context.Context, path, scope string) error {
+		return oasetup.RetireUpgradeAdmissionWithOwner(ctx, path, scope, func(owner *windows.SID, _ string) error {
 			user, err := windows.GetCurrentProcessToken().GetTokenUser()
 			if err != nil {
 				return err
@@ -53,7 +54,7 @@ func removalScopeFixture(t *testing.T) (*testExclusion, string, string, processI
 
 func TestPresentRemovalFinalizerRetiresScopeScratch(t *testing.T) {
 	x, path, installed, holder := removalScopeFixture(t)
-	if err := x.env.beginContext(t.Context(), "machine", []string{installed}, holder); err != nil {
+	if err := x.env.BeginContext(t.Context(), "machine", []string{installed}, holder); err != nil {
 		t.Fatal(err)
 	}
 	lock := filepath.Join(filepath.Dir(path), "admission.lock")
@@ -65,7 +66,7 @@ func TestPresentRemovalFinalizerRetiresScopeScratch(t *testing.T) {
 	if !fileExists(path) {
 		t.Fatal("MSI simulation removed the live exclusion")
 	}
-	notes, _, err := settleUpgradeAsideOperation(x.env, "machine", false, holder, true)
+	notes, _, err := oasetup.SettleUpgradeAsideOperation(x.env, "machine", false, holder, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +77,7 @@ func TestPresentRemovalFinalizerRetiresScopeScratch(t *testing.T) {
 	if len(notes) != 0 {
 		t.Fatalf("successful retirement emitted storage-writing notes: %v", notes)
 	}
-	reportUpgradeAside(io.Discard, "machine", "service end-upgrade --machine", notes)
+	oasetup.ReportUpgradeAside(io.Discard, "machine", "service end-upgrade --machine", notes)
 	if fileExists(path) {
 		t.Fatal("finalizer kept the completed exclusion")
 	}
@@ -92,18 +93,18 @@ func TestPresentRemovalFinalizerRetiresScopeScratch(t *testing.T) {
 func TestAbsentRemovalFinalizerDoesNotCreateScopeScratch(t *testing.T) {
 	x, path, _, holder := removalScopeFixture(t)
 	locks := 0
-	x.env.lock = func(context.Context, string, string) (func(), error) {
+	x.env.Lock = func(context.Context, string, string) (func(), error) {
 		locks++
 		return func() {}, nil
 	}
-	notes, _, err := settleUpgradeAsideOperation(x.env, "machine", false, holder, true)
+	notes, _, err := oasetup.SettleUpgradeAsideOperation(x.env, "machine", false, holder, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(notes) != 0 {
 		t.Fatalf("absent-record success emitted storage-writing notes: %v", notes)
 	}
-	reportUpgradeAside(io.Discard, "machine", "service end-upgrade --machine", notes)
+	oasetup.ReportUpgradeAside(io.Discard, "machine", "service end-upgrade --machine", notes)
 	if locks != 0 || fileExists(filepath.Dir(path)) {
 		t.Fatal("absent record created storage or took a lock", locks)
 	}
@@ -113,11 +114,11 @@ func TestRemovalRetirementPreservesLiveCASHolderAndNativeWaiter(t *testing.T) {
 	for _, waiter := range []bool{false, true} {
 		t.Run(map[bool]string{false: "holder", true: "native-waiter"}[waiter], func(t *testing.T) {
 			x, _, installed, holder := removalScopeFixture(t)
-			if err := x.env.beginContext(t.Context(), "machine", []string{installed}, holder); err != nil {
+			if err := x.env.BeginContext(t.Context(), "machine", []string{installed}, holder); err != nil {
 				t.Fatal(err)
 			}
-			retire := x.env.retire
-			x.env.retire = func(ctx context.Context, path, scope string) error {
+			retire := x.env.Retire
+			x.env.Retire = func(ctx context.Context, path, scope string) error {
 				lock := filepath.Join(filepath.Dir(path), "admission.lock")
 				key, err := fileid.FileKey(lock)
 				if err != nil {
@@ -168,7 +169,7 @@ func TestRemovalRetirementPreservesLiveCASHolderAndNativeWaiter(t *testing.T) {
 				}
 				return err
 			}
-			if _, _, err := settleUpgradeAsideOperation(x.env, "machine", false, holder, true); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			if _, _, err := oasetup.SettleUpgradeAsideOperation(x.env, "machine", false, holder, true); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 				t.Fatal(err)
 			}
 		})
@@ -179,7 +180,7 @@ func TestRemovalRetirementRefusesSuccessorAndFailedSettlement(t *testing.T) {
 	for _, mode := range []string{"record", "chain", "joined", "wrong-installer", "rollback-error"} {
 		t.Run(mode, func(t *testing.T) {
 			x, path, installed, holder := removalScopeFixture(t)
-			if err := x.env.beginContext(t.Context(), "machine", []string{installed}, holder); err != nil {
+			if err := x.env.BeginContext(t.Context(), "machine", []string{installed}, holder); err != nil {
 				t.Fatal(err)
 			}
 			lock := filepath.Join(filepath.Dir(path), "admission.lock")
@@ -187,21 +188,21 @@ func TestRemovalRetirementRefusesSuccessorAndFailedSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			retire := x.env.retire
+			retire := x.env.Retire
 			retired := false
 			var successor string
-			x.env.retire = func(ctx context.Context, path, scope string) error {
+			x.env.Retire = func(ctx context.Context, path, scope string) error {
 				retired = true
 				switch mode {
 				case "record":
-					if err := x.env.beginContext(ctx, "machine", []string{installed}, holderFor(8)); err != nil {
+					if err := x.env.BeginContext(ctx, "machine", []string{installed}, holderFor(8)); err != nil {
 						t.Fatal(err)
 					}
 					successor = path
 				case "chain":
-					successor = chainPath(path)
+					successor = oasetup.ChainPath(path)
 				case "joined":
-					successor = joinedUpgradePath(path)
+					successor = oasetup.JoinedUpgradePath(path)
 				}
 				if mode != "record" {
 					if err := os.WriteFile(successor, []byte("successor"), 0600); err != nil {
@@ -215,9 +216,9 @@ func TestRemovalRetirementRefusesSuccessorAndFailedSettlement(t *testing.T) {
 				caller = holderFor(9)
 			}
 			if mode == "rollback-error" {
-				x.env.remove = func(string) error { return errors.New("controlled removal failure") }
+				x.env.Remove = func(string) error { return errors.New("controlled removal failure") }
 			}
-			_, _, err = settleUpgradeAsideOperation(x.env, "machine", mode == "rollback-error", caller, true)
+			_, _, err = oasetup.SettleUpgradeAsideOperation(x.env, "machine", mode == "rollback-error", caller, true)
 			if err == nil {
 				t.Fatal("unsafe settlement accepted")
 			}
@@ -294,9 +295,9 @@ func TestRemovalRetirementRefusesUnsafeSidecarsAndPreservesOtherData(t *testing.
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			retire := x.env.retire
+			retire := x.env.Retire
 			if mode == "untrusted" {
-				retire = retireUpgradeAdmission
+				retire = oasetup.RetireUpgradeAdmission
 			}
 			if mode == "wrong-path" {
 				path = filepath.Join(filepath.Dir(path), "different.json")
@@ -326,11 +327,11 @@ func TestRemovalRetirementRefusesUnsafeSidecarsAndPreservesOtherData(t *testing.
 
 func TestAdmissionRetirementFencesNewOpenAndAllowsNextClaim(t *testing.T) {
 	x, _, installed, holder := removalScopeFixture(t)
-	if err := x.env.beginContext(t.Context(), "machine", []string{installed}, holder); err != nil {
+	if err := x.env.BeginContext(t.Context(), "machine", []string{installed}, holder); err != nil {
 		t.Fatal(err)
 	}
-	x.env.retire = func(ctx context.Context, path, scope string) error {
-		return retireUpgradeAdmissionWithOwner(ctx, path, scope, func(owner *windows.SID, _ string) error {
+	x.env.Retire = func(ctx context.Context, path, scope string) error {
+		return oasetup.RetireUpgradeAdmissionWithOwner(ctx, path, scope, func(owner *windows.SID, _ string) error {
 			user, err := windows.GetCurrentProcessToken().GetTokenUser()
 			if err != nil {
 				return err
@@ -348,14 +349,14 @@ func TestAdmissionRetirementFencesNewOpenAndAllowsNextClaim(t *testing.T) {
 			return nil
 		})
 	}
-	if _, _, err := settleUpgradeAsideOperation(x.env, "machine", false, holder, true); err != nil {
+	if _, _, err := oasetup.SettleUpgradeAsideOperation(x.env, "machine", false, holder, true); err != nil {
 		t.Fatal(err)
 	}
 	next := holderFor(8)
-	if err := x.env.beginContext(t.Context(), "machine", []string{installed}, next); err != nil {
+	if err := x.env.BeginContext(t.Context(), "machine", []string{installed}, next); err != nil {
 		t.Fatal(err)
 	}
-	record, _, err := x.env.load("machine")
+	record, _, err := x.env.Load("machine")
 	if err != nil || record == nil || record.Installer != next {
 		t.Fatal("next valid claimant lost its scope", record, err)
 	}

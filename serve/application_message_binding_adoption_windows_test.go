@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -417,7 +418,7 @@ func TestNativeKeepAndRegisterDeadlineDuringStartupAdoptionWritesNothing(t *test
 	}
 }
 
-func TestNativeLegacyRegisterRefusesBeforeWritesDuringStartupAdoption(t *testing.T) {
+func TestNativeLegacyRegisterWritesNothingUntilStartupAdoptionEnds(t *testing.T) {
 	self, err := identity.Self()
 	if err != nil {
 		t.Fatal(err)
@@ -426,10 +427,7 @@ func TestNativeLegacyRegisterRefusesBeforeWritesDuringStartupAdoption(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	operator, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	operator := testProgram(t)
 	program := copyTestBinary(t, "oa-claude-integration")
 	entry := wire.ApplicationDescriptor{Name: "oa-claude-integration", Program: identity.CanonicalProgramPath(program), Title: "Claude"}
 	for _, mode := range []string{"message publication", "plain registration", "existing descriptor pin"} {
@@ -440,7 +438,7 @@ func TestNativeLegacyRegisterRefusesBeforeWritesDuringStartupAdoption(t *testing
 			open := func() *applicationDirectory {
 				t.Helper()
 				d, err := openTestApplications(state, account, func(_ context.Context, caller rights.Subject, _, _ string) (bool, error) {
-					return caller.Account == account && samePrograms(caller.Program, operator), nil
+					return caller.Account == account && oasetup.SamePrograms(caller.Program, operator), nil
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -499,19 +497,44 @@ func TestNativeLegacyRegisterRefusesBeforeWritesDuringStartupAdoption(t *testing
 				before[name] = read(name)
 			}
 			bindings.current.Store(&hostBindingPublication{adopting: true})
-			register(wire.ApplicationOutcomeUnavailable, "persistence")
+			waiting := make(chan struct{}, 1)
+			signal := func() {
+				select {
+				case waiting <- struct{}{}:
+				default:
+				}
+			}
+			bindings.adoptionWaits.Store(&signal)
+			type answer struct {
+				change wire.ApplicationChange
+				err    error
+			}
+			waited := make(chan answer, 1)
+			go func() {
+				change, err := apps.Register(entry)
+				waited <- answer{change, err}
+			}()
+			select {
+			case <-waiting:
+			case got := <-waited:
+				t.Fatalf("the registration answered during the adoption: %+v %v", got.change, got.err)
+			case <-ctx.Done():
+				t.Fatal("the registration never met the adoption")
+			}
 			for _, name := range files {
 				if after := read(name); (before[name] == nil) != (after == nil) || !bytes.Equal(before[name], after) {
-					t.Fatalf("refused registration changed %s", name)
+					t.Fatalf("a registration waiting for the adoption changed %s", name)
 				}
 			}
 			select {
 			case <-blocks:
-				t.Fatal("refused registration reached message retirement")
+				t.Fatal("a registration waiting for the adoption reached message retirement")
 			default:
 			}
-			bindings.current.Store(&hostBindingPublication{})
-			register(wire.ApplicationOutcomeApplied, "")
+			bindings.swapCurrent(bindings.current.Load(), &hostBindingPublication{})
+			if got := <-waited; got.err != nil || got.change.Outcome != wire.ApplicationOutcomeApplied {
+				t.Fatalf("the registration after the adoption: %+v %v", got.change, got.err)
+			}
 			register(wire.ApplicationOutcomeApplied, "")
 			if mode == "message publication" && (len(blocks) != 1 || !<-blocks) {
 				t.Fatal("registration did not hold one fence through message retirement")
@@ -520,10 +543,10 @@ func TestNativeLegacyRegisterRefusesBeforeWritesDuringStartupAdoption(t *testing
 				t.Fatal("registration did not release its startup mutation fence")
 			}
 			reopened := open()
-			if got := reopened.descriptors[entry.Name]; !samePrograms(got.Program, program) || got.Title != entry.Title {
+			if got := reopened.descriptors[entry.Name]; !oasetup.SamePrograms(got.Program, program) || got.Title != entry.Title {
 				t.Fatalf("unexpected persisted descriptor: %+v", got)
 			}
-			if pin := reopened.pins[entry.Name]; !pin.valid() || !samePrograms(pin.Program, program) || reopened.unconfirmed[entry.Name].Removing {
+			if pin := reopened.pins[entry.Name]; !pin.valid() || !oasetup.SamePrograms(pin.Program, program) || reopened.unconfirmed[entry.Name].Removing {
 				t.Fatal("registration did not settle with its exact image pin")
 			}
 		})

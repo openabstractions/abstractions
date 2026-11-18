@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	watch "github.com/openabstractions/abstraction-watch/go"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -195,7 +196,7 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 		if _, err := d.Remote.config(); err != nil {
 			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeInvalid, Reason: "remote"}
 		}
-	} else if samePrograms(d.Program, caller.Program) {
+	} else if oasetup.SamePrograms(d.Program, caller.Program) {
 		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeInvalid, Reason: "program:self"}
 	}
 	file := providerFile{Version: providerFileVersion, Declaration: d, DeclaredBy: caller.Program, DeclaredAt: time.Now().UnixMilli()}
@@ -220,16 +221,6 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 		// Presenter included (RULING-2026-12-06-presenter-declarer item 3).
 		deliberate = false
 	}
-	// A third-party Catalog engine package is declared only on the person's
-	// Install, whatever the caller's standing (ruling 46.4, batch-2 ruling
-	// 4.1 of 2026-12-05).
-	var asked *changeQuestion
-	if entry, ok := thirdPartyEngineInstall(d); ok {
-		if changes == nil {
-			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable, Reason: "engine.install"}
-		}
-		asked, pending, route, deliberate = engineInstallQuestion(entry), true, routeAllowed, false
-	}
 	apply := func(ctx context.Context, expected string, deliberate bool) wire.DeclarationChange {
 		ctx = context.WithValue(ctx, declarationMaskKey{}, declarationMaskEdit{person: person})
 		before := r.hostedBefore(d.Name)
@@ -245,10 +236,28 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 		return change
 	}
 	if pending {
-		state := changes.requestDeclaration(by, changes.requesterOf(boundPeer(ctx, by), by), request, asked, func(ctx context.Context) bool {
-			_, current, err := r.providers.listPinnedContext(ctx)
+		state := changes.requestDeclaration(ctx, by, changes.requesterOf(boundPeer(ctx, by), by), request, nil, func(ctx context.Context) bool {
 			// The answered request names each exact rule the person allowed.
-			return err == nil && apply(ctx, current, true).Outcome == wire.DeclarationEditOutcomeApplied
+			// Another writer may save between the list read and the write;
+			// the person's yes then applies at the newer revision.
+			var change wire.DeclarationChange
+			for attempt := 0; attempt < allowedDeclarationAttempts && ctx.Err() == nil; attempt++ {
+				_, current, err := r.providers.listPinnedContext(ctx)
+				if err != nil {
+					r.providers.report(fmt.Errorf("allowed declaration %s: the list does not read: %w", d.Name, err))
+					return false
+				}
+				allowedDeclarationListed()
+				change = apply(ctx, current, true)
+				if change.Outcome != wire.DeclarationEditOutcomeConflict || change.Reason != "revision" {
+					break
+				}
+			}
+			if change.Outcome != wire.DeclarationEditOutcomeApplied {
+				r.providers.report(fmt.Errorf("allowed declaration %s ends %s %s", d.Name, change.Outcome, change.Reason))
+				return false
+			}
+			return true
 		})
 		if state.ID == "" {
 			return wire.DeclarationChange{Outcome: declarationEditRefusal(state.Outcome.String())}
@@ -262,6 +271,14 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 	})
 	return change
 }
+
+// allowedDeclarationAttempts bounds how often a declaration the person
+// allowed is written again after another writer saved first.
+const allowedDeclarationAttempts = 8
+
+// allowedDeclarationListed runs between the list read and the write of a
+// declaration the person allowed.
+var allowedDeclarationListed = func() {}
 
 // Withdraw removes one declaration.
 func (r *runtimeRegistry) Withdraw(ctx context.Context, caller inference.Subject, expected, name string) wire.DeclarationChange {
@@ -312,11 +329,6 @@ func (r *runtimeRegistry) recordHosted(ctx context.Context, name string, before,
 	}
 	if err := r.providers.recordModelHostEdit(ctx, before, after); err != nil {
 		r.providers.report(fmt.Errorf("model host removals: %w", err))
-	}
-	// A withdrawal (after nil) keeps the runtime's standing model host out
-	// until a person or an app declares one again.
-	if err := r.providers.recordModelHostWithdrawn(ctx, after == nil); err != nil {
-		r.providers.report(fmt.Errorf("model host withdrawal: %w", err))
 	}
 }
 
@@ -507,13 +519,19 @@ func (h *registryHost) Serve(ctx context.Context) error {
 					}
 				}
 				if err == nil {
-					err = call.Reply(reply)
+					err = replyLogged(call.WaitContext(), call, reply)
 				}
 			}
-			if err != nil && h.report != nil && h.ctx.Err() == nil {
-				h.report(fmt.Errorf("registry: %w", err))
-			}
+			h.reportCall(err)
 		}()
+	}
+}
+
+// reportCall logs a failed registry call. A caller that hung up before the
+// reply chose to leave, and a host that is closing logs nothing.
+func (h *registryHost) reportCall(err error) {
+	if err != nil && h.report != nil && h.ctx.Err() == nil && !applicationsCallerLeft(err) {
+		h.report(fmt.Errorf("registry: %w", err))
 	}
 }
 

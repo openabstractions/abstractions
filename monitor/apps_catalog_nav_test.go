@@ -5,22 +5,27 @@ import (
 	"testing"
 )
 
-// Apps holds what Catalog held: the sidebar has no Catalog entry, a search
-// for "catalog" or "add app" finds Apps, and the old addresses land on Apps.
-func TestCatalogIsPartOfApps(t *testing.T) {
-	nav := panelNav("k", "status")
-	if strings.Contains(nav, `>Catalog<`) || strings.Contains(nav, `data-id="setup"`) {
-		t.Fatal("the sidebar still lists Catalog")
+// Apps holds registered apps only and Catalog holds what can be added: the
+// sidebar lists Catalog after Apps, /catalog serves its own page, and Apps
+// carries no Add more.
+func TestCatalogIsItsOwnPage(t *testing.T) {
+	nav := panelNav("k", "catalog")
+	apps, catalog := strings.Index(nav, `>Apps<`), strings.Index(nav, `>Catalog<`)
+	if apps < 0 || catalog < apps {
+		t.Fatal("the sidebar does not list Catalog after Apps")
 	}
-	apps, _ := navItemByID("status")
-	for _, q := range []string{"catalog", "add app"} {
-		if !strings.Contains(strings.ToLower(navSearchText(apps)), q) {
-			t.Fatalf("searching %q does not find Apps", q)
+	if item, ok := navItemByPath("/catalog"); !ok || item.ID != "catalog" {
+		t.Fatalf("/catalog lands on %+v, want Catalog", item)
+	}
+	if strings.Contains(servicePage, "Add more") || strings.Contains(servicePage, "apps-more") {
+		t.Fatal("Apps still offers things to add")
+	}
+	for _, group := range []string{"Agent integrations", "App integrations", "Engines"} {
+		if !strings.Contains(catalogPage, ">"+group+"<") {
+			t.Errorf("Catalog has no group %q", group)
 		}
 	}
-	for _, path := range []string{"/catalog", "/setup"} {
-		if item, ok := navItemByPath(path); !ok || item.ID != "status" {
-			t.Fatalf("%s lands on %+v, want Apps", path, item)
-		}
+	if catalogGroup(appCatalogEntry{Application: "x", AgentHost: &appAgentHost{Program: "x.exe"}}) != "agent" || catalogGroup(appCatalogEntry{Application: "x"}) != "app" {
+		t.Error("catalog entries are grouped wrong")
 	}
 }

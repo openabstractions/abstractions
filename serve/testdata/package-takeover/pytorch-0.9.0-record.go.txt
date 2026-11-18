@@ -1,0 +1,102 @@
+//go:build windows
+
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
+)
+
+// TestRecordPyTorch090 writes the registration 0.9.0 keeps for tools\pytorchd.exe
+// after Setup declared pytorch-image through the Panel and the models host
+// declared pytorch with a video set: OA_RECORD_OUT receives the record files.
+func TestRecordPyTorch090(t *testing.T) {
+	out := os.Getenv("OA_RECORD_OUT")
+	if out == "" {
+		t.Skip("OA_RECORD_OUT")
+	}
+	self, _ := os.Executable()
+	raw, _ := os.ReadFile(self)
+	tools := filepath.Join(t.TempDir(), "tools")
+	os.MkdirAll(filepath.Join(tools, installationDeclarationsDir), 0o700)
+	program := filepath.Join(tools, "pytorchd.exe")
+	panel := filepath.Join(tools, "Abstraction Panel.exe")
+	runtime := filepath.Join(tools, "openabstractions.exe")
+	for _, p := range []string{program, panel, runtime} {
+		if err := os.WriteFile(p, raw, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := filepath.Join(t.TempDir(), "state")
+	os.MkdirAll(state, 0o700)
+	d := registration1459Directory(t, state)
+	p := &runtimeProviders{dir: t.TempDir(), installation: filepath.Join(tools, installationDeclarationsDir), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), report: func(err error) { t.Log(err) }, supervisors: map[string]*providerSupervisor{}, retiring: map[string]*providerSupervisor{}, changes: make(chan struct{})}
+	p.registrationDirectory = func() *applicationDirectory { return d }
+
+	// Setup's declaration, monitor/internal/setup pyTorchDeclaration.
+	home := `C:\Users\person\AppData\Local\OpenAbstractions`
+	inputs, root, pstate := filepath.Join(home, "engines", "pytorch", "inputs"), filepath.Join(home, "engines", "pytorch", "root"), filepath.Join(home, "engines", "pytorch", "state")
+	sets := []string{"flux2-klein-4b", "flux2-klein-4b-compact"}
+	arguments := []string{"serve", "--endpoint", "{endpoint}", "--runtime-program", runtime,
+		"--root", root, "--source", filepath.Join(inputs, "source", "infer"), "--state", pstate}
+	var models []string
+	for _, set := range sets {
+		arguments = append(arguments, "--image-model", set)
+		models = append(models, "image:"+set)
+	}
+	arguments = append(arguments, "--resource", torch.DefaultResource)
+	image := fwire.Declaration{Name: "pytorch-image", Program: program, Arguments: arguments,
+		Endpoint: "pytorch-image", Transport: fwire.DeclarationTransportNative,
+		Contracts: []string{"abstraction.inference/image@1", "abstraction.storage/content-reader@1", "abstraction.storage/content-writer@1"},
+		Resources: []string{torch.DefaultResource, "profile:image"}, Models: models,
+		Activation: fwire.ActivationOnDemand, Role: fwire.DeclarationRoleProvider}
+
+	// The models host's declaration, pytorchDeclaration with a PyTorch video.
+	var settings hostSettings
+	settings.torch.program = program
+	settings.state = filepath.Join(home, "providers", "modelhost")
+	settings = settings.withTorchDefaults()
+	media, _, refused := settings.media.with("hummingbird-xt-i2v", videoKindTorch, "", `D:\py\python.exe`, `D:\py\source`, []string{"decode-dtype=bf16"}, "")
+	if refused != "" {
+		t.Fatal(refused)
+	}
+	settings.media = media
+	video := pytorchDeclaration(settings, []string{runtime})
+
+	for _, d := range []fwire.Declaration{image, video} {
+		b, _ := json.Marshal(d)
+		var pd providerDeclaration
+		if err := json.Unmarshal(b, &pd); err != nil {
+			t.Fatal(err)
+		}
+		file := providerFile{Version: providerFileVersion, Declaration: pd, DeclaredBy: panel, DeclaredAt: 1}
+		if invalid := validProviderDeclaration(file.Declaration); invalid != "" {
+			t.Fatalf("%s: %s", pd.Name, invalid)
+		}
+		registry3WriteLegacyRaw(t, p.dir, file)
+	}
+	if err := p.discoverProviderRegistrations(t.Context(), d, false); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, _, _, _, err := d.programRegistrations(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("rows %d", len(rows))
+	for _, row := range rows {
+		t.Logf("%s %s %d providers", row.Spec.Program, row.State, len(row.Spec.Providers))
+	}
+	dir := filepath.Join(state, "applications-v3", "registrations")
+	entries, _ := os.ReadDir(dir)
+	os.MkdirAll(out, 0o700)
+	for _, e := range entries {
+		b, _ := os.ReadFile(filepath.Join(dir, e.Name()))
+		os.WriteFile(filepath.Join(out, e.Name()), b, 0o600)
+	}
+	os.WriteFile(filepath.Join(out, "paths.txt"), []byte(tools+"\n"+state+"\n"), 0o600)
+}

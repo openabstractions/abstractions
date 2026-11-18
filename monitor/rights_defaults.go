@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -34,7 +35,7 @@ var defaultLabels = map[string]string{
 	// A plain statement of what the switch does; it stays on after a fresh
 	// install (architect design A), so its caption says where each change
 	// shows (agent-ux 2026-11-22).
-	"elevated-callers": "Programs run as administrator can change permissions without asking",
+	"elevated-callers": "Programs run as administrator can do everything without asking",
 	// agent-messages has its own group on the Permissions page.
 	agentMessagesDefault: "Message each other without asking",
 }
@@ -55,7 +56,7 @@ const (
 
 // defaultCaptions are the captions under a default's label.
 var defaultCaptions = map[string]string{
-	"elevated-callers": "You see each change in Activity.",
+	"elevated-callers": "Every action through OpenAbstractions, except a script using a model. Activity shows each program that did.",
 }
 
 var defaultPhrases = map[string]string{
@@ -119,7 +120,9 @@ func (p *servicePanel) showDefaultConnectApps(ctx context.Context, operator *rig
 	if err != nil {
 		return
 	}
-	publisherRules := slices.ContainsFunc(connected, func(r rwire.PolicyRule) bool { return identity.ValidPublisherSubject(r.Subject.Program) })
+	addressRules := slices.ContainsFunc(connected, func(r rwire.PolicyRule) bool {
+		return identity.ValidPublisherSubject(r.Subject.Program) || strings.HasPrefix(r.Subject.Program, identity.PackagedProgramPrefix)
+	})
 	door, _ := appPanelDoor(ctx)
 	local, _ := layout.AccountData()
 	for _, app := range registry {
@@ -136,11 +139,13 @@ func (p *servicePanel) showDefaultConnectApps(ctx context.Context, operator *rig
 				}
 			}
 		}
-		if publisherRules {
+		if addressRules {
+			// A rule saved under a program's address covers the program; a
+			// rule saved under its path still covers it too.
 			for _, program := range programs {
 				if code, proof, err := identity.VerifyFile(program, nil); err == nil {
-					if publisher, ok := identity.PublisherSubject(program, code, proof); ok {
-						programs = append(programs, publisher)
+					if address, ok := identity.ProgramAddress(identity.FactsOfHeldFile(nil, program, code, proof)); ok && !identity.SameSubjectProgram(address, program) {
+						programs = append(programs, address)
 					}
 				}
 			}

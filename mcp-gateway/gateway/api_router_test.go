@@ -171,7 +171,7 @@ func TestRouterAPIReadKeepsNativeGuideAndInventoryAuthority(t *testing.T) {
 				t.Fatal(err)
 			}
 			if method == "Models" {
-				direct, err := client.ModelsContext(t.Context(), false)
+				direct, err := client.WithContext(t.Context()).Models(false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -186,7 +186,7 @@ func TestRouterAPIReadKeepsNativeGuideAndInventoryAuthority(t *testing.T) {
 					t.Fatal("raw native guide lost its digest")
 				}
 			} else {
-				direct, err := client.HostsContext(t.Context(), false)
+				direct, err := client.WithContext(t.Context()).Hosts(false)
 				if err != nil {
 					t.Fatal(err)
 				}

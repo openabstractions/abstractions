@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"path/filepath"
 	"slices"
@@ -61,6 +62,9 @@ func messageDeliveryRead(d messageDelivery, process string) []messagePointer {
 type messageEarlierCursor struct {
 	Cursor string
 	Shown  []string
+	// Owner is the receiving process the page was answered to, when it was:
+	// that process's next Wait commits what Shown names.
+	Owner string `json:",omitempty"`
 }
 
 // messageDeliveryLimit bounds one inbox's delivery cursor file.
@@ -81,7 +85,7 @@ func readMessageDelivery(raw []byte) (messageDelivery, error) {
 		return d, errors.New("messages: invalid delivery state")
 	}
 	for _, ref := range d.Pointers {
-		if !agentHex(ref.Key, 32) || ref.Token == "" {
+		if !oasetup.AgentHex(ref.Key, 32) || ref.Token == "" {
 			return d, errors.New("messages: invalid delivery pointer")
 		}
 	}
@@ -90,7 +94,7 @@ func readMessageDelivery(raw []byte) (messageDelivery, error) {
 			return d, errors.New("messages: invalid earlier delivery cursor")
 		}
 		for _, id := range earlier.Shown {
-			if !agentHex(id, 32) {
+			if !oasetup.AgentHex(id, 32) {
 				return d, errors.New("messages: invalid earlier delivery identity")
 			}
 		}
@@ -211,6 +215,18 @@ func (s *messageStore) bodyPage(ctx context.Context, account, receiver, contextN
 // (markAnswered). commit is set on a Wait's first read only: a reread inside
 // the same Wait never commits a page that Wait has not answered.
 func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, contextName, owner, after string, commit bool, permitted map[string]string, outgoing []messageEventRef) (msg.Page, []messagePointer) {
+	return s.deliveryRun(ctx, account, receiver, contextName, owner, after, commit, permitted, outgoing, nil, nil)
+}
+
+// deliveryRun is deliveryPage for one turn. levels holds each incoming
+// message's tool level by record key, true for full tools; a message it does
+// not name reads as reply-only. With only set, the page holds the incoming
+// messages of that level in arrival order and goes on past the others, which
+// stay unread and unacknowledged at their place in the inbox. With only nil
+// the page holds every level. Delivery reports and state events carry no
+// level. Each pointer is acknowledged by itself, by the page that showed it,
+// so a message left out of one page is read by a later one.
+func (s *messageStore) deliveryRun(ctx context.Context, account, receiver, contextName, owner, after string, commit bool, permitted map[string]string, outgoing []messageEventRef, levels map[string]bool, only *bool) (msg.Page, []messagePointer) {
 	programs, err := s.inboxPrograms(ctx, account, receiver, contextName)
 	if err != nil {
 		return msg.Page{Outcome: msg.OutcomeUnavailable, Messages: []msg.Message{}, Headers: []msg.Header{}}, nil
@@ -225,40 +241,52 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 		if err != nil {
 			return nil, err
 		}
+		fresh, err := s.deliveryFresh(ctx, programs, account, contextName, outgoing)
+		if err != nil {
+			return nil, err
+		}
 		// A body cursor lives as long as its inbox (architect ruling
 		// 2026-11-28, 3): inbox renewal, helper re-admission and runtime
 		// restart keep the live page, its earlier cursors and the
 		// acknowledged positions. The caller is the verified current owner.
-		// Its process read the live page it was answered with: this Wait
-		// commits that page whatever after says.
-		if commit && len(messageDeliveryRead(d, messageOwnerProcessOf(owner))) > 0 {
-			after = d.Cursor
+		// Its process read every page it was answered with: this Wait
+		// commits them whatever after says, each exactly as it was shown.
+		if commit {
+			process := messageOwnerProcessOf(owner)
+			kept := make([]messageEarlierCursor, 0, len(d.Earlier))
+			for _, earlier := range d.Earlier {
+				if earlier.Owner == "" || messageOwnerProcessOf(earlier.Owner) != process {
+					kept = append(kept, earlier)
+					continue
+				}
+				if err := s.acknowledgePointers(ctx, account, receiver, contextName, messageShownPointers(earlier, d.Pointers, fresh)); err != nil {
+					return nil, err
+				}
+				d.noteAcked(earlier.Cursor)
+			}
+			d.Earlier = kept
+			if len(messageDeliveryRead(d, process)) > 0 {
+				after = d.Cursor
+			}
 		}
 		unknown := false
 		if after != "" {
-			// The live cursor acknowledges the whole page. An earlier cursor of
-			// a page that grew on replay acknowledges only what it showed.
-			matched, shown := after == d.Cursor, d.Pointers
-			for _, earlier := range d.Earlier {
-				if after != earlier.Cursor {
-					continue
-				}
-				matched, shown = true, []messagePointer{}
-				ids := map[string]bool{}
-				for _, id := range earlier.Shown {
-					ids[id] = true
-				}
-				for _, ref := range d.Pointers {
-					if ids[messagePointerIdentity(ref)] {
-						shown = append(shown, ref)
-					}
-				}
-			}
-			if matched {
-				if err := s.acknowledgeShown(ctx, account, receiver, contextName, &d, after, shown); err != nil {
+			earlier := slices.IndexFunc(d.Earlier, func(e messageEarlierCursor) bool { return e.Cursor == after })
+			switch {
+			case after == d.Cursor:
+				// The live cursor acknowledges the whole live page.
+				if err := s.acknowledgeShown(ctx, account, receiver, contextName, &d, after, d.Pointers); err != nil {
 					return nil, err
 				}
-			} else if after != d.LastAck && !slices.Contains(d.Acked, after) {
+			case earlier >= 0:
+				// An earlier cursor acknowledges exactly what it showed; the
+				// live page stays.
+				if err := s.acknowledgePointers(ctx, account, receiver, contextName, messageShownPointers(d.Earlier[earlier], d.Pointers, fresh)); err != nil {
+					return nil, err
+				}
+				d.Earlier = slices.Delete(d.Earlier, earlier, earlier+1)
+				d.noteAcked(after)
+			case after != d.LastAck && !slices.Contains(d.Acked, after):
 				// An unknown cursor answers gap with the live page: the
 				// unacknowledged messages under that page's cursor. It
 				// acknowledges nothing (ruling 2026-11-28, 5).
@@ -266,207 +294,146 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 			}
 		}
 		// A replayed page must not hide a newer eligible body. The live page's
-		// records come first; newer ones extend it under a fresh cursor while
-		// the replayed cursor still acknowledges exactly what it showed.
-		for scan := 0; scan < 2; scan++ {
-			refs := d.Pointers
-			{
-				var q messageQueue
-				for _, program := range programs {
-					queueRaw, err := cas.ReadLimitContext(ctx, s.queuePath(account, program, contextName), 64<<10)
-					if err != nil {
-						return nil, err
-					}
-					read, err := readMessageQueue(queueRaw)
-					if err != nil {
-						return nil, err
-					}
-					q.Pointers = append(q.Pointers, read.Pointers...)
-				}
-				events := []messagePointer{}
-				incomingKeys := map[string]bool{}
-				for _, ref := range q.Pointers {
-					incomingKeys[ref.Key+"\x00"+ref.Token] = true
-				}
-				for _, event := range outgoing {
-					ref := messagePointer{Key: event.Key, Token: event.Token, ExpiresUnixMs: event.ExpiresUnixMs, AcceptedAt: event.AcceptedAt, EventVersion: event.Version, EventChange: event.Change, DeliveryReport: event.DeliveryReport}
-					// The incoming pointer owns body ACK when the same question
-					// also has a receiving state event.
-					if event.DeliveryReport == "" && incomingKeys[event.Key+"\x00"+event.Token] {
-						continue
-					}
-					events = append(events, ref)
-				}
-				// Each read makes progress on incoming bodies and outgoing reports,
-				// including when an incoming queue is continuously replenished.
-				fresh := make([]messagePointer, 0, len(q.Pointers)+len(outgoing))
-				for i := 0; i < len(q.Pointers) || i < len(events); i++ {
-					if i < len(q.Pointers) {
-						fresh = append(fresh, q.Pointers[i])
-					}
-					if i < len(events) {
-						fresh = append(fresh, events[i])
-					}
-				}
-				if d.Cursor == "" {
-					refs = fresh
-				} else {
-					live := map[string]bool{}
-					for _, ref := range d.Pointers {
-						live[messagePointerIdentity(ref)] = true
-					}
-					refs = append([]messagePointer{}, d.Pointers...)
-					for _, ref := range fresh {
-						if !live[messagePointerIdentity(ref)] {
-							refs = append(refs, ref)
-						}
-					}
+		// records come first, then the newer ones.
+		refs := fresh
+		if d.Cursor != "" {
+			live := map[string]bool{}
+			for _, ref := range d.Pointers {
+				live[messagePointerIdentity(ref)] = true
+			}
+			refs = append([]messagePointer{}, d.Pointers...)
+			for _, ref := range fresh {
+				if !live[messagePointerIdentity(ref)] {
+					refs = append(refs, ref)
 				}
 			}
-			selected := make([]messagePointer, 0, 10)
-			seenMessages := map[string]bool{}
-			for _, ref := range refs {
-				if permitted[ref.Key] != ref.Token {
-					continue
-				}
-				if ref.DeliveryReport != "" {
-					live, err := s.deliveryReportPending(ctx, messageActor{Account: account, Program: receiver, Context: contextName}, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs, AcceptedAt: ref.AcceptedAt, DeliveryReport: ref.DeliveryReport})
-					if err != nil {
-						return nil, err
-					}
-					if !live {
-						continue
-					}
-					h, err := decodeRetainedMessageHeader([]byte(ref.DeliveryReport))
-					if err != nil {
-						return nil, err
-					}
-					identity := ref.EventChange
-					if !seenMessages[identity] {
-						page.Messages = append(page.Messages, msg.Message{Header: *h, Body: messageDeliveryReportBody(h), IdempotencyKey: ref.EventChange})
-						seenMessages[identity] = true
-					}
-					selected = append(selected, ref)
-					if len(selected) == 10 {
-						break
-					}
-					continue
-				}
-				r, err := s.readRecord(ctx, ref.Key)
+		}
+		selected := make([]messagePointer, 0, 10)
+		seenMessages := map[string]bool{}
+		for _, ref := range refs {
+			if permitted[ref.Key] != ref.Token {
+				continue
+			}
+			if ref.DeliveryReport != "" {
+				live, err := s.deliveryReportPending(ctx, messageActor{Account: account, Program: receiver, Context: contextName}, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs, AcceptedAt: ref.AcceptedAt, DeliveryReport: ref.DeliveryReport})
 				if err != nil {
 					return nil, err
 				}
-				if r == nil || r.Token != ref.Token || r.ExpiresUnixMs <= s.now().UnixMilli() {
+				if !live {
 					continue
 				}
-				state, err := s.currentState(ctx, ref.Key, r)
+				h, err := decodeRetainedMessageHeader([]byte(ref.DeliveryReport))
 				if err != nil {
 					return nil, err
 				}
-				request, err := decodeRetainedMessageRequest(r.Spec)
-				if err != nil || r.Actor.Account != account {
-					return nil, errors.New("messages: delivery routing mismatch")
-				}
-				if ref.EventVersion > 0 {
-					actor := messageActor{Account: account, Program: receiver, Context: contextName}
-					ready, err := s.checkScopedEvent(ctx, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs}, &actor)
-					if err != nil {
-						return nil, err
-					}
-					if ready != messageEventReady {
-						continue
-					}
-				} else if r.Acked || r.Refused || state.Refused || state.Held {
-					continue
-				} else if !slices.ContainsFunc(programs, func(p string) bool { return p == r.Receiver || identity.SameSubjectProgram(p, r.Receiver) }) || request.Context != contextName {
-					return nil, errors.New("messages: body routing mismatch")
-				} else if launcher, err := s.recordToLauncherChat(ctx, ref.Key, r, request); err != nil {
-					// This message waits for a later page; the others go.
-					log.Printf("messages: the launcher marker of %s did not read, so it waits: %v", r.ID, err)
-					continue
-				} else if launcher {
-					if _, err := s.launcherDeliveryTarget(ctx, account, receiver, contextName); errors.Is(err, errMessageChatRetired) {
-						continue
-					} else if err != nil {
-						return nil, err
-					}
-				}
-				view, err := messageRecordView(r, state)
-				if err != nil {
-					return nil, err
-				}
-				if !seenMessages[r.ID] {
-					page.Messages = append(page.Messages, view)
-					seenMessages[r.ID] = true
+				identity := ref.EventChange
+				if !seenMessages[identity] {
+					page.Messages = append(page.Messages, msg.Message{Header: *h, Body: messageDeliveryReportBody(h), IdempotencyKey: ref.EventChange})
+					seenMessages[identity] = true
 				}
 				selected = append(selected, ref)
 				if len(selected) == 10 {
 					break
 				}
+				continue
 			}
-			if len(selected) == 0 {
-				d.Owner = ""
-				if d.Cursor != "" {
-					d.Cursor, d.Pointers, d.Earlier = "", []messagePointer{}, nil
-					continue
-				}
-				d.Cursor, d.Pointers, d.Earlier = "", []messagePointer{}, nil
-			} else {
-				if d.Cursor != "" {
-					shown := map[string]bool{}
-					ids := make([]string, 0, len(d.Pointers))
-					for _, ref := range d.Pointers {
-						shown[messagePointerIdentity(ref)] = true
-						ids = append(ids, messagePointerIdentity(ref))
-					}
-					grew := false
-					for _, ref := range selected {
-						grew = grew || !shown[messagePointerIdentity(ref)]
-					}
-					if grew {
-						// The replayed cursor stays valid for what it showed. The
-						// oldest earlier cursor retires past the page bound and
-						// answers gap, which reopens and replays.
-						d.Earlier = append(d.Earlier, messageEarlierCursor{Cursor: d.Cursor, Shown: ids})
-						if len(d.Earlier) > 10 {
-							d.Earlier = d.Earlier[len(d.Earlier)-10:]
-						}
-						d.Cursor = ""
-					}
-				}
-				if d.Cursor == "" {
-					d.Cursor, err = applicationToken()
-					if err != nil {
-						return nil, err
-					}
-					// A new or grown page is unread until a Wait answers it.
-					d.Owner = ""
-				}
-				d.Pointers = selected
-			}
-			handed = handed[:0]
-			for _, ref := range selected {
-				if ref.EventVersion == 0 && ref.DeliveryReport == "" {
-					handed = append(handed, ref)
-				}
-			}
-			page.Outcome, page.Cursor = msg.OutcomePage, d.Cursor
-			if unknown {
-				page.Outcome = msg.OutcomeGap
-			}
-			if err = s.at("before_delivery_page"); err != nil {
+			r, err := s.readRecord(ctx, ref.Key)
+			if err != nil {
 				return nil, err
 			}
-			// The oldest earlier cursors retire first when the file would
-			// exceed its bound; a retired cursor answers gap.
-			out, err := json.Marshal(d)
-			for err == nil && len(out) > messageDeliveryLimit && len(d.Earlier) > 0 {
-				d.Earlier = d.Earlier[1:]
-				out, err = json.Marshal(d)
+			if r == nil || r.Token != ref.Token || r.ExpiresUnixMs <= s.now().UnixMilli() {
+				continue
 			}
-			return out, err
+			state, err := s.currentState(ctx, ref.Key, r)
+			if err != nil {
+				return nil, err
+			}
+			request, err := decodeRetainedMessageRequest(r.Spec)
+			if err != nil || r.Actor.Account != account {
+				return nil, errors.New("messages: delivery routing mismatch")
+			}
+			if ref.EventVersion > 0 {
+				actor := messageActor{Account: account, Program: receiver, Context: contextName}
+				ready, err := s.checkScopedEvent(ctx, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs}, &actor)
+				if err != nil {
+					return nil, err
+				}
+				if ready != messageEventReady {
+					continue
+				}
+			} else if r.Acked || r.Refused || state.Refused || state.Held {
+				continue
+			} else if !slices.ContainsFunc(programs, func(p string) bool { return p == r.Receiver || identity.SameSubjectProgram(p, r.Receiver) }) || request.Context != contextName {
+				return nil, errors.New("messages: body routing mismatch")
+			} else if only != nil && levels[ref.Key] != *only {
+				// A message of another level waits for a turn of its own level.
+				continue
+			} else if launcher, err := s.recordToLauncherChat(ctx, ref.Key, r, request); err != nil {
+				// This message waits for a later page; the others go.
+				log.Printf("messages: the launcher marker of %s did not read, so it waits: %v", r.ID, err)
+				continue
+			} else if launcher {
+				if _, err := s.launcherDeliveryTarget(ctx, account, receiver, contextName); errors.Is(err, errMessageChatRetired) {
+					continue
+				} else if err != nil {
+					return nil, err
+				}
+			}
+			view, err := messageRecordView(r, state)
+			if err != nil {
+				return nil, err
+			}
+			if !seenMessages[r.ID] {
+				page.Messages = append(page.Messages, view)
+				seenMessages[r.ID] = true
+			}
+			selected = append(selected, ref)
+			if len(selected) == 10 {
+				break
+			}
 		}
-		return nil, errors.New("messages: delivery refresh did not settle")
+		// A live page never changes under its cursor. A page that grew or
+		// shrank on replay gets a fresh cursor; the replayed one, and the
+		// process it was answered to, keep acknowledging exactly what it
+		// showed. The oldest earlier cursor retires past the page bound and
+		// answers gap, which reopens and replays.
+		if d.Cursor != "" && !messageSamePointers(d.Pointers, selected) {
+			d.retireLive()
+		}
+		if len(selected) == 0 {
+			d.Cursor, d.Pointers, d.Owner = "", []messagePointer{}, ""
+		} else {
+			if d.Cursor == "" {
+				d.Cursor, err = applicationToken()
+				if err != nil {
+					return nil, err
+				}
+				// A new page is unread until a Wait answers it.
+				d.Owner = ""
+			}
+			d.Pointers = selected
+		}
+		handed = handed[:0]
+		for _, ref := range selected {
+			if ref.EventVersion == 0 && ref.DeliveryReport == "" {
+				handed = append(handed, ref)
+			}
+		}
+		page.Outcome, page.Cursor = msg.OutcomePage, d.Cursor
+		if unknown {
+			page.Outcome = msg.OutcomeGap
+		}
+		if err = s.at("before_delivery_page"); err != nil {
+			return nil, err
+		}
+		// The oldest earlier cursors retire first when the file would
+		// exceed its bound; a retired cursor answers gap.
+		out, err := json.Marshal(d)
+		for err == nil && len(out) > messageDeliveryLimit && len(d.Earlier) > 0 {
+			d.Earlier = d.Earlier[1:]
+			out, err = json.Marshal(d)
+		}
+		return out, err
 	})
 	if err != nil || s.at("delivery_page_persisted") != nil {
 		return msg.Page{Outcome: msg.OutcomeUnknown, Messages: []msg.Message{}, Headers: []msg.Header{}}, nil
@@ -477,18 +444,157 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 	return page, handed
 }
 
-// answeredCursor is the cursor of the live page a Wait answered to process,
-// or empty when the live page belongs to no Wait of process.
+// deliveryFresh is what an inbox holds for a page: its queues' incoming
+// pointers and the outgoing reports, interleaved, so each read makes
+// progress on both, also when an incoming queue is continuously
+// replenished. The caller holds s.mu.
+func (s *messageStore) deliveryFresh(ctx context.Context, programs []string, account, contextName string, outgoing []messageEventRef) ([]messagePointer, error) {
+	var q messageQueue
+	for _, program := range programs {
+		queueRaw, err := cas.ReadLimitContext(ctx, s.queuePath(account, program, contextName), 64<<10)
+		if err != nil {
+			return nil, err
+		}
+		read, err := readMessageQueue(queueRaw)
+		if err != nil {
+			return nil, err
+		}
+		q.Pointers = append(q.Pointers, read.Pointers...)
+	}
+	events := []messagePointer{}
+	incomingKeys := map[string]bool{}
+	for _, ref := range q.Pointers {
+		incomingKeys[ref.Key+"\x00"+ref.Token] = true
+	}
+	for _, event := range outgoing {
+		// The incoming pointer owns body ACK when the same question also
+		// has a receiving state event.
+		if event.DeliveryReport == "" && incomingKeys[event.Key+"\x00"+event.Token] {
+			continue
+		}
+		events = append(events, messageEventPointer(event))
+	}
+	fresh := make([]messagePointer, 0, len(q.Pointers)+len(events))
+	for i := 0; i < len(q.Pointers) || i < len(events); i++ {
+		if i < len(q.Pointers) {
+			fresh = append(fresh, q.Pointers[i])
+		}
+		if i < len(events) {
+			fresh = append(fresh, events[i])
+		}
+	}
+	return fresh, nil
+}
+
+// messageEventPointer is the page pointer of an outgoing state event or
+// delivery report.
+func messageEventPointer(event messageEventRef) messagePointer {
+	return messagePointer{Key: event.Key, Token: event.Token, ExpiresUnixMs: event.ExpiresUnixMs, AcceptedAt: event.AcceptedAt, EventVersion: event.Version, EventChange: event.Change, DeliveryReport: event.DeliveryReport}
+}
+
+// messageShownPointers is what earlier showed, in its order, among the live
+// page and the inbox's current pointers. A pointer the inbox no longer holds
+// was acknowledged or ended and is left out.
+func messageShownPointers(earlier messageEarlierCursor, live, fresh []messagePointer) []messagePointer {
+	byID := map[string]messagePointer{}
+	for _, refs := range [][]messagePointer{fresh, live} {
+		for _, ref := range refs {
+			byID[messagePointerIdentity(ref)] = ref
+		}
+	}
+	shown := make([]messagePointer, 0, len(earlier.Shown))
+	for _, id := range earlier.Shown {
+		if ref, ok := byID[id]; ok {
+			shown = append(shown, ref)
+		}
+	}
+	return shown
+}
+
+// messageSamePointers reports whether two pages hold the same pointers.
+func messageSamePointers(a, b []messagePointer) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	ids := map[string]bool{}
+	for _, ref := range a {
+		ids[messagePointerIdentity(ref)] = true
+	}
+	for _, ref := range b {
+		if !ids[messagePointerIdentity(ref)] {
+			return false
+		}
+	}
+	return true
+}
+
+// retireLive keeps the live page as an earlier cursor, with the process it
+// was answered to, and leaves no live page.
+func (d *messageDelivery) retireLive() {
+	if d.Cursor != "" && len(d.Pointers) > 0 {
+		ids := make([]string, 0, len(d.Pointers))
+		for _, ref := range d.Pointers {
+			ids = append(ids, messagePointerIdentity(ref))
+		}
+		d.Earlier = append(d.Earlier, messageEarlierCursor{Cursor: d.Cursor, Shown: ids, Owner: d.Owner})
+		if len(d.Earlier) > 10 {
+			d.Earlier = d.Earlier[len(d.Earlier)-10:]
+		}
+	}
+	d.Cursor, d.Owner = "", ""
+}
+
+// noteAcked keeps cursor as an acknowledged position, a no-op when it comes
+// again (architect ruling 2026-11-28, 5).
+func (d *messageDelivery) noteAcked(cursor string) {
+	d.LastAck = cursor
+	d.Acked = append(slices.DeleteFunc(d.Acked, func(c string) bool { return c == cursor }), cursor)
+	if len(d.Acked) > messageAckedCursors {
+		d.Acked = d.Acked[len(d.Acked)-messageAckedCursors:]
+	}
+}
+
+// answeredCursor is the cursor of the page a Wait answered to process last:
+// the live page, or else the newest earlier page answered to it; empty when
+// no page belongs to a Wait of process.
 func (s *messageStore) answeredCursor(ctx context.Context, account, receiver, contextName, process string) string {
 	raw, err := cas.ReadLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit)
 	if err != nil || raw == nil {
 		return ""
 	}
 	d, err := readMessageDelivery(raw)
-	if err != nil || len(messageDeliveryRead(d, process)) == 0 {
+	if err != nil {
 		return ""
 	}
-	return d.Cursor
+	if len(messageDeliveryRead(d, process)) > 0 {
+		return d.Cursor
+	}
+	for i := len(d.Earlier) - 1; i >= 0; i-- {
+		if d.Earlier[i].Owner != "" && messageOwnerProcessOf(d.Earlier[i].Owner) == process {
+			return d.Earlier[i].Cursor
+		}
+	}
+	return ""
+}
+
+// messageAnsweredShown is the identities of every page a Wait answered to a
+// process for which answered reports true: the live page and the earlier
+// pages it keeps for their processes.
+func messageAnsweredShown(d messageDelivery, answered func(process string) bool) map[string]bool {
+	shown := map[string]bool{}
+	if d.Cursor != "" && d.Owner != "" && answered(messageOwnerProcessOf(d.Owner)) {
+		for _, ref := range d.Pointers {
+			shown[messagePointerIdentity(ref)] = true
+		}
+	}
+	for _, earlier := range d.Earlier {
+		if earlier.Owner != "" && answered(messageOwnerProcessOf(earlier.Owner)) {
+			for _, id := range earlier.Shown {
+				shown[id] = true
+			}
+		}
+	}
+	return shown
 }
 
 // commitTurnPage commits the live page a Wait answered to process under
@@ -496,22 +602,43 @@ func (s *messageStore) answeredCursor(ctx context.Context, account, receiver, co
 // of process runs. It reports false when the live page belongs to no Wait of
 // process or carries another cursor.
 func (s *messageStore) commitTurnPage(ctx context.Context, account, receiver, contextName, process, cursor string) (bool, error) {
+	programs, err := s.inboxPrograms(ctx, account, receiver, contextName)
+	if err != nil {
+		return false, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	committed := false
-	err := cas.ChangeLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit, func(raw []byte) ([]byte, error) {
+	err = cas.ChangeLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit, func(raw []byte) ([]byte, error) {
 		committed = false
 		d, err := readMessageDelivery(raw)
 		if err != nil || raw == nil {
 			return raw, err
 		}
-		shown := messageDeliveryRead(d, process)
-		if len(shown) == 0 || d.Cursor != cursor {
+		if shown := messageDeliveryRead(d, process); len(shown) > 0 && d.Cursor == cursor {
+			if err := s.acknowledgeShown(ctx, account, receiver, contextName, &d, d.Cursor, shown); err != nil {
+				return nil, err
+			}
+			committed = true
+			return json.Marshal(d)
+		}
+		// A page that changed on a replay after it was answered is kept as
+		// an earlier cursor with its process, and commits as it was shown.
+		earlier := slices.IndexFunc(d.Earlier, func(e messageEarlierCursor) bool {
+			return e.Cursor == cursor && e.Owner != "" && messageOwnerProcessOf(e.Owner) == process
+		})
+		if earlier < 0 {
 			return raw, nil
 		}
-		if err := s.acknowledgeShown(ctx, account, receiver, contextName, &d, d.Cursor, shown); err != nil {
+		fresh, err := s.deliveryFresh(ctx, programs, account, contextName, nil)
+		if err != nil {
 			return nil, err
 		}
+		if err := s.acknowledgePointers(ctx, account, receiver, contextName, messageShownPointers(d.Earlier[earlier], d.Pointers, fresh)); err != nil {
+			return nil, err
+		}
+		d.Earlier = slices.Delete(d.Earlier, earlier, earlier+1)
+		d.noteAcked(cursor)
 		committed = true
 		return json.Marshal(d)
 	})
@@ -544,8 +671,8 @@ func (s *messageStore) markAnswered(ctx context.Context, account, receiver, cont
 	}
 }
 
-// readOnNextWait is the live page the next Wait of process commits, for the
-// header count: the same rule deliveryPage applies.
+// readOnNextWait is the identities of the pages the next Wait of process
+// commits, for the header count: the same rule deliveryPage applies.
 func (s *messageStore) readOnNextWait(ctx context.Context, account, receiver, contextName, process string) map[string]bool {
 	raw, err := cas.ReadLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit)
 	if err != nil || raw == nil {
@@ -555,15 +682,12 @@ func (s *messageStore) readOnNextWait(ctx context.Context, account, receiver, co
 	if err != nil {
 		return nil
 	}
-	read := map[string]bool{}
-	for _, ref := range messageDeliveryRead(d, process) {
-		read[ref.Key+"\x00"+ref.Token+"\x00"+ref.DeliveryReport] = true
-	}
-	return read
+	return messageAnsweredShown(d, func(p string) bool { return p == process })
 }
 
-// seenByLiveTurn is the live page a Wait answered to a process that still
-// holds an inbox of this chat: a turn has seen it, so it wakes nobody. A page
+// seenByLiveTurn is the identities of the pages a Wait answered to a process
+// that still holds an inbox of this chat: a turn has seen them, so they wake
+// nobody. A page
 // whose process ended wakes the chat again.
 func (s *messageStore) seenByLiveTurn(ctx context.Context, account, receiver, contextName string, live func(process string) bool) map[string]bool {
 	raw, err := cas.ReadLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit)
@@ -571,14 +695,10 @@ func (s *messageStore) seenByLiveTurn(ctx context.Context, account, receiver, co
 		return nil
 	}
 	d, err := readMessageDelivery(raw)
-	if err != nil || d.Cursor == "" || d.Owner == "" || !live(messageOwnerProcessOf(d.Owner)) {
+	if err != nil {
 		return nil
 	}
-	seen := map[string]bool{}
-	for _, ref := range d.Pointers {
-		seen[ref.Key+"\x00"+ref.Token+"\x00"+ref.DeliveryReport] = true
-	}
-	return seen
+	return messageAnsweredShown(d, live)
 }
 
 // answeredOnLivePage reports that a Wait answered this acceptance to its
@@ -609,12 +729,25 @@ func messageOwnerProcessOf(owner string) string {
 	return parts[2]
 }
 
-// acknowledgeShown commits shown, the pointers a page under cursor after
+// acknowledgeShown commits shown, the pointers the live page under after
 // showed, inside the caller's edit of the delivery file d: each entry is
 // acknowledged, and d's live page ends with after kept as an acknowledged
-// position. The caller holds s.mu. A Wait and the runtime's commit at the
-// end of a woken turn share it.
+// position. The earlier cursors of that page end with it; a page answered to
+// another process stays until that process commits it. The caller holds
+// s.mu. A Wait and the runtime's commit at the end of a woken turn share it.
 func (s *messageStore) acknowledgeShown(ctx context.Context, account, receiver, contextName string, d *messageDelivery, after string, shown []messagePointer) error {
+	if err := s.acknowledgePointers(ctx, account, receiver, contextName, shown); err != nil {
+		return err
+	}
+	d.Cursor, d.Pointers, d.Owner = "", []messagePointer{}, ""
+	d.Earlier = slices.DeleteFunc(d.Earlier, func(e messageEarlierCursor) bool { return e.Owner == "" || e.Cursor == after })
+	d.noteAcked(after)
+	return nil
+}
+
+// acknowledgePointers acknowledges each pointer a page showed, each by
+// itself. The caller holds s.mu.
+func (s *messageStore) acknowledgePointers(ctx context.Context, account, receiver, contextName string, shown []messagePointer) error {
 	var err error
 	// An entry that expired since its page was read is skipped;
 	// collection may have replaced its body with a tombstone
@@ -650,13 +783,5 @@ func (s *messageStore) acknowledgeShown(ctx context.Context, account, receiver, 
 			return err
 		}
 	}
-	if err = s.at("records_acknowledged"); err != nil {
-		return err
-	}
-	d.LastAck, d.Cursor, d.Pointers, d.Earlier, d.Owner = after, "", []messagePointer{}, nil, ""
-	d.Acked = append(slices.DeleteFunc(d.Acked, func(c string) bool { return c == after }), after)
-	if len(d.Acked) > messageAckedCursors {
-		d.Acked = d.Acked[len(d.Acked)-messageAckedCursors:]
-	}
-	return nil
+	return s.at("records_acknowledged")
 }

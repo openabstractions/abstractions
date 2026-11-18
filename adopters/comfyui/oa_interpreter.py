@@ -26,7 +26,6 @@ anything is written. Standard library only.
 
 import contextlib
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -40,8 +39,6 @@ HELPER_FOLDER = "helper"
 PROGRAM = "python.exe"
 CONFIG = "pyvenv.cfg"
 STAMP = "source.json"
-ATOMIC_NAME = "oa_atomic/abstraction_cas.py"
-ATOMIC_SHA256 = "de4eb02654874eafae88d1085670666dffe445e4ca8670746c9e6562eec0b71b"
 UNSUPPORTED = "No app-local Python helper is packaged for this platform."
 
 _CONFIG_LIMIT = 64 * 1024
@@ -187,38 +184,46 @@ def _program_name(sources):
 
 
 def _write(path, text):
-    _atomic_file_owner().change(path, lambda previous: text.encode("utf-8"))
+    write_whole(path, text.encode("utf-8"))
 
 
-def _atomic_file_owner():
-    """The pinned standard-library CAS source staged beside this bootstrap."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ATOMIC_NAME)
+def write_whole(path, data):
+    """Replace path with data whole: a temporary file beside it is written and
+    flushed to disk, then renamed over path. A stop at any point leaves path
+    with its old bytes or its new bytes."""
+    folder = os.path.dirname(os.path.abspath(path))
+    handle, temporary = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=folder)
     try:
-        parent = os.path.dirname(path)
-        root = os.path.dirname(os.path.abspath(__file__))
-        while True:
-            if _reparse_point(parent):
-                raise InterpreterError("The atomic-file helper crosses a linked folder.")
-            if parent == root:
-                break
-            parent = os.path.dirname(parent)
-        info = os.lstat(path)
-        if not stat.S_ISREG(info.st_mode) or _reparse_point(path) or info.st_nlink != 1:
-            raise InterpreterError("The atomic-file helper is not a plain private file.")
-        with open(path, "rb") as stream:
-            data = stream.read(1024 * 1024 + 1)
-        if hashlib.sha256(data).hexdigest() != ATOMIC_SHA256:
-            raise InterpreterError("The atomic-file helper differs from the selected CAS source.")
-        spec = importlib.util.spec_from_file_location("oa_private_atomic_file", path)
-        owner = importlib.util.module_from_spec(spec)
-        exec(compile(data, path, "exec"), owner.__dict__)
-        return owner
-    except OSError as error:
-        raise InterpreterError("The atomic-file helper is unavailable.") from error
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        replace_whole(temporary, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(temporary)
+
+
+def replace_whole(temporary, target, tries=999):
+    """Rename temporary over target and flush the folder entry. A scanner or
+    indexer that holds target for a moment denies the rename; the rename is
+    tried again then."""
+    for attempt in range(tries):
+        try:
+            os.replace(temporary, target)
+            break
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+    with contextlib.suppress(OSError):
+        directory = os.open(os.path.dirname(os.path.abspath(target)), os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 def _copy(folder, home, sources):
-    atomic = _atomic_file_owner()
     for name, source in sorted(sources.items()):
         target = os.path.join(folder, name)
         handle, temporary = tempfile.mkstemp(prefix=name + ".", suffix=".copying", dir=folder)
@@ -230,7 +235,7 @@ def _copy(folder, home, sources):
             if _same_file(temporary, source):
                 raise InterpreterError("The copy of %s is the same file as the shared one." % source)
             try:
-                atomic._rename_over(atomic._native(temporary), atomic._native(target))
+                replace_whole(temporary, target)
             except PermissionError:
                 raise InterpreterError("%s is in use; close every ComfyUI and start it again to refresh the helper."
                                        % target) from None
@@ -319,7 +324,7 @@ def _sealed_profile(extension_folder):
                     if pin != {"bytes": status.st_size, "sha256": digest.hexdigest()}:
                         raise ValueError("helper member pin")
         required = {"__init__.py", "oa_interpreter.py", "oa_connect.py", "oa_relay.py", "oa_helper.py",
-                    ATOMIC_NAME, "oa_nodes/__init__.py", "oa_client/abstraction/ipc/__init__.py",
+                    "oa_nodes/__init__.py", "oa_client/abstraction/ipc/__init__.py",
                     "helper/python.exe", "application-manifest.json"}
         if actual != set(selected) or not required <= actual or not any(
                 name.startswith("helper/") and _PYTHON_DLL.fullmatch(name[len("helper/"):]) for name in actual):

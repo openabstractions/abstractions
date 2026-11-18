@@ -319,17 +319,17 @@ def to_record(record, *, program="", max_message_bytes=DEFAULT_MAX_MESSAGE_BYTES
 def undeliverable(error):
     """Whether no retry can deliver the record: it does not encode (the
     generated Refusal), or the transport refused it before sending because it
-    exceeds a frame (abstraction.ipc's FrameError with the invalid_argument
-    status and nothing transferred)."""
+    exceeds what the call can carry (abstraction.ipc's FrameError with the
+    too_large or invalid_argument status and nothing transferred)."""
     if isinstance(error, rec.Refusal):
         return True
     if type(error).__name__ != "FrameError":
         return False
     try:
-        from abstraction.ipc import FrameError, INVALID_ARGUMENT
+        from abstraction.ipc import FrameError, INVALID_ARGUMENT, TOO_LARGE
     except ImportError:
         return False
-    return isinstance(error, FrameError) and error.status == INVALID_ARGUMENT and not error.transferred
+    return isinstance(error, FrameError) and error.status in (INVALID_ARGUMENT, TOO_LARGE) and not error.transferred
 
 
 def failure_class(error):

@@ -15,8 +15,11 @@ import (
 func OwnFolders() []string {
 	var folders []string
 	if runtime.GOOS == "linux" {
-		// A preview's root install, then the package's folder in the home.
+		// A preview's root install.
 		folders = append(folders, "/opt/openabstractions")
+	}
+	if runtime.GOOS != "windows" {
+		// The package's folder in the home.
 		if root, err := layout.AccountInstallRoot(); err == nil {
 			folders = append(folders, root)
 		}

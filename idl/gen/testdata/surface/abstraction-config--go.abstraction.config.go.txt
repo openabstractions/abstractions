@@ -120,6 +120,7 @@ func (ReadOutcome) Known() bool
 type IgnoredFieldReason string
 const IgnoredFieldReasonUnknownKey
 const IgnoredFieldReasonInvalidName
+const IgnoredFieldReasonDamaged
 func IgnoredFieldReasonValues() []IgnoredFieldReason
 func (IgnoredFieldReason) IsKnown() bool
 func (IgnoredFieldReason) Known() bool
@@ -476,6 +477,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type ConfigReader interface
   Read(overrides RunOverrides) (Snapshot, error)
 type ConfigReaderTransport interface
@@ -579,6 +590,7 @@ func (ConfigEditorV2Dispatcher) WriteFrame(frame []byte) error
 func (ConfigEditorV2Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 func (ConfigEditorV2Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
+func ServiceReplyOutcome(frame []byte) (service, method, word string, refused bool)
 type ConfigObserverV2 interface
   Observe(cursor string, waitMs int64) (ConfigObservationV2, error)
   ObserveKeys(names []string, cursor string, waitMs int64) (ConfigObservationV2, error)

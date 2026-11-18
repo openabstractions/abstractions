@@ -9,6 +9,8 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	inference "github.com/openabstractions/abstraction-inference/go"
+	router "github.com/openabstractions/abstraction-router/go"
 )
 
 const providerDescriptionFrameLimit = 1 << 20
@@ -124,7 +126,51 @@ func (s *providerSupervisor) setEndpointReadingLocked(reading providerEndpointRe
 	// A changed engine binding changes the router's engines (provider
 	// engine guide), so it notifies as a changed description does.
 	changed := !bytes.Equal(s.endpointDescription, reading.raw) || !slices.Equal(s.accepted, reading.accepted) ||
-		!maps.Equal(describedEngineBindings(s.described), describedEngineBindings(reading.described))
+		!maps.Equal(describedEngineBindings(s.described), describedEngineBindings(reading.described)) ||
+		describedStoredText(s.described) != describedStoredText(reading.described)
 	s.described, s.accepted, s.endpointDescription = reading.described, reading.accepted, reading.raw
+	if reading.described != nil && s.describedRead != nil {
+		close(s.describedRead)
+		s.describedRead = nil
+	}
 	return changed
+}
+
+// describedStoredText reports whether a description's chat@4 entry states
+// router.StoredTextCapability. The statement grants nothing.
+func describedStoredText(described []wire.ServiceState) bool {
+	for _, service := range described {
+		if service.Contract == inference.ChatV4Contract {
+			return router.ReadsStoredText(service.Capabilities)
+		}
+	}
+	return false
+}
+
+// storedText is the host's router.Host.StoredText: what the provider's last
+// description states, unknown while none was read. A non-nil wait waits for
+// the next description until wait ends.
+func (s *providerSupervisor) storedText(wait context.Context) (reads, known bool) {
+	for {
+		s.mu.Lock()
+		if s.described != nil {
+			reads := describedStoredText(s.described)
+			s.mu.Unlock()
+			return reads, true
+		}
+		if wait == nil {
+			s.mu.Unlock()
+			return false, false
+		}
+		if s.describedRead == nil {
+			s.describedRead = make(chan struct{})
+		}
+		read := s.describedRead
+		s.mu.Unlock()
+		select {
+		case <-read:
+		case <-wait.Done():
+			return false, false
+		}
+	}
 }

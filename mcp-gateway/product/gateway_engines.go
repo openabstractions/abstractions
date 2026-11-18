@@ -1,6 +1,10 @@
 package product
 
-import "github.com/openabstractions/abstractions/mcp-gateway/gateway"
+import (
+	"context"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+)
 
 // GatewayEngines lends this package's engine tables to the gateway library
 // (gateway.EngineFacts), which phrases refusals and setup offers with them.
@@ -15,12 +19,14 @@ func (GatewayEngines) EngineInstallerTitle(engine string) (string, bool) {
 
 func (GatewayEngines) PictureEngineMissing(engine string) bool { return PictureEngineMissing(engine) }
 
-func (GatewayEngines) PictureSetupModel() (name, title, engine string, ok bool) {
-	name, title, engine = PictureSetupModel()
-	return name, title, engine, true
+func (GatewayEngines) PictureSetupModel(ctx context.Context) (name, title, engine string, ok bool) {
+	name, title, engine = PictureSetupModel(ctx)
+	return name, title, engine, name != ""
 }
 
-func (GatewayEngines) PictureSetupNeeds() (download, lease int64) { return PictureSetupNeeds() }
+func (GatewayEngines) PictureSetupNeeds(ctx context.Context) (download, lease int64) {
+	return PictureSetupNeeds(ctx)
+}
 
 func (GatewayEngines) VideoSetupModel() (name, title string, ok bool) { return videoSetupModel() }
 

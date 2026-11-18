@@ -8,11 +8,12 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="homepage.css">
   <link rel="stylesheet" href="current.css">
+  <script src="tabs.js" defer></script>
 </head>
 <body>
   <header class="site-header">
     <a class="brand" href="index.html"><img src="brand/mark-64.png" alt="" width="34" height="34"><span>OpenAbstractions</span></a>
-    <nav aria-label="Primary navigation"><a href="adopt.html" aria-current="page">Adopt</a><a href="cases.html">Cases</a><a href="whats-new.html">What's new</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Language support</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
+    <nav aria-label="Primary navigation"><a href="catalog.html">Catalog</a><a href="whats-new-091.html">What's new</a><a href="cases.html">Cases</a><span class="nav-devs-label">for developers</span><a href="adopt.html" aria-current="page">Adopt</a><a href="reference.html">Reference</a><a href="coverage.html">Language support</a><a href="catalogue.html">Capabilities</a><a href="https://github.com/openabstractions">GitHub</a></nav>
   </header>
   <main class="current-page">
     <section class="intro">
@@ -20,24 +21,23 @@
       <h1>Add one capability across operating systems, libraries, and services</h1>
       <p>Applications already use abstractions for files, windows, networks, and libraries. OA extends that idea to running capabilities such as downloads, model calls, logging, storage, configuration, and application tools. Choose the capability, add its client, run the OA service, and connect an available implementation.</p>
     </section>
-    <p class="status-note"><a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">OpenAbstractions 0.9.0 release notes</a> list available packages, included features and installation verification. For source integrations, <a href="coverage.html">Language support</a> shows which modules each language can call and the platform each call was checked on.</p>
+    <p class="status-note"><a href="https://github.com/openabstractions/redist/releases/tag/v0.9.1">OpenAbstractions 0.9.1 release notes</a> list available packages, included features and installation verification. For source integrations, <a href="coverage.html">Language support</a> shows which modules each language can call and the platform each call was checked on.</p>
     <nav class="reference-nav" aria-label="On this page"><a href="#install">Install OA</a><a href="#quickstart-title">Try a capability</a><a href="#ship">Ship OA with your app</a><a href="#comfyui-node">ComfyUI node</a><a href="#opencode-node">OpenCode</a><a href="#mcp">Connect an assistant</a><a href="reference.html#providers">Connect a provider</a><a href="threat-model.html">Security</a></nav>
 
     <h2 id="for-people">For people who use applications</h2>
     <h3 id="install">Install the shared runtime</h3>
-    <p><a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">Install OpenAbstractions 0.9.0</a>. The release notes list each asset's contents and package verification, including Panel availability.</p>
-    <p class="status-note">Get app integrations from Add more on the Panel's Apps page. Smart App Control can block the bundled llama.cpp engine and the official OpenCode installer. Read the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">known issues and upgrade checks</a> before upgrading.</p>
-    <p class="status-note">The <a href="https://github.com/openabstractions/redist/releases/tag/v0.8.0">0.8.0 upgrade notes</a> recorded agent MCP connection problems after upgrading from 0.4. The 0.8.1 release notes describe its upgrade checks and remaining limits.</p>
+    <p><a href="catalog.html">Catalog</a> lists OpenAbstractions 0.9.1 and every package for Windows, Mac and Linux, with its size, what it needs and its download. The <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.1">release notes</a> list each asset's contents and package verification.</p>
+    <p class="status-note">Read the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.1">known issues and upgrade checks</a> before upgrading.</p>
     <div class="page-grid">
-      <article class="page-card" id="install-windows"><h3>Windows</h3><p>For OpenAbstractions 0.9.0, download <a href="https://github.com/openabstractions/redist/releases/download/v0.9.0/OpenAbstractions-Setup-0.9.0.exe"><code>OpenAbstractions-Setup-0.9.0.exe</code></a> from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">release assets</a>, compare it with <a href="https://github.com/openabstractions/redist/releases/download/v0.9.0/SHA256SUMS"><code>SHA256SUMS</code></a> and run it. Setup installs the runtime and the Panel. On the Panel's Apps page, Add more offers the OpenCode integration and the OpenAbstractions integration for an existing ComfyUI. The x64 and ARM64 MSIs install the core runtime directly. They default to <em>Just me</em>. <em>Everyone</em> requires administrator access. Adding commands to PATH is optional.</p></article>
-      <article class="page-card" id="install-linux"><h3>Linux</h3><p>Linux packages come with 0.9.1. Until then, download the amd64 or ARM64 archive from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.8.1">0.8.1 release assets</a>, extract it and follow its <code>install.sh</code> instructions for the current user. See the release notes for installation verification and platform limits.</p></article>
-      <article class="page-card" id="install-macos"><h3>macOS</h3><p>Download <code>abstraction-0.9.0-macos-universal.pkg</code> from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">0.9.0 release assets</a>. Its notes identify the signing outcome and installation checks.</p></article>
+      <article class="page-card" id="install-windows"><h3>Windows</h3><p>Download <a href="https://github.com/openabstractions/redist/releases/download/v0.9.1/OpenAbstractions-Setup-0.9.1.exe"><code>OpenAbstractions-Setup-0.9.1.exe</code></a> from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.1">release assets</a>, compare it with <a href="https://github.com/openabstractions/redist/releases/download/v0.9.1/SHA256SUMS"><code>SHA256SUMS</code></a> and run it. Setup installs the runtime and the Panel. Each app's package comes after Setup; <a href="catalog.html#windows">Catalog</a> lists them. The x64 and ARM64 MSIs install the core runtime directly. They default to <em>Just me</em>. <em>Everyone</em> requires administrator access. Adding commands to PATH is optional.</p></article>
+      <article class="page-card" id="install-linux"><h3>Linux</h3><p>Download <code>openabstractions-0.9.1-linux-x64.tar.gz</code> from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.1">0.9.1 release assets</a>, extract it and run its <code>install.sh</code> for your own account. Put <code>OpenAbstractions-for-llama.cpp-0.9.1-linux-x64.tar.gz</code> beside it for chat models; <code>install.sh</code> installs both. <a href="catalog.html#linux">Catalog</a> lists the other Linux packages.</p></article>
+      <article class="page-card" id="install-macos"><h3>macOS</h3><p>Download <code>OpenAbstractions-0.9.1-macos-universal.pkg</code> from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.1">0.9.1 release assets</a>. Its notes identify the signing outcome and installation checks.</p></article>
     </div>
-    <p>The release notes state each asset's signing outcome and the architectures its installation was tested on. Check the downloads against the release <a href="https://github.com/openabstractions/redist/releases/download/v0.9.0/SHA256SUMS"><code>SHA256SUMS</code></a> before installing:</p>
+    <p>The release notes state each asset's signing outcome and the architectures its installation was tested on. Check the downloads against the release <a href="https://github.com/openabstractions/redist/releases/download/v0.9.1/SHA256SUMS"><code>SHA256SUMS</code></a> before installing:</p>
     <pre><code class="language-shell">sha256sum -c --ignore-missing SHA256SUMS</code></pre>
-    <p>In PowerShell, hash Setup and find its line in <a href="https://github.com/openabstractions/redist/releases/download/v0.9.0/SHA256SUMS"><code>SHA256SUMS</code></a>:</p>
-    <pre><code class="language-powershell">(Get-FileHash OpenAbstractions-Setup-0.9.0.exe -Algorithm SHA256).Hash.ToLower()
-Select-String -SimpleMatch OpenAbstractions-Setup-0.9.0.exe -Path SHA256SUMS</code></pre>
+    <p>In PowerShell, hash Setup and find its line in <a href="https://github.com/openabstractions/redist/releases/download/v0.9.1/SHA256SUMS"><code>SHA256SUMS</code></a>:</p>
+    <pre><code class="language-powershell">(Get-FileHash OpenAbstractions-Setup-0.9.1.exe -Algorithm SHA256).Hash.ToLower()
+Select-String -SimpleMatch OpenAbstractions-Setup-0.9.1.exe -Path SHA256SUMS</code></pre>
     <p>After installation, check the runtime from a terminal. If you left PATH unchanged, use the installed executable’s full path.</p>
     <pre><code class="language-shell">openabstractions status --json
 openabstractions probe all --json</code></pre>
@@ -62,7 +62,7 @@ openabstractions probe all --json</code></pre>
     </ul>
 
     <h3 id="after-installing">What changes after installing</h3>
-    <p>The runtime starts as a background service. On Windows, the Panel opens from the Start menu. The first time an application asks for a new permission, a popup shows the question. On Windows, get OpenCode and the OpenAbstractions integration for ComfyUI from Add more on the Panel's Apps page. The Device page shows storage by type, free space, the largest reported items and verified duplicates. <a href="adopters.html">See the application guide</a>.</p>
+    <p>The runtime starts as a background service. On Windows, the Panel opens from the Start menu. The first time an application asks for a new permission, a popup shows the question. The Apps page shows your apps. The Device page shows storage by type, free space, the largest reported items and verified duplicates. <a href="catalog.html">Open the Catalog</a>.</p>
     <div class="adopt-panel-figures">
       <figure>
         <a href="images/panel/status-windows-light.png" target="_blank" rel="noopener">
@@ -97,52 +97,84 @@ openabstractions probe all --json</code></pre>
     <h2 id="for-developers">For developers</h2>
     <section aria-labelledby="quickstart-title">
       <h3 id="quickstart-title">Quickstart: send a log record to OA</h3>
-      <p>This quickstart runs on Windows with Go 1.26 or newer. Your program sends one structured record to the shared log service, and the Panel shows it.</p>
+      <p>Your program sends one structured record to the shared log service, and the Panel shows it. The commands below are for Go 1.26 or newer on Windows; for the other languages, follow the setup in the table under <a href="#sdk-logging-examples">Run a logging example for your SDK</a>.</p>
       <ol class="compact-list">
         <li>Install the runtime with <a href="#install-windows">OpenAbstractions Setup</a>.</li>
-        <li>Create a module and add the logging client:
+        <li>Create a project and add the logging package. In Go:
           <pre><code class="language-shell">mkdir my-app
 cd my-app
 go mod init example.com/my-app
-go get github.com/openabstractions/abstraction-logging/go@v0.9.0</code></pre></li>
-        <li>Save this as <code>main.go</code>:
-          <pre><code class="language-go">package main
+go get github.com/openabstractions/abstraction-logging/go@v0.9.1</code></pre></li>
+        <li>Save this program, in Go as <code>main.go</code>:
+<!-- example: logging -->
+<div class="code-browser" data-tabs data-example="logging">
+  <div class="tab-list" role="tablist" aria-label="Logging examples">
+    <button id="tab-logging-go" type="button" role="tab" aria-selected="true" aria-controls="panel-logging-go" tabindex="0">Go</button>
+    <button id="tab-logging-python" type="button" role="tab" aria-selected="false" aria-controls="panel-logging-python" tabindex="-1">Python</button>
+    <button id="tab-logging-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-logging-cpp" tabindex="-1">C++</button>
+    <button id="tab-logging-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-logging-rust" tabindex="-1">Rust</button>
+    <button id="tab-logging-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-logging-javascript" tabindex="-1">JavaScript</button>
+  </div>
+  <div id="panel-logging-go" role="tabpanel" aria-labelledby="tab-logging-go">
+<!-- run: logging -->
+<pre><code class="language-go">package main
 
 import (
-    "context"
-    "fmt"
-    "log"
-    "log/slog"
-    "time"
+    &quot;log/slog&quot;
 
-    logging "github.com/openabstractions/abstraction-logging/go"
+    logging &quot;github.com/openabstractions/abstraction-logging/go&quot;
 )
 
 func main() {
-    h := logging.Default("my-app")
-    slog.SetDefault(slog.New(h))
-    slog.Info("worker started", "component", "indexer")
+    defer logging.Start(&quot;my-app&quot;).Stop()
+    slog.Info(&quot;worker started&quot;, &quot;component&quot;, &quot;indexer&quot;)
+}</code></pre>
+  </div>
+  <div id="panel-logging-python" role="tabpanel" aria-labelledby="tab-logging-python" hidden>
+<!-- run: logging -->
+<pre><code class="language-python">import logging
+from abstraction.logging.adopt import start
 
-    // Close drains the queued records before the program exits. With no OA
-    // runtime it returns the resolution error, and log.Fatal prints it.
-    ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-    defer cancel()
-    counts, err := h.Close(ctx)
-    if err != nil {
-        log.Fatal(err)
-    }
-    fmt.Printf("sent %d record to OA\n", counts.Written)
-}</code></pre></li>
-        <li>Build and run it:
+start(&quot;my-app&quot;)
+logging.getLogger(&quot;my-app&quot;).info(&quot;worker started&quot;, extra={&quot;component&quot;: &quot;indexer&quot;})</code></pre>
+  </div>
+  <div id="panel-logging-cpp" role="tabpanel" aria-labelledby="tab-logging-cpp" hidden>
+<!-- run: logging -->
+<pre><code class="language-cpp">#include &lt;abstraction/facade/logging_start.hpp&gt;
+
+int main() {
+    auto log = abstraction::facade::start_logging(&quot;my-app&quot;);
+    log.info(&quot;worker started&quot;, {{&quot;component&quot;, &quot;indexer&quot;}});
+}</code></pre>
+  </div>
+  <div id="panel-logging-rust" role="tabpanel" aria-labelledby="tab-logging-rust" hidden>
+<!-- run: logging -->
+<pre><code class="language-rust">fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let log = abstraction_facade_logging::start(&quot;my-app&quot;)?;
+    log.info(&quot;worker started&quot;, &amp;[(&quot;component&quot;, &quot;indexer&quot;)]);
+    Ok(())
+}</code></pre>
+  </div>
+  <div id="panel-logging-javascript" role="tabpanel" aria-labelledby="tab-logging-javascript" hidden>
+<!-- run: logging -->
+<pre><code class="language-javascript">import {start} from &#x27;@openabstractions/facade/logging&#x27;;
+
+const log = await start(&#x27;my-app&#x27;);
+log.info(&#x27;worker started&#x27;, {component: &#x27;indexer&#x27;});
+await log.close(5000);</code></pre>
+  </div>
+</div>
+<!-- /example -->
+</li>
+        <li>Build and run it. In Go:
           <pre><code class="language-powershell">go build -o app.exe .
 .\app.exe</code></pre></li>
-        <li>It prints:
-          <pre><code class="language-text">sent 1 record to OA</code></pre></li>
         <li>Open the Panel, go to <strong>Activity</strong> and expand <strong>Detailed log</strong>. The record reads <code>my-app: worker started</code>. Once your app is a registered application, <code>openabstractions logs --app NAME</code> prints its records in a terminal, and <code>--follow</code> keeps printing new ones.</li>
       </ol>
       <p>Next: <a href="https://github.com/openabstractions/abstraction-inference#get-a-model-then-chat">get a model, then chat</a>.</p>
       <p><a href="https://github.com/openabstractions/abstractions/tree/main/examples/logging-quickstart">Develop OA itself</a>: build the runtime from source, run it isolated beside the installed one and read history back.</p>
-      <h4>Run a logging example for your SDK</h4>
+      <p><a href="https://github.com/openabstractions/abstractions/tree/main/examples/notes-app">Give your app commands that agents call</a>: the Notes example in Go publishes its notes and three commands, and OpenAbstractions asks you before an agent edits or deletes a note. It builds on Windows with OpenAbstractions 0.9.1.</p>
+      <h4 id="sdk-logging-examples">Run a logging example for your SDK</h4>
       <p>Install OA from the release for your platform, then follow your SDK's setup instructions and run its logging example. Open <strong>Activity</strong> in the Panel and look for <code>worker started</code> in <strong>Detailed log</strong>.</p>
       <table class="example-table">
         <thead><tr><th>SDK</th><th>Setup</th><th>Example</th></tr></thead>
@@ -170,23 +202,137 @@ func main() {
       <article class="page-card"><h3>Models and inference</h3><p><strong>Model</strong> describes model lookup. <strong>Router</strong> selects eligible model servers. <strong>Inference</strong> carries chat, embeddings, speech, transcription, live sessions, and image generation.</p><p>A chat completion needs inference alone.</p><p>Example: a coding assistant keeps its chat API while OA changes the selected provider.</p></article>
       <article class="page-card"><h3>People, programs, and apps</h3><p><strong>Identity</strong> identifies the connected program and account. <strong>Rights</strong> chooses what that program may do. <strong>Asks</strong> carries specific human decisions. The facade can list visible apps and open a registered app with permission.</p><p>Example: the first time a program uses a saved credential, OA asks the person in the Panel, and the program's retry succeeds once they allow it.</p></article>
       <article class="page-card"><h3>For provider authors</h3><p><strong>Compare-and-set (CAS)</strong> replaces shared bytes only when they still match the version a provider read. <strong>Watch</strong> turns polled or pushed values into current snapshots, reports quiet after a chosen quiet period, and can collapse a burst into one settled callback.</p><p>Providers use these development utilities directly through their language packages. CAS has no behavioral contract page or capability claim.</p></article>
-      <article class="page-card"><h3>Explore the full catalogue</h3><p>The generated catalogue connects each responsibility to its contracts, language clients, source route, and recorded platform declaration.</p><p><a href="catalogue.html">Open the capability catalogue</a></p></article>
+      <article class="page-card"><h3>Capabilities</h3><p>The generated Capabilities page connects each responsibility to its contracts, language clients, source route, and recorded platform declaration.</p><p><a href="catalogue.html">Open Capabilities</a></p></article>
     </div>
     <h3>Resolve a service</h3>
-    <pre><code class="language-go">import (
+    <!-- example: write-a-log-record -->
+    <div class="code-browser" data-tabs data-example="write-a-log-record">
+      <div class="tab-list" role="tablist" aria-label="Write a log record">
+        <button id="tab-write-a-log-record-go" type="button" role="tab" aria-selected="true" aria-controls="panel-write-a-log-record-go" tabindex="0">Go</button>
+        <button id="tab-write-a-log-record-python" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-python" tabindex="-1">Python</button>
+        <button id="tab-write-a-log-record-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-cpp" tabindex="-1">C++</button>
+        <button id="tab-write-a-log-record-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-rust" tabindex="-1">Rust</button>
+        <button id="tab-write-a-log-record-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-javascript" tabindex="-1">JavaScript</button>
+      </div>
+      <div id="panel-write-a-log-record-go" role="tabpanel" aria-labelledby="tab-write-a-log-record-go">
+<pre><code class="language-go">package main
+
+import (
     &quot;context&quot;
+    &quot;fmt&quot;
+    &quot;log&quot;
+    &quot;log/slog&quot;
     &quot;time&quot;
 
     facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
+    logging &quot;github.com/openabstractions/abstraction-logging/go/abstraction/logging&quot;
 )
 
-ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-defer cancel()
+func main() {
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+    service, err := facade.Discover().ResolveService(ctx, &quot;abstraction.logging/sink@1&quot;, facade.Requirements{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    err = logging.NewSinkClient(service.Transport()).WithContext(ctx).Write(logging.Record{
+        Schema: 1,
+        Time:   logging.FormatTimestamp(time.Now()),
+        Level:  int64(slog.LevelInfo),
+        Msg:    &quot;worker started&quot;,
+        Attrs:  map[string]string{&quot;component&quot;: &quot;indexer&quot;},
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(&quot;record sent&quot;)
+}</code></pre>
+      </div>
+      <div id="panel-write-a-log-record-python" role="tabpanel" aria-labelledby="tab-write-a-log-record-python" hidden>
+<pre><code class="language-python">from datetime import datetime, timezone
 
-sink, err := facade.Discover().ResolveLoggingSink(
-    ctx,
-    facade.Requirements{Scope: facade.ScopeLocal},
-)</code></pre>
+from abstraction.facade.client import Machine
+from abstraction.logging import LEVEL_INFO, Record, SinkClient
+
+sink = SinkClient(Machine(timeout=30).resolve_service(&quot;abstraction.logging/sink@1&quot;))
+sink.write(Record(
+    schema=1,
+    time=datetime.now(timezone.utc).strftime(&quot;%Y-%m-%dT%H:%M:%S.%fZ&quot;),
+    level=LEVEL_INFO,
+    msg=&quot;worker started&quot;,
+    attrs={&quot;component&quot;: &quot;indexer&quot;},
+))
+print(&quot;record written&quot;)</code></pre>
+      </div>
+      <div id="panel-write-a-log-record-cpp" role="tabpanel" aria-labelledby="tab-write-a-log-record-cpp" hidden>
+<pre><code class="language-cpp">#include &lt;abstraction/facade/client.hpp&gt;
+#include &lt;abstraction/logging/rec.h&gt;
+
+#include &lt;chrono&gt;
+#include &lt;format&gt;
+#include &lt;iostream&gt;
+
+namespace facade = abstraction::facade;
+namespace logging = abstraction::logging;
+
+int main() {
+    facade::ResolutionClient resolver;
+    auto sink = facade::resolve_service&lt;logging::SinkService&gt;(resolver);
+    logging::Record record;
+    record.schema = 1;
+    const auto now = std::chrono::floor&lt;std::chrono::microseconds&gt;(std::chrono::system_clock::now());
+    record.time = std::format(&quot;{:%FT%TZ}&quot;, now);
+    record.level = logging::kLevelInfo;
+    record.msg = &quot;worker started&quot;;
+    record.attrs[&quot;component&quot;] = &quot;indexer&quot;;
+    // The service accepted the record; it may still be on its way to storage.
+    sink-&gt;write(record);
+    std::cout &lt;&lt; &quot;logged: &quot; &lt;&lt; record.msg &lt;&lt; &quot;\n&quot;;
+}</code></pre>
+      </div>
+      <div id="panel-write-a-log-record-rust" role="tabpanel" aria-labelledby="tab-write-a-log-record-rust" hidden>
+<pre><code class="language-rust">use abstraction_facade_logging::instant;
+use abstraction_facade_native::Scope;
+use abstraction_logging_api::{Record, Sink, SinkClient, LEVEL_INFO};
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let sink = abstraction_facade_native::discover().resolve_service(&quot;abstraction.logging/sink@1&quot;, vec![], Scope::Any)?;
+    SinkClient::new(&amp;sink)
+        .write(Record {
+            schema: 1,
+            time: instant(SystemTime::now()),
+            level: LEVEL_INFO,
+            msg: &quot;worker started&quot;.into(),
+            attrs: BTreeMap::from([(&quot;component&quot;.to_string(), &quot;indexer&quot;.to_string())]),
+            ..Default::default()
+        })
+        .map_err(|e| format!(&quot;{e:?}&quot;))?;
+    println!(&quot;record sent&quot;);
+    Ok(())
+}</code></pre>
+      </div>
+      <div id="panel-write-a-log-record-javascript" role="tabpanel" aria-labelledby="tab-write-a-log-record-javascript" hidden>
+<pre><code class="language-javascript">import {Machine} from &#x27;@openabstractions/facade&#x27;;
+import {NativeConnector} from &#x27;@openabstractions/ipc&#x27;;
+import {SinkClient, levelInfo, newRecord} from &#x27;@openabstractions/logging&#x27;;
+
+const machine = new Machine(null, {connector: new NativeConnector(), timeout: 30000});
+const sink = new SinkClient(await machine.resolveService(&#x27;abstraction.logging/sink@1&#x27;));
+await sink.write({
+    ...newRecord(),
+    schema: 1n,
+    time: new Date().toISOString(),
+    level: levelInfo,
+    msg: &#x27;worker started&#x27;,
+    attrs: {component: &#x27;indexer&#x27;},
+});
+// The sink took the record; this is no proof that it is on disk yet.
+console.log(&#x27;log record sent&#x27;);</code></pre>
+      </div>
+    </div>
+    <!-- /example -->
     <ol class="compact-list">
       <li>Choose an explicit deadline and execution scope.</li>
       <li>Request only the guarantees your feature requires.</li>
@@ -203,13 +349,13 @@ sink, err := facade.Discover().ResolveLoggingSink(
     <pre><code class="language-powershell">Get-ItemProperty "HKLM:\Software\OpenAbstractions\Abstraction" | Select-Object version, ipc_library</code></pre>
     <pre><code class="language-text">version ipc_library
 ------- -----------
-0.9.0   C:\Program Files\OpenAbstractions\tools\abstraction_ipc.dll</code></pre>
-    <p><strong>Check the version.</strong> Compare <code>version</code> with the lowest release your client modules need. Bundle runtime <code>0.9.0</code> with this release's client modules. <code>openabstractions status --json</code> reports whether each capability resolves, and exits with 0 when all of them do.</p>
-    <p><strong>Run Setup.</strong> Bundle <code>OpenAbstractions-Setup-0.9.0.exe</code> or download it from the release, check its SHA-256, and run it from your installer. Setup accepts the standard WiX Burn switches: <code>/passive</code> shows progress only, <code>/quiet</code> shows no window, <code>/norestart</code> defers a restart, and <code>/log &lt;file&gt;</code> writes a log. Setup installs the runtime for the whole machine and asks for administrator approval once.</p>
-    <pre><code class="language-powershell">OpenAbstractions-Setup-0.9.0.exe /passive /norestart /log oa-setup.log</code></pre>
+0.9.1   C:\Program Files\OpenAbstractions\tools\abstraction_ipc.dll</code></pre>
+    <p><strong>Check the version.</strong> Compare <code>version</code> with the lowest release your client modules need. Bundle runtime <code>0.9.1</code> with this release's client modules. <code>openabstractions status --json</code> reports whether each capability resolves, and exits with 0 when all of them do.</p>
+    <p><strong>Run Setup.</strong> Bundle <code>OpenAbstractions-Setup-0.9.1.exe</code> or download it from the release, check its SHA-256, and run it from your installer. Setup accepts the standard WiX Burn switches: <code>/passive</code> shows progress only, <code>/quiet</code> shows no window, <code>/norestart</code> defers a restart, and <code>/log &lt;file&gt;</code> writes a log. Setup installs the runtime for the whole machine and asks for administrator approval once.</p>
+    <pre><code class="language-powershell">OpenAbstractions-Setup-0.9.1.exe /passive /norestart /log oa-setup.log</code></pre>
     <p><strong>When the person declines.</strong> Setup exits with a nonzero code and installs nothing. Let your app install and start anyway. Each <code>Resolve*</code> call then returns a resolution error, and your app shows its OA features as unavailable until the person runs Setup.</p>
     <h3 id="comfyui-node">ComfyUI: install the node</h3>
-    <p>On Windows, get the OpenAbstractions integration for ComfyUI from Add more on the Panel's Apps page. It connects to a ComfyUI installation from ComfyUI's official source.</p>
+    <p>Install <a href="catalog.html#comfyui">OpenAbstractions for ComfyUI</a> on Windows. It connects to a ComfyUI installation from ComfyUI's official source.</p>
     <p>The node is an ordinary ComfyUI custom node, described by its own <code>pyproject.toml</code>. Its <code>[tool.comfy]</code> table holds the Comfy Registry fields: <code>PublisherId</code>, <code>DisplayName</code> and <code>requires-comfyui</code>, the lowest ComfyUI version the node has run against. A Comfy Registry listing waits for a publisher account.</p>
     <pre><code class="language-toml">[tool.comfy]
 PublisherId = "openabstractions"
@@ -217,8 +363,8 @@ DisplayName = "OpenAbstractions Downloads"
 requires-comfyui = ">=0.35.0"</code></pre>
     <p>If OA is not running, Manager keeps working as before and the node explains what is missing rather than failing silently.</p>
     <h3 id="opencode-node">OpenCode: one command</h3>
-    <p>On Windows, get OpenCode from Add more on the Panel's Apps page. If it stops working, turn it on again there.</p>
-    <p>The integration ships <code>configure.js</code>, and turning the integration on runs it for you. It reads the router's servable chat families through the runtime and writes or updates the <code>provider.&lt;id&gt;</code> block. If no default model is set, it also selects one of those families. Other configuration keys stay untouched, and running it again with nothing changed leaves the file unchanged. The installed copy is in <code>%LOCALAPPDATA%\Programs\OpenAbstractions\apps\opencode\plugin\0.8.1\</code>. The <a href="https://github.com/openabstractions/abstractions/tree/main/adopters/opencode">OpenCode adapter guide</a> lists its flags.</p>
+    <p>Install <a href="catalog.html#opencode">OpenAbstractions for OpenCode Connection</a>. If OpenCode stops working with OpenAbstractions, turn it on again on the Panel's Apps page.</p>
+    <p>The integration ships <code>configure.js</code>, and turning the integration on runs it for you. It reads the router's servable chat families through the runtime and writes or updates the <code>provider.&lt;id&gt;</code> block. If no default model is set, it also selects one of those families. Other configuration keys stay untouched, and running it again with nothing changed leaves the file unchanged. Each version installs in its own folder under <code>%LOCALAPPDATA%\Programs\OpenAbstractions\integrations\oa-opencode-integration\plugin\</code>. When OpenAbstractions Setup installs the package for everyone, the folder is under <code>%ProgramFiles%</code> instead. The <a href="https://github.com/openabstractions/abstractions/tree/main/adopters/opencode">OpenCode adapter guide</a> lists its flags.</p>
     <h3 id="mcp">Connect an assistant through the MCP gateway</h3>
     <p><a href="applications.html">How application MCP works</a>: the application model, shared state and action semantics, and current availability.</p>
     <p>The MCP gateway is a separate optional stdio program. When the selected asset includes it, an assistant launches it directly. The gateway source and guide describe its tools and permission model.</p>

@@ -36,7 +36,6 @@ const IPCClientMaxFrame
 const IPCWireMaxFrame
 const IPCDefaultCallBudgetMs
 const IPCIoIdleMs
-const IPCRequestMaxFrame
 const IPCTooLarge
 const IPCBusy
 type ProofRequirement struct

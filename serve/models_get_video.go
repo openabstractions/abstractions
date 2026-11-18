@@ -2,15 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -19,11 +21,13 @@ import (
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	"github.com/openabstractions/abstraction-download/go/archive"
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // pinnedFile is one file the runtime's download service fetches by its
@@ -31,152 +35,143 @@ import (
 type pinnedFile struct {
 	url, sha256, name string
 	size              int64
+	// keepCancelled ends the fetch when the newest attempt was cancelled,
+	// where a person's own request asks again under a derived key.
+	keepCancelled bool
 }
 
-// videoSetFiles are the downloads an sd-server video set needs: the pinned
-// stable-diffusion.cpp archive, then each of the set's files.
-func videoSetFiles(set modelhost.ModelSet, pin modelhost.EnginePin) []pinnedFile {
-	out := []pinnedFile{{url: pin.ArchiveURL, sha256: pin.ArchiveSHA256, size: pin.ArchiveSize, name: pin.Archive}}
-	for _, f := range set.Files {
-		out = append(out, pinnedFile{url: f.Source, sha256: f.SHA256, size: f.Size, name: f.Name})
+// offerFiles are the downloads of an offer: each of its files by its
+// SHA-256 from its first source.
+func offerFiles(offer registration.ModelOffer) []pinnedFile {
+	out := make([]pinnedFile, 0, len(offer.Files))
+	for _, f := range offer.Files {
+		var source string
+		if len(f.Sources) > 0 {
+			source = f.Sources[0].Locator
+		}
+		out = append(out, pinnedFile{url: source, sha256: strings.TrimPrefix(f.Artifact.Digest, "sha256:"), size: f.Artifact.Size, name: f.Name})
 	}
 	return out
 }
 
-// getVideoSet makes an sd-server video set ready on this computer
-// (models host --video-model SET --get): each file comes through a download
-// job of the runtime's download service by its SHA-256 (the service's
-// archive fills it when it holds it), the engine archive is staged with
-// modelhostd engine install, and the set's files are placed with modelhostd
-// models install. It returns the staged sd-server. A file with no publisher
-// download, such as LTX-2.5's Q8_0 encoder, comes from the download service
-// when it holds a copy, and is otherwise converted from its source file by
-// the staged sd-cli, proved again just before it runs (setGetter.place).
-func getVideoSet(w *waiting, command string, source endpointSource, machine *client.Machine, setName, hostProgram, state, credential string, output io.Writer) (string, error) {
-	set, ok := modelhost.ModelSetFor(router.ProfileVideo, setName)
+// installedVideoOffer is the installed packages' video offer named set and
+// its package's name; tests replace it.
+var installedVideoOffer = product.InstalledVideoOffer
+
+// getVideoSet downloads the files of the installed engine package's video
+// offer named setName (models host --video-model SET --get): one download
+// job per file by its SHA-256, submitted as the person who runs the
+// command, so a job an earlier version started under the same request goes
+// on. The package's own engine serves the model; nothing is staged here. A
+// file an earlier version placed in the models folder, or a set this
+// computer already serves, is not fetched again.
+func getVideoSet(w *waiting, command string, source endpointSource, machine *client.Machine, setName, credential string, output io.Writer) error {
+	set, pkg, ok := installedVideoOffer(setName)
 	if !ok {
-		return "", &exitError{exitRefusedCall, fmt.Errorf("%s: no video model set is named %q", command, setName)}
-	}
-	pin, ok := modelhost.PinnedVideoEngine(runtime.GOOS, runtime.GOARCH)
-	if !ok {
-		return "", &exitError{exitRefusedCall, fmt.Errorf("%s: no reviewed stable-diffusion.cpp release runs on this computer", command)}
-	}
-	if hostProgram == "" {
-		return "", &exitError{exitNotResolved, fmt.Errorf("%s: modelhostd is not beside this command; pass --program", command)}
+		return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: no installed engine package offers a video model named %q; install its package with openabstractions engine install", command, setName)}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
-	folder := filepath.Join(modelhost.ModelsRoot(home), set.Name)
-	staging, err := os.MkdirTemp("", "oa-video-engine-")
-	if err != nil {
-		return "", &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
-	}
-	defer os.RemoveAll(staging)
-	files := videoSetFiles(set, pin)
-	engine := files[0]
-	if _, err := fmt.Fprintf(output, "getting %s (%s) %s\n", engine.name, humanBytes(engine.size), sourceOf(downloadServiceHolds, engine)); err != nil {
-		return "", err
-	}
-	if err := fetchPinned(w, command, source, machine, engine, filepath.Join(staging, engine.name), "", fileProgress(output, engine)); err != nil {
-		return "", err
-	}
-	installArgs := []string{"engine", "install", "--kind", "sdcpp", "--archive", filepath.Join(staging, pin.Archive)}
-	if state != "" {
-		installArgs = append(installArgs, "--state", state)
-	}
-	said, err := runModelHost(hostProgram, installArgs)
-	if err != nil {
-		return "", &exitError{exitNotResolved, fmt.Errorf("%s: staging stable-diffusion.cpp %s: %w", command, pin.Release, err)}
-	}
-	_, program, found := strings.Cut(said, "pass --video-engine ")
-	program = strings.TrimSpace(program)
-	if !found || !filepath.IsAbs(program) {
-		return "", &exitError{exitNotResolved, fmt.Errorf("%s: modelhostd engine install named no engine", command)}
+	folder := filepath.Join(modelplace.ModelsRoot(home), set.Model)
+	rides := credentialRides("", nil)
+	if credential != "" {
+		holder, err := resolveCredentialHolder(machine, source, command, w)
+		if err != nil {
+			return err
+		}
+		record, err := findCredential(w, holder, command, credential)
+		if err != nil {
+			return err
+		}
+		rides = credentialRides(credential, record.Scope.Targets)
 	}
 	g := setGetter{
-		fetch: func(f pinnedFile, dest, credential string) error {
-			return fetchPinned(w, command, source, machine, f, dest, credential, fileProgress(output, f))
+		rides: rides,
+		fetch: func(f pinnedFile, _, credential string) error {
+			return fetchPinned(w, command, source, machine, f, "", credential, fileProgress(output, f))
 		},
 		holds:   downloadServiceHolds,
-		derived: derivedSource,
-		files:   programfiles.NewVerifier(programfiles.Options{}),
+		served:  func() bool { return setServed(w, machine, set.Model) },
 		command: command,
 		output:  output,
 	}
-	engineTree := convertEngine(filepath.Dir(program), pin)
-	for _, f := range files[1:] {
-		dest := filepath.Join(folder, f.name)
-		if same, _ := fileIs(dest, f); same {
-			continue
-		}
-		if err := g.place(f, dest, engineTree, credential); err != nil {
-			return "", err
-		}
+	title, _ := product.VideoOfferWords(set)
+	fetched, err := g.getFiles(offerFiles(set), folder)
+	if err != nil {
+		return err
 	}
-	placeArgs := []string{"models", "install", "--kind", "sdcpp", "--set", set.Name, "--from", folder}
-	if state != "" {
-		placeArgs = append(placeArgs, "--state", state)
+	if !fetched {
+		_, err = fmt.Fprintf(output, "%s is ready: %s already serves it\n", title, pkg)
+		return err
 	}
-	if _, err := runModelHost(hostProgram, placeArgs); err != nil {
-		return "", &exitError{exitNotResolved, fmt.Errorf("%s: placing the %s files: %w", command, set.Name, err)}
-	}
-	_, err = fmt.Fprintf(output, "%s is ready: stable-diffusion.cpp %s at %s, its files in %s\n", set.DisplayTitle(), pin.Release, program, folder)
-	return program, err
+	_, err = fmt.Fprintf(output, "%s is downloaded; %s serves it\n", title, pkg)
+	return err
 }
 
 // setGetter gets a set's files: fetch runs one download job by SHA-256,
-// holds asks whether the download service's archive lists a copy, derived
-// names the file a set file is made from, and files proves the engine
-// folder before sd-cli converts.
+// rides names the credential a source carries, and holds asks whether the
+// download service's archive lists a copy.
 type setGetter struct {
-	fetch   func(f pinnedFile, dest, credential string) error
-	holds   func(f pinnedFile) bool
-	derived func(f pinnedFile) (pinnedFile, bool)
-	files   *programfiles.Verifier
+	fetch func(f pinnedFile, dest, credential string) error
+	// rides is the credential a source's URL carries, or "".
+	rides func(source string) string
+	holds func(f pinnedFile) bool
+	// served reports whether the set already starts on this PC.
+	served  func() bool
 	command string
 	output  io.Writer
 }
 
-// place makes dest hold f. A file with a publisher download comes through a
-// download job. A derived file comes from the download service's copy when
-// its archive lists one; otherwise, and when that copy cannot be given, it
-// is converted from its source file (deriveFile).
-func (g setGetter) place(f pinnedFile, dest string, engine programfiles.Tree, credential string) error {
-	from, derived := g.derived(f)
-	if !derived {
-		if _, err := fmt.Fprintf(g.output, "getting %s (%s) %s\n", f.name, humanBytes(f.size), sourceOf(g.holds, f)); err != nil {
-			return err
-		}
-		return g.fetch(f, dest, credentialFor(f.url, credential))
-	}
-	if g.holds(f) {
-		if _, err := fmt.Fprintf(g.output, "getting %s (%s) from the download archive\n", f.name, humanBytes(f.size)); err != nil {
-			return err
-		}
-		// The derived file's source is the gated file it is made from. The
-		// job carries no credential, so that source refuses it at once and
-		// only the archive can give the pinned bytes.
-		err := g.fetch(f, dest, "")
-		if err == nil {
-			return nil
-		}
-		if _, err := fmt.Fprintf(g.output, "the download archive did not give %s (%v); making it\n", f.name, err); err != nil {
-			return err
+// getFiles makes folder hold every file of files that is not already
+// there. When one is missing and the set is already served, it fetches
+// nothing and reports false: the package has what it starts from, and the
+// files it was made from stay where the publisher keeps them.
+func (g setGetter) getFiles(files []pinnedFile, folder string) (bool, error) {
+	var missing []pinnedFile
+	for _, f := range files {
+		if same, _ := fileIs(filepath.Join(folder, f.name), f); !same {
+			missing = append(missing, f)
 		}
 	}
-	return g.derive(f, from, dest, engine, credential)
+	if len(missing) == 0 {
+		return true, nil
+	}
+	if g.served != nil && g.served() {
+		return false, nil
+	}
+	for _, f := range missing {
+		if err := g.place(f, filepath.Join(folder, f.name)); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
-// derivedSource is the publisher file f is converted from when no
-// publisher serves f itself.
-func derivedSource(f pinnedFile) (pinnedFile, bool) {
-	from, ok := modelhost.Derived(modelhost.VideoModelFile{SHA256: f.sha256})
-	if !ok {
-		return pinnedFile{}, false
+// setServed reports whether this PC's router already starts model
+// for video: its pick is resident or would load. An unreadable router reads
+// as not served, and the files are fetched.
+func setServed(w *waiting, machine *client.Machine, model string) bool {
+	call, done := w.call()
+	defer done()
+	routes, err := machine.ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
+	if err != nil {
+		return false
 	}
-	return pinnedFile{url: from.Source, sha256: from.SHA256, size: from.Size, name: from.Name}, true
+	pick, err := routes.WithContext(call).Pick(routerclient.PickRequest{Model: model, Profile: "video", Fresh: true})
+	if err != nil {
+		return false
+	}
+	return slices.Contains([]string{"resident", "would-load"}, pick.Decision.Verdict)
+}
+
+// place makes dest hold f through one download job.
+func (g setGetter) place(f pinnedFile, dest string) error {
+	if _, err := fmt.Fprintf(g.output, "getting %s (%s) %s\n", f.name, humanBytes(f.size), sourceOf(g.holds, f)); err != nil {
+		return err
+	}
+	return g.fetch(f, dest, g.credentialOf(f.url))
 }
 
 // fileIs reports whether path already holds f: its size, then its SHA-256.
@@ -206,19 +201,62 @@ func downloadServiceHolds(f pinnedFile) bool {
 	return archive.Holds(want)
 }
 
-// credentialFor is the credential a source needs: Lightricks' repository on
-// Hugging Face is gated, so its files carry the person's named credential.
-func credentialFor(source, credential string) string {
-	u, err := url.Parse(source)
-	if err != nil || u.Host != "huggingface.co" || !strings.HasPrefix(u.Path, "/Lightricks/") {
+// credentialOf is the credential the source URL carries, or "".
+func (g setGetter) credentialOf(source string) string {
+	if g.rides == nil {
 		return ""
 	}
-	return credential
+	return g.rides(source)
 }
+
+// credentialRides gives, for a source URL, the person's named credential
+// when the source's host equals one of the credential's own scope hosts
+// (CRED-A3: lower case, trailing dot removed) and the source's port is the
+// one that scope host was saved for: a scope host without a port stands for
+// the https port. Every other host and port, and any host holding a byte
+// above 0x7F, gives "". Download applies the credential only after the
+// open source before it answers 401 or 403, and asks the credential's
+// applier again for each redirect hop.
+func credentialRides(credential string, targets []string) func(source string) string {
+	type hostPort struct{ host, port string }
+	scopes := make([]hostPort, 0, len(targets))
+	for _, t := range targets {
+		host, port := t, credentialSchemePort
+		if h, p, err := net.SplitHostPort(t); err == nil {
+			host, port = h, p
+		}
+		scopes = append(scopes, hostPort{strings.TrimSuffix(strings.ToLower(host), "."), port})
+	}
+	return func(source string) string {
+		u, err := url.Parse(source)
+		if credential == "" || err != nil || u.Scheme != "https" {
+			return ""
+		}
+		host := u.Hostname()
+		for i := 0; i < len(host); i++ {
+			if host[i] > 0x7F {
+				return ""
+			}
+		}
+		port := u.Port()
+		if port == "" {
+			port = "443"
+		}
+		if slices.Contains(scopes, hostPort{strings.TrimSuffix(strings.ToLower(host), "."), port}) {
+			return credential
+		}
+		return ""
+	}
+}
+
+// credentialSchemePort is the port a saved credential's scope host without
+// a port stands for. Tests that serve https on another port replace it.
+var credentialSchemePort = "443"
 
 // fetchPinned runs one download job for f, as openabstractions download
 // does, and gives the verified result the name dest: a hard link from the
 // job service where it can make one, else a copy hashed before the rename.
+// With dest "" the result stays in the download service.
 // sourceOf names where f comes from: the download archive when its listing
 // holds f, else the publisher on the internet.
 func sourceOf(holds func(pinnedFile) bool, f pinnedFile) string {
@@ -247,6 +285,13 @@ func fileProgress(output io.Writer, f pinnedFile) func(*api.OperationSnapshot) e
 	}
 }
 
+// afterCancelledKey is the request key a download asks under after the
+// attempt of key was cancelled.
+func afterCancelledKey(key string, attempt int64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00cancelled\x00%d", key, attempt)))
+	return "download-" + hex.EncodeToString(sum[:])[:32]
+}
+
 func fetchPinned(w *waiting, command string, source endpointSource, machine *client.Machine, f pinnedFile, dest, credential string, progress func(*api.OperationSnapshot) error) error {
 	// OA names the credential only after the same file answers 401 or 403
 	// without it, so a public file lands open and any app naming it may
@@ -273,7 +318,7 @@ func fetchPinned(w *waiting, command string, source endpointSource, machine *cli
 		return err
 	}
 	call, done := w.call()
-	window, err := jobs.GetHistoryWindow(call)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(call).GetHistoryWindow()
 	done()
 	if err != nil {
 		return notResolved(command, source, err)
@@ -283,30 +328,55 @@ func fetchPinned(w *waiting, command string, source endpointSource, machine *cli
 	if err != nil {
 		return err
 	}
-	latest, err := latestAttempt(w, command, operations, submission.Identity)
-	if err != nil {
-		return err
+	// A cancelled job takes no further attempt under its key; the next run
+	// asks under a key derived from the cancelled one, the same on every
+	// run, and follows that chain to its newest key.
+	var latest attemptEvidence
+	for range maxAttemptProbe {
+		latest, err = latestAttempt(w, command, operations, submission.Identity)
+		if err != nil {
+			return err
+		}
+		if !latest.found || latest.snapshot == nil || latest.snapshot.State != api.WorkStateCancelled {
+			break
+		}
+		next := afterCancelledKey(submission.Identity.Key, latest.attempt)
+		if f.keepCancelled {
+			after := submission.Identity
+			after.Key = next
+			later, err := latestAttempt(w, command, operations, after)
+			if err != nil {
+				return err
+			}
+			if !later.found {
+				return terminalExit(command, latest.snapshot)
+			}
+		}
+		submission.Identity.Key = next
 	}
 	submission.Identity.Attempt = latest.attempt
-	if latest.found && (latest.sealed || latest.snapshot != nil && (latest.snapshot.State == api.WorkStateFailed || latest.snapshot.State == api.WorkStateCancelled)) {
+	if latest.found && (latest.sealed || latest.snapshot != nil && latest.snapshot.State == api.WorkStateFailed) {
 		submission.Identity.Attempt++
 	}
 	if _, err := submit(w, command, jobs, submission); err != nil {
 		return err
 	}
-	snapshot, err := follow(w, command, operations, submission.Identity, progress)
+	snapshot, err := follow(w, command, operationsFollower{operations}, submission.Identity, progress)
 	if err != nil {
 		return err
 	}
 	if err := terminalExit(command, snapshot); err != nil {
 		return err
 	}
+	if dest == "" {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	if linkResults {
 		call, done = w.call()
-		linked, err := operations.LinkResult(call, submission.Identity, dest)
+		linked, err := api.NewOperationControlClient(operations.Transport()).WithContext(call).LinkResult(submission.Identity, dest)
 		done()
 		if err == nil && linked.Outcome == api.LinkOutcomeLinked {
 			return nil

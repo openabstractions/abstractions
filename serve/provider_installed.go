@@ -229,7 +229,7 @@ func (h *installedStores) held(ctx context.Context, stores []string, report func
 						}
 						continue
 					}
-					out = append(out, router.HeldObject{Store: store, Names: []string{model.Model},
+					out = append(out, router.HeldObject{Store: store, Names: []string{model.Model}, Size: file.Size,
 						Digest: "sha256:" + digest, Evidence: content.EvidenceHashed})
 				}
 			}

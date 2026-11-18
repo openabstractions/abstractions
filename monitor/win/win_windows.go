@@ -3,6 +3,7 @@ package win
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -264,6 +265,10 @@ type Window struct {
 
 	// copyData answers a WM_COPYDATA on the UI thread; nil ignores it.
 	copyData func(kind uintptr, data []byte) bool
+
+	// closing answers the person's close (WM_CLOSE) on the UI thread; true
+	// keeps the window. nil closes it.
+	closing func() bool
 
 	mu     sync.Mutex
 	queued []func()
@@ -578,6 +583,28 @@ func Windowed() bool {
 // taskdialog_windows.go sets it there.
 var dismissOnEndSession = func() {}
 
+var (
+	endSessionMu    sync.Mutex
+	endSessionHooks []func()
+)
+
+// OnEndSession runs f when the session end commits or Restart Manager closes
+// one of this process's windows, before that window closes.
+func OnEndSession(f func()) {
+	endSessionMu.Lock()
+	defer endSessionMu.Unlock()
+	endSessionHooks = append(endSessionHooks, f)
+}
+
+func endingSession() {
+	endSessionMu.Lock()
+	hooks := slices.Clone(endSessionHooks)
+	endSessionMu.Unlock()
+	for _, f := range hooks {
+		f()
+	}
+}
+
 func dispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 	live.Lock()
 	w := byHwnd[syscall.Handle(hwnd)]
@@ -591,10 +618,15 @@ func dispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 1
 	case 0x0016: // WM_ENDSESSION: FALSE is a cancelled shutdown.
 		if wparam != 0 {
+			endingSession()
 			dismissOnEndSession()
 			w.Close()
 		}
 		return 0
+	case 0x0010: // WM_CLOSE: the person's close.
+		if w.closing != nil && w.closing() {
+			return 0
+		}
 	case wmDestroy:
 		w.unhookDesktopSwitches()
 		if w.sessionChange != nil {
@@ -630,6 +662,9 @@ func dispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 		}
 		return 0
 	case wmCopyData:
+		if kind, data := receiveCopyData(lparam); kind == showHandoffKind && data != nil {
+			return showOnRequest(w.visible, w.minimized, w.show)
+		}
 		if w.copyData != nil {
 			kind, data := receiveCopyData(lparam)
 			if data != nil && w.copyData(kind, data) {

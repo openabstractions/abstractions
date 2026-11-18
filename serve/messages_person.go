@@ -123,9 +123,9 @@ func (d *applicationDirectory) retainPersonOperator(ctx context.Context, call *l
 // successful reply. A pending start never dispatches. Activity records the stop.
 // It withdraws no permit and changes no message.
 // messageStopRunsInApp is the stop refusal for a turn the receiving app runs
-// in its own process. A Panel of 0.9.0 or 0.9.1 preview 4 knows the reason
-// only as runs_in_codex: it shows its general "couldn't confirm" line for this
-// word, and the message record stays as it was.
+// in its own process. A Panel of 0.9.0 or 0.9.1 preview 4 shows its general
+// "couldn't confirm" line for this word, and the message record stays as it
+// was.
 const messageStopRunsInApp = "runs_in_app"
 
 func (h *applicationsHost) stopMessageStartForPerson(ctx context.Context, id string) msg.StopResult {

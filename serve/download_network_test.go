@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -38,7 +39,7 @@ func TestDownloadUnmeteredIsUnmetWithoutACostSource(t *testing.T) {
 	source := served(t, []byte("never fetched"))
 	var out, diagnostics bytes.Buffer
 	err := downloadCommand(withRuntimeProgram(t, []string{source, "--unmetered", "--endpoint", endpoint, "--json", "--timeout", "30s"}), &out, &diagnostics)
-	exit := assertExit(t, err, exitNotResolved, "download --unmetered without a cost source")
+	exit := assertExit(t, err, oasetup.ExitNotResolved, "download --unmetered without a cost source")
 	if !strings.Contains(exit.Error(), "unmet_requirements") {
 		t.Fatalf("refusal does not name the unmet guarantee: %v", exit)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"runtime"
 	"strings"
 	"testing"
@@ -29,8 +30,8 @@ func TestModelsHostSaysNativeProvidersAreUnavailableOnMacOS(t *testing.T) {
 	t.Cleanup(func() { nativeProviderLimit = saved })
 	nativeProviderLimit = nativeProviderLimitOn("darwin")
 	var output, diagnostics bytes.Buffer
-	err := modelsCommand([]string{"host", "store/object", "--engine", "/absolute/llama-server"}, &output, &diagnostics)
-	assertExit(t, err, exitRefusedCall, "models host on macOS")
+	err := modelsCommand([]string{"host", "store/object"}, &output, &diagnostics)
+	assertExit(t, err, oasetup.ExitRefusedCall, "models host on macOS")
 	if !strings.Contains(err.Error(), "native providers are not available on macOS: their caller check needs an XPC endpoint") || output.Len() != 0 {
 		t.Fatalf("models host on macOS: %v output=%q", err, output.String())
 	}

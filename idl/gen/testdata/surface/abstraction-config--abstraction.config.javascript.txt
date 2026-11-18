@@ -38,6 +38,7 @@ class DispatchError
 enum IgnoredFieldReason
   UnknownKey
   InvalidName
+  Damaged
 enum KeyRefusalReason
   NotGranted
   UnknownKey
@@ -47,6 +48,8 @@ enum KeyState
   Locked
   Ignored
   Pending
+class ListRefusal
+class ListRestart
 enum Location
   Machine
   User

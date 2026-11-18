@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"time"
 )
 
@@ -15,8 +16,8 @@ const (
 	applicationPresenceEndLimit  = 512
 )
 
-// One receiver context's most recent presence end. Codex runs one helper per
-// chat, so ends are kept per context rather than per application.
+// One receiver context's most recent presence end. A host may run one helper
+// per chat, so ends are kept per context rather than per application.
 type applicationPresenceEnd struct {
 	Kind, Application, Context string
 	At                         time.Time
@@ -27,6 +28,21 @@ func (d *applicationDirectory) recordPresenceEndLocked(l applicationLease, kind 
 		d.presenceEnds = map[string]applicationPresenceEnd{}
 	}
 	d.movedHelperPresenceEndedLocked(l, kind)
+	if kind == applicationPresenceWithdrawn {
+		// A helper that withdraws ends normally: a chat handed to it is
+		// no longer its predecessor's. Its process is the lease's own, or
+		// that of the chat inboxes it opened on the lease.
+		if l.hasProcess {
+			d.reconnectHandedEndLocked(l.application, "", l.process, "the chat's new helper withdrew")
+		}
+		if d.nativeInboxes != nil {
+			for _, row := range d.nativeInboxes.rows {
+				if row.instance == l.value.Instance && row.application == l.application && row.process.PID > 0 {
+					d.reconnectHandedEndLocked(l.application, "", row.process, "the chat's new helper withdrew")
+				}
+			}
+		}
+	}
 	at := d.now()
 	for _, c := range l.value.Contexts {
 		d.presenceEnds[l.application+"\x00"+c.Name] = applicationPresenceEnd{Kind: kind, Application: l.application, Context: c.Name, At: at}
@@ -115,8 +131,13 @@ func (d *applicationDirectory) agentImageFollowing(ctx context.Context, applicat
 		return false
 	}
 	defer d.mu.RUnlock()
+	return d.agentImageFollowingLocked(application, program, key)
+}
+
+// agentImageFollowingLocked is agentImageFollowing under the directory lock.
+func (d *applicationDirectory) agentImageFollowingLocked(application, program, key string) bool {
 	m, ok := d.unconfirmed[application]
-	if !ok || !enrolledMark(m) || !samePrograms(m.Program, program) {
+	if !ok || !enrolledMark(m) || !oasetup.SamePrograms(m.Program, program) {
 		return false
 	}
 	declined, ok := d.followDeclined[application]
@@ -124,11 +145,14 @@ func (d *applicationDirectory) agentImageFollowing(ctx context.Context, applicat
 }
 
 // declineFollowLocked records that name's enrollment does not follow the
-// file with key, and decides its waiting messages again.
-func (d *applicationDirectory) declineFollowLocked(name, key string) {
+// file with key for the reason why, and decides its waiting messages and
+// chats again.
+func (d *applicationDirectory) declineFollowLocked(name, key, why string) {
 	if d.followDeclined == nil {
 		d.followDeclined = map[string]string{}
 	}
 	d.followDeclined[name] = key
+	delete(d.followAsked, name)
+	d.reconnectsDeclinedLocked(name, why)
 	d.recheckMessageReceiverLocked(name)
 }

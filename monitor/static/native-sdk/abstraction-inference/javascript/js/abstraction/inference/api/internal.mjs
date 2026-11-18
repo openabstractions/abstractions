@@ -402,6 +402,14 @@ export const ChatHistoryOutcome = Object.freeze({
   Unavailable: "unavailable",
 });
 
+export const TimingOutcome = Object.freeze({
+  Available: "available",
+  Unknown: "unknown",
+  Invalid: "invalid",
+  Forbidden: "forbidden",
+  Unavailable: "unavailable",
+});
+
 export const PreloadOutcome = Object.freeze({
   Evaluated: "evaluated",
   Loaded: "loaded",
@@ -516,6 +524,12 @@ export const AuditOutcome = Object.freeze({
   Invalid: "invalid",
   Forbidden: "forbidden",
   Unavailable: "unavailable",
+});
+
+export const CostBasis = Object.freeze({
+  Reported: "reported",
+  Listed: "listed",
+  Subscription: "subscription",
 });
 
 export const ProgramBudgetReadOutcome = Object.freeze({
@@ -1897,7 +1911,7 @@ function writeServedBy(out, v, depth) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engineVersion)) throw new Refusal("bad_value",0);
   { const n = v.resources.length; if (n > 16) throw new Refusal("bad_value",0); }
   if (Array.isArray(v.resources)) { for (const oaElement of v.resources) { if (typeof oaElement === "string") {
-  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
   } } }
   if (Array.isArray(v.resources)) { for (const oaElement of v.resources) { if (typeof oaElement === "string") {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
@@ -3070,6 +3084,48 @@ function writeChatHistoryRead(out, v, depth) {
   pad(out, depth);
   out.byte(0x7d);
   encodedCounter.check(out.b, 1048576);
+}
+
+function writeTiming(out, v, depth) {
+  if (v.loadMs !== undefined && (typeof v.loadMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.loadMs !== undefined && v.loadMs !== null && (v.loadMs < -9223372036854775808n || v.loadMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  if (v.loadMs !== undefined && v.loadMs !== null) {
+  if (v.loadMs < 0n || v.loadMs > 9223372036854775807n) throw new Refusal("bad_value",0);
+  }
+  out.byte(0x7b);
+  let first = true;
+  if (v.loadMs !== undefined) {
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "load_ms");
+    out.ascii(": ");
+    num(out, v.loadMs);
+  }
+  if (!first) { out.byte(0x0a); pad(out, depth); }
+  out.byte(0x7d);
+}
+
+function writeTimingRead(out, v, depth) {
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "available" && v.outcome !== "unknown" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  if (v.timing !== undefined && v.timing !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timing");
+    out.ascii(": ");
+    writeTiming(out, v.timing, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
 }
 
 function writePreloadReply(out, v, depth) {
@@ -4738,8 +4794,13 @@ function writeRequestEntry(out, v, depth) {
   } } }
   { const n = ENC.encode(v.selection).length; if (n > 64) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.selection)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.hostReason).length; if (n !== 0 && (n < 1 || n > 1024)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.hostReason)) throw new Refusal("bad_value",0);
     if (v.placement !== null) {
     if (typeof v.placement !== "string") throw new Refusal("wrong_type",0);
+    }
+    if (v.costBasis !== null) {
+    if (typeof v.costBasis !== "string") throw new Refusal("wrong_type",0);
     }
   out.byte(0x7b);
   out.byte(0x0a);
@@ -4778,6 +4839,38 @@ function writeRequestEntry(out, v, depth) {
     esc(out, "placement");
     out.ascii(": ");
     esc(out, v.placement);
+  }
+  if (v.cost !== undefined && v.cost !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "cost");
+    out.ascii(": ");
+    writeCost(out, v.cost, depth + 1);
+  }
+  if (v.costBasis !== undefined && v.costBasis !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "cost_basis");
+    out.ascii(": ");
+    esc(out, v.costBasis);
+  }
+  if (v.servedBy !== undefined && v.servedBy !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "served_by");
+    out.ascii(": ");
+    writeServedBy(out, v.servedBy, depth + 1);
+  }
+  if (v.hostReason !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "host_reason");
+    out.ascii(": ");
+    esc(out, v.hostReason);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -5952,6 +6045,19 @@ function writeOAImageCancelArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAImageGetTimingArguments(out, v, depth) {
+  { const n = ENC.encode(v.operation).length; if (n > 128) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "operation");
+  out.ascii(": ");
+  esc(out, v.operation);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAImageV2StartWithGuaranteesArguments(out, v, depth) {
   { const n = v.guarantees.length; if (n > 1) throw new Refusal("bad_value",0); }
     for (const item of v.guarantees) {
@@ -6023,6 +6129,19 @@ function writeOAImageV2ObserveArguments(out, v, depth) {
 }
 
 function writeOAImageV2CancelArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "operation");
+  out.ascii(": ");
+  esc(out, v.operation);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAImageV2GetTimingArguments(out, v, depth) {
+  { const n = ENC.encode(v.operation).length; if (n > 128) throw new Refusal("bad_value",0); }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -6912,6 +7031,18 @@ function writeOAImageCancelResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAImageGetTimingResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeTimingRead(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAImageV2StartWithGuaranteesResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -6955,6 +7086,18 @@ function writeOAImageV2CancelResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeCancellation(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAImageV2GetTimingResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeTimingRead(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -8136,6 +8279,23 @@ export function newChatHistoryRead() {
   return { outcome: "", window: null, refusal: null };
 }
 
+// What one operation waited for, measured where it ran. load_ms is the
+// milliseconds the engine spent loading the operation's model before it could
+// start it, on the engine's clock. It is present only when this operation
+// waited for that load, and absent when the model was already loaded or the
+// engine does not say. A reported zero stays zero. A relaying runtime passes
+// the provider's value through unchanged.
+export function newTiming() {
+  return { loadMs: undefined };
+}
+
+// available carries the timing observed so far, read at any time while the
+// operation is observable. unknown means no operation of that id is visible to
+// the caller. Other outcomes carry no timing.
+export function newTimingRead() {
+  return { outcome: "", timing: null };
+}
+
 // evaluated means the model is loaded and its server evaluated tokens tokens of
 // the prefix. loaded means the model is loaded and the server evaluated
 // nothing, because the prefix was shorter than the provider's minimum. busy
@@ -8498,8 +8658,20 @@ export function newAuditPage() {
 // placement. entry is the unchanged audit decision. unavailable_hosts names the
 // preferred hosts unavailable when fallback was selected. Absent placement
 // means it was not recorded; it is never inferred from the caller or host name.
+// cost is the price of the call as the host reported it in its response, in the
+// same record a reply carries; OpenAbstractions keeps no price list; cost comes
+// from the host, as cost_basis says. Absent cost and cost_basis mean the host
+// stated no price. served_by is who served the request, recorded when it ended,
+// in the same record a reply carries: the model server, the paired machine, the
+// engine package and its build, and the resources its lease held. It is a fact
+// of the request at that time; a later update or removal of the engine leaves
+// it unchanged. Absent served_by means the runtime recorded none: an entry
+// written before 0.9.1, or a decision refused before a host was chosen.
+// placement repeats served_by.place. host_reason is the paired runtime's own
+// reason when it refused a relayed start; reason keeps this runtime's word.
+// Both are display data and decide nothing.
 export function newRequestEntry() {
-  return { entry: newAuditEntry(), preferredModel: "", unavailableHosts: [], selection: "", placement: null };
+  return { entry: newAuditEntry(), preferredModel: "", unavailableHosts: [], selection: "", placement: null, cost: null, costBasis: null, servedBy: null, hostReason: "" };
 }
 
 // The same journal, sequence, retention and cursor outcomes as AuditPage, with
@@ -8775,6 +8947,10 @@ function newOAImageCancelArguments() {
   return { operation: "" };
 }
 
+function newOAImageGetTimingArguments() {
+  return { operation: "" };
+}
+
 function newOAImageV2StartWithGuaranteesArguments() {
   return { request: newImageRequestV2(), guarantees: [] };
 }
@@ -8788,6 +8964,10 @@ function newOAImageV2ObserveArguments() {
 }
 
 function newOAImageV2CancelArguments() {
+  return { operation: "" };
+}
+
+function newOAImageV2GetTimingArguments() {
   return { operation: "" };
 }
 
@@ -9035,6 +9215,10 @@ function newOAImageCancelResult() {
   return { value: newCancellation() };
 }
 
+function newOAImageGetTimingResult() {
+  return { value: newTimingRead() };
+}
+
 function newOAImageV2StartWithGuaranteesResult() {
   return { value: newAdmissionV2() };
 }
@@ -9049,6 +9233,10 @@ function newOAImageV2ObserveResult() {
 
 function newOAImageV2CancelResult() {
   return { value: newCancellation() };
+}
+
+function newOAImageV2GetTimingResult() {
+  return { value: newTimingRead() };
 }
 
 function newOAVideoStartResult() {
@@ -10713,7 +10901,7 @@ function readServedBy(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engineVersion)) throw r.refuse("bad_value");
   { const n = v.resources.length; if (n > 16) throw r.refuse("bad_value"); }
   if (Array.isArray(v.resources)) { for (const oaElement of v.resources) { if (typeof oaElement === "string") {
-  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
   } } }
   if (Array.isArray(v.resources)) { for (const oaElement of v.resources) { if (typeof oaElement === "string") {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
@@ -11777,6 +11965,89 @@ function readChatHistoryRead(r) {
   r.depth--;
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
     if (v.outcome !== "available" && v.outcome !== "forbidden" && v.outcome !== "invalid" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readTiming(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newTiming();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "load_ms") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.loadMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (v.loadMs !== undefined && v.loadMs !== null) {
+  if (v.loadMs < 0n || v.loadMs > 9223372036854775807n) throw r.refuse("bad_value");
+  }
+  return v;
+}
+
+function readTimingRead(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newTimingRead();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "timing") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.timing = readTiming(r);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+    if (v.outcome !== "available" && v.outcome !== "unknown" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
 
@@ -13774,6 +14045,22 @@ function readRequestEntry(r) {
         if (seen & 16) throw r.refuse("duplicate_field");
         seen |= 16;
         v.placement = r.string();
+      } else if (key === "cost") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.cost = readCost(r);
+      } else if (key === "cost_basis") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.costBasis = r.string();
+      } else if (key === "served_by") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.servedBy = readServedBy(r);
+      } else if (key === "host_reason") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.hostReason = r.string();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -13795,6 +14082,8 @@ function readRequestEntry(r) {
   } } }
   { const n = ENC.encode(v.selection).length; if (n > 64) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.selection)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.hostReason).length; if (n !== 0 && (n < 1 || n > 1024)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.hostReason)) throw r.refuse("bad_value");
   return v;
 }
 
@@ -15865,6 +16154,42 @@ function readOAImageCancelArguments(r) {
   return v;
 }
 
+function readOAImageGetTimingArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAImageGetTimingArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "operation") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.operation = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.operation).length; if (n > 128) throw r.refuse("bad_value"); }
+  return v;
+}
+
 function readOAImageV2StartWithGuaranteesArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -16026,6 +16351,42 @@ function readOAImageV2CancelArguments(r) {
   r.pos++;
   r.depth--;
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAImageV2GetTimingArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAImageV2GetTimingArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "operation") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.operation = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.operation).length; if (n > 128) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -18266,6 +18627,41 @@ function readOAImageCancelResult(r) {
   return v;
 }
 
+function readOAImageGetTimingResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAImageGetTimingResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readTimingRead(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAImageV2StartWithGuaranteesResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -18391,6 +18787,41 @@ function readOAImageV2CancelResult(r) {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
         v.value = readCancellation(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAImageV2GetTimingResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAImageV2GetTimingResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readTimingRead(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -19336,6 +19767,8 @@ const JSON_RECORDS = Object.freeze({
   ChatPage: [writeChatPage, readChatPage],
   ChatCancellation: [writeChatCancellation, readChatCancellation],
   ChatHistoryRead: [writeChatHistoryRead, readChatHistoryRead],
+  Timing: [writeTiming, readTiming],
+  TimingRead: [writeTimingRead, readTimingRead],
   PreloadReply: [writePreloadReply, readPreloadReply],
   EmbedRequest: [writeEmbedRequest, readEmbedRequest],
   Embeddings: [writeEmbeddings, readEmbeddings],
@@ -19476,6 +19909,54 @@ function _serviceCheck(kind, value, depth = 0) {
   if (!valid) throw new Refusal("wrong_type", 0);
 }
 
+export class ListRestart extends Error {
+  constructor(service, method) { super(`${service} ${method}: the list restarts after a gap`); this.name = "ListRestart"; this.service = service; this.method = method; }
+}
+export class ListRefusal extends Error {
+  constructor(service, method, outcome, page) { super(`${service} ${method}: list refused: ${outcome}`); this.name = "ListRefusal"; this.service = service; this.method = method; this.outcome = outcome; this.page = page; }
+}
+class _ListItems {
+  // A follower (follow true) reads an observation: pages answers whose outcome
+  // is in pages from cursor, never ends by itself, keeps a repeated cursor and
+  // asks again after a call's error.
+  constructor(read, service, method, pages, items, next, end, cursor = "", gap = "gap", follow = false) {
+    this._read = read; this._service = service; this._method = method; this._pages = pages; this._itemsName = items; this._next = next; this._end = end;
+    this._gap = gap; this._follow = follow;
+    this._cursor = cursor; this._held = false; this._items = []; this._at = 0; this._last = false; this._done = false; this._tail = Promise.resolve();
+    this._restarted = false; this._stalled = null;
+  }
+  [Symbol.asyncIterator]() { return this; }
+  next() { const step = this._tail.then(() => this._step()); this._tail = step.catch(() => {}); return step; }
+  async return() { this._done = true; return { done: true, value: undefined }; }
+  async _step() {
+    for (;;) {
+      if (this._at < this._items.length) { this._held = true; return { done: false, value: this._items[this._at++] }; }
+      if (this._done || this._last) { this._done = true; return { done: true, value: undefined }; }
+      if (this._stalled !== null) { this._done = true; throw new ListRefusal(this._service, this._method, "stalled", this._stalled); }
+      let page;
+      try { page = await this._read(this._cursor); } catch (e) { this._done = !this._follow; throw e; }
+      if (page.outcome === this._gap) {
+        if (this._restarted) { this._done = true; throw new ListRefusal(this._service, this._method, "stalled", page); }
+        this._restarted = true; this._cursor = "";
+        if (this._held) { this._held = false; throw new ListRestart(this._service, this._method); }
+        continue;
+      }
+      if (!this._pages.includes(page.outcome)) { this._done = true; throw new ListRefusal(this._service, this._method, page.outcome, page); }
+      const asked = this._cursor;
+      this._items = this._itemsName === null ? [page] : page[this._itemsName]; this._at = 0; this._cursor = page[this._next]; this._restarted = false;
+      this._last = !this._follow && (this._cursor === "" || (this._end !== null && page[this._end] === true));
+      if (!this._follow && !this._last && this._cursor === asked) this._stalled = page;
+    }
+  }
+}
+async function _listAll(items) {
+  let out = [];
+  for (;;) {
+    try { for await (const item of items) out.push(item); return out; }
+    catch (e) { if (!(e instanceof ListRestart)) throw e; out = []; }
+  }
+}
+
 const _serviceRecords = Object.create(null);
 _serviceRecords["Part"] = [["kind","string","never"],["text","string","zero"],["digest","string","zero"],["mediaType","string","zero"],["callId","string","zero"],["name","string","zero"],["arguments","string","zero"],];
 _serviceRecords["Message"] = [["role","string","never"],["parts","list<Part>","never"],];
@@ -19522,6 +20003,8 @@ _serviceRecords["ChatAdmission"] = [["outcome","string","never"],["reason","stri
 _serviceRecords["ChatPage"] = [["outcome","string","never"],["events","list<ChatEvent>","never"],["next","i64","never"],["atEnd","bool","never"],["refusal","OAImported1","absent"],];
 _serviceRecords["ChatCancellation"] = [["outcome","string","never"],["resultOutcome","string","absent"],["refusal","OAImported1","absent"],];
 _serviceRecords["ChatHistoryRead"] = [["outcome","string","never"],["window","OAImported2","absent"],["refusal","OAImported1","absent"],];
+_serviceRecords["Timing"] = [["loadMs","i64","absent"],];
+_serviceRecords["TimingRead"] = [["outcome","string","never"],["timing","Timing","absent"],];
 _serviceRecords["PreloadReply"] = [["outcome","string","never"],["reason","string","never"],["host","string","never"],["model","string","never"],["tokens","i64","never"],];
 _serviceRecords["EmbedRequest"] = [["model","string","never"],["inputs","list<string>","never"],["dimensions","i64","zero"],["guarantees","list<string>","never"],["credential","string","zero"],["extensions","map<string,string>","zero"],];
 _serviceRecords["Embeddings"] = [["outcome","string","never"],["reason","string","never"],["vectors","list<string>","never"],["dimensions","i64","never"],["usage","Usage","never"],["host","string","never"],["model","string","never"],["cost","Cost","absent"],];
@@ -19557,7 +20040,7 @@ _serviceRecords["KeyIssued"] = [["outcome","string","never"],["reason","string",
 _serviceRecords["KeyRevoked"] = [["outcome","string","never"],];
 _serviceRecords["AuditEntry"] = [["sequence","i64","never"],["unixMs","i64","never"],["route","string","never"],["rung","string","never"],["program","string","never"],["operation","string","never"],["host","string","never"],["model","string","never"],["credential","string","never"],["outcome","string","never"],["reason","string","never"],["tokensIn","i64","never"],["tokensOut","i64","never"],["wallMs","i64","never"],["ceiling","string","never"],["domain","string","zero"],["claim","string","zero"],["profile","string","zero"],["audioSeconds","i64","zero"],["characters","i64","zero"],["images","i64","zero"],];
 _serviceRecords["AuditPage"] = [["outcome","string","never"],["entries","list<AuditEntry>","never"],["next","i64","never"],["atEnd","bool","never"],];
-_serviceRecords["RequestEntry"] = [["entry","AuditEntry","never"],["preferredModel","string","zero"],["unavailableHosts","list<string>","zero"],["selection","string","zero"],["placement","string","absent"],];
+_serviceRecords["RequestEntry"] = [["entry","AuditEntry","never"],["preferredModel","string","zero"],["unavailableHosts","list<string>","zero"],["selection","string","zero"],["placement","string","absent"],["cost","Cost","absent"],["costBasis","string","absent"],["servedBy","ServedBy","absent"],["hostReason","string","zero"],];
 _serviceRecords["RequestPage"] = [["outcome","string","never"],["entries","list<RequestEntry>","never"],["next","i64","never"],["atEnd","bool","never"],];
 _serviceRecords["GatewayState"] = [["outcome","string","never"],["revision","string","never"],["open","bool","never"],["address","string","never"],["listening","bool","never"],["listeningAddress","string","never"],["why","string","never"],];
 _serviceRecords["GatewayChange"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],];
@@ -19606,10 +20089,12 @@ _serviceRecords["OALiveCancelArguments"] = [["operation","string","never"],];
 _serviceRecords["OAImageStartArguments"] = [["request","ImageRequest","never"],];
 _serviceRecords["OAImageObserveArguments"] = [["operation","string","never"],["cursor","i64","never"],["maxDeltas","i64","never"],["maxBytes","i64","never"],["waitMs","i64","never"],];
 _serviceRecords["OAImageCancelArguments"] = [["operation","string","never"],];
+_serviceRecords["OAImageGetTimingArguments"] = [["operation","string","never"],];
 _serviceRecords["OAImageV2StartWithGuaranteesArguments"] = [["request","ImageRequestV2","never"],["guarantees","list<string>","never"],];
 _serviceRecords["OAImageV2StartArguments"] = [["request","ImageRequestV2","never"],];
 _serviceRecords["OAImageV2ObserveArguments"] = [["operation","string","never"],["cursor","i64","never"],["maxDeltas","i64","never"],["maxBytes","i64","never"],["waitMs","i64","never"],];
 _serviceRecords["OAImageV2CancelArguments"] = [["operation","string","never"],];
+_serviceRecords["OAImageV2GetTimingArguments"] = [["operation","string","never"],];
 _serviceRecords["OAVideoStartArguments"] = [["request","VideoRequest","never"],];
 _serviceRecords["OAVideoObserveArguments"] = [["operation","string","never"],];
 _serviceRecords["OAVideoCancelArguments"] = [["operation","string","never"],];
@@ -19671,10 +20156,12 @@ _serviceRecords["OALiveCancelResult"] = [["value","Cancellation","never"],];
 _serviceRecords["OAImageStartResult"] = [["value","Admission","never"],];
 _serviceRecords["OAImageObserveResult"] = [["value","DeltaPage","never"],];
 _serviceRecords["OAImageCancelResult"] = [["value","Cancellation","never"],];
+_serviceRecords["OAImageGetTimingResult"] = [["value","TimingRead","never"],];
 _serviceRecords["OAImageV2StartWithGuaranteesResult"] = [["value","AdmissionV2","never"],];
 _serviceRecords["OAImageV2StartResult"] = [["value","AdmissionV2","never"],];
 _serviceRecords["OAImageV2ObserveResult"] = [["value","DeltaPage","never"],];
 _serviceRecords["OAImageV2CancelResult"] = [["value","Cancellation","never"],];
+_serviceRecords["OAImageV2GetTimingResult"] = [["value","TimingRead","never"],];
 _serviceRecords["OAVideoStartResult"] = [["value","VideoAdmission","never"],];
 _serviceRecords["OAVideoObserveResult"] = [["value","VideoObservation","never"],];
 _serviceRecords["OAVideoCancelResult"] = [["value","Cancellation","never"],];
@@ -19707,19 +20194,44 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-// The frame is encoded once. Its arguments were checked before encoding;
-// the receiver decodes them.
+// identity's ipc_client_max_frame: no client binding sends a larger request in
+// one frame, and a request in parts never carries timeout_ms.
+const _serviceClientMaxFrame = 2097152;
+let _serviceTimed;
+// The bytes the depth-zero writer puts in place of a request's closing LF and }
+// when it carries timeout_ms, up to the value, and the closing bytes. The
+// writer puts timeout_ms last and ends it with 0, LF, and }.
+function _serviceTimedParts() {
+  if (_serviceTimed === undefined) {
+    const empty = new TextEncoder().encode("{}");
+    const plain = _serviceRequest("a.b/c@1", "M", empty);
+    const timed = _serviceRequest("a.b/c@1", "M", empty, 0n);
+    const cut = plain.length - 2, at = timed.length - 3;
+    let same = cut >= 0 && plain[cut] === 0x0a && plain[cut+1] === 0x7d &&
+      timed[at] === 0x30 && timed[at+1] === 0x0a && timed[at+2] === 0x7d;
+    for (let i = 0; same && i < cut; i++) same = plain[i] === timed[i];
+    if (!same) throw new Refusal("malformed", Math.max(0,at));
+    _serviceTimed = [timed.slice(cut, at), timed.slice(at+1)];
+  }
+  return _serviceTimed;
+}
+// The frame is encoded once and is the frame that is sent. Its arguments were
+// checked before encoding; the receiver decodes them. A transport that reads
+// timeout_ms gets the timed form only for a request that fits one frame.
 function _serviceExchange(transport, service, method, argumentsBytes) {
   const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
-  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  // The generated depth-zero writer ends its last member with 0, LF, and }.
-  const at = timed.length - 3;
-  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
-    throw new Refusal("malformed", Math.max(0,at));
-  }
-  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+  const [insert, tail] = _serviceTimedParts();
+  const max = transport.maxFrame;
+  const limit = Number.isInteger(max) && max > 0 && max <= _serviceClientMaxFrame ? max : _serviceClientMaxFrame;
+  if (frame.length + insert.length + 10 > limit) return transport.exchangeFrame(frame);
+  const cut = frame.length - tail.length;
+  if (cut < 0 || frame[cut] !== tail[0] || frame[cut+1] !== tail[1]) throw new Refusal("malformed", Math.max(0,cut));
+  const head = new Uint8Array(cut + insert.length);
+  head.set(frame.subarray(0,cut));
+  head.set(insert, cut);
+  return timedExchange.call(transport, frame, head, tail);
 }
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
@@ -19734,8 +20246,18 @@ function _serviceResponse(frame, service, method) {
   return reply.payload;
 }
 
+// The transport with its own time limit widened by waitMs, the time the
+// receiver may hold this call's reply, when it offers withCallWait as a facade
+// Binding does; any other transport is unchanged.
+function _withCallWait(transport, waitMs) {
+  const widen = transport?.withCallWait;
+  return typeof widen === "function" && waitMs > 0 ? widen.call(transport, waitMs) : transport;
+}
+
 export class ChatClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async start(request) {
     const _args = newOAChatStartArguments();
@@ -19757,7 +20279,7 @@ export class ChatClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAChatObserveArguments", _args);
     const _payload = _serviceEncode(writeOAChatObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@1", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/chat@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@1", "Observe");
     const _result = _serviceDecode(readOAChatObserveResult, _reply, 1);
     return _result.value;
@@ -19778,6 +20300,8 @@ export const ChatService = Object.freeze({wireName:"abstraction.inference/chat@1
 
 export class ChatV2Client {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async startWithGuarantees(request, guarantees) {
     const _args = newOAChatV2StartWithGuaranteesArguments();
@@ -19811,7 +20335,7 @@ export class ChatV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAChatV2ObserveArguments", _args);
     const _payload = _serviceEncode(writeOAChatV2ObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@2", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/chat@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@2", "Observe");
     const _result = _serviceDecode(readOAChatV2ObserveResult, _reply, 1);
     return _result.value;
@@ -19832,6 +20356,8 @@ export const ChatV2Service = Object.freeze({wireName:"abstraction.inference/chat
 
 export class ChatV3Client {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async getHistoryWindow() {
     const _args = newOAChatV3GetHistoryWindowArguments();
@@ -19864,7 +20390,7 @@ export class ChatV3Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAChatV3ObserveArguments", _args);
     const _payload = _serviceEncode(writeOAChatV3ObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@3", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/chat@3", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@3", "Observe");
     const _result = _serviceDecode(readOAChatV3ObserveResult, _reply, 1);
     return _result.value;
@@ -19885,6 +20411,8 @@ export const ChatV3Service = Object.freeze({wireName:"abstraction.inference/chat
 
 export class ChatV4Client {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async getHistoryWindow() {
     const _args = newOAChatV4GetHistoryWindowArguments();
@@ -19917,7 +20445,7 @@ export class ChatV4Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAChatV4ObserveArguments", _args);
     const _payload = _serviceEncode(writeOAChatV4ObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@4", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/chat@4", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@4", "Observe");
     const _result = _serviceDecode(readOAChatV4ObserveResult, _reply, 1);
     return _result.value;
@@ -19938,6 +20466,8 @@ export const ChatV4Service = Object.freeze({wireName:"abstraction.inference/chat
 
 export class PreloaderClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async preload(request) {
     const _args = newOAPreloaderPreloadArguments();
@@ -19954,6 +20484,8 @@ export const PreloaderService = Object.freeze({wireName:"abstraction.inference/p
 
 export class EmbedderClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async embed(request) {
     const _args = newOAEmbedderEmbedArguments();
@@ -19970,6 +20502,8 @@ export const EmbedderService = Object.freeze({wireName:"abstraction.inference/em
 
 export class TranscriptionClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async start(request) {
     const _args = newOATranscriptionStartArguments();
@@ -20003,7 +20537,7 @@ export class TranscriptionClient {
     _args.waitMs = waitMs;
     _serviceCheck("OATranscriptionObserveArguments", _args);
     const _payload = _serviceEncode(writeOATranscriptionObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/transcription@1", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/transcription@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/transcription@1", "Observe");
     const _result = _serviceDecode(readOATranscriptionObserveResult, _reply, 1);
     return _result.value;
@@ -20024,6 +20558,8 @@ export const TranscriptionService = Object.freeze({wireName:"abstraction.inferen
 
 export class SpeechClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async start(request) {
     const _args = newOASpeechStartArguments();
@@ -20057,7 +20593,7 @@ export class SpeechClient {
     _args.waitMs = waitMs;
     _serviceCheck("OASpeechObserveArguments", _args);
     const _payload = _serviceEncode(writeOASpeechObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/speech@1", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/speech@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/speech@1", "Observe");
     const _result = _serviceDecode(readOASpeechObserveResult, _reply, 1);
     return _result.value;
@@ -20078,6 +20614,8 @@ export const SpeechService = Object.freeze({wireName:"abstraction.inference/spee
 
 export class LiveClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async start(request) {
     const _args = newOALiveStartArguments();
@@ -20112,7 +20650,7 @@ export class LiveClient {
     _args.waitMs = waitMs;
     _serviceCheck("OALiveObserveArguments", _args);
     const _payload = _serviceEncode(writeOALiveObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/live@1", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/live@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/live@1", "Observe");
     const _result = _serviceDecode(readOALiveObserveResult, _reply, 1);
     return _result.value;
@@ -20144,6 +20682,8 @@ export const LiveService = Object.freeze({wireName:"abstraction.inference/live@1
 
 export class ImageClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async start(request) {
     const _args = newOAImageStartArguments();
@@ -20165,7 +20705,7 @@ export class ImageClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAImageObserveArguments", _args);
     const _payload = _serviceEncode(writeOAImageObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@1", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/image@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@1", "Observe");
     const _result = _serviceDecode(readOAImageObserveResult, _reply, 1);
     return _result.value;
@@ -20181,11 +20721,24 @@ export class ImageClient {
     const _result = _serviceDecode(readOAImageCancelResult, _reply, 1);
     return _result.value;
   }
+
+  async getTiming(operation) {
+    const _args = newOAImageGetTimingArguments();
+    _args.operation = operation;
+    _serviceCheck("OAImageGetTimingArguments", _args);
+    const _payload = _serviceEncode(writeOAImageGetTimingArguments, _args, 1);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@1", "GetTiming", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.inference/image@1", "GetTiming");
+    const _result = _serviceDecode(readOAImageGetTimingResult, _reply, 1);
+    return _result.value;
+  }
 }
 export const ImageService = Object.freeze({wireName:"abstraction.inference/image@1",Client:ImageClient});
 
 export class ImageV2Client {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async startWithGuarantees(request, guarantees) {
     const _args = newOAImageV2StartWithGuaranteesArguments();
@@ -20219,7 +20772,7 @@ export class ImageV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAImageV2ObserveArguments", _args);
     const _payload = _serviceEncode(writeOAImageV2ObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@2", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/image@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@2", "Observe");
     const _result = _serviceDecode(readOAImageV2ObserveResult, _reply, 1);
     return _result.value;
@@ -20235,11 +20788,24 @@ export class ImageV2Client {
     const _result = _serviceDecode(readOAImageV2CancelResult, _reply, 1);
     return _result.value;
   }
+
+  async getTiming(operation) {
+    const _args = newOAImageV2GetTimingArguments();
+    _args.operation = operation;
+    _serviceCheck("OAImageV2GetTimingArguments", _args);
+    const _payload = _serviceEncode(writeOAImageV2GetTimingArguments, _args, 1);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@2", "GetTiming", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.inference/image@2", "GetTiming");
+    const _result = _serviceDecode(readOAImageV2GetTimingResult, _reply, 1);
+    return _result.value;
+  }
 }
 export const ImageV2Service = Object.freeze({wireName:"abstraction.inference/image@2",Client:ImageV2Client});
 
 export class VideoClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async start(request) {
     const _args = newOAVideoStartArguments();
@@ -20278,6 +20844,8 @@ export const VideoService = Object.freeze({wireName:"abstraction.inference/video
 
 export class OperatorClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async hosts() {
     const _args = newOAOperatorHostsArguments();
@@ -20409,18 +20977,22 @@ export class OperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAOperatorObserveOperatorArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorObserveOperatorArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "ObserveOperator", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.inference/operator@1", "ObserveOperator", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "ObserveOperator");
     const _result = _serviceDecode(readOAOperatorObserveOperatorResult, _reply, 1);
     return _result.value;
   }
-
+  // observeOperatorPages gives every answer of ObserveOperator that is changed or unchanged, and asks again from its
+  // cursor. After gap it asks again from an empty cursor, a fresh snapshot; when it gave
+  // answers since the last fresh snapshot it reports ListRestart first: drop them.
+  // A gap directly after a fresh snapshot ends it with ListRefusal "stalled".
+  // Another outcome ends it with ListRefusal. A call's error comes back unchanged,
+  // and the next step asks again from the last answer's cursor; no call is retried
+  // inside a step. The client's deadline and cancel apply; the helper adds no time
+  // and no limit.
   observeOperatorPages(after, waitMs) {
     if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
-    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
-    return { [Symbol.asyncIterator]() { return this; },
-      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeOperator(after, waitMs); after=_observePage["next"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
-      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
+    return new _ListItems((_observeCursor) => this.observeOperator(_observeCursor, waitMs), "abstraction.inference/operator@1", "ObserveOperator", ["changed","unchanged"], null, "next", null, after, "gap", true);
   }
 
   async setOllama(expectedRevision, standardPort, extensionOrigins) {
@@ -20462,6 +21034,8 @@ export const OperatorService = Object.freeze({wireName:"abstraction.inference/op
 
 export class SelectionOperatorV2Client {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async readEffective(name) {
     const _args = newOASelectionOperatorV2ReadEffectiveArguments();
@@ -20558,32 +21132,29 @@ export function newIdempotencyKey() {
 
 /** The contract identity resolveInferenceChat requests. */
 export const inferenceChatContract = "abstraction.inference/chat@1";
-/** Bind abstraction.inference/chat@1 through a facade Machine. Model calls performed by the receiving runtime for the bound caller. */
+/** Bind abstraction.inference/chat@1 through a facade Machine. Use chat@4, which adds named models, retry-safe request keys and reasoning levels. */
 export async function resolveInferenceChat(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
-  const binding = await machine.resolveService(inferenceChatContract, {guarantees, scope});
-  const {Chat} = await import("../../../../index.js");
-  return new Chat(binding);
+  const binding = await machine.resolveService(inferenceChatContract, {guarantees, scope, waitMs: 30000});
+  return new ChatClient(binding);
 }
 
 /** The contract identity resolveInferenceChatV2 requests. */
 export const inferenceChatV2Contract = "abstraction.inference/chat@2";
-/** Bind abstraction.inference/chat@2 through a facade Machine. Typed explicit model or named service-owned model selection for a bound caller. */
+/** Bind abstraction.inference/chat@2 through a facade Machine. Use chat@4, which adds retry-safe request keys and reasoning levels. */
 export async function resolveInferenceChatV2(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
-  const binding = await machine.resolveService(inferenceChatV2Contract, {guarantees, scope});
-  const {Chat} = await import("../../../../index.js");
-  return new Chat(binding, ChatV2Client);
+  const binding = await machine.resolveService(inferenceChatV2Contract, {guarantees, scope, waitMs: 30000});
+  return new ChatV2Client(binding);
 }
 
 /** The contract identity resolveInferenceChatV3 requests. */
 export const inferenceChatV3Contract = "abstraction.inference/chat@3";
-/** Bind abstraction.inference/chat@3 through a facade Machine. The chat service, native or paired through the same capability API. */
+/** Bind abstraction.inference/chat@3 through a facade Machine. Use chat@4, which adds reasoning levels max and on and stored message lists; chat@3 serves runtimes before 0.9.1. */
 export async function resolveInferenceChatV3(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
-  const binding = await machine.resolveService(inferenceChatV3Contract, {guarantees, scope});
-  const {ChatV3} = await import("../../../../index.js");
-  return new ChatV3(binding);
+  const binding = await machine.resolveService(inferenceChatV3Contract, {guarantees, scope, waitMs: 30000});
+  return new ChatV3Client(binding);
 }
 
 /** The contract identity resolveInferenceChatV4 requests. */
@@ -20591,9 +21162,8 @@ export const inferenceChatV4Contract = "abstraction.inference/chat@4";
 /** Bind abstraction.inference/chat@4 through a facade Machine. The chat service, version 4: reasoning levels max and on, stored message lists and text parts by digest. */
 export async function resolveInferenceChatV4(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
-  const binding = await machine.resolveService(inferenceChatV4Contract, {guarantees, scope});
-  const {ChatV4} = await import("../../../../index.js");
-  return new ChatV4(binding);
+  const binding = await machine.resolveService(inferenceChatV4Contract, {guarantees, scope, waitMs: 30000});
+  return new ChatV4Client(binding);
 }
 
 /** The contract identity resolveInferencePreload requests. */
@@ -20836,6 +21406,8 @@ _namedRecords["ChatAdmission"] = [["outcome","string","never"],["reason","string
 _namedRecords["ChatPage"] = [["outcome","string","never"],["events","list<ChatEvent>","never"],["next","i64","never"],["atEnd","bool","never"],["refusal","OAImported1","absent"],];
 _namedRecords["ChatCancellation"] = [["outcome","string","never"],["resultOutcome","string","absent"],["refusal","OAImported1","absent"],];
 _namedRecords["ChatHistoryRead"] = [["outcome","string","never"],["window","OAImported2","absent"],["refusal","OAImported1","absent"],];
+_namedRecords["Timing"] = [["loadMs","i64","absent"],];
+_namedRecords["TimingRead"] = [["outcome","string","never"],["timing","Timing","absent"],];
 _namedRecords["PreloadReply"] = [["outcome","string","never"],["reason","string","never"],["host","string","never"],["model","string","never"],["tokens","i64","never"],];
 _namedRecords["EmbedRequest"] = [["model","string","never"],["inputs","list<string>","never"],["dimensions","i64","zero"],["guarantees","list<string>","never"],["credential","string","zero"],["extensions","map<string,string>","zero"],];
 _namedRecords["Embeddings"] = [["outcome","string","never"],["reason","string","never"],["vectors","list<string>","never"],["dimensions","i64","never"],["usage","Usage","never"],["host","string","never"],["model","string","never"],["cost","Cost","absent"],];
@@ -20871,7 +21443,7 @@ _namedRecords["KeyIssued"] = [["outcome","string","never"],["reason","string","n
 _namedRecords["KeyRevoked"] = [["outcome","string","never"],];
 _namedRecords["AuditEntry"] = [["sequence","i64","never"],["unixMs","i64","never"],["route","string","never"],["rung","string","never"],["program","string","never"],["operation","string","never"],["host","string","never"],["model","string","never"],["credential","string","never"],["outcome","string","never"],["reason","string","never"],["tokensIn","i64","never"],["tokensOut","i64","never"],["wallMs","i64","never"],["ceiling","string","never"],["domain","string","zero"],["claim","string","zero"],["profile","string","zero"],["audioSeconds","i64","zero"],["characters","i64","zero"],["images","i64","zero"],];
 _namedRecords["AuditPage"] = [["outcome","string","never"],["entries","list<AuditEntry>","never"],["next","i64","never"],["atEnd","bool","never"],];
-_namedRecords["RequestEntry"] = [["entry","AuditEntry","never"],["preferredModel","string","zero"],["unavailableHosts","list<string>","zero"],["selection","string","zero"],["placement","string","absent"],];
+_namedRecords["RequestEntry"] = [["entry","AuditEntry","never"],["preferredModel","string","zero"],["unavailableHosts","list<string>","zero"],["selection","string","zero"],["placement","string","absent"],["cost","Cost","absent"],["costBasis","string","absent"],["servedBy","ServedBy","absent"],["hostReason","string","zero"],];
 _namedRecords["RequestPage"] = [["outcome","string","never"],["entries","list<RequestEntry>","never"],["next","i64","never"],["atEnd","bool","never"],];
 _namedRecords["GatewayState"] = [["outcome","string","never"],["revision","string","never"],["open","bool","never"],["address","string","never"],["listening","bool","never"],["listeningAddress","string","never"],["why","string","never"],];
 _namedRecords["GatewayChange"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],];
@@ -21107,6 +21679,14 @@ export function checkChatCancellation(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkChatHistoryRead(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ChatHistoryRead", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkTiming(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("Timing", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkTimingRead(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("TimingRead", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkPreloadReply(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -22881,6 +23461,76 @@ export function encodeChatHistoryRead(v) {
 
 export function decodeChatHistoryRead(data) {
   const [v, n] = decodeChatHistoryReadAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeTimingAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readTiming(r);
+  return [v, r.pos];
+}
+
+export function encodeTimingAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkTiming(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeTiming(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeTiming(v) {
+  const bytes = encodeTimingAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeTiming(data) {
+  const [v, n] = decodeTimingAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeTimingReadAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readTimingRead(r);
+  return [v, r.pos];
+}
+
+export function encodeTimingReadAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkTimingRead(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeTimingRead(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeTimingRead(v) {
+  const bytes = encodeTimingReadAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeTimingRead(data) {
+  const [v, n] = decodeTimingReadAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

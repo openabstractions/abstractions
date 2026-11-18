@@ -1,5 +1,6 @@
 #include <abstraction/facade/client.hpp>
 #include <abstraction/download/request/rec.h>
+#include <abstraction/job/recipes/job_recipes.h>
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -9,6 +10,30 @@
 
 namespace f = abstraction::facade;
 namespace d = abstraction::download::request;
+namespace job_api = abstraction::job::acceptance;
+namespace jr = abstraction::job::recipes;
+using Transport = abstraction::ipc::FrameTransport;
+using Acceptance = job_api::RecoverableAcceptanceClient<Transport>;
+using Operations = job_api::OperationControlClient<Transport>;
+
+// The resolved job service's channel, carrying the resolver's trust and cancellation.
+template <class Bound>
+Transport Channel(const Bound& bound) {
+    return bound.transport();
+}
+
+// copy_to writes the complete result of id to output and returns the bytes written.
+std::int64_t copy_to(Transport& jobs, const job_api::RequestIdentity& id, const std::string& owner, std::ostream& output) {
+    jr::CopyResultInput copy;
+    copy.identity = id;
+    copy.owner = owner;
+    copy.parallel = 16;
+    copy.destination = [&](const std::uint8_t* data, std::size_t n) {
+        output.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(n));
+        if (!output) throw std::ios_base::failure("result stream failed");
+    };
+    return jr::copy_result(jobs, copy).written;
+}
 
 void require(bool value) {
     if (!value) throw std::runtime_error("delegation assertion failed");
@@ -31,20 +56,20 @@ int main(int argc, char** argv) {
         f::ResolutionClient resolver(argv[2]);
 
         if (mode == "range-submit" && argc == 7) {
-            auto jobs = f::resolve_job_operations(resolver, {"abstraction.job/reconciliation@1"},
-                                                  abstraction::facade::Scope::Local, deadline);
-            const auto history = jobs.get_history_window();
+            auto jobs = Channel(f::resolve_job_operations(resolver, {"abstraction.job/reconciliation@1"},
+                                                  abstraction::facade::Scope::Local, deadline));
+            const auto history = Acceptance(jobs).get_history_window();
             d::Request request;
             request.artifact.size = std::strtoll(argv[5], nullptr, 10);
             request.artifact.digest = argv[6];
             request.sources.push_back({"http", argv[4]});
             const auto raw = d::encode(request);
-            f::job_api::Submission submission;
+            job_api::Submission submission;
             submission.identity = {argv[3], history.history_epoch};
             submission.kind = "download";
             submission.spec.assign(raw.begin(), raw.end());
             submission.required_guarantees = {"abstraction.job/reconciliation@1"};
-            const auto result = jobs.submit(submission);
+            const auto result = Acceptance(jobs).submit(submission);
             require(result.outcome == "accepted" && result.receipt.has_value());
             std::cout << "ACCEPTED " << history.history_epoch << ' ' << result.receipt->operation_id
                       << ' ' << result.receipt->logical_owner << '\n';
@@ -52,14 +77,14 @@ int main(int argc, char** argv) {
         }
         if (mode == "range-result" && argc == 7) {
             const auto finish = abstraction::ipc::Clock::now() + std::chrono::seconds(90);
-            auto jobs = f::resolve_job_operations(resolver, {"abstraction.job/reconciliation@1"},
-                                                  abstraction::facade::Scope::Local, finish);
-            f::job_api::RequestIdentity id{argv[3], argv[4]};
-            const auto recovered = jobs.reconcile(id);
+            auto jobs = Channel(f::resolve_job_operations(resolver, {"abstraction.job/reconciliation@1"},
+                                                  abstraction::facade::Scope::Local, finish), resolver, finish);
+            job_api::RequestIdentity id{argv[3], argv[4]};
+            const auto recovered = Acceptance(jobs).reconcile(id);
             require(recovered.outcome == "accepted" && recovered.receipt.has_value()
                     && recovered.receipt->operation_id == argv[5]);
             for (;;) {
-                const auto observed = jobs.observe_work(id);
+                const auto observed = Operations(jobs).observe_work(id);
                 require(observed.outcome == "observed" && observed.snapshot.has_value());
                 require(observed.snapshot->receipt.operation_id == argv[5]);
                 if (observed.snapshot->state == "complete") break;
@@ -69,11 +94,10 @@ int main(int argc, char** argv) {
             }
             std::ofstream output(argv[6], std::ios::binary | std::ios::trunc);
             require(output.good());
-            const auto copied = jobs.copy_result(id, output);
-            if (copied.error) std::rethrow_exception(copied.error);
+            const auto copied = copy_to(jobs, id, recovered.receipt->logical_owner, output);
             output.flush();
             require(output.good());
-            std::cout << "RESULT " << copied.confirmed << '\n';
+            std::cout << "RESULT " << copied << '\n';
             return 0;
         }
 
@@ -85,9 +109,9 @@ int main(int argc, char** argv) {
                 require(e.status == "unmet_requirements");
             }
             // Admission independently checks the submitted requirement.
-            auto jobs = f::resolve_job_acceptance(resolver, {}, abstraction::facade::Scope::Local, deadline);
-            auto history = jobs.get_history_window();
-            f::job_api::Submission submission;
+            auto jobs = Channel(f::resolve_job_acceptance(resolver, {}, abstraction::facade::Scope::Local, deadline));
+            auto history = Acceptance(jobs).get_history_window();
+            job_api::Submission submission;
             submission.identity = {argv[3], history.history_epoch};
             submission.kind = "download";
             d::Request request;
@@ -95,9 +119,9 @@ int main(int argc, char** argv) {
             auto raw = d::encode(request);
             submission.spec.assign(raw.begin(), raw.end());
             submission.required_guarantees = {guarantee};
-            auto result = jobs.submit(submission);
+            auto result = Acceptance(jobs).submit(submission);
             require(result.outcome == "definitely_not_accepted" && !result.receipt);
-            const auto sealed = jobs.reconcile(submission.identity);
+            const auto sealed = Acceptance(jobs).reconcile(submission.identity);
             require(sealed.outcome == "definitely_not_accepted" && !sealed.receipt);
             std::cout << "REFUSED " << wire_name(result.outcome) << "\n";
             return 0;
@@ -109,10 +133,10 @@ int main(int argc, char** argv) {
             // the applier outcome. A name it does not hold is refused at
             // admission with no receipt (job JOB-A8, JOB-A16; download DL-K1).
             const auto credentials = d::kCredentialGuarantees[0];
-            auto jobs = f::resolve_job_operations(resolver, {credentials}, abstraction::facade::Scope::Local, deadline);
-            auto history = jobs.get_history_window();
+            auto jobs = Channel(f::resolve_job_operations(resolver, {credentials}, abstraction::facade::Scope::Local, deadline));
+            auto history = Acceptance(jobs).get_history_window();
             auto submission_for = [&](const std::string& key, const std::string& name) {
-                f::job_api::Submission submission;
+                job_api::Submission submission;
                 submission.identity = {key, history.history_epoch};
                 submission.kind = "download";
                 d::Request request;
@@ -125,15 +149,15 @@ int main(int argc, char** argv) {
                 return submission;
             };
             auto named = submission_for(argv[3], "hf");
-            require(jobs.submit(named).outcome == "accepted");
+            require(Acceptance(jobs).submit(named).outcome == "accepted");
             for (;;) {
-                auto observed = jobs.observe_work(named.identity);
+                auto observed = Operations(jobs).observe_work(named.identity);
                 require(observed.outcome == "observed" && observed.snapshot.has_value());
                 if (observed.snapshot->state == "failed") {
                     require(observed.snapshot->failure.has_value());
                     const auto& failure = *observed.snapshot->failure;
-                    require(failure.classification == f::job_api::FailureClass::Permanent);
-                    require(failure.cause == f::job_api::kFailureCauseCredential);
+                    require(failure.classification == job_api::FailureClass::Permanent);
+                    require(failure.cause == job_api::kFailureCauseCredential);
                     require(failure.message == "download attempt failed: credential:revoked:hf");
                     break;
                 }
@@ -141,7 +165,7 @@ int main(int argc, char** argv) {
                 require(abstraction::ipc::Clock::now() < deadline);
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
-            auto refused = jobs.submit(submission_for(std::string(argv[3]) + "-missing", "missing"));
+            auto refused = Acceptance(jobs).submit(submission_for(std::string(argv[3]) + "-missing", "missing"));
             require(refused.outcome == "invalid" && refused.reason == "credential:unknown:missing" && !refused.receipt.has_value());
             std::cout << "CREDENTIAL revoked:hf REFUSED unknown:missing\n";
             return 0;
@@ -152,9 +176,9 @@ int main(int argc, char** argv) {
             // guarantee, reads the runtime's waiting word, and is cancelled
             // with nothing fetched (download CONTRACT DL-N2 to DL-N6).
             const auto network = d::kNetworkCostGuarantees[0];
-            auto jobs = f::resolve_job_operations(resolver, {network}, abstraction::facade::Scope::Local, deadline);
-            auto history = jobs.get_history_window();
-            f::job_api::Submission submission;
+            auto jobs = Channel(f::resolve_job_operations(resolver, {network}, abstraction::facade::Scope::Local, deadline));
+            auto history = Acceptance(jobs).get_history_window();
+            job_api::Submission submission;
             submission.identity = {argv[3], history.history_epoch};
             submission.kind = "download";
             d::Request request;
@@ -165,10 +189,10 @@ int main(int argc, char** argv) {
             auto raw = d::encode(request);
             submission.spec.assign(raw.begin(), raw.end());
             submission.required_guarantees = {network};
-            auto result = jobs.submit(submission);
+            auto result = Acceptance(jobs).submit(submission);
             require(result.outcome == "accepted" && result.receipt.has_value());
             for (;;) {
-                auto observed = jobs.observe_work(submission.identity);
+                auto observed = Operations(jobs).observe_work(submission.identity);
                 require(observed.outcome == "observed" && observed.snapshot.has_value());
                 // The word is written while the lease is held and the work
                 // reads pending once the lease is released.
@@ -177,9 +201,9 @@ int main(int argc, char** argv) {
                 require(abstraction::ipc::Clock::now() < deadline);
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
-            require(jobs.cancel_work(submission.identity).outcome == "requested");
+            require(Acceptance(jobs).cancel_work(submission.identity).outcome == "requested");
             for (;;) {
-                auto observed = jobs.observe_work(submission.identity);
+                auto observed = Operations(jobs).observe_work(submission.identity);
                 require(observed.outcome == "observed" && observed.snapshot.has_value());
                 if (observed.snapshot->state == "cancelled") {
                     require(observed.snapshot->waiting.empty());
@@ -192,10 +216,10 @@ int main(int argc, char** argv) {
             return 0;
         }
 
-        auto jobs = f::resolve_job_operations(resolver, {guarantee}, abstraction::facade::Scope::Local, deadline);
+        auto jobs = Channel(f::resolve_job_operations(resolver, {guarantee}, abstraction::facade::Scope::Local, deadline));
         if (mode == "submit" && argc == 5) {
-            auto history = jobs.get_history_window();
-            f::job_api::Submission submission;
+            auto history = Acceptance(jobs).get_history_window();
+            job_api::Submission submission;
             submission.identity = {argv[3], history.history_epoch};
             submission.kind = "download";
             d::Request request;
@@ -203,7 +227,7 @@ int main(int argc, char** argv) {
             auto raw = d::encode(request);
             submission.spec.assign(raw.begin(), raw.end());
             submission.required_guarantees = {guarantee};
-            auto result = jobs.submit(submission);
+            auto result = Acceptance(jobs).submit(submission);
             require(result.outcome == "accepted" && result.receipt.has_value());
             const auto& r = *result.receipt;
             require(std::find(r.accepted_guarantees.begin(), r.accepted_guarantees.end(),
@@ -214,13 +238,13 @@ int main(int argc, char** argv) {
         }
 
         if ((mode == "recover" || mode == "pending") && argc == 7) {
-            f::job_api::RequestIdentity id{argv[3], argv[4]};
-            auto recovered = jobs.reconcile(id);
+            job_api::RequestIdentity id{argv[3], argv[4]};
+            auto recovered = Acceptance(jobs).reconcile(id);
             require(recovered.outcome == "accepted" && recovered.receipt.has_value());
             require(recovered.receipt->operation_id == argv[5] &&
                     recovered.receipt->logical_owner == argv[6]);
             for (;;) {
-                auto result = jobs.observe_work(id);
+                auto result = Operations(jobs).observe_work(id);
                 require(result.outcome == "observed" && result.snapshot.has_value());
                 require(result.snapshot->receipt.operation_id == argv[5]);
                 if (mode == "pending") {
@@ -236,9 +260,8 @@ int main(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
             std::ostringstream output;
-            auto copied = jobs.copy_result(id, output);
-            if (copied.error) std::rethrow_exception(copied.error);
-            require(copied.confirmed == static_cast<std::int64_t>(output.str().size()));
+            const auto copied = copy_to(jobs, id, recovered.receipt->logical_owner, output);
+            require(copied == static_cast<std::int64_t>(output.str().size()));
             static const char hex[] = "0123456789abcdef";
             for (unsigned char b : output.str()) std::cout << hex[b >> 4] << hex[b & 15];
             std::cout << "\n";

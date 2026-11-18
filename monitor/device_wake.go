@@ -129,7 +129,7 @@ func wakeHolders(ctx context.Context) ([]cardAwakeHold, []cardHolder, error) {
 	if len(holds) == 0 {
 		return holds, nil, nil
 	}
-	list, err := table.ResourcesContext(ctx)
+	list, err := tableResources(ctx, table)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -138,7 +138,7 @@ func wakeHolders(ctx context.Context) ([]cardAwakeHold, []cardHolder, error) {
 		if !strings.HasPrefix(name, "card:") {
 			continue
 		}
-		state, err := table.HoldersContext(ctx, name, false)
+		state, err := tableHolders(ctx, table, name, false)
 		if err != nil {
 			return nil, nil, err
 		}

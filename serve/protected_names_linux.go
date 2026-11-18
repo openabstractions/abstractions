@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -11,30 +12,30 @@ import (
 // protectedNameTrust reports nil when held carries the running runtime's
 // authority: the release signature with the runtime's subject, or the
 // developer certificate that signs the runtime.
-func protectedNameTrust(ctx context.Context, held *heldApplicationManifest) error {
-	if held == nil || held.file == nil {
-		return errors.Join(errImageUntrusted, errors.New("applications: no image is held"))
+func protectedNameTrust(ctx context.Context, held *oasetup.HeldApplicationManifest) error {
+	if held == nil || held.File == nil {
+		return errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: no image is held"))
 	}
 	return runtimeAuthorityTrusts(ctx, held)
 }
 
 // runtimeAuthorityTrusts reports nil when held carries the running
 // runtime's authority.
-func runtimeAuthorityTrusts(ctx context.Context, held *heldApplicationManifest) error {
-	runtime, authority, err := holdRuntimeAuthority(ctx)
+func runtimeAuthorityTrusts(ctx context.Context, held *oasetup.HeldApplicationManifest) error {
+	runtime, authority, err := oasetup.HoldRuntimeAuthority(ctx)
 	if err != nil {
 		return err
 	}
 	defer runtime.Close()
-	return authority.trusts(ctx, held)
+	return authority.Trusts(ctx, held)
 }
 
 // programImageTrust is the trust check of program's image, held for the
 // check. A missing image is known untrusted.
 func programImageTrust(ctx context.Context, program string) error {
-	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if errors.Is(err, os.ErrNotExist) {
-		return errors.Join(errImageUntrusted, err)
+		return errors.Join(oasetup.ErrImageUntrusted, err)
 	}
 	if err != nil {
 		return err
@@ -47,20 +48,20 @@ func programImageTrust(ctx context.Context, program string) error {
 // image at its path, held again, must still have the verified digest and
 // carry the runtime's authority.
 func agentImageVouched(ctx context.Context, image applicationAgentImage) error {
-	held, err := openHeldApplicationImage(ctx, fileid.Self, image.Program)
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, image.Program)
 	if errors.Is(err, os.ErrNotExist) {
-		return errors.Join(errImageUntrusted, err)
+		return errors.Join(oasetup.ErrImageUntrusted, err)
 	}
 	if err != nil {
 		return err
 	}
 	defer held.Close()
-	digest, size, err := applicationHeldPin(ctx, held)
+	digest, size, err := oasetup.ApplicationHeldPin(ctx, held)
 	if err != nil {
 		return err
 	}
 	if digest != image.Hash || size != image.imageSize {
-		return errors.Join(errImageUntrusted, errors.New("applications: the image changed since it was verified"))
+		return errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: the image changed since it was verified"))
 	}
 	return runtimeAuthorityTrusts(ctx, held)
 }

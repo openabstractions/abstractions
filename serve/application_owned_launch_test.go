@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"testing"
 
@@ -12,9 +13,9 @@ import (
 func TestOwnedApplicationImageRequiresLiveBoundTrustedHold(t *testing.T) {
 	checked := 0
 	program := filepath.Join(t.TempDir(), "fixture.exe")
-	image := ownedApplicationImage{program: program, code: identity.Code{Trusted: true}, proof: identity.ProofBound, recheck: func(context.Context) error { checked++; return nil }, close: func() error { return nil },
-		ownedApplicationNativeImage: inertNativeImage(t, program)}
-	if err := image.admit(context.Background()); err != nil || checked != 1 {
+	image := oasetup.OwnedApplicationImage{Program: program, Code: identity.Code{Trusted: true}, Proof: identity.ProofBound, Recheck: func(context.Context) error { checked++; return nil }, Close: func() error { return nil },
+		OwnedApplicationNativeImage: inertNativeImage(t, program)}
+	if err := image.Admit(context.Background()); err != nil || checked != 1 {
 		t.Fatalf("inert hold %v checks%d", err, checked)
 	}
 	for _, kind := range []string{"untrusted", "unbound", "interpreter", "named-interpreter", "signed-interpreter-name", "relative", "missing-recheck", "missing-close", "retired"} {
@@ -22,25 +23,25 @@ func TestOwnedApplicationImageRequiresLiveBoundTrustedHold(t *testing.T) {
 			candidate := image
 			switch kind {
 			case "untrusted":
-				candidate.code.Trusted = false
+				candidate.Code.Trusted = false
 			case "unbound":
-				candidate.proof = identity.ProofUnmet
+				candidate.Proof = identity.ProofUnmet
 			case "interpreter":
-				candidate.code.SharedInterpreter = true
+				candidate.Code.SharedInterpreter = true
 			case "named-interpreter":
-				candidate.program = filepath.Join(filepath.Dir(image.program), "python.exe")
+				candidate.Program = filepath.Join(filepath.Dir(image.Program), "python.exe")
 			case "signed-interpreter-name":
-				candidate.code.OriginalName = "python.exe"
+				candidate.Code.OriginalName = "python.exe"
 			case "relative":
-				candidate.program = "fixture.exe"
+				candidate.Program = "fixture.exe"
 			case "missing-recheck":
-				candidate.recheck = nil
+				candidate.Recheck = nil
 			case "missing-close":
-				candidate.close = nil
+				candidate.Close = nil
 			case "retired":
-				candidate.recheck = func(context.Context) error { return errors.New("hold closed") }
+				candidate.Recheck = func(context.Context) error { return errors.New("hold closed") }
 			}
-			if err := candidate.admit(context.Background()); err == nil {
+			if err := candidate.Admit(context.Background()); err == nil {
 				t.Fatal("invalid hold admitted")
 			}
 		})

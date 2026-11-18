@@ -13,7 +13,7 @@ import (
 // item 5). Setup's picture offers for PyTorch carry it, file for file with
 // the declared digests and sizes, and name no app.
 func TestPyTorchOffersTheZImageItsProviderDeclares(t *testing.T) {
-	raw, err := os.ReadFile(privateInput(t, "..", "..", "..", "openabstractions-flat", "abstraction-provider-pytorch", "go", "torch", "models.json"))
+	raw, err := os.ReadFile(privateInput(t, "..", "..", "..", "adopters", "pytorch", "provider", "go", "torch", "models.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

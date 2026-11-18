@@ -17,7 +17,7 @@ import (
 
 func pyTorchFixture(t *testing.T) (Journal, State, Artifact, string, string) {
 	t.Helper()
-	shortTheNoiseHome(t)
+	testSetupHome(t)
 	zip, a := archiveFixture(t, archiveEntry{name: "python/python.exe", data: "fixture input"}, archiveEntry{name: "source/infer/fixture.py", data: "fixture source"}, archiveEntry{name: "wheels/fixture.whl", data: "fixture wheel"})
 	a.InstallIdentity = "pt"
 	fixturePackagePins("pytorch-engine", &a)
@@ -75,6 +75,34 @@ func writePyTorchReady(t *testing.T, root string) {
 	raw, _ := json.Marshal(sandbox.Manifest{Format: 2, Profile: profile, Phase: sandbox.PhaseReady, SID: "fixture-only-sid"})
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
+	}
+	placePackageRuntime(t, pyTorchRuntime(), root)
+}
+
+// placePackageRuntime writes each runtime file the package's build for this
+// computer lists, at its size, as the provider's install places it.
+func placePackageRuntime(t *testing.T, rt stagedRuntime, root string) {
+	t.Helper()
+	m, err := packageManifest(rt.provider, rt.pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes := map[string]int64{}
+	for _, b := range m.Builds {
+		if b.Runtime != nil {
+			for _, f := range b.Runtime.Files {
+				sizes[f.Path] = f.Size
+			}
+		}
+	}
+	for _, missing := range rt.missingRuntime(root) {
+		path := filepath.Join(root, filepath.FromSlash(missing))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, make([]byte, sizes[missing]), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -262,7 +290,7 @@ func TestPyTorchRemovingIntentRefusesCheckedActivation(t *testing.T) {
 func TestPyTorchPackageModelApprovalAndOwnerRoster(t *testing.T) {
 	plan := testOfferPlan("flux2-klein-4b-compact")
 	offer, _ := catalogOffer(pyTorchPackage, kleinCompact)
-	if plan.Engine != PyTorch || plan.ID == TheNoiseModelPlan().ID || len(plan.Assets) != len(offer.Files) {
+	if plan.Engine != PyTorch || plan.ID == ApprovedBF16Plan().ID || len(plan.Assets) != len(offer.Files) {
 		t.Fatal("model binding/tokenizer roster")
 	}
 	for i, asset := range plan.Assets {
@@ -279,7 +307,7 @@ func TestPyTorchPackageModelApprovalAndOwnerRoster(t *testing.T) {
 	if _, err := c.Configure(context.Background(), false, nil); err == nil {
 		t.Fatal("package replaced model approval")
 	}
-	if _, err := c.Start(context.Background(), approve(TheNoiseModelPlan())); err == nil {
+	if _, err := c.Start(context.Background(), approve(ApprovedBF16Plan())); err == nil {
 		t.Fatal("wrong engine model consent")
 	}
 	if _, err := c.Start(context.Background(), approve(plan)); err != nil {
@@ -336,7 +364,7 @@ func TestPyTorchReadinessRefusesChangedOrForeignState(t *testing.T) {
 				}
 			}
 			events := []string{}
-			registry := &theNoiseRegistryFake{declaration: &d, readiness: fwire.DeclarationReadinessIdle, withdrawOutcome: fwire.DeclarationEditOutcomeApplied, events: &events}
+			registry := &engineRegistryFake{declaration: &d, readiness: fwire.DeclarationReadinessIdle, withdrawOutcome: fwire.DeclarationEditOutcomeApplied, events: &events}
 			if kind == "staged" || kind == "checked" {
 				registry.declaration = nil
 			}
@@ -442,7 +470,7 @@ func TestPyTorchConfiguredModelRefusesWithdrawnRegistrationWithoutEffects(t *tes
 		t.Fatal(err)
 	}
 	events := []string{}
-	registry := &theNoiseRegistryFake{readiness: fwire.DeclarationReadinessIdle, events: &events}
+	registry := &engineRegistryFake{readiness: fwire.DeclarationReadinessIdle, events: &events}
 	oldRegistry, oldCLI := setupEngineRegistry, pyTorchCLI
 	setupEngineRegistry = func(context.Context) (engineRegistry, error) { return registry, nil }
 	pyTorchCLI = func(context.Context, ...string) error {

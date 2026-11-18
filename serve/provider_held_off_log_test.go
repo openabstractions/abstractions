@@ -39,12 +39,12 @@ func TestHeldOffLogLinesOnlyWhenTheSetChanges(t *testing.T) {
 	}
 	t.Cleanup(stop)
 	p := &runtimeProviders{}
-	p.noteHeldOff([]string{"thenoise", "comfyui"})
-	p.noteHeldOff([]string{"comfyui", "thenoise"})
+	p.noteHeldOff([]string{"example", "comfyui"})
+	p.noteHeldOff([]string{"comfyui", "example"})
 	if got := strings.Count(out.text(), "holds off"); got != 1 {
 		t.Fatalf("same set logged %d times: %s", got, out.text())
 	}
-	if !strings.Contains(out.text(), "[comfyui, thenoise]") {
+	if !strings.Contains(out.text(), "[comfyui, example]") {
 		t.Fatalf("line does not name the sorted set: %s", out.text())
 	}
 	p.noteHeldOff([]string{"comfyui"})

@@ -3,6 +3,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,7 +120,7 @@ func openCodeStandIn() int {
 		fail("config", errors.Join(errors.New("unreadable"), err))
 	} else if app, err := client.New(config.Provider["oa"].Options.RuntimeEndpoint).ResolveAsksApplication(ctx, local); err != nil {
 		fail("resolve asks", err)
-	} else if asked, err := app.AskContext(ctx, askclient.ApplicationQuestion{RequestKey: "oc-standin", Key: "download.reach", Slots: map[string]string{"host": "example.com"}}); err != nil {
+	} else if asked, err := app.AskContext(ctx, asksapi.ApplicationQuestion{RequestKey: "oc-standin", Key: "download.reach", Slots: map[string]string{"host": "example.com"}}); err != nil {
 		fail("ask", err)
 	} else {
 		seen.Ask = asked.Outcome.String()
@@ -146,7 +148,7 @@ func openCodeStandIn() int {
 // box.folder.change with the folder alone, held on Observe until answered.
 func openCodeStandInFolders(ctx context.Context, app *askclient.Client, orders openCodeOrders, seen *openCodeSeen) {
 	if orders.AskOtherBox != "" {
-		asked, err := app.AskContext(ctx, askclient.ApplicationQuestion{RequestKey: "other-box", Key: asks.BoxFolderChangeKey,
+		asked, err := app.AskContext(ctx, asksapi.ApplicationQuestion{RequestKey: "other-box", Key: asks.BoxFolderChangeKey,
 			Slots: map[string]string{"box": orders.AskOtherBox, "folder": orders.AskFolders[0]}})
 		seen.OtherBox = asked.Outcome.String()
 		if err != nil {
@@ -156,7 +158,7 @@ func openCodeStandInFolders(ctx context.Context, app *askclient.Client, orders o
 	for i, folder := range orders.AskFolders {
 		var got openCodeFolderSeen
 		key := fmt.Sprintf("folder-%d", i)
-		observed, err := app.AskContext(ctx, askclient.ApplicationQuestion{RequestKey: key, Key: asks.BoxFolderChangeKey, Slots: map[string]string{"folder": folder}})
+		observed, err := app.AskContext(ctx, asksapi.ApplicationQuestion{RequestKey: key, Key: asks.BoxFolderChangeKey, Slots: map[string]string{"folder": folder}})
 		for err == nil && observed.Outcome == askclient.ObservationOutcomePending && ctx.Err() == nil {
 			observed, err = app.ObserveContext(ctx, key, 25000)
 		}

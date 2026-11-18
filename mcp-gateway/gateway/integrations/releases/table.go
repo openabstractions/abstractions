@@ -23,18 +23,20 @@ type tableRow struct {
 	Contracts   []string `json:"contracts"`
 	Title       string   `json:"title"`
 	File        string   `json:"file"`
+	ProductCode string   `json:"product_code"`
 }
 
 var embeddedRows = sync.OnceValues(func() (string, []Release) { return parseTable(tableJSON) })
 
-// table is the installed table when Setup wrote one for this release, else
-// the build's own.
+// table is the installed table and its release when Setup wrote one for this
+// release or a later one, else the build's own.
 var table = sync.OnceValues(func() (string, []Release) {
 	core, embedded := embeddedRows()
 	rows, ok := InstalledRows()
 	if !ok {
 		return core, embedded
 	}
+	core, _ = InstalledCore()
 	out := make([]Release, len(rows))
 	for i, row := range rows {
 		out[i] = row.Release()
@@ -56,7 +58,7 @@ func parseTable(data []byte) (string, []Release) {
 	out := make([]Release, 0, len(doc.Integrations))
 	for _, r := range doc.Integrations {
 		out = append(out, Release{UpgradeCode: r.UpgradeCode, App: r.App, Version: r.Version, MinCore: r.MinCore,
-			CoreBelow: r.CoreBelow, Contracts: r.Contracts, Title: r.Title, Installable: r.File != ""})
+			CoreBelow: r.CoreBelow, Contracts: r.Contracts, Title: r.Title, Installable: r.File != "", ProductCode: r.ProductCode})
 	}
 	return strings.TrimPrefix(doc.ReleaseTag, "v"), out
 }
@@ -73,5 +75,5 @@ func TitleOf(app string) string {
 }
 
 // Table is this build's core version and its integrations release table:
-// the rows installed beside the program for this release, else the build's.
+// the release and rows installed beside the program, else the build's.
 func Table() (core string, releases []Release) { return table() }

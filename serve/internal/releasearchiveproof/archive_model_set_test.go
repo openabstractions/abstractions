@@ -27,7 +27,7 @@ import (
 	job "github.com/openabstractions/abstraction-job/go"
 	"github.com/openabstractions/abstraction-storage/go/digest"
 	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
-	"github.com/openabstractions/abstractions/serve/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 const (

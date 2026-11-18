@@ -14,10 +14,13 @@ import (
 // image without that name; every other image registers without it.
 func TestSharedGatewayIsKnownByItsCertificate(t *testing.T) {
 	var looked int
-	d := &applicationDirectory{agentExcluded: func(context.Context, string, string) (bool, error) {
+	saved := installedAgentGatewayKey
+	t.Cleanup(func() { installedAgentGatewayKey = saved })
+	installedAgentGatewayKey = func(context.Context) (string, bool, error) {
 		looked++
-		return false, errors.New("installed runtime unreadable")
-	}}
+		return "", false, errors.New("installed runtime unreadable")
+	}
+	d := &applicationDirectory{}
 	ctx := context.Background()
 	oa := ownpublisher.WindowsRelease()
 	gateway := oa
@@ -41,5 +44,25 @@ func TestSharedGatewayIsKnownByItsCertificate(t *testing.T) {
 	}
 	if looked != 1 {
 		t.Fatalf("the installed gateway lookup ran %d times, want only for the unnamed OA image", looked)
+	}
+}
+
+// An OA image without a version name, as every macOS image is, registers
+// while the runtime that reads it is not the installed one, as between an
+// update's install and the runtime's restart: the gateway beside the
+// installed runtime decides.
+func TestSharedGatewayLookupNeedsNoInstalledRuntimeMatch(t *testing.T) {
+	saved := installedAgentGatewayKey
+	t.Cleanup(func() { installedAgentGatewayKey = saved })
+	installedAgentGatewayKey = func(context.Context) (string, bool, error) { return "gateway-key", true, nil }
+	d := &applicationDirectory{agentExcluded: func(context.Context, string, string) (bool, error) {
+		return false, errors.New("agent enrollment: installed runtime does not name this runtime")
+	}}
+	oa := ownpublisher.WindowsRelease()
+	if g, r := d.sharedGatewayImage(context.Background(), "/Applications/x", "app-key", oa, identity.ProofBound); g || r {
+		t.Fatalf("an OA app was refused or named the gateway: gateway=%t refused=%t", g, r)
+	}
+	if g, r := d.sharedGatewayImage(context.Background(), "/Applications/x", "gateway-key", oa, identity.ProofBound); !g || r {
+		t.Fatalf("the installed gateway was not known: gateway=%t refused=%t", g, r)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"text/tabwriter"
@@ -79,7 +80,7 @@ func changeFailure(command string, state rightswire.ChangeRequestState) error {
 	case rightswire.ChangeRequestOutcomeApplied:
 		return nil
 	case rightswire.ChangeRequestOutcomePending:
-		return &exitError{exitWaiting, fmt.Errorf("%s: pending: confirm it in the OpenAbstractions popup before %s; follow it with: openabstractions rights requests --follow %s", command, state.Expires, state.ID)}
+		return &oasetup.ExitError{Code: oasetup.ExitWaiting, Err: fmt.Errorf("%s: pending: confirm it in the OpenAbstractions popup before %s; follow it with: openabstractions rights requests --follow %s", command, state.Expires, state.ID)}
 	case rightswire.ChangeRequestOutcomeRefused:
 		return refusal(command, "refused", "the person answered Not now; nothing changed")
 	case rightswire.ChangeRequestOutcomeExpired:
@@ -93,9 +94,9 @@ func changeFailure(command string, state rightswire.ChangeRequestState) error {
 // changeUncertain is the error for a lost reply.
 func changeUncertain(command string, err error) error {
 	if unknownChangeMethod(err) {
-		return &exitError{exitRefusedCall, fmt.Errorf("%s: this runtime predates change requests; update OpenAbstractions, or make the change in the Panel", command)}
+		return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: this runtime predates change requests; update OpenAbstractions, or make the change in the Panel", command)}
 	}
-	return &exitError{exitNotResolved, fmt.Errorf("%s: outcome uncertain; run openabstractions rights requests before another change: %w", command, err)}
+	return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: outcome uncertain; run openabstractions rights requests before another change: %w", command, err)}
 }
 
 // unknownChangeMethod reports a runtime that does not serve change requests.
@@ -199,7 +200,7 @@ func rightsRequests(machine *client.Machine, source endpointSource, call func() 
 			}
 		}
 		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 		}
 		reply.Outcome = state.Outcome.String()
 		if state.ID != "" {
@@ -218,14 +219,14 @@ func rightsRequests(machine *client.Machine, source endpointSource, call func() 
 		if unknownChangeMethod(err) {
 			return changeUncertain(command, err)
 		}
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	reply.Outcome = page.Outcome.String()
 	ctx, cancel = call()
 	sets, err := operator.ListSetRulesRequestsContext(ctx)
 	cancel()
 	if err != nil && !unknownChangeMethod(err) {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	// A runtime before RequestSetRules holds no set requests.
 	for _, set := range sets.Requests {
@@ -349,7 +350,7 @@ func callerEnded(ctx context.Context) error {
 
 func pendingEditStopped(command string, state rightswire.ChangeRequestState, cause error) error {
 	if errors.Is(cause, context.Canceled) {
-		return &exitError{exitInterrupted, fmt.Errorf("%s was interrupted while following the pending change. It remains available through openabstractions rights requests --follow %s (%w)", command, state.ID, cause)}
+		return &oasetup.ExitError{Code: oasetup.ExitInterrupted, Err: fmt.Errorf("%s was interrupted while following the pending change. It remains available through openabstractions rights requests --follow %s (%w)", command, state.ID, cause)}
 	}
 	if state.Expires == "" {
 		state.Expires = "it expires"

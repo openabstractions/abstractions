@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -133,7 +133,7 @@ func (p *servicePanel) loggingPackage(w http.ResponseWriter, r *http.Request) {
 			if started {
 				panic(http.ErrAbortHandler)
 			}
-			log.Printf("debug package: read outcome %s", chunk.Outcome)
+			slog.Info("read outcome {outcome}", "component", "debug package", "outcome", chunk.Outcome)
 			http.Error(w, "OpenAbstractions logging could not prepare the debug package.", http.StatusConflict)
 			return
 		}
@@ -170,7 +170,7 @@ func packageUnreachable(w http.ResponseWriter, err error) {
 		http.Error(w, "OpenAbstractions is not running.", http.StatusServiceUnavailable)
 		return
 	}
-	log.Printf("debug package: %v", err)
+	slog.Warn("debug package failed", "component", "debug package", "cause", err)
 	http.Error(w, "OpenAbstractions logging cannot prepare a debug package now.", http.StatusServiceUnavailable)
 }
 

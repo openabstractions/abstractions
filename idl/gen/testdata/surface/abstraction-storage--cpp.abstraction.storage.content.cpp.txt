@@ -196,6 +196,14 @@ inline constexpr bool operator!=(InventoryOutcome value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, InventoryOutcome value)
 inline constexpr bool operator!=(std::string_view name, InventoryOutcome value)
 inline const std::vector<std::string> kInventoryOutcomeNames
+enum class DamageReportOutcome {Accepted, NotFound, Invalid, Forbidden, Unavailable}
+inline constexpr std::string_view wire_name(DamageReportOutcome value)
+inline std::optional<DamageReportOutcome> parse_damage_report_outcome(std::string_view name)
+inline constexpr bool operator==(DamageReportOutcome value, std::string_view name)
+inline constexpr bool operator!=(DamageReportOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, DamageReportOutcome value)
+inline constexpr bool operator!=(std::string_view name, DamageReportOutcome value)
+inline const std::vector<std::string> kDamageReportOutcomeNames
 enum class RemoveOutcome {Removed, NotFound, Held, Busy, Unsupported, Forbidden, Invalid, Unavailable}
 inline constexpr std::string_view wire_name(RemoveOutcome value)
 inline std::optional<RemoveOutcome> parse_remove_outcome(std::string_view name)
@@ -467,6 +475,8 @@ struct InventoryPage
   std::string cursor
   std::int64_t grace_ms
   std::int64_t audit_retention_ms
+struct DamageReport
+  DamageReportOutcome outcome
 struct RemoveResult
   RemoveOutcome outcome
   std::vector<Holder> holders
@@ -611,6 +621,8 @@ inline std::string to_json(const ObjectHolders& v)
 inline ObjectHolders from_json<ObjectHolders>(std::string_view data)
 inline std::string to_json(const InventoryPage& v)
 inline InventoryPage from_json<InventoryPage>(std::string_view data)
+inline std::string to_json(const DamageReport& v)
+inline DamageReport from_json<DamageReport>(std::string_view data)
 inline std::string to_json(const RemoveResult& v)
 inline RemoveResult from_json<RemoveResult>(std::string_view data)
 inline std::string to_json(const ApplicationUsage& v)
@@ -657,6 +669,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct ContentReader
   virtual OpenResult open(const std::string& digest)
   virtual ReadResult read(const std::string& handle, const std::int64_t& offset, const std::int64_t& max_bytes)
@@ -710,6 +727,9 @@ template<class Transport>struct ContentChangesClient : ContentChanges
   Transport& transport_
   ChangePage observe(const std::string& cursor, const std::int64_t& max_changes, const std::int64_t& wait_ms) override
   ListingPage list(const std::string& continuation, const std::int64_t& limit) override
+  auto list_pages(const std::int64_t& limit)
+  auto list_items(const std::int64_t& limit)
+  std::vector<ListedObject> list_all(const std::int64_t& limit)
 struct ContentChangesService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -765,6 +785,7 @@ struct Inventory
   virtual InventoryPage holders(const std::string& target)
   virtual InventoryPage unheld(const std::string& continuation, const std::int64_t& limit)
   virtual InventoryPage find(const std::string& digest)
+  virtual DamageReport report_damage(const std::string& digest, const std::string& target)
 template<class Transport>struct InventoryClient : Inventory
   Transport& transport_
   InventoryPage list(const std::string& continuation, const std::int64_t& limit) override
@@ -772,11 +793,41 @@ template<class Transport>struct InventoryClient : Inventory
   InventoryPage holders(const std::string& target) override
   InventoryPage unheld(const std::string& continuation, const std::int64_t& limit) override
   InventoryPage find(const std::string& digest) override
+  DamageReport report_damage(const std::string& digest, const std::string& target) override
+  auto list_pages(const std::int64_t& limit)
+  auto list_store_pages(const std::string& store, const std::int64_t& limit)
+  auto unheld_pages(const std::int64_t& limit)
 struct InventoryService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
 struct InventoryDispatcher : FrameWriter, FrameExchanger
   Inventory& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
+struct StorageOperator
+  virtual InventoryPage list(const std::string& continuation, const std::int64_t& limit)
+  virtual InventoryPage list_store(const std::string& store, const std::string& continuation, const std::int64_t& limit)
+  virtual InventoryPage holders(const std::string& target)
+  virtual InventoryPage unheld(const std::string& continuation, const std::int64_t& limit)
+  virtual InventoryPage find(const std::string& digest)
+template<class Transport>struct StorageOperatorClient : StorageOperator
+  Transport& transport_
+  InventoryPage list(const std::string& continuation, const std::int64_t& limit) override
+  InventoryPage list_store(const std::string& store, const std::string& continuation, const std::int64_t& limit) override
+  InventoryPage holders(const std::string& target) override
+  InventoryPage unheld(const std::string& continuation, const std::int64_t& limit) override
+  InventoryPage find(const std::string& digest) override
+  auto list_pages(const std::int64_t& limit)
+  auto list_store_pages(const std::string& store, const std::int64_t& limit)
+struct StorageOperatorService
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct StorageOperatorDispatcher : FrameWriter, FrameExchanger
+  StorageOperator& handler
   DescribedService describe_service() const
   std::string describe_service_definition_hash() const
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
@@ -806,6 +857,7 @@ struct InventorySource
   virtual SourcePage snapshot(const std::string& continuation, const std::int64_t& limit)
   virtual SourcePage observe(const std::string& cursor, const std::int64_t& max_changes, const std::int64_t& wait_ms)
   virtual SourcePage verify(const std::string& target)
+  virtual SourcePage recheck(const std::string& digest, const std::string& target)
   virtual RemoveResult remove(const std::string& target)
 template<class Transport>struct InventorySourceClient : InventorySource
   Transport& transport_
@@ -813,6 +865,7 @@ template<class Transport>struct InventorySourceClient : InventorySource
   SourcePage snapshot(const std::string& continuation, const std::int64_t& limit) override
   SourcePage observe(const std::string& cursor, const std::int64_t& max_changes, const std::int64_t& wait_ms) override
   SourcePage verify(const std::string& target) override
+  SourcePage recheck(const std::string& digest, const std::string& target) override
   RemoveResult remove(const std::string& target) override
 struct InventorySourceService
   inline static constexpr std::string_view kWireName
@@ -897,6 +950,8 @@ inline std::string encode_object_holders(const ObjectHolders& v)
 inline ObjectHolders decode_object_holders(std::string_view in)
 inline std::string encode_inventory_page(const InventoryPage& v)
 inline InventoryPage decode_inventory_page(std::string_view in)
+inline std::string encode_damage_report(const DamageReport& v)
+inline DamageReport decode_damage_report(std::string_view in)
 inline std::string encode_remove_result(const RemoveResult& v)
 inline RemoveResult decode_remove_result(std::string_view in)
 inline std::string encode_application_usage(const ApplicationUsage& v)

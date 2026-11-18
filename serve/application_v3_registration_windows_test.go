@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ func TestApplicationV3RegistrationNativeOrphanCleanupFailure(t *testing.T) {
 	r := registration1459Publish(t, d, "native", registration1459Program("native.exe"), "First", "operator", "")
 	index := filepath.Join(d.v3.dir, "index.json")
 	defer os.Chmod(index, 0600)
-	d.v3.decode = func(raw []byte, program string, held *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+	d.v3.decode = func(raw []byte, program string, held *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
 		v, digest, err := registration1459Decoder(raw, program, held)
 		if v.Title == "First" {
 			if err := os.Chmod(index, 0400); err != nil {

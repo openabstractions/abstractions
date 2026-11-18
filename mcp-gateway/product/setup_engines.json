@@ -1,0 +1,18 @@
+{
+  "lemonade-image": {
+    "install": {"identity": "lemonade", "feature": "lemonade", "selection": "provider-selection"},
+    "component": "lemonade-engine",
+    "choice_title": "Lemonade (OpenAbstractions build)",
+    "component_title": "Lemonade (OpenAbstractions build)",
+    "model_requirement": "Download and verify an image model, then configure Lemonade for local pictures"
+  },
+  "pytorch-image": {
+    "install": {"identity": "pt", "feature": "pytorch", "root": "OA/e/pt/{version}/i", "staged_install": "provider-runtime", "picture_offers": "separate-toggles"},
+    "component": "pytorch-engine",
+    "models_host": "pytorch",
+    "upstream": {"publisher": "Hugging Face", "license": "Apache-2.0", "source": "https://github.com/huggingface/diffusers"},
+    "choice_title": "Run PyTorch pictures locally (Strix Halo)",
+    "component_title": "PyTorch 2.11.0 with ROCm 7.13.0 and CPython 3.12.10 (Windows x64, gfx1151)",
+    "model_requirement": "Review the separate picture model and configure PyTorch on Strix Halo"
+  }
+}

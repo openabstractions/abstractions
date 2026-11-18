@@ -28,12 +28,10 @@ func TestPanelRemovalAsksOnceAndWithdrawsTheInstalledRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	policyPath := filepath.Join(folder, "rights.json")
 	policy, err := rightspolicy.LoadDecisionPolicy(policyPath, []string{contentRemoveAction})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

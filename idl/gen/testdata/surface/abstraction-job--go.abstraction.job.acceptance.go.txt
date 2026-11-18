@@ -539,6 +539,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type RecoverableAcceptance interface
   GetHistoryWindow() (HistoryWindow, error)
   Submit(submission Submission) (AcceptanceResult, error)
@@ -591,6 +601,9 @@ func (OperationControlClient) FollowWorkPages(identity RequestIdentity, after st
 func (OperationControlClient) ReadResult(identity RequestIdentity, offset, maxBytes int64) (result ResultRead, err error)
 func (OperationControlClient) LinkResult(identity RequestIdentity, destination string) (result ResultLink, err error)
 func (OperationControlClient) Children(parent RequestIdentity, cursor string) (result InventoryPage, err error)
+func (OperationControlClient) ChildrenPages(parent RequestIdentity) func(func(InventoryPage, error) bool)
+func (OperationControlClient) ChildrenItems(parent RequestIdentity) func(func(OperationSnapshot, error) bool)
+func (OperationControlClient) ChildrenAll(parent RequestIdentity) ([]OperationSnapshot, error)
 func (OperationControlClient) Tree(identity RequestIdentity) (result WorkTree, err error)
 func (OperationControlClient) FollowJob(identity RequestIdentity, after string, waitMs int64) (result WorkObservation, err error)
 func (OperationControlClient) FollowJobPages(identity RequestIdentity, after string, waitMs int64) func(func(WorkObservation, error) bool)
@@ -614,6 +627,9 @@ type JobInventoryDispatcher struct
 func (JobInventoryClient) WithContext(ctx context.Context) *JobInventoryClient
 func (JobInventoryDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (JobInventoryClient) ListWork(cursor string, limit int64) (result InventoryPage, err error)
+func (JobInventoryClient) ListWorkPages(limit int64) func(func(InventoryPage, error) bool)
+func (JobInventoryClient) ListWorkItems(limit int64) func(func(OperationSnapshot, error) bool)
+func (JobInventoryClient) ListWorkAll(limit int64) ([]OperationSnapshot, error)
 func (JobInventoryClient) ObserveInventory(after string, waitMs int64) (result InventoryObservation, err error)
 func (JobInventoryClient) ObserveInventoryPages(after string, waitMs int64) func(func(InventoryObservation, error) bool)
 func (JobInventoryDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -641,8 +657,14 @@ type JobOperatorDispatcher struct
 func (JobOperatorClient) WithContext(ctx context.Context) *JobOperatorClient
 func (JobOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (JobOperatorClient) ListAccountWork(cursor string, limit int64) (result InventoryPage, err error)
+func (JobOperatorClient) ListAccountWorkPages(limit int64) func(func(InventoryPage, error) bool)
+func (JobOperatorClient) ListAccountWorkItems(limit int64) func(func(OperationSnapshot, error) bool)
+func (JobOperatorClient) ListAccountWorkAll(limit int64) ([]OperationSnapshot, error)
 func (JobOperatorClient) CancelOperation(operationID string) (result OperatorCancellation, err error)
 func (JobOperatorClient) ListAccountUnits(cursor string, limit int64) (result WorkUnitPage, err error)
+func (JobOperatorClient) ListAccountUnitsPages(limit int64) func(func(WorkUnitPage, error) bool)
+func (JobOperatorClient) ListAccountUnitsItems(limit int64) func(func(WorkUnit, error) bool)
+func (JobOperatorClient) ListAccountUnitsAll(limit int64) ([]WorkUnit, error)
 func (JobOperatorClient) ReadAccountUnit(operationID string) (result WorkTree, err error)
 func (JobOperatorClient) PauseOperation(operationID string) (result OperatorIntent, err error)
 func (JobOperatorClient) ResumeOperation(operationID string) (result OperatorIntent, err error)

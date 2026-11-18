@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -147,7 +148,7 @@ func plannedFromAnotherProgram(state wire.DeclarationState, shipped bool) bool {
 		stem = residencyProgram
 	}
 	sibling := plannedSibling(stem)
-	if sibling == "" || !samePrograms(state.Declaration.Program, sibling) {
+	if sibling == "" || !oasetup.SamePrograms(state.Declaration.Program, sibling) {
 		return true
 	}
 	roots := plannedRoots()

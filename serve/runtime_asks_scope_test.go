@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os"
 	"os/user"
 	"path/filepath"
 	"testing"
@@ -21,10 +20,8 @@ func TestRuntimeAsksScopeUsesObservedExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	executable := testProgram(t)
+	observed := testObservedProgram(t)
 	packaged := identity.PackagedProgramPrefix + "OpenAbstractions_123456789abcd"
 	if !identity.ValidSubjectProgram(packaged) {
 		t.Fatal("invalid package-family fixture")
@@ -37,8 +34,9 @@ func TestRuntimeAsksScopeUsesObservedExecutable(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The receiving application profile derives this value from the
-			// platform's executable proof, independently of subject Program.
-			data, _ := json.Marshal([]string{"asks-owner-program@1", r.kind, r.owner, filepath.Clean(executable)})
+			// platform's executable proof, independently of subject Program:
+			// the image as the process was started, an 8.3 spelling kept.
+			data, _ := json.Marshal([]string{"asks-owner-program@1", r.kind, r.owner, observed})
 			sum := sha256.Sum256(data)
 			want := "asks-owner-program@1:" + hex.EncodeToString(sum[:])
 			if a.scope != want {
@@ -49,7 +47,7 @@ func TestRuntimeAsksScopeUsesObservedExecutable(t *testing.T) {
 			if id == "" {
 				t.Fatal("runtime question was not admitted")
 			}
-			receivingScope := asks.ApplicationOwnerProgramScope(r.kind, r.owner, executable)
+			receivingScope := asks.ApplicationOwnerProgramScope(r.kind, r.owner, observed)
 			record, outcome, err := a.book.ObserveApplication(receivingScope, firstUseKey(expectedSubjectProgram(subject.Program), host.ModelLookupAction, "hf"))
 			if err != nil || outcome != "pending" || record.ID != id {
 				t.Fatalf("same caller lookup: %+v %q %v", record, outcome, err)

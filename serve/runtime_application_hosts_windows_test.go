@@ -118,10 +118,7 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer impostor.Close()
-	runtime, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := testProgram(t)
 	fixture := registeredLocalHostFixture{Endpoint: endpoint, Runtime: runtime, Impostor: impostor.URL, State: fixtureDir}
 	raw, err := json.Marshal(fixture)
 	if err != nil {
@@ -268,7 +265,28 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 	if err := windows.LockFileEx(windows.Handle(image.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &offset); err != nil {
 		t.Fatal(err)
 	}
-	if allowed, err := decide(ctx, run.subject, ActionApplicationAnnounce, "app:comfyui"); err != nil || allowed {
+	// A digest read once is kept for the file's last journal record. An
+	// attribute change gives the file a new record, so the next check reads
+	// the bytes again.
+	name, err := windows.UTF16PtrFromString(run.program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributes, err := windows.GetFileAttributes(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetFileAttributes(name, attributes^windows.FILE_ATTRIBUTE_ARCHIVE); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := windows.SetFileAttributes(name, attributes); err != nil {
+			t.Error(err)
+		}
+	}()
+	// A check without the process reads the file, and a read the lock
+	// refuses is not known now: the check is unavailable.
+	if allowed, err := decide(ctx, run.subject, ActionApplicationAnnounce, "app:comfyui"); err == nil || allowed {
 		t.Fatalf("peerless control with unreadable image: allowed=%v err=%v", allowed, err)
 	}
 	watching.Store(true)

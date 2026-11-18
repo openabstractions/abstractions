@@ -7,18 +7,18 @@ import (
 	"time"
 
 	askwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
+
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
 type fakeNotifierOperator struct {
 	fakeNotificationOperator
-	days []askclient.NotifierDay
+	days []askwire.NotifierDay
 }
 
-func (f *fakeNotifierOperator) ListNotifiersContext(context.Context, string, int64) (askclient.NotifierPage, error) {
-	return askclient.NotifierPage{Outcome: askwire.OperatorPageOutcomePage, Complete: true,
-		Notifiers: []askclient.NotifierCount{{Program: f.record.Program, Asker: "poster.exe", Days: f.days, LastPostedMs: f.record.PostedMs}}}, nil
+func (f *fakeNotifierOperator) ListNotifiers(string, int64) (askwire.NotifierPage, error) {
+	return askwire.NotifierPage{Outcome: askwire.OperatorPageOutcomePage, Complete: true,
+		Notifiers: []askwire.NotifierCount{{Program: f.record.Program, Asker: "poster.exe", Days: f.days, LastPostedMs: f.record.PostedMs}}}, nil
 }
 
 // fakeNotificationRules holds one rule on notification.post.
@@ -50,10 +50,10 @@ func (f *fakeNotificationRules) RevokeRuleContext(context.Context, string, right
 // blocks and withdraws, on removes only that block and keeps a permit.
 func TestPanelNotificationsCountsAndSwitch(t *testing.T) {
 	record := postedRecord(t, "a1", "t1", time.Now())
-	operator := &fakeNotifierOperator{fakeNotificationOperator: fakeNotificationOperator{record: record}, days: []askclient.NotifierDay{{Posts: 3}, {Posts: 4}}}
+	operator := &fakeNotifierOperator{fakeNotificationOperator: fakeNotificationOperator{record: record}, days: []askwire.NotifierDay{{Posts: 3}, {Posts: 4}}}
 	rules := &fakeNotificationRules{}
 	n := panelNotifications{
-		operator: func(context.Context) (notificationOperatorReader, error) { return operator, nil },
+		operator: func(context.Context) (*askwire.NotificationOperatorClient, error) { return notificationOperatorOver(operator), nil },
 		rules:    func(context.Context) (notificationRuleEditor, string, error) { return rules, "S-1-5-21-1", nil },
 		names:    func(context.Context) *programTitler { return nil },
 	}
@@ -83,28 +83,28 @@ type actingNotifierOperator struct {
 	fakeNotifierOperator
 }
 
-func (f *actingNotifierOperator) ActContext(_ context.Context, id, action, token string) (askclient.NotificationDecision, error) {
+func (f *actingNotifierOperator) Act(id, action, token string) (askwire.NotificationDecision, error) {
 	f.acted = append(f.acted, action+"/"+token)
 	switch {
 	case token != f.record.Presentation:
-		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeStale}, nil
-	case f.record.State == askclient.NotificationStateExpired:
-		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeExpired}, nil
-	case f.record.State == askclient.NotificationStateActed:
+		return askwire.NotificationDecision{Outcome: askwire.NotificationDecisionOutcomeStale}, nil
+	case f.record.State == askwire.NotificationStateExpired:
+		return askwire.NotificationDecision{Outcome: askwire.NotificationDecisionOutcomeExpired}, nil
+	case f.record.State == askwire.NotificationStateActed:
 		r := f.record
-		return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeConflict, Record: &r}, nil
+		return askwire.NotificationDecision{Outcome: askwire.NotificationDecisionOutcomeConflict, Record: &r}, nil
 	}
-	f.record.State = askclient.NotificationStateActed
-	f.record.Result = &askclient.NotificationResult{ID: id, State: askclient.NotificationStateActed, Action: action}
+	f.record.State = askwire.NotificationStateActed
+	f.record.Result = &askwire.NotificationResult{ID: id, State: askwire.NotificationStateActed, Action: action}
 	r := f.record
-	return askclient.NotificationDecision{Outcome: askclient.NotificationDecisionOutcomeActed, Record: &r}, nil
+	return askwire.NotificationDecision{Outcome: askwire.NotificationDecisionOutcomeActed, Record: &r}, nil
 }
 
 func actPanel(t *testing.T, operator *actingNotifierOperator) *servicePanel {
 	t.Helper()
 	p := newTestPanel(t)
 	p.notifications = panelNotifications{
-		operator: func(context.Context) (notificationOperatorReader, error) { return operator, nil },
+		operator: func(context.Context) (*askwire.NotificationOperatorClient, error) { return notificationOperatorOver(operator), nil },
 		rules: func(context.Context) (notificationRuleEditor, string, error) {
 			return &fakeNotificationRules{}, "S-1-5-21-1", nil
 		},
@@ -132,7 +132,7 @@ func actRequest(t *testing.T, p *servicePanel, body string) (int, notificationAc
 func TestPanelNotificationActionsGoThroughTheClickPath(t *testing.T) {
 	record := postedRecord(t, "a1", "t1", time.Now())
 	record.Request.OperationID = "op-1"
-	record.Request.Actions = append(record.Request.Actions, askclient.NotificationAction{ID: "open", Title: "Show in Activity", Activation: askclient.NotificationActivationOpenActivity})
+	record.Request.Actions = append(record.Request.Actions, askwire.NotificationAction{ID: "open", Title: "Show in Activity", Activation: askwire.NotificationActivationOpenActivity})
 	operator := &actingNotifierOperator{fakeNotifierOperator{fakeNotificationOperator: fakeNotificationOperator{record: record}}}
 	p := actPanel(t, operator)
 
@@ -145,7 +145,7 @@ func TestPanelNotificationActionsGoThroughTheClickPath(t *testing.T) {
 		t.Fatalf("a shown notification lacks its actions: %+v", shown)
 	}
 
-	if code, _ := actRequest(t, p, `{"id":"a1","action":"load","token":"stale"}`); code == 200 || operator.record.State != askclient.NotificationStatePosted {
+	if code, _ := actRequest(t, p, `{"id":"a1","action":"load","token":"stale"}`); code == 200 || operator.record.State != askwire.NotificationStatePosted {
 		t.Fatalf("a stale token was accepted (%d)", code)
 	}
 	code, reply := actRequest(t, p, `{"id":"a1","action":"load","token":"t1"}`)
@@ -169,7 +169,7 @@ func TestPanelNotificationActionsGoThroughTheClickPath(t *testing.T) {
 	}
 
 	operator.record = record
-	operator.record.State = askclient.NotificationStateExpired
+	operator.record.State = askwire.NotificationStateExpired
 	if code, reply = actRequest(t, p, `{"id":"a1","action":"load","token":"t1"}`); code != 200 || reply.Outcome != "expired" || reply.Message != "This notification expired; nothing was sent." {
 		t.Fatalf("expired %d %+v", code, reply)
 	}

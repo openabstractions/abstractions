@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"os"
@@ -97,7 +98,7 @@ func platformLogSources() []string {
 // logsPackageCommand prepares a debug package through
 // abstraction.logging/package@1 and saves it (LOG-K5).
 func logsPackageCommand(args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, logsPackageUsage)
 		return err
 	}

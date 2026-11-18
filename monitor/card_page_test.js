@@ -8,10 +8,10 @@ const go = fs.readFileSync(__dirname + '/card_page.go', 'utf8');
 const script = go.split('<script>')[1].split('</script>')[0];
 {
  const markup = go.slice(go.indexOf('var cardPage')).split('<script>')[0];
- assert(markup.includes(`"This device's graphics card and sleep."`), 'the page caption');
+ assert(markup.includes(`"This PC's graphics card and sleep."`), 'the page caption');
  assert(!/Refresh|Auto-refresh|id="auto"/.test(markup), 'Device updates live: no Refresh button or auto-refresh switch');
  assert(!markup.includes('id="downloads"'), 'downloads are listed on Activity');
- assert(markup.includes('Apps keep this device awake while they work.'), 'provider-held wake (the 0.4.0 exception) is stated in the section caption');
+ assert(markup.includes('Apps keep this PC awake while they work.'), 'provider-held wake (the 0.4.0 exception) is stated in the section caption');
  assert(!markup.includes('provisional'), 'the section states what happens, with no release-status wording');
  assert(!markup.includes('GiB') && !go.includes("' GiB'"), 'one unit system: the platform\'s GB');
  assert(markup.includes('id="gpu-faults"'), 'graphics driver resets sit in the graphics card section');
@@ -92,7 +92,7 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
  assert.strictEqual(text('device-answer'), 'Llama server is using 19.8 GB of the graphics card. Llama server holds it outside OpenAbstractions; it may keep it until it closes.');
  assert.strictEqual(context.deviceAnswer([{resource:'card:0', holders:[{program:'C:\\OA\\PictureApp\\python.exe', title:'Picture App', amount:18e9, evidence:'verified', lease:'gpu-7'}, {program:'C:\\lms\\llama-server.exe', amount:2e9}]}]),
   'Picture App is using 16.8 GB of the graphics card. One other app uses it too. OpenAbstractions can ask Picture App to let go when another app needs room.');
- assert.strictEqual(context.deviceAnswer([{resource:'memory', holders:[]}]), 'This device reports no graphics card.');
+ assert.strictEqual(context.deviceAnswer([{resource:'memory', holders:[]}]), 'This PC reports no graphics card.');
  assert.strictEqual(context.deviceAnswer([{resource:'card:0',holders:[]}]),'No app is listed as using the graphics card.','an empty list promises no free capacity');
  assert.match(context.deviceAnswer([{resource:'card:0',holders:[{title:'Render Queue',program:'host:opaque-id',amount:1e9,evidence:'claimed'}]}]),/^Render Queue reports using 954 MB/,'an app report is not presented as a measurement');
  assert(!/toLowerCase|toUpperCase/.test(script), 'the page compares no paths itself');
@@ -152,13 +152,13 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
  assert.strictEqual(element('awake-empty').hidden, true);
  assert.strictEqual(text('awake-status'), '', 'every rule was read');
  assert.strictEqual(wake[0].children[0].children[0].textContent, 'Downloader');
- assert.match(wake[0].children[0].children[1].textContent, /^Keeping this device awake since .+ · a six-hour download$/);
+ assert.match(wake[0].children[0].children[1].textContent, /^Keeping this PC awake since .+ · a six-hour download$/);
  assert.strictEqual(wake[0].switch.checked, true, 'a holder with no rule reads allowed by its lease');
- assert.strictEqual(wake[0].switch.attrs['aria-label'], 'Allow Downloader to keep this device awake');
+ assert.strictEqual(wake[0].switch.attrs['aria-label'], 'Allow Downloader to keep this PC awake');
  assert.strictEqual(wake[1].children[0].children[0].textContent, 'Lemonade', 'a registered title names the app');
- assert.match(wake[1].children[0].children[1].textContent, /^Keeping this device and its display awake since .+ · Chat$/, 'beside a card lease the display stays on too');
+ assert.match(wake[1].children[0].children[1].textContent, /^Keeping this PC and its display awake since .+ · Chat$/, 'beside a card lease the display stays on too');
  assert.strictEqual(wake[1].switch.checked, true);
- assert.strictEqual(wake[2].children[0].children[1].textContent, 'Not allowed to keep this device awake.');
+ assert.strictEqual(wake[2].children[0].children[1].textContent, 'Not allowed to keep this PC awake.');
  assert.strictEqual(wake[2].switch.checked, false, 'a stopped app reads Off');
  assert(!wake.some(r => /awake-\d|card-\d/.test(r.children[0].children[0].textContent + r.children[0].children[1].textContent)), 'no lease id is page text');
  // Each row links to the app's rules on Permissions, where any rule can be
@@ -191,7 +191,7 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
  assert.match(kept.children[0].children[1].textContent, / · a seven-hour download$/, 'the row text follows the server');
  assert.strictEqual(element('awake').children.length, 2, 'a new holder is added and gone apps leave');
  assert.strictEqual(element('awake').children[1].children[0].children[0].textContent, 'Backup');
- assert.strictEqual(text('awake-status'), 'This Panel may not read permissions, so only apps keeping this device awake now are listed.');
+ assert.strictEqual(text('awake-status'), 'This Panel may not read permissions, so only apps keeping this PC awake now are listed.');
  assert.strictEqual(element('gpu-faults').children[0], faultRow, 'the reset row is kept');
  assert.strictEqual(text('gpu-faults-status'), '', 'the scan reached the end');
  assert.strictEqual(kept.status.textContent, 'Opening permissions for Downloader.', 'a live tick keeps the row sentence');
@@ -299,14 +299,14 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
    tick: async () => { await intervals[0](); await settle(); },
    row, status: r => r.status, label: 'Device, keep awake',
   });
-  assert.strictEqual(sentence, 'Downloader may no longer keep this device awake.');
+  assert.strictEqual(sentence, 'Downloader may no longer keep this PC awake.');
   assert.deepStrictEqual(server.edits[0], { account: 'S-1-5-21-7-1001', program: 'C:\\downloader.exe', allow: false });
   assert.strictEqual(sw.checked, false);
-  assert.strictEqual(row().children[0].children[1].textContent, 'Not allowed to keep this device awake.');
+  assert.strictEqual(row().children[0].children[1].textContent, 'Not allowed to keep this PC awake.');
   // Allow writes the permit.
   sw.checked = true; await sw.onchange(); await settle();
   assert.deepStrictEqual(server.edits[1], { account: 'S-1-5-21-7-1001', program: 'C:\\downloader.exe', allow: true });
-  assert.strictEqual(row().status.textContent, 'Downloader may keep this device awake.');
+  assert.strictEqual(row().status.textContent, 'Downloader may keep this PC awake.');
   assert.strictEqual(sw.checked, true);
   assert.strictEqual(sw.disabled, false);
   // A refusal changes nothing: the switch goes back and the row says why.
@@ -332,7 +332,7 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
   server.dropOnStop = true;
   sw.checked = false; await sw.onchange(); await settle();
   assert.strictEqual(element('awake').children.length, 0);
-  assert.strictEqual(element('awake-status').textContent, 'Downloader may no longer keep this device awake.');
+  assert.strictEqual(element('awake-status').textContent, 'Downloader may no longer keep this PC awake.');
   server.dropOnStop = false;
   assert(!/back to the default/.test(script), 'Allow never claims the default; Permissions… is the way back');
   // A row naming no account sends nothing and points at Permissions….
@@ -353,14 +353,14 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
   assert.deepStrictEqual(element('awake').children.map(r => r.children[0].children[0].textContent), ['OpenAbstractions', 'Downloader']);
   const ownRow = row(), editsBefore = server.edits.length;
   assert.strictEqual(ownRow.switch.checked, true, 'on while one of them may');
-  assert.strictEqual(ownRow.children[0].children[1].textContent, 'Allowed to keep this device awake.');
+  assert.strictEqual(ownRow.children[0].children[1].textContent, 'Allowed to keep this PC awake.');
   ownRow.switch.checked = false; await ownRow.switch.onchange(); await settle();
   assert.deepStrictEqual(server.edits.slice(editsBefore).map(e => [e.program, e.allow]), [
    ['C:\\Program Files\\OpenAbstractions\\tools\\openabstractions.exe', false],
    ['C:\\Users\\p\\AppData\\Local\\Programs\\OpenAbstractions\\tools\\openabstractionsw.exe', false],
    ['C:\\Program Files\\OpenAbstractions\\tools\\Abstraction Panel.exe', false]], 'the switch writes each own program');
-  assert.strictEqual(row().status.textContent, 'OpenAbstractions may no longer keep this device awake.');
-  assert.strictEqual(row().children[0].children[1].textContent, 'Not allowed to keep this device awake.');
+  assert.strictEqual(row().status.textContent, 'OpenAbstractions may no longer keep this PC awake.');
+  assert.strictEqual(row().children[0].children[1].textContent, 'Not allowed to keep this PC awake.');
  }
  console.log('PASS card page');
 })().catch(e => { console.error(e); process.exit(1); });

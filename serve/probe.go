@@ -7,6 +7,7 @@ import (
 	"fmt"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os/user"
 	"path/filepath"
@@ -183,7 +184,7 @@ func probeExit(source endpointSource, result probe.Result) error {
 // runtime, anything else reached no runtime. probeExit and probe all use it.
 func probeUnresolved(command string, source endpointSource, detail string) error {
 	if cause, ok := runtimeMismatchCause(detail); ok {
-		return &exitError{exitNotResolved, fmt.Errorf("%s", wrongRuntime(command, cause))}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s", oasetup.WrongRuntime(command, cause))}
 	}
 	return probeNotResolved(command, source, detail)
 }
@@ -194,9 +195,9 @@ func probeUnresolved(command string, source endpointSource, detail string) error
 // (connectFailureText) rather than from a live error (isConnectFailure).
 func probeNotResolved(command string, source endpointSource, detail string) error {
 	if endpoint, ok := connectFailureText(detail); ok {
-		return &exitError{exitNotResolved, errors.New(noRuntimeListensAt(command, endpoint, source))}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: errors.New(noRuntimeListensAt(command, endpoint, source))}
 	}
-	return &exitError{exitNotResolved, fmt.Errorf("%s: %s (endpoint: %s)\n%s", command, noRuntimeFirstLine, source, detail)}
+	return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %s (endpoint: %s)\n%s", command, noRuntimeFirstLine, source, detail)}
 }
 
 func printProbe(output io.Writer, asJSON bool, source endpointSource, result probe.Result) error {
@@ -204,7 +205,7 @@ func printProbe(output io.Writer, asJSON bool, source endpointSource, result pro
 		return writeJSON(output, result)
 	}
 	if cause, ok := runtimeMismatchCause(result.Detail); ok {
-		_, err := fmt.Fprintf(output, "%s %s (%s) as %s: %s\n%s\n", result.Capability, result.Operation, result.Contract, result.Subject.Program, wrongRuntimeFirstLine, cause)
+		_, err := fmt.Fprintf(output, "%s %s (%s) as %s: %s\n%s\n", result.Capability, result.Operation, result.Contract, result.Subject.Program, oasetup.WrongRuntimeFirstLine, cause)
 		return err
 	}
 	detail := result.Detail
@@ -239,7 +240,7 @@ func jsonText(v any) (string, error) {
 // package's own field is still Operation; the command line says action
 // (RENAME-PLAN §3, Panel and command line step 9).
 func probeCommand(args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, probeUsage())
 		return err
 	}
@@ -263,7 +264,7 @@ func probeCommand(args []string, output, diagnostics io.Writer) error {
 		positional = append(positional, flags.Arg(0))
 		args = flags.Args()[1:]
 	}
-	if len(positional) == 0 || isHelp(positional[0]) {
+	if len(positional) == 0 || oasetup.IsHelp(positional[0]) {
 		_, err := io.WriteString(output, probeUsage())
 		return err
 	}

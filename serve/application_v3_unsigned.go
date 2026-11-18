@@ -4,9 +4,8 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
-
-	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // An unsigned program is one Windows cannot attribute to a publisher: its
@@ -21,26 +20,15 @@ import (
 // stand at its path.
 var errApplicationV3ImageChanged = errors.New("applications@3: unsigned program changed since it registered")
 
-// applicationImageUnsigned reports a verdict that names no trusted publisher:
-// no signature, or a signature Windows refused.
-func applicationImageUnsigned(code identity.Code, proof identity.Proof) bool {
-	return !code.Trusted && (proof == identity.ProofUnsigned || proof == identity.ProofInvalid)
-}
-
-// heldSigned reports a trusted signature bound to a held image.
-func heldSigned(h *heldApplicationManifest) bool {
-	return h != nil && h.Code.Trusted && h.Proof == identity.ProofBound
-}
-
 func applicationImageDigest(v string) bool {
 	raw, err := hex.DecodeString(v)
 	return err == nil && len(raw) == 32 && strings.ToLower(v) == v
 }
 
 // heldPin is the held image's SHA-256 and size.
-func (d *applicationDirectory) heldPin(ctx context.Context, h *heldApplicationManifest) (string, int64, error) {
+func (d *applicationDirectory) heldPin(ctx context.Context, h *oasetup.HeldApplicationManifest) (string, int64, error) {
 	if d.imagePin != nil {
 		return d.imagePin(ctx, h)
 	}
-	return applicationHeldPin(ctx, h)
+	return oasetup.ApplicationHeldPin(ctx, h)
 }

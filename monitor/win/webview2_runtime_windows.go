@@ -5,7 +5,7 @@ package win
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -57,7 +57,7 @@ func webviewRuntimeCandidates(machine, user []webviewRegistration, arch string) 
 			continue
 		}
 		if len(machine) == 0 {
-			log.Printf("WebView2: the Panel uses the per-user runtime HKCU\\%s location=%q pv=%q; this computer registers no runtime for all users", webviewClientKey, r.location, r.version)
+			slog.Info("the Panel uses the per-user runtime HKCU\\{webview_client_key} location={location} pv={version}; this PC registers no runtime for all users", "component", "WebView2", "webview_client_key", webviewClientKey, "location", r.location, "version", r.version)
 		}
 		paths = append(paths, path)
 	}
@@ -160,11 +160,11 @@ var webviewPolicySettings = []string{"BrowserExecutableFolder", "AdditionalBrows
 func logWebView2Policies() {
 	exe, err := os.Executable()
 	if err != nil {
-		log.Printf("WebView2: could not name this program to read its policies: %v", err)
+		slog.Warn("could not name this program to read its policies: {cause}", "component", "WebView2", "cause", err)
 		return
 	}
 	for _, line := range webviewPolicies(filepath.Base(exe), readWebViewPolicy) {
-		log.Print(line)
+		slog.Info("a WebView2 policy applies to the Panel", "component", "WebView2", "policy", line)
 	}
 }
 

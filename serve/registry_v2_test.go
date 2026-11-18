@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -73,10 +74,7 @@ func TestProviderRemoteRequiresV2WithoutFallback(t *testing.T) {
 		}
 	}()
 	t.Cleanup(func() { cancel(); listener.Close(); <-done })
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	var out, diagnostics bytes.Buffer
 	err = providerCommand([]string{"add", "paired", "--remote", "127.0.0.1:1", "--server-key-sha256", strings.Repeat("a", 64), "--endpoint", endpoint, "--runtime-program", exe, "--timeout", "2s"}, &out, &diagnostics)
 	if err == nil {
@@ -87,8 +85,8 @@ func TestProviderRemoteRequiresV2WithoutFallback(t *testing.T) {
 	if !provesProgram {
 		// Native identity admission precedes contract resolution. Keep this
 		// refusal observable on transports whose Program proof is unavailable.
-		assertExit(t, err, exitNotResolved, "remote edit native proof refusal")
-		if !strings.Contains(err.Error(), wrongRuntimeFirstLine) {
+		assertExit(t, err, oasetup.ExitNotResolved, "remote edit native proof refusal")
+		if !strings.Contains(err.Error(), oasetup.WrongRuntimeFirstLine) {
 			t.Fatalf("remote edit lost independent server-proof refusal: %v", err)
 		}
 		if len(resolver.contracts) != 0 {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net"
 	"os"
@@ -13,22 +14,12 @@ import (
 	"syscall"
 )
 
-// alreadyReported marks an error whose command has already printed its own
-// complete message to diagnostics. This program's single outer dispatch
-// prints every other returned error once, prefixed "openabstractions: "; a
-// command wraps its error in alreadyReported to keep that dispatch from
-// printing a second, redundant copy.
-type alreadyReported struct{ err error }
-
-func (a *alreadyReported) Error() string { return a.err.Error() }
-func (a *alreadyReported) Unwrap() error { return a.err }
-
 // reported tells the dispatcher whether err's command already printed its
 // own message, so the dispatcher's own "openabstractions: <err>" line stays
 // the only place an error appears for every command that has not adopted
 // this reporting shape yet, and never appears twice for one that has.
 func reported(err error) bool {
-	var marked *alreadyReported
+	var marked *oasetup.AlreadyReported
 	return errors.As(err, &marked)
 }
 
@@ -41,40 +32,14 @@ func usageLine(usage string) string {
 	return usage
 }
 
-// commandMistake is the two-line shape a "which command" mistake prints:
-// naming (an unknown command, a missing one, a missing subcommand) and how
-// to list the commands that were available. helpCmd is the full command
-// line that prints them, such as `openabstractions --help` or
-// `openabstractions jobs --help`.
-func commandMistake(diagnostics io.Writer, problem, helpCmd string) error {
-	return writeMistake(diagnostics, fmt.Errorf("%s", problem),
-		fmt.Sprintf("openabstractions: %s\n", problem),
-		fmt.Sprintf("Run %q for the commands.\n", helpCmd))
-}
-
 // flagMistake is the three-line shape a leaf command's usage mistake
 // prints: the problem, the command's own usage line, and how to see its
 // flags. Nothing else follows.
 func flagMistake(diagnostics io.Writer, command, usage, problem string) error {
-	return writeMistake(diagnostics, fmt.Errorf("%s: %s", command, problem),
+	return oasetup.WriteMistake(diagnostics, fmt.Errorf("%s: %s", command, problem),
 		fmt.Sprintf("openabstractions %s: %s\n", command, problem),
 		usageLine(usage)+"\n",
 		fmt.Sprintf("Run \"openabstractions %s --help\" for the flags.\n", command))
-}
-
-// writeMistake marks a mistake reported only after every diagnostic line was
-// written. A failed write leaves the error unmarked for the outer dispatcher.
-func writeMistake(diagnostics io.Writer, problem error, lines ...string) error {
-	for _, line := range lines {
-		n, err := io.WriteString(diagnostics, line)
-		if err == nil && n != len(line) {
-			err = io.ErrShortWrite
-		}
-		if err != nil {
-			return &exitError{exitUsage, fmt.Errorf("%w (diagnostic write: %w)", problem, err)}
-		}
-	}
-	return &exitError{exitUsage, &alreadyReported{problem}}
 }
 
 // flagErrorName recovers the flag name from the flag package's own "flag
@@ -240,16 +205,4 @@ func connectFailureText(detail string) (endpoint string, ok bool) {
 // answered there.
 func noRuntimeListensAt(command, endpoint string, source endpointSource) string {
 	return fmt.Sprintf(`%s: no runtime listens at %s (%s); run "openabstractions status" to list the endpoints that do`, command, endpoint, source)
-}
-
-// containsHelp reports whether args asks for help anywhere in it, not only
-// in the first position: requested help always goes to stdout, wherever the
-// caller put --help, -h or help among the other flags and arguments.
-func containsHelp(args []string) bool {
-	for _, a := range args {
-		if isHelp(a) {
-			return true
-		}
-	}
-	return false
 }

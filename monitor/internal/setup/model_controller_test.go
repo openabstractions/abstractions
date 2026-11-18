@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 )
 
@@ -36,7 +35,7 @@ type codingAcceptanceFake struct {
 
 func (f *codingAcceptanceFake) Reserve(_ context.Context, _ PinnedDownload, key string) (WorkIdentity, error) {
 	f.reserves++
-	b := client.JobsBinding{Endpoint: "owned-fixture", LogicalOwner: "fixture"}
+	b := JobBinding{Endpoint: "owned-fixture", LogicalOwner: "fixture"}
 	return WorkIdentity{Key: key, HistoryEpoch: "fixture-epoch", Binding: b, OperationsBinding: b}, nil
 }
 func (f *codingAcceptanceFake) Submit(ctx context.Context, _ PinnedDownload, work WorkIdentity) error {
@@ -113,7 +112,7 @@ func (f *modelTransferFake) Reserve(_ context.Context, p PinnedDownload, key str
 	if f.malformed {
 		return WorkIdentity{Key: key, HistoryEpoch: "epoch"}, nil
 	}
-	binding := client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"}
+	binding := JobBinding{Endpoint: "pipe", LogicalOwner: "owner"}
 	return WorkIdentity{Key: key, HistoryEpoch: "epoch", Binding: binding, OperationsBinding: binding}, nil
 }
 func (f *modelTransferFake) Submit(ctx context.Context, _ PinnedDownload, work WorkIdentity) error {
@@ -242,7 +241,7 @@ func TestModelStatusJSONKeepsInternalWorkAndStagePrivate(t *testing.T) {
 	}
 	const secretEndpoint = "secret-internal-job-endpoint"
 	const secretStage = "secret-internal-staged-path"
-	binding := client.JobsBinding{Endpoint: secretEndpoint, LogicalOwner: "owner"}
+	binding := JobBinding{Endpoint: secretEndpoint, LogicalOwner: "owner"}
 	work := &WorkIdentity{Key: "secret-work-key", HistoryEpoch: "epoch", Binding: binding, OperationsBinding: binding}
 	if err := c.change(ctx, "main", ModelEffect{Phase: Pending}, ModelEffect{Phase: Requested, Work: work}); err != nil {
 		t.Fatal(err)

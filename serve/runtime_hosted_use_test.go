@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -40,10 +39,7 @@ func hostedUseFixture(t *testing.T) (*runtimeCredentials, rwire.Subject, *[][2]s
 		*asked = append(*asked, [2]string{action, resource})
 		return a.admitFirstUse(context.Background(), s, publisher, action, resource)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	c := &runtimeCredentials{runtimeRights: r, hostedCredential: func(host string) string {
 		if host == "deepseek" {
 			return "oa-panel-deepseek"
@@ -143,7 +139,7 @@ func TestSelectedHostedBindingAsksAgainAfterReplacement(t *testing.T) {
 	if err := r.policy.AdoptHostBindings(t.Context(), map[string]string{name: "B1"}); err != nil {
 		t.Fatal(err)
 	}
-	bound := rwire.Subject{Account: r.owner, Program: appProgram("hosted-first-use")}
+	bound := rwire.Subject{Account: r.owner, Program: askingProgram(t, "hosted-first-use")}
 	subject := inference.Subject{Account: bound.Account, Program: bound.Program}
 	if err := r.policy.Set(bound, credentials.ActionApply, credentials.ResourceFor(credential), true); err != nil {
 		t.Fatal(err)

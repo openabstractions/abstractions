@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func forwardPollAcceptance(t *testing.T, f *remoteMessagesFixture, name string) 
 	if err != nil || r == nil || r.Forward == nil {
 		t.Fatal("missing genuine forwarding custody", r, err)
 	}
-	if !r.Alias || !agentHex(r.TargetKey, 32) || !agentHex(r.TargetToken, 24) {
+	if !r.Alias || !oasetup.AgentHex(r.TargetKey, 32) || !oasetup.AgentHex(r.TargetToken, 24) {
 		t.Fatal("missing canonical forwarding target", r)
 	}
 	canonical, err := s.readRecord(t.Context(), r.TargetKey)

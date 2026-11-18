@@ -46,7 +46,7 @@ func TestQuestionWordsNameSourcesByTitle(t *testing.T) {
 }
 
 // A message question names the receiving app by its title in every wording;
-// an app this computer does not know keeps its quoted name.
+// an app this PC does not know keeps its quoted name.
 func TestMessageQuestionNamesTheReceiverByTitle(t *testing.T) {
 	names := &programTitler{registered: []fwire.ApplicationEntry{
 		{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "drawing", Title: "Drawing Desk", Program: programPath("apps", "drawing.exe")}},

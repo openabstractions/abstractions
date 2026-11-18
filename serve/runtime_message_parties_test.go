@@ -82,6 +82,7 @@ func TestMessagingPartyDecisionMetadataFailsClosed(t *testing.T) {
 	}
 	run := messagePartiesFixture(t)
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "unknown-action.json"), []string{"example/unrelated"})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

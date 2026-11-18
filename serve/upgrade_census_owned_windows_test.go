@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -19,10 +20,7 @@ import (
 )
 
 func TestUpgradeCensusOwnedStartupTerminationMetadata(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +29,7 @@ func TestUpgradeCensusOwnedStartupTerminationMetadata(t *testing.T) {
 	if err := os.WriteFile(path, data, 0700); err != nil {
 		t.Fatal(err)
 	}
-	ops := systemUpgradeCensusOps()
+	ops := oasetup.SystemUpgradeCensusOps()
 	pendingFailures, signaledFailures := 0, 0
 	for i := 0; i < 16; i++ {
 		cmd := exec.Command(path, "serve", "runtime", "--supervised", "rm-test-child", filepath.Join(t.TempDir(), "eof"))
@@ -40,7 +38,7 @@ func TestUpgradeCensusOwnedStartupTerminationMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 		pid := uint32(cmd.Process.Pid)
-		query, err := ops.open(pid, windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE)
+		query, err := ops.Open(pid, windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE)
 		if err != nil {
 			cmd.Process.Kill()
 			cmd.Wait()
@@ -48,7 +46,7 @@ func TestUpgradeCensusOwnedStartupTerminationMetadata(t *testing.T) {
 		}
 		// Only this suspended test child is terminated. Its query handle remains
 		// retained across asynchronous termination and the real image API reads.
-		if _, err := ops.image(query); err != nil {
+		if _, err := ops.Image(query); err != nil {
 			windows.CloseHandle(query)
 			cmd.Process.Kill()
 			cmd.Wait()
@@ -59,8 +57,8 @@ func TestUpgradeCensusOwnedStartupTerminationMetadata(t *testing.T) {
 			cmd.Wait()
 			t.Fatal(err)
 		}
-		_, imageErr := ops.image(query)
-		exited, waitErr := ops.exited(query)
+		_, imageErr := ops.Image(query)
+		exited, waitErr := ops.Exited(query)
 		if imageErr != nil {
 			if exited {
 				signaledFailures++
@@ -70,7 +68,7 @@ func TestUpgradeCensusOwnedStartupTerminationMetadata(t *testing.T) {
 			t.Logf("owned termination pid=%d image_error=%v signaled=%t wait_error=%v", pid, imageErr, exited, waitErr)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err = awaitUpgradeMetadata(ctx, query, ops, func() error { _, err := ops.image(query); return err })
+		_, err = oasetup.AwaitUpgradeMetadata(ctx, query, ops, func() error { _, err := ops.Image(query); return err })
 		cancel()
 		windows.CloseHandle(query)
 		cmd.Wait()
@@ -84,10 +82,7 @@ func TestUpgradeCensusOwnedStartupTerminationMetadata(t *testing.T) {
 // Only copied test children started here are enumerated or have a process ACL
 // changed. The installed runtime and all other processes are outside this test.
 func TestUpgradeCensusOwnedProtectedForeignAndInstalledImages(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -179,9 +174,9 @@ func TestUpgradeCensusOwnedProtectedForeignAndInstalledImages(t *testing.T) {
 		if !errors.Is(openErr, windows.ERROR_ACCESS_DENIED) {
 			t.Fatal(openErr)
 		}
-		ops := systemUpgradeCensusOps()
-		ops.list = func() ([]upgradeCandidate, error) {
-			return []upgradeCandidate{{PID: pid, Name: "openabstractionsw.exe"}}, nil
+		ops := oasetup.SystemUpgradeCensusOps()
+		ops.List = func() ([]oasetup.UpgradeCandidate, error) {
+			return []oasetup.UpgradeCandidate{{PID: pid, Name: "openabstractionsw.exe"}}, nil
 		}
 		var report bytes.Buffer
 		err = inspectUpgradeCensus([]string{root}, ops, &report)
@@ -218,12 +213,12 @@ func TestUpgradeCensusOwnedProtectedForeignAndInstalledImages(t *testing.T) {
 	}
 	cmd, in := start(owned)
 	pid := uint32(cmd.Process.Pid)
-	ops := systemUpgradeCensusOps()
-	ops.list = func() ([]upgradeCandidate, error) {
-		return []upgradeCandidate{{PID: pid, Name: "openabstractionsw.exe"}}, nil
+	ops := oasetup.SystemUpgradeCensusOps()
+	ops.List = func() ([]oasetup.UpgradeCandidate, error) {
+		return []oasetup.UpgradeCandidate{{PID: pid, Name: "openabstractionsw.exe"}}, nil
 	}
-	image := ops.image
-	ops.image = func(handle windows.Handle) (string, error) {
+	image := ops.Image
+	ops.Image = func(handle windows.Handle) (string, error) {
 		in.Close()
 		state, err := windows.WaitForSingleObject(handle, 10000)
 		if err != nil || state != windows.WAIT_OBJECT_0 {
@@ -231,8 +226,8 @@ func TestUpgradeCensusOwnedProtectedForeignAndInstalledImages(t *testing.T) {
 		}
 		return image(handle)
 	}
-	open := ops.open
-	ops.open = func(pid, access uint32) (windows.Handle, error) {
+	open := ops.Open
+	ops.Open = func(pid, access uint32) (windows.Handle, error) {
 		if access&windows.PROCESS_TERMINATE != 0 {
 			t.Fatal("exited fixture requested stop rights")
 		}
@@ -246,7 +241,7 @@ func TestUpgradeCensusOwnedProtectedForeignAndInstalledImages(t *testing.T) {
 
 func TestUpgradeExclusionRetainedReadersAndReadonlyTargetFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upgrade-v1", "exclusion.json")
-	if err := writeExclusionFile(path, "user", []byte("old")); err != nil {
+	if err := oasetup.WriteExclusionFile(path, "user", []byte("old")); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := os.Open(path)
@@ -270,30 +265,30 @@ func TestUpgradeExclusionRetainedReadersAndReadonlyTargetFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = writeExclusionFile(path, "user", []byte("rooted-new"))
+	err = oasetup.WriteExclusionFile(path, "user", []byte("rooted-new"))
 	legacyBytes, readErr := io.ReadAll(legacy)
 	legacy.Close()
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) || readErr != nil || string(legacyBytes) != "old" || !strings.Contains(err.Error(), "stage=replace-record") {
 		t.Fatal("retained historical reader must fail closed without a retry", err, readErr, string(legacyBytes))
 	}
-	current, err := readExclusionFile(path)
+	current, err := oasetup.ReadExclusionFile(path)
 	if err != nil || string(current) != "old" {
 		t.Fatal(string(current), err)
 	}
-	if err := writeExclusionFile(path, "user", []byte("old")); err != nil {
+	if err := oasetup.WriteExclusionFile(path, "user", []byte("old")); err != nil {
 		t.Fatal(err)
 	}
-	old, err := openExclusionRead(path)
+	old, err := oasetup.OpenExclusionRead(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer old.Close()
-	second, err := openExclusionRead(path)
+	second, err := oasetup.OpenExclusionRead(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	if err := writeExclusionFile(path, "user", []byte("new")); err != nil {
+	if err := oasetup.WriteExclusionFile(path, "user", []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 	oldBytes, err := io.ReadAll(old.File())
@@ -304,7 +299,7 @@ func TestUpgradeExclusionRetainedReadersAndReadonlyTargetFailure(t *testing.T) {
 	if err != nil || string(secondBytes) != "old" {
 		t.Fatal(string(secondBytes), err)
 	}
-	newBytes, err := readExclusionFile(path)
+	newBytes, err := oasetup.ReadExclusionFile(path)
 	if err != nil || string(newBytes) != "new" {
 		t.Fatal(string(newBytes), err)
 	}
@@ -312,11 +307,11 @@ func TestUpgradeExclusionRetainedReadersAndReadonlyTargetFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(path, 0600)
-	err = writeExclusionFile(path, "user", []byte("not-authorized"))
+	err = oasetup.WriteExclusionFile(path, "user", []byte("not-authorized"))
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) || !strings.Contains(err.Error(), "stage=replace-record") {
 		t.Fatal("readonly target must retain a named refusal", err)
 	}
-	newBytes, err = readExclusionFile(path)
+	newBytes, err = oasetup.ReadExclusionFile(path)
 	if err != nil || string(newBytes) != "new" {
 		t.Fatal("failed replace changed record", string(newBytes), err)
 	}
@@ -342,10 +337,10 @@ func TestUpgradeExclusionReplacementRetainsPrivateOwnerAndRefusesLinkedRoot(t *t
 	}
 	path := filepath.Join(directory, "exclusion.json")
 	for _, data := range []string{"old", "new"} {
-		if err := writeExclusionFile(path, "user", []byte(data)); err != nil {
+		if err := oasetup.WriteExclusionFile(path, "user", []byte(data)); err != nil {
 			t.Fatal(err)
 		}
-		owner, err := pathOwner(path)
+		owner, err := oasetup.PathOwner(path)
 		if err != nil || !owner.Equals(user.User.Sid) {
 			t.Fatal(owner, err)
 		}
@@ -356,19 +351,19 @@ func TestUpgradeExclusionReplacementRetainsPrivateOwnerAndRefusesLinkedRoot(t *t
 		if text := security.String(); strings.Contains(text, ";;;WD)") || strings.Contains(text, ";;;AU)") {
 			t.Fatal("replacement lost inherited private ACL", text)
 		}
-		if err := trustedExclusionFile(path, "user"); err != nil {
+		if err := oasetup.TrustedExclusionFile(path, "user"); err != nil {
 			t.Fatal(err)
 		}
-		if !administrativeSID(owner) && trustedExclusionFile(path, "machine") == nil {
+		if !oasetup.AdministrativeSID(owner) && oasetup.TrustedExclusionFile(path, "machine") == nil {
 			t.Fatal("ordinary user owner accepted for machine exclusion")
 		}
 	}
 	link := filepath.Join(t.TempDir(), "linked")
 	junction(t, link, directory)
-	if _, err := readExclusionFile(filepath.Join(link, "exclusion.json")); err == nil {
+	if _, err := oasetup.ReadExclusionFile(filepath.Join(link, "exclusion.json")); err == nil {
 		t.Fatal("linked storage root read")
 	}
-	if err := writeExclusionFile(filepath.Join(link, "exclusion.json"), "user", []byte("foreign")); err == nil {
+	if err := oasetup.WriteExclusionFile(filepath.Join(link, "exclusion.json"), "user", []byte("foreign")); err == nil {
 		t.Fatal("linked storage root written")
 	}
 	data, err := os.ReadFile(path)

@@ -16,12 +16,7 @@ import (
 )
 
 const runtimeAgent = "com.openabstractions.runtime" // The LaunchAgent label the package registers.
-func startGuard() error {
-	if os.Geteuid() == 0 {
-		return errors.New("start refused: use the installed user's graphical session")
-	}
-	return nil
-}
+
 func activateInstalled(ctx context.Context) error {
 	selected, err := bootstrap.SelectInstalled(ctx)
 	if err != nil {

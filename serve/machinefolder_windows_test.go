@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 // children it makes play another account's unless trusted names them; the
 // folder the repair creates is this account's. The access list keeps this
 // account's control, so the test can clean up.
-func squattedOps(t *testing.T, trusted func(path string) bool) (machineFolderOps, string) {
+func squattedOps(t *testing.T, trusted func(path string) bool) (oasetup.MachineFolderOps, string) {
 	t.Helper()
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -23,9 +24,9 @@ func squattedOps(t *testing.T, trusted func(path string) bool) (machineFolderOps
 	}
 	user := u.User.Sid.String()
 	at := time.Unix(0, 1764158400000000000)
-	return machineFolderOps{owner: user, sddl: "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + user + ")",
-		trusted: func(path, owner string) bool { return owner == user && trusted(path) },
-		now:     func() time.Time { at = at.Add(time.Nanosecond); return at }}, user
+	return oasetup.MachineFolderOps{Owner: user, Sddl: "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + user + ")",
+		Trusted: func(path, owner string) bool { return owner == user && trusted(path) },
+		Now:     func() time.Time { at = at.Add(time.Nanosecond); return at }}, user
 }
 
 func makeJunction(t *testing.T, link, target string) {
@@ -114,7 +115,7 @@ func TestRepairMachineFolderMovesASquattedFolderAside(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(kept)
-	notes, err := repairMachineFolder(dir, ops)
+	notes, err := oasetup.RepairMachineFolder(dir, ops)
 	if err != nil || len(notes) != 1 || !strings.Contains(notes[0], "is moved aside") {
 		t.Fatalf("%v %q", err, notes)
 	}
@@ -122,7 +123,7 @@ func TestRepairMachineFolderMovesASquattedFolderAside(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(moved, "config.json")); err != nil {
 		t.Fatalf("the moved folder lost what it held: %v", err)
 	}
-	if owner, dacl := folderSecurity(t, dir); owner != user || dacl != canonicalDACL(t, ops.sddl) {
+	if owner, dacl := folderSecurity(t, dir); owner != user || dacl != canonicalDACL(t, ops.Sddl) {
 		t.Fatalf("the new folder is %s's with %s", owner, dacl)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
@@ -137,7 +138,7 @@ func TestRepairMachineFolderMovesASquattedFolderAside(t *testing.T) {
 	if err := windows.SetKernelObjectSecurity(kept, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, open); err != nil {
 		t.Fatal(err)
 	}
-	if _, dacl := folderSecurity(t, dir); dacl != canonicalDACL(t, ops.sddl) {
+	if _, dacl := folderSecurity(t, dir); dacl != canonicalDACL(t, ops.Sddl) {
 		t.Fatalf("a kept handle changed the new folder: %s", dacl)
 	}
 	if _, dacl := folderSecurity(t, moved); !strings.Contains(dacl, ";WD)") {
@@ -149,7 +150,7 @@ func TestRepairMachineFolderMovesASquattedFolderAside(t *testing.T) {
 	writeFiles(t, keep)
 	linked := filepath.Join(base, "linked")
 	makeJunction(t, linked, outside)
-	notes, err = repairMachineFolder(linked, ops)
+	notes, err = oasetup.RepairMachineFolder(linked, ops)
 	if err != nil || len(notes) != 1 {
 		t.Fatalf("%v %q", err, notes)
 	}
@@ -163,10 +164,10 @@ func TestRepairMachineFolderMovesASquattedFolderAside(t *testing.T) {
 	}
 
 	fresh := filepath.Join(base, "fresh")
-	if notes, err := repairMachineFolder(fresh, ops); err != nil || len(notes) != 0 {
+	if notes, err := oasetup.RepairMachineFolder(fresh, ops); err != nil || len(notes) != 0 {
 		t.Fatalf("a missing folder: %v %q", err, notes)
 	}
-	if owner, dacl := folderSecurity(t, fresh); owner != user || dacl != canonicalDACL(t, ops.sddl) {
+	if owner, dacl := folderSecurity(t, fresh); owner != user || dacl != canonicalDACL(t, ops.Sddl) {
 		t.Fatalf("the created folder is %s's with %s", owner, dacl)
 	}
 }
@@ -186,7 +187,7 @@ func TestRepairMachineFolderKeepsAnAdministratorsFolder(t *testing.T) {
 	keep := filepath.Join(outside, "keep.txt")
 	writeFiles(t, keep, filepath.Join(dir, "config.json"), filepath.Join(admins, "installer-actions.txt"), filepath.Join(dir, "held.txt"))
 	makeJunction(t, filepath.Join(dir, "sandbox"), outside)
-	notes, err := repairMachineFolder(dir, ops)
+	notes, err := oasetup.RepairMachineFolder(dir, ops)
 	if err != nil || len(notes) != 3 {
 		t.Fatalf("%v %q", err, notes)
 	}
@@ -199,13 +200,13 @@ func TestRepairMachineFolderKeepsAnAdministratorsFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(admins, "installer-actions.txt")); err != nil {
 		t.Fatalf("the administrator's child: %v", err)
 	}
-	if owner, dacl := folderSecurity(t, dir); owner != user || dacl != canonicalDACL(t, ops.sddl) {
+	if owner, dacl := folderSecurity(t, dir); owner != user || dacl != canonicalDACL(t, ops.Sddl) {
 		t.Fatalf("the folder is %s's with %s", owner, dacl)
 	}
 	if data, err := os.ReadFile(keep); err != nil || string(data) != "x" {
 		t.Fatalf("the junction's target: %q %v", data, err)
 	}
-	if notes, err := repairMachineFolder(dir, ops); err != nil || len(notes) != 0 {
+	if notes, err := oasetup.RepairMachineFolder(dir, ops); err != nil || len(notes) != 0 {
 		t.Fatalf("a second run: %v %q", err, notes)
 	}
 
@@ -219,7 +220,7 @@ func TestRepairMachineFolderKeepsAnAdministratorsFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = repairMachineFolder(dir, ops)
+	_, err = oasetup.RepairMachineFolder(dir, ops)
 	windows.CloseHandle(h)
 	if err == nil || !strings.Contains(err.Error(), held) {
 		t.Fatalf("a held foreign child: %v", err)

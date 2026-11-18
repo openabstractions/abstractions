@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func privateWorkspace(t *testing.T) bool {
 // (scripts/core_fixture_copies_test.py keeps them equal); hosts are made here.
 func placeInstallationDeclarations(t *testing.T, names ...string) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), installationDeclarationsDir)
+	dir := filepath.Join(t.TempDir(), oasetup.InstallationDeclarationsDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func placeInstallationDeclarations(t *testing.T, names ...string) string {
 			if !ok {
 				t.Fatalf("no fixture declaration named %q", name)
 			}
-			file := newHostFile(iwire.HostEntry{Name: name, Kind: name, Base: base}, declaredByInstallation)
+			file := newHostFile(iwire.HostEntry{Name: name, Kind: name, Base: base}, oasetup.DeclaredByInstallation)
 			file.DeclaredAt = 0
 			raw, err = json.Marshal(file)
 		}
@@ -174,7 +175,7 @@ func TestFreshAndResetRegistriesHaveNoAssumedThirdPartyHosts(t *testing.T) {
 		// (RULING-2026-12-05-shipped-engine-discovery).
 		files, _, err := p.read()
 		if err != nil || len(files) != 1 || files[0].Declaration.Name != "managed" ||
-			files[0].DeclaredBy != declaredByInstallation || !files[0].pendingInstallation || !files[0].Disabled ||
+			files[0].DeclaredBy != oasetup.DeclaredByInstallation || !files[0].pendingInstallation || !files[0].Disabled ||
 			files[0].disabledWhy != registrationPreparingReason ||
 			files[0].Declaration.Activation != wire.ActivationOnDemand.String() {
 			t.Fatalf("installed managed provider lost: %+v %v", files, err)
@@ -425,7 +426,7 @@ func TestAnInstallationDeclarationIsDisabledAndNotResurrected(t *testing.T) {
 	}
 	for _, name := range []string{"lemonade", "ollama", "lmstudio"} {
 		s := states[name]
-		if s.DeclaredBy != declaredByInstallation || s.Role != wire.DeclarationRoleHost {
+		if s.DeclaredBy != oasetup.DeclaredByInstallation || s.Role != wire.DeclarationRoleHost {
 			t.Fatalf("%s %+v", name, s)
 		}
 	}
@@ -521,7 +522,7 @@ func TestADeclarationShadowsTheOneBelowIt(t *testing.T) {
 		f.Source != declarationSourceProduct || f.ProductPresence != "verified" || !identity.SameSubjectProgram(f.ProductProgram, engine.program) {
 		t.Fatalf("a product record did not shadow the installation: %+v", f)
 	}
-	if f := byName["lemonade"]; f.DeclaredBy != declaredByInstallation {
+	if f := byName["lemonade"]; f.DeclaredBy != oasetup.DeclaredByInstallation {
 		t.Fatalf("lemonade %+v", f)
 	}
 	_, revision, err := p.read()

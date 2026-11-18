@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"slices"
 	"sort"
 	"strings"
@@ -38,7 +39,7 @@ func (c messageLoopCursor) decode(token string) (messageLoopPosition, string, bo
 	revision, rest, ok := strings.Cut(token, ".")
 	pair, rest, paired := strings.Cut(rest, ".")
 	conversation, _, tagged := strings.Cut(rest, ".")
-	if !ok || !paired || !tagged || !agentHex(revision, 32) || !agentHex(pair, 32) || (conversation != "" && !agentHex(conversation, 32)) {
+	if !ok || !paired || !tagged || !oasetup.AgentHex(revision, 32) || !oasetup.AgentHex(pair, 32) || (conversation != "" && !oasetup.AgentHex(conversation, 32)) {
 		return messageLoopPosition{}, "", false
 	}
 	position := messageLoopPosition{pair, conversation}

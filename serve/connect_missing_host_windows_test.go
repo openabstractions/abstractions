@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -51,7 +52,7 @@ func TestConnectWithMissingHostConnectsTheApp(t *testing.T) {
 	panel := fixturePanelManifest()
 	panel.AgentHost = &registration.AgentHost{Program: hostRel, Signer: hostKey}
 	if err := os.WriteFile(run.program, namedResourcesPE(true,
-		[]string{applicationManifestResourceName, applicationPanelResourceName},
+		[]string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName},
 		[][]byte{registration.EncodeManifest(app), registration.EncodePanelManifest(panel)}), 0o600); err != nil {
 		t.Fatal(err)
 	}

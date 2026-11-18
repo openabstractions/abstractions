@@ -118,8 +118,9 @@ const cppQueuedTemplate = `#pragma once
 //
 // on_failure, on_recovery and on_overflow run once per transition on the thread
 // that observed it. With none of them set, each transition is one line on
-// std::cerr. The synchronous Logger::write in client.hpp is unchanged.
-#include <$(path)/client.hpp>
+// std::cerr.
+#include <$(path)/rec.h>
+#include <abstraction/ipc/frame.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -141,6 +142,7 @@ const cppQueuedTemplate = `#pragma once
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 namespace $(namespace) {
@@ -711,13 +713,19 @@ private:
     std::thread delivery_;
 };
 
-// An AsyncHandler over a resolved Logger. resolve binds again, for example
-// [machine] { return machine.resolve_logging_sink({}, "local"); }, and throws the
-// facade's resolution error when the runtime is gone.
-inline std::unique_ptr<AsyncHandler> make_async_handler(Logger bound, std::function<Logger()> resolve = {},
-                                                        AsyncOptions options = {}) {
-    auto writer_for = [](Logger logger) -> AsyncHandler::Writer {
-        return [logger](const $(Record)& record) { logger.write(record); };
+// An AsyncHandler over a bound sink client, the move-only value
+// resolve_logging_sink returns. The handler owns it and shares it between
+// writers: each write is one call over the bound transport. resolve binds
+// again, for example
+// [machine] { return machine.resolve_logging_sink({}, abstraction::facade::Scope::Local); },
+// and throws the facade's resolution error when the runtime is gone. Bound
+// comes from the first argument alone: resolve's type is a non-deduced context.
+template <class Bound>
+inline std::unique_ptr<AsyncHandler> make_async_handler(
+    Bound bound, std::function<std::remove_cv_t<Bound>()> resolve = {}, AsyncOptions options = {}) {
+    auto writer_for = [](Bound sink) -> AsyncHandler::Writer {
+        auto shared = std::make_shared<Bound>(std::move(sink));
+        return [shared](const $(Record)& record) { (*shared)->write(record); };
     };
     AsyncHandler::Rebinder rebind;
     if (resolve) rebind = [resolve, writer_for] { return writer_for(resolve()); };

@@ -195,10 +195,7 @@ func TestCredentialStoreGrantsHostedSurveyWithoutListing(t *testing.T) {
 	t.Cleanup(func() { removeStoreItems(t, namespace) })
 	startInferenceRuntime(t, options)
 
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	self = filepath.Clean(self)
 	account, err := user.Current()
 	if err != nil {

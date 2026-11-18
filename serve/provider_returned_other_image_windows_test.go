@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func TestReturnedOtherProviderImageIsReviewedWhenTheInstallationChanges(t *testi
 	if err != nil || len(list) != 1 || list[0].Why != programMissingReason {
 		t.Fatalf("removed program: %+v %v", list, err)
 	}
-	r.providers.installation = filepath.Join(t.TempDir(), installationDeclarationsDir)
+	r.providers.installation = filepath.Join(t.TempDir(), oasetup.InstallationDeclarationsDir)
 	if err := os.Mkdir(r.providers.installation, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -138,7 +139,7 @@ func startBoxLaunch(l boxLaunch, output, diagnostics io.Writer) (result error) {
 		return err
 	}
 	defer releaseSettings()
-	core, coreProof, err := holdKeptBox(ctx, state, l.app, l.program)
+	core, coreProof, err := holdKeptBoxPlacing(ctx, state, l.app, l.program, l.fetchBoxProgram(diagnostics))
 	if errors.Is(err, errNoBoxProgram) {
 		complain("box open: no_box_program")
 		return err
@@ -149,7 +150,7 @@ func startBoxLaunch(l boxLaunch, output, diagnostics io.Writer) (result error) {
 	if l.title == "" {
 		l.title = coreProof.title()
 	}
-	program := core.program
+	program := core.Program
 	installRoot := filepath.Dir(program)
 	// The declaration names the program on a signed runtime, so the launch
 	// holds it whoever chose the box; a box the person chose gets no widening.
@@ -268,7 +269,7 @@ func startBoxLaunch(l boxLaunch, output, diagnostics io.Writer) (result error) {
 	}
 	var process *supervision.Process
 	err = coreProof.withCurrent(ctx, state, core, program, &declaration, &choice, func() error {
-		begun, err := session.Start(ctx, core.program, l.args, env, "", os.Stdin, os.Stdout, os.Stderr, true)
+		begun, err := session.Start(ctx, core.Program, l.args, env, "", os.Stdin, os.Stdout, os.Stderr, true)
 		process = begun
 		return err
 	})
@@ -301,7 +302,7 @@ func startBoxLaunch(l boxLaunch, output, diagnostics io.Writer) (result error) {
 		return err
 	}
 	if code != 0 {
-		return &exitError{code: code, err: fmt.Errorf("%s exited with %d", filepath.Base(program), code)}
+		return &oasetup.ExitError{Code: code, Err: fmt.Errorf("%s exited with %d", filepath.Base(program), code)}
 	}
 	return nil
 }
@@ -323,7 +324,7 @@ func startAppUnboxed(ctx context.Context, state, app, title string, choice appBo
 	err = cmd.Wait()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return &exitError{code: exit.ExitCode(), err: fmt.Errorf("%s exited with %d", filepath.Base(program), exit.ExitCode())}
+		return &oasetup.ExitError{Code: exit.ExitCode(), Err: fmt.Errorf("%s exited with %d", filepath.Base(program), exit.ExitCode())}
 	}
 	return err
 }

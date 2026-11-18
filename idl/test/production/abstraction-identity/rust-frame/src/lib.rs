@@ -27,6 +27,22 @@ pub trait FrameTransport {
         let _ = (timed_head, timed_tail);
         self.exchange_frame(frame)
     }
+
+    /// Sends `frame` as `exchange_frame_timed` does, for a call whose receiver
+    /// may hold the reply for `wait_ms`, the wait the call declares. A
+    /// transport with a per-call time limit widens it by `wait_ms`; an absolute
+    /// deadline stays the whole budget. The default sends as
+    /// `exchange_frame_timed` does.
+    fn exchange_frame_waiting(
+        &self,
+        frame: &[u8],
+        timed_head: &[u8],
+        timed_tail: &[u8],
+        wait_ms: u64,
+    ) -> Result<Vec<u8>, Self::Error> {
+        let _ = wait_ms;
+        self.exchange_frame_timed(frame, timed_head, timed_tail)
+    }
 }
 
 impl<T: FrameTransport + ?Sized> FrameTransport for &T {
@@ -45,6 +61,15 @@ impl<T: FrameTransport + ?Sized> FrameTransport for &T {
     ) -> Result<Vec<u8>, Self::Error> {
         T::exchange_frame_timed(self, frame, timed_head, timed_tail)
     }
+    fn exchange_frame_waiting(
+        &self,
+        frame: &[u8],
+        timed_head: &[u8],
+        timed_tail: &[u8],
+        wait_ms: u64,
+    ) -> Result<Vec<u8>, Self::Error> {
+        T::exchange_frame_waiting(self, frame, timed_head, timed_tail, wait_ms)
+    }
 }
 impl<T: FrameTransport + ?Sized> FrameTransport for std::sync::Arc<T> {
     type Error = T::Error;
@@ -62,6 +87,15 @@ impl<T: FrameTransport + ?Sized> FrameTransport for std::sync::Arc<T> {
     ) -> Result<Vec<u8>, Self::Error> {
         self.as_ref().exchange_frame_timed(frame, timed_head, timed_tail)
     }
+    fn exchange_frame_waiting(
+        &self,
+        frame: &[u8],
+        timed_head: &[u8],
+        timed_tail: &[u8],
+        wait_ms: u64,
+    ) -> Result<Vec<u8>, Self::Error> {
+        self.as_ref().exchange_frame_waiting(frame, timed_head, timed_tail, wait_ms)
+    }
 }
 
 /// A composite operation shares one waiting budget across all of its frames.
@@ -70,6 +104,13 @@ impl<T: FrameTransport + ?Sized> FrameTransport for std::sync::Arc<T> {
 pub trait ScopedTransport: FrameTransport {
     type Scoped: FrameTransport<Error = Self::Error> + Clone;
     fn call_scope(&self) -> Result<Self::Scoped, Self::Error>;
+
+    /// The transport a composite operation's cancel goes out on after the
+    /// caller stopped waiting: the same endpoint and binding without the
+    /// caller's deadline and cancellation. The default is a fresh call scope.
+    fn unwaited(&self) -> Result<Self::Scoped, Self::Error> {
+        self.call_scope()
+    }
 }
 
 /// Fills bytes from the operating system's random source: /dev/urandom, or

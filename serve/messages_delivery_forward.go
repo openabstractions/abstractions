@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"math"
+	"regexp"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -39,8 +41,13 @@ func messageForwardCanonicalKey(actor messageActor, reference msg.MessageRef, ge
 	return messageForwardID(actor, reference, generation)[len("forward-"):]
 }
 
+// messageIDGrammar is the form of the message IDs an OA runtime gives:
+// application name, sequence number and 32 hex digits of randomness. A paired
+// computer's reference ID outside it is a malformed answer.
+var messageIDGrammar = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}-[0-9]{1,20}-[0-9a-f]{32}$`)
+
 func validMessageForward(route *messageForwardRoute, key string) bool {
-	if route == nil || route.Key != key || !agentHex(key, 32) || !agentHex(route.Digest, 32) || !validPairingHex(route.Reference.OwnerPeerKey, 32) || !validPairingHex(route.LocalKey, 32) || route.Reference.OwnerPeerKey == route.LocalKey || !validPairingHex(route.Generation, 32) || len(route.Reference.MessageID) < 1 || len(route.Reference.MessageID) > 128 || !applicationContextName.MatchString(route.Context) || route.NextObserveAt < 0 {
+	if route == nil || route.Key != key || !oasetup.AgentHex(key, 32) || !oasetup.AgentHex(route.Digest, 32) || !validPairingHex(route.Reference.OwnerPeerKey, 32) || !validPairingHex(route.LocalKey, 32) || route.Reference.OwnerPeerKey == route.LocalKey || !validPairingHex(route.Generation, 32) || !messageIDGrammar.MatchString(route.Reference.MessageID) || !applicationContextName.MatchString(route.Context) || route.NextObserveAt < 0 {
 		return false
 	}
 	_, ok := messageApplicationResource(route.To)
@@ -49,7 +56,7 @@ func validMessageForward(route *messageForwardRoute, key string) bool {
 
 func readForwardRecord(raw []byte, key string) (*messageRecord, error) {
 	var r messageRecord
-	if err := messageStoredJSON(raw, &r); err != nil || r.Profile != messageForwardProfile || !validMessageForward(r.Forward, key) || r.Actor.Remote != nil || r.Actor.Account == "" || r.Actor.Program == "" || !providerName.MatchString(r.Actor.Application) || !applicationContextName.MatchString(r.Actor.Context) || !applicationContextName.MatchString(r.Actor.returnContext()) || !agentHex(r.Token, 24) || r.ID != messageForwardID(r.Actor, r.Forward.Reference, r.Forward.Generation) || r.ContextID == "" || len(r.ContextID) > 128 || r.AcceptedAt <= 0 || r.ExpiresUnixMs <= 0 || len(r.Spec) != 0 || r.Control || r.Lost || r.Pair != messagePairKey(r.Actor, r.Receiver) || r.Receiver != "remote:"+r.Forward.Reference.OwnerPeerKey || !messageTargetValid(r.TargetKey, r.TargetToken) {
+	if err := messageStoredJSON(raw, &r); err != nil || r.Profile != messageForwardProfile || !validMessageForward(r.Forward, key) || r.Actor.Remote != nil || r.Actor.Account == "" || r.Actor.Program == "" || !providerName.MatchString(r.Actor.Application) || !applicationContextName.MatchString(r.Actor.Context) || !applicationContextName.MatchString(r.Actor.returnContext()) || !oasetup.AgentHex(r.Token, 24) || r.ID != messageForwardID(r.Actor, r.Forward.Reference, r.Forward.Generation) || r.ContextID == "" || len(r.ContextID) > 128 || r.AcceptedAt <= 0 || r.ExpiresUnixMs <= 0 || len(r.Spec) != 0 || r.Control || r.Lost || r.Pair != messagePairKey(r.Actor, r.Receiver) || r.Receiver != "remote:"+r.Forward.Reference.OwnerPeerKey || !messageTargetValid(r.TargetKey, r.TargetToken) {
 		return nil, errors.New("messages: invalid accepted forwarding custody")
 	}
 	if r.Alias && (r.TargetKey == "" || r.TargetToken == "") {
@@ -150,7 +157,7 @@ func (s *messageStore) ensureForwardPublication(ctx context.Context, key string,
 
 func (s *messageStore) acceptForward(ctx context.Context, actor messageActor, request msg.SendRequest, out msg.SendResult, local, generation string) msg.SendResult {
 	unknown := msg.SendResult{Outcome: msg.OutcomeUnknown}
-	if out.Outcome != msg.OutcomeSent || out.Reference == nil || out.Reference.OwnerPeerKey != request.PeerKey || out.Reference.MessageID != out.MessageID || out.ContextID == "" || len(out.ContextID) > 128 {
+	if out.Outcome != msg.OutcomeSent || out.Reference == nil || out.Reference.OwnerPeerKey != request.PeerKey || out.Reference.MessageID != out.MessageID || !messageIDGrammar.MatchString(out.MessageID) || out.ContextID == "" || len(out.ContextID) > 128 {
 		return unknown
 	}
 	s.mu.Lock()

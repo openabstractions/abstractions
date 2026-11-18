@@ -129,6 +129,12 @@ inline const std::vector<std::string> kEndpointDescriptionOutcomeNames
 inline const std::vector<std::string> kKnownResources
 inline const std::vector<std::string> kResourceErrorCodes
 inline const std::vector<std::string> kYieldCauses
+inline constexpr std::string_view kResourceAwake
+inline constexpr std::string_view kActionHold
+inline constexpr std::string_view kActionYield
+inline constexpr std::string_view kRevokedReason
+inline constexpr std::string_view kUnloadPerson
+inline constexpr std::string_view kUnloadApp
 struct Holder
   std::string program
   std::string account
@@ -342,14 +348,17 @@ struct Leases
   virtual GroupChangeResult add_borrower(const std::string& holding, const std::string& borrower_lease, const std::string& borrower_program)
   virtual GroupChangeResult remove_borrower(const std::string& holding, const std::string& borrower_lease)
   virtual GroupChangeResult yield_borrowers(const std::string& holding, const std::string& reason)
+  virtual LeaseChangeResult renew_with_used(const std::string& lease, const std::optional<bool>&)
 template<class Transport>struct LeasesClient : Leases
   Transport& transport_
+  LeasesClient with_description(const EndpointDescription& description) const
   AcquireResult acquire_for(const::abstraction::rights::api::Subject& subject, const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms) override
   AcquireResult acquire(const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms) override
   AcquireResult acquire_request(const std::string& request, const std::string& resource, const std::int64_t& amount, const std::int64_t& wait_ms) override
   PendingAcquire observe_pending(const std::string& request, const std::int64_t& revision, const std::int64_t& wait_ms) override
   AcquireFreeResult acquire_free(const std::string& resource, const std::int64_t& amount) override
   LeaseChangeResult renew(const std::string& lease) override
+  LeaseChangeResult renew_with_used(const std::string& lease, const std::optional<bool>& used) override
   LeaseChangeResult release(const std::string& lease) override
   ObserveResult observe(const std::string& cursor, const std::int64_t& wait_ms) override
   AnswerCallResult answer(const std::string& request, const YieldAnswer& answer, const std::string& reason) override

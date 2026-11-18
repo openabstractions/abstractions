@@ -1,105 +1,174 @@
 // Package product holds the facts serve and the Panel must state alike: the
 // provider names of the engines OpenAbstractions ships or adopts and the
-// order those engines are asked and listed in (architect ruling 2026-11-09,
-// Panel polish ticket). Each provider module that also names its own
-// provider is pinned equal by a test beside its consumer.
+// order those engines are asked and listed in. Each provider module that
+// also names its own provider is pinned equal by a test beside its consumer.
 package product
 
-import "slices"
+import (
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
 
-// The engine providers' names: each one's declaration, router host and
-// provider identity. A person reads each by its upstream project
-// (llama.cpp, Diffusers, Lemonade, TheNoise); these names are plumbing.
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+)
+
+// The provider names the chat model host declares. Engine titles and
+// captions come from the engine packages' own declarations.
 const (
-	// ModelHost is llama.cpp's model host (modelhostd): chat and
-	// embeddings.
+	// ModelHost is the chat model host's declaration and router host name.
 	ModelHost = "modelhost"
-	// Diffusers is the Diffusers provider (pytorchd) as Setup declares it.
-	Diffusers = "pytorch-image"
-	// DiffusersModelsHost is the same program as serve's models host
-	// declares it (pytorch CONTRACT.md PYTORCH-D1).
-	DiffusersModelsHost = "pytorch"
-	// Lemonade is the core's Lemonade provider (lemonaded): pictures,
-	// speech and transcription.
-	Lemonade = "lemonade-image"
-	// TheNoise is TheNoise's provider: pictures on the processor.
-	TheNoise = "thenoise-image"
-	// ModelHostMedia is the model host's picture server (modelhostd serve
-	// --media-package): the engine OA builds, which takes its model parts as
-	// loans.
+	// ModelHostMedia is the model host's picture server.
 	ModelHostMedia = "modelhost-media"
 )
 
-// enginePresentation gives the upstream name and any specific short caption
-// the product uses when showing a shipped provider.
-var enginePresentation = map[string]struct{ title, caption string }{
-	ModelHost:           {"llama.cpp", "Runs chat models on this device"},
-	Diffusers:           {"Diffusers", "Pictures and video on AMD graphics"},
-	DiffusersModelsHost: {title: "Diffusers"},
-	Lemonade:            {"Lemonade", "Pictures, speech and transcription"},
-	TheNoise:            {"TheNoise", "Pictures on the processor"},
+// packageTitlePrefix starts the title of every package OA publishes.
+const packageTitlePrefix = "OpenAbstractions for "
+
+const imageService = "abstraction.inference/image@1"
+
+// declaredEngine is one engine provider as its package declares it.
+type declaredEngine struct {
+	title, caption string
+	picture        bool
 }
 
-// EnginePresentation returns the upstream title and optional specific caption.
-// The caller determines whether the provider is a shipped declaration.
+// declaredEngines maps each provider an OA engine package declares to its
+// title, caption and whether it serves pictures: the chat engine from the
+// engine catalogue's default chat package, each catalog engine from its
+// package manifest and the title its installer carries.
+var declaredEngines = sync.OnceValue(func() map[string]declaredEngine {
+	engines := map[string]declaredEngine{}
+	if title := defaultPackageTitle("chat"); title != "" {
+		engines[ModelHost] = declaredEngine{title: title, caption: serviceCaption([]string{"abstraction.inference/chat@1", "abstraction.inference/embed@1"})}
+	} else {
+		slog.Warn("product: the engine catalogue names no titled chat package")
+	}
+	for id, manifest := range enginePackagesCatalog {
+		installer, ok := engineInstallers[id]
+		title := strings.TrimPrefix(manifest.Title, packageTitlePrefix)
+		if ok && installer.Title != "" {
+			title = installer.Title
+		}
+		if title == "" || manifest.Name == "" {
+			continue
+		}
+		engines[manifest.Name] = declaredEngine{title: title, caption: serviceCaption(manifest.Serves), picture: slices.Contains(manifest.Serves, imageService)}
+	}
+	return engines
+})
+
+// defaultPackageTitle is the engine's own name in the title of the engine
+// catalogue's package that is the default for modality.
+func defaultPackageTitle(modality string) string {
+	var document struct {
+		Packages []struct {
+			Title      string   `json:"title"`
+			DefaultFor []string `json:"default_for"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(modelhost.EngineCatalogJSON, &document); err != nil {
+		slog.Warn("product: the engine catalogue is unreadable", "error", err)
+		return ""
+	}
+	for _, p := range document.Packages {
+		if slices.Contains(p.DefaultFor, modality) {
+			return strings.TrimPrefix(p.Title, packageTitlePrefix)
+		}
+	}
+	return ""
+}
+
+// serviceWords are the words a caption uses for each inference service.
+var serviceWords = []struct{ service, word string }{
+	{"abstraction.inference/chat@1", "chat"},
+	{"abstraction.inference/embed@1", "embeddings"},
+	{imageService, "pictures"},
+	{"abstraction.inference/video@1", "video"},
+	{"abstraction.inference/transcription@1", "transcription"},
+	{"abstraction.inference/speech@1", "speech"},
+}
+
+// serviceCaption is a sentence naming the inference services in serves, such
+// as "Pictures, transcription and speech".
+func serviceCaption(serves []string) string {
+	var words []string
+	for _, w := range serviceWords {
+		if slices.Contains(serves, w.service) {
+			words = append(words, w.word)
+		}
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	caption := words[0]
+	if len(words) > 1 {
+		caption = strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
+	}
+	return strings.ToUpper(caption[:1]) + caption[1:]
+}
+
+// EnginePresentation returns the title and caption an engine package
+// declares for provider. The caller determines whether the provider is a
+// shipped declaration.
 func EnginePresentation(provider string) (title, caption string, ok bool) {
-	presentation, ok := enginePresentation[provider]
-	return presentation.title, presentation.caption, ok
+	e, ok := declaredEngines()[provider]
+	return e.title, e.caption, ok
 }
 
-// EngineTitle is the upstream project a person reads an engine provider by.
-// It is false for any provider OpenAbstractions does not ship as an engine.
-func EngineTitle(provider string) (string, bool) {
+// EngineTitle is the name a person reads an engine provider by: the title of
+// the installed engine package that declares it, else the first engine name
+// its registration gives in engineNames, else the title an OA package
+// declares for it. It is false for any other provider.
+func EngineTitle(provider string, engineNames ...string) (string, bool) {
+	if title := installedPackageTitle(provider); title != "" {
+		return title, true
+	}
+	for _, name := range engineNames {
+		if name != "" {
+			return name, true
+		}
+	}
 	title, _, ok := EnginePresentation(provider)
 	return title, ok
 }
 
-// EngineTitles is every engine provider's title, keyed by provider name.
+// EngineName is the engine's own name whatever package is installed. The
+// Panel's pages name engines by it. A provider without its own declaration
+// reads by its picture engine's, as the pages' labels do (ModelTitles): a
+// provider "x" reads as "x-image" does.
+func EngineName(provider string) (string, bool) {
+	if title, _, ok := EnginePresentation(provider); ok {
+		return title, true
+	}
+	if provider == "" {
+		return "", false
+	}
+	title, _, ok := EnginePresentation(provider + "-image")
+	return title, ok
+}
+
+// EngineTitles is every declared engine provider's title, keyed by provider
+// name.
 func EngineTitles() map[string]string {
-	titles := make(map[string]string, len(enginePresentation))
-	for provider, presentation := range enginePresentation {
-		titles[provider] = presentation.title
+	titles := map[string]string{}
+	for provider, e := range declaredEngines() {
+		titles[provider] = e.title
 	}
 	return titles
 }
 
-// pictureEngines is the order image@1 asks the picture engines for a model
-// more than one of them holds, in the order of this list. A provider is
-// asked only for a model its declared set holds.
-var pictureEngines = []string{Diffusers, DiffusersModelsHost, Lemonade, ModelHostMedia, TheNoise}
-
-// PictureEngines is the picture engines' providers in preference order.
-func PictureEngines() []string { return slices.Clone(pictureEngines) }
-
 // EngineRank is a provider's place among the engines as Setup lists them:
-// llama.cpp for chat first, then the picture engines in preference order.
-// Any other provider ranks after them all.
+// the chat engine first, then the picture engines by the rank of their
+// installed package's build for this system (PictureBuildRank), the order
+// image@1 asks them. Any other provider ranks after them all.
 func EngineRank(provider string) int {
-	if provider == ModelHost {
+	if provider != "" && provider == ModelHost {
 		return 0
 	}
-	if i := slices.Index(pictureEngines, provider); i >= 0 {
-		return 1 + i
+	if isPictureEngine(provider) {
+		return 1 + installedPictureRank(provider)
 	}
-	return 1 + len(pictureEngines)
+	return 2 + rankNoPackageBuild
 }
-
-// PictureSetupRecipe is the passive Setup policy for an engine's catalogue
-// ID. It carries no controller, installer or model approval.
-type PictureSetupRecipe struct {
-	Engine            string
-	DefaultRank       int
-	Standalone        bool
-	InstalledFallback bool
-}
-
-// Setup's reviewed model and archive roster keeps its own order. Account
-// defaults use DefaultRank. Image requests retain the routing order above.
-var pictureSetupRecipes = []PictureSetupRecipe{
-	{Engine: "lemonade", DefaultRank: 2, InstalledFallback: true},
-	{Engine: DiffusersModelsHost, DefaultRank: 1, Standalone: true},
-	{Engine: "thenoise", Standalone: true},
-}
-
-// PictureSetupRecipes returns the reviewed Setup roster in lookup order.
-func PictureSetupRecipes() []PictureSetupRecipe { return slices.Clone(pictureSetupRecipes) }

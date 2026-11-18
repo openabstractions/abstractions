@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,7 +11,7 @@ import (
 	"strings"
 )
 
-func launchApplication(program string, arguments []string) error {
+func launchApplication(_ context.Context, program string, arguments []string) error {
 	uid, err := exec.Command("/bin/launchctl", "manageruid").Output()
 	if err != nil || strings.TrimSpace(string(uid)) != strconv.Itoa(os.Getuid()) {
 		return errors.New("application activation requires this user's launchd session")

@@ -87,11 +87,14 @@ the window's own page are refused. Held by: `monitor/desktop_windows_test.go`
 `monitor/native_panel_bridge_test.go` (`TestNativePanelRefusesOtherOrigins`).
 
 **[PANEL-A2] The developer page is keyed.** The developer mode
-(`-native=false`) serves the Panel on loopback HTTP. Every API request MUST
+(`-native=false`) serves the Panel on loopback HTTP. It is compiled only
+into builds made with the `paneldev` build tag; any other build refuses `-native=false` before it starts. Every API
+request MUST
 carry the per-run key in a header. A GET document navigation can carry the
 key in its URL, and a document route refuses every other method. The key is
 minted per run and never written to disk. Every request MUST carry a loopback
-`Host` and a same-origin `Origin`.
+`Host` and a same-origin `Origin`. Held by:
+`monitor/panel_key_header_test.go` and `monitor/panel_developer_off_test.go`.
 A saved operation that names another endpoint, owner or history epoch is
 refused. Held by: `monitor/application_register_test.go`
 (`TestApplicationRoutesNeedTheKey`), `monitor/start_page_test.go`
@@ -220,52 +223,33 @@ account can write is never the anchor. Any other program outside `{app}` is
 refused. A script host (`identity.SharedInterpreterProgram`, or the
 `pyvenv.cfg` rule) is never an app's program, inside `{app}` or out. Setup
 reads manifests through the same check.
-The run asks no question and opens no window (VISION 2026-10-06, amended
-2026-11-10). It registers the manifest through the Panel's application.manage
-Register and writes `application.read` on `app:<name>` for itself. The
-same program asking again is updated in place by the service. A refused
-registration, a name another program holds or an unreachable runtime, waits
-in Apps as a Not connected row with Connect and Learn more for its program and
-publisher; the Panel's record of the run names it. A Setup package's own
-manifest record waits the same way only when its manifest lies inside that
-app's Setup folder or names the program Setup's install record gives the app;
-any other record is ignored and logged. Reading the rows asks nothing and
-changes nothing. A title that reads as OpenAbstractions is refused, logged and
+The run asks no question and opens no window. It registers the manifest
+through the Panel's application.manage Register. The same program asking
+again is updated in place by the service. A refused registration, a name
+another program holds or an unreachable runtime leaves the entry as it is,
+and the refusal is logged. A title that reads as OpenAbstractions is refused, logged and
 listed in Activity. Such a run prints no key. Held by:
 `monitor/application_native_test.go`
 (`TestAnInstallersRequestConnectsTheAppWithoutAQuestion`,
 `TestTheSameProgramAskingAgainUpdatesSilently`,
+`TestAnotherProgramUnderAConnectedNameLeavesTheEntry`,
+`TestTheSamePathWithAnotherImageLeavesTheEntry`,
 `TestAReservedTitleIsRefusedAndListedInActivity`,
 `TestAnUnreachableRuntimeLeavesTheAppNotConnected`),
 `monitor/application_register_test.go`
-(`TestANotConnectedRequestShowsInAppsAndConnectRegistersIt`,
-`TestConnectRefusesARequestThatChanged`,
-`TestAnInstallersRecordWaitsAndARegisteredNameDoesNot`,
-`TestAnInstallersRecordWaitsOnlyUnderSetupsTrustRule`,
-`TestMalformedManifestIsRefusedBeforeAnyPage`,
+(`TestMalformedManifestIsRefusedBeforeAnyPage`,
 `TestARequestPageOpensApps`,
 `TestAnInstallersPanelPrintsNoKey`),
 `monitor/application_official_test.go`
 (`TestOnlyTheDeclaredOfficialProgramMayLieOutsideTheAppFolder`),
-`monitor/apps_pending_page_test.js` and
-`monitor/application_folders_test.go`
+and `monitor/application_folders_test.go`
 (`TestTheManifestFileIsResolvedBeforeTheFacadeCheck`).
 
-**[PANEL-R2] Replacement and removal.** A Not connected row whose name another
-app holds names that app inline on the first Connect click, "This replaces
-<title> connected now.", and replaces it only on the second click, through
-Remove and Register, when the entry the row named is still registered. A
-replacement that fails after the earlier entry was removed registers the
-earlier entry again and says so. `-remove-application <name>` asks nothing:
-it removes the entry, with its read rule and any waiting request, when the
-entry's program is the one its uninstaller installed, and lists the removal in
-Activity; any other entry stays and the refusal is logged. Held by:
-`monitor/application_native_test.go`
-(`TestAnotherProgramUnderAConnectedNameWaitsAndConnectReplacesOnTheClick`,
-`TestAnUninstallerRemovesOnlyItsOwnProgramsEntry`),
-`monitor/application_register_test.go`
-(`TestReplacementNeedsTheEntryThePersonSaw`,
-`TestAFailedReplacementRegistersTheEarlierEntryAgain`).
+**[PANEL-R2] Removal.** `-remove-application <name>` asks nothing: it
+removes the entry when the entry's program is the one its uninstaller
+installed, and lists the removal in Activity; any other entry stays and the
+refusal is logged. Held by: `monitor/application_native_test.go`
+(`TestAnUninstallerRemovesOnlyItsOwnProgramsEntry`).
 
 ## Divergences
 

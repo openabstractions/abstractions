@@ -2,12 +2,13 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -19,39 +20,36 @@ import (
 // unreadable, gets no desktop integration; the unreadable one writes one
 // log line.
 
-// setupDeclaredHosts reads the official program each application choice of
-// catalog declares, through the runtime's person door (operator@1
+// setupDeclaredHosts reads the official program each declaring app of
+// catalog (Catalog.DeclaringApps) declares, through the runtime's person door (operator@1
 // ReadPanel). Tests replace it.
 var setupDeclaredHosts = readSetupDeclaredHosts
 
 func readSetupDeclaredHosts(ctx context.Context, catalog setup.Catalog) map[setup.AppID]setup.OfficialProgram {
 	hosts := map[setup.AppID]setup.OfficialProgram{}
 	var door appPanelOperator
-	for _, choice := range catalog.Choices {
-		if !choice.Application {
-			continue
-		}
+	for _, app := range catalog.DeclaringApps() {
 		if door == nil {
 			opened, err := appPanelDoor(ctx)
 			if err != nil {
-				log.Printf("setup: the apps' declared programs are unreadable: %v", err)
+				slog.Warn("the apps' declared programs are unreadable: {cause}", "component", "setup", "cause", err)
 				return hosts
 			}
 			door = opened
 		}
-		reading, err := door.ReadPanel(string(choice.ID))
+		reading, err := readDeclaredPanel(door, app)
 		switch {
 		case err != nil:
-			log.Printf("setup: the declared program of %s is unreadable: %v", choice.ID, err)
+			slog.Warn("the declared program of {id} is unreadable: {cause}", "component", "setup", "id", app, "cause", err)
 			continue
 		case reading.Outcome == applications.OutcomeUnknown:
 			continue
 		case reading.Outcome != applications.OutcomePage:
-			log.Printf("setup: the declared program of %s is unreadable: %s %s", choice.ID, reading.Outcome, reading.Reason)
+			slog.Warn("the declared program of {id} is unreadable: {outcome} {reason}", "component", "setup", "id", app, "outcome", reading.Outcome, "reason", reading.Reason)
 			continue
 		}
 		if host, ok := declaredOfficialProgram(reading); ok {
-			hosts[choice.ID] = host
+			hosts[app] = host
 		}
 	}
 	return hosts
@@ -69,7 +67,7 @@ var declaredHostOf = func(ctx context.Context, app setup.AppID) (setup.OfficialP
 		declaredHostUnreadable(app, err.Error())
 		return setup.OfficialProgram{}, false
 	}
-	reading, err := door.ReadPanel(string(app))
+	reading, err := readDeclaredPanel(door, app)
 	switch {
 	case err != nil:
 		declaredHostUnreadable(app, err.Error())
@@ -83,6 +81,22 @@ var declaredHostOf = func(ctx context.Context, app setup.AppID) (setup.OfficialP
 	}
 	declaredHostUnreadable(app, "")
 	return declaredOfficialProgram(reading)
+}
+
+// readDeclaredPanel reads app's kept Panel manifest. An app connected through
+// an integration package has its declaration kept under the integration's
+// helper name (integrations.HelperOf), which is read when the app's own name
+// is unknown.
+func readDeclaredPanel(door appPanelOperator, app setup.AppID) (applications.PanelReading, error) {
+	reading, err := door.ReadPanel(string(app))
+	if err != nil || reading.Outcome != applications.OutcomeUnknown {
+		return reading, err
+	}
+	helper := integrations.HelperOf(string(app))
+	if helper == "" || helper == string(app) {
+		return reading, nil
+	}
+	return door.ReadPanel(helper)
 }
 
 // declaredHostCauses is the last cause logged for each app whose declared
@@ -100,7 +114,7 @@ func declaredHostUnreadable(app setup.AppID, cause string) {
 	if last, ok := declaredHostCauses.Swap(app, cause); ok && last == cause {
 		return
 	}
-	log.Printf("applications: the declared program of %s is unreadable: %s", app, cause)
+	slog.Warn("the declared program of {app} is unreadable: {cause}", "component", "applications", "app", app, "cause", cause)
 }
 
 // declaredOfficialProgram is the official program a kept Panel manifest
@@ -118,7 +132,7 @@ func declaredOfficialProgram(reading applications.PanelReading) (setup.OfficialP
 	host := manifest.AgentHost
 	program := filepath.FromSlash(host.Program)
 	if !filepath.IsLocal(program) || filepath.Clean(program) != program || !strings.HasPrefix(host.Signer, "authenticode-dn-sha256:") {
-		log.Printf("setup: %s declares an official program Setup cannot use", manifest.Name)
+		slog.Warn("{manifest} declares an official program Setup cannot use", "component", "setup", "manifest", manifest.Name)
 		return setup.OfficialProgram{}, false
 	}
 	return setup.OfficialProgram{LocalAppData: host.Program, Signer: host.Signer, UninstallKey: host.UninstallKey}, true
@@ -128,19 +142,4 @@ func declaredOfficialProgram(reading applications.PanelReading) (setup.OfficialP
 // declare now.
 func setupDeclaredCatalog(ctx context.Context, catalog setup.Catalog) setup.Catalog {
 	return catalog.WithDeclaredHosts(setupDeclaredHosts(ctx, catalog))
-}
-
-// setupDesktopApp is the desktop integration Setup shows: the app this
-// release's integration package names, else an app that declares its
-// official program. It is empty when neither exists.
-func setupDesktopApp(catalog setup.Catalog) setupDesktopIntegrationFacts {
-	if catalog.DesktopIntegration != nil {
-		return readDesktopIntegration(catalog, catalog.DesktopIntegration.App)
-	}
-	for _, choice := range catalog.Choices {
-		if choice.Application && choice.Official != nil {
-			return readDesktopIntegration(catalog, choice.ID)
-		}
-	}
-	return setupDesktopIntegrationFacts{}
 }

@@ -41,7 +41,7 @@ func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 	if len(offers) != 3 || !offers[0].Recommended || offers[1].Recommended || offers[2].Recommended || !slices.Equal(selected(offers), []string{compact.ID}) {
 		t.Fatalf("default offers %+v", offers)
 	}
-	for i, want := range []string{"Recommended for this computer", "Full precision, larger", "Photorealistic"} {
+	for i, want := range []string{"Recommended for this PC", "Full precision, larger", "Photorealistic"} {
 		if got := offers[i].Caption; got != want {
 			t.Fatalf("offer %d caption %q, want %q", i, got, want)
 		}
@@ -108,7 +108,7 @@ func TestPyTorchToggleChoicesAreTheEngineChoices(t *testing.T) {
 	if !testPanelChoices().isEngineChoice(setup.PyTorch, choices[0].ID) || !testPanelChoices().isEngineChoice(setup.PyTorch, pyTorchTestPlan("flux2-klein-4b-compact").ID) || testPanelChoices().isEngineChoice(setup.PyTorch, "x") || testPanelChoices().isEngineChoice(setup.SelectionEngine, choices[0].ID) {
 		t.Fatal("choice membership")
 	}
-	if len(testPanelChoices().engineChoices(setup.SelectionEngine, "")) != len(setup.PictureModelChoices()) || testPanelChoices().engineChoices(setup.TheNoise, "") != nil {
+	if len(testPanelChoices().engineChoices(setup.SelectionEngine, "")) != len(setup.PictureModelChoices()) {
 		t.Fatal("other engines' choices changed")
 	}
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -15,10 +14,7 @@ import (
 func TestApplicationPresenceHoldCustodyAndCapacity(t *testing.T) {
 	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 	const leaseSpan = 30 * time.Second
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	subject := rights.Subject{Program: program, Account: "fixture-account"}
 	process := identity.Process{PID: 4321, StartTime: now.Add(-time.Hour), Generation: 1}
 	d := &applicationDirectory{

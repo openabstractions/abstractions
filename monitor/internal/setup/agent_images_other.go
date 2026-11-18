@@ -9,12 +9,6 @@ import (
 
 type AgentParty string
 
-const (
-	AgentCodex    AgentParty = "codex"
-	AgentClaude   AgentParty = "claude"
-	AgentOpenCode AgentParty = "opencode"
-)
-
 type AgentImage struct{}
 
 func (*AgentImage) Program() string { return "" }

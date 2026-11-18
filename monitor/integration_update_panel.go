@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -18,21 +18,26 @@ import (
 func (p *servicePanel) maintainIntegrations(ctx context.Context, catalog setup.Catalog) []setup.IntegrationMaintenance {
 	core, err := setup.ReleaseVersion()
 	if err != nil {
-		log.Printf("setup: maintain integrations: core version: %v", err)
+		slog.Warn("maintain integrations: core version: {cause}", "component", "setup", "cause", err)
 		return nil
 	}
 	transfer := setup.PublicTransfer{Machine: panelMachine(), LocalOnly: true}
 	results := catalog.MaintainIntegrations(ctx, core, transfer)
+	recordIntegrationUpdateTries(ctx, results)
 	for _, result := range results {
 		switch {
 		case result.Updated:
-			log.Printf("setup: %s %s updated to %s for core %s", result.Title, installedReleaseWords(result.Installed), result.Target.Version, core)
+			slog.Info("{integration} {installed} updated to {version} for core {core}", "component", "setup", "integration", result.Title, "installed", installedReleaseWords(result.Installed), "version", result.Target.Version, "core", core)
 			p.appActivity.add(applicationActivity{App: result.Title, What: "Updated the OpenAbstractions integration.", Outcome: "Updated"})
 		case result.NeedsUpdate:
-			log.Printf("setup: %s %s needs an update for core %s: %v", result.Title, installedReleaseWords(result.Installed), core, result.Err)
+			slog.Warn("{integration} {installed} needs an update for core {core}: {cause}", "component", "setup", "integration", result.Title, "installed", installedReleaseWords(result.Installed), "core", core, "cause", result.Err)
 			p.appActivity.add(applicationActivity{App: result.Title, What: "The OpenAbstractions integration needs an update.", Outcome: "Refused"})
+		case errors.Is(result.Err, setup.ErrDesktopIntegrationRunning):
+			slog.Info("{integration} {installed} waits until its app is closed", "component", "setup", "integration", result.Title, "installed", installedReleaseWords(result.Installed))
 		case result.Err != nil:
-			log.Printf("setup: integration %s: %v", result.Title, result.Err)
+			slog.Warn("integration {integration}: {cause}", "component", "setup", "integration", result.Title, "cause", result.Err)
+		case result.Target == nil:
+			slog.Info("{integration} {installed}: the installed package list holds no newer release", "component", "setup", "integration", result.Title, "installed", installedReleaseWords(result.Installed))
 		}
 	}
 	return results
@@ -53,12 +58,12 @@ func (p *servicePanel) panelIntegrationCatalog(ctx context.Context) (setup.Catal
 func (p *servicePanel) integrationUpdatePending(ctx context.Context) bool {
 	catalog, err := p.panelIntegrationCatalog(ctx)
 	if err != nil {
-		log.Printf("panel: integration update check: %v", err)
+		slog.Warn("integration update check: {cause}", "component", "panel", "cause", err)
 		return false
 	}
 	core, err := setup.ReleaseVersion()
 	if err != nil {
-		log.Printf("panel: integration update check: core version: %v", err)
+		slog.Warn("integration update check: core version: {cause}", "component", "panel", "cause", err)
 		return false
 	}
 	for _, result := range catalog.PendingIntegrationUpdates(ctx, core) {
@@ -66,7 +71,7 @@ func (p *servicePanel) integrationUpdatePending(ctx context.Context) bool {
 			return true
 		}
 		if result.Err != nil {
-			log.Printf("panel: integration update check: %s: %v", result.Title, result.Err)
+			slog.Warn("integration update check: {integration}: {cause}", "component", "panel", "integration", result.Title, "cause", result.Err)
 		}
 	}
 	return false
@@ -88,12 +93,12 @@ func outdatedIntegrationLine(results []setup.IntegrationMaintenance, app, title 
 func (p *servicePanel) appIntegrationLine(ctx context.Context, app, title string) string {
 	catalog, err := p.panelIntegrationCatalog(ctx)
 	if err != nil {
-		log.Printf("app page: integration check: %v", err)
+		slog.Warn("integration check: {cause}", "component", "app page", "cause", err)
 		return ""
 	}
 	core, err := setup.ReleaseVersion()
 	if err != nil {
-		log.Printf("app page: integration check: core version: %v", err)
+		slog.Warn("integration check: core version: {cause}", "component", "app page", "cause", err)
 		return ""
 	}
 	return outdatedIntegrationLine(catalog.PendingIntegrationUpdates(ctx, core), app, title)
@@ -129,7 +134,7 @@ func integrationUpdateRoute(key string, integrations integrationUpdater) http.Ha
 		}
 		if body.Wait {
 			if err := integrations.wait(r.Context()); err != nil {
-				http.Error(w, "OpenAbstractions couldn't update the integration. Check again.\n"+err.Error(), http.StatusBadGateway)
+				http.Error(w, "OpenAbstractions couldn't update the integration. Try again.\n"+err.Error(), http.StatusBadGateway)
 				return
 			}
 		}
@@ -139,7 +144,7 @@ func integrationUpdateRoute(key string, integrations integrationUpdater) http.Ha
 			return
 		}
 		if err != nil {
-			http.Error(w, "OpenAbstractions couldn't update the integration. Check again.\n"+err.Error(), http.StatusBadGateway)
+			http.Error(w, "OpenAbstractions couldn't update the integration. Try again.\n"+err.Error(), http.StatusBadGateway)
 			return
 		}
 		panelJSON(w, map[string]any{"outcome": "updated", "integration_update": integrations.pending(r.Context())})

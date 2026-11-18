@@ -461,6 +461,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct Sink
   virtual void write(const Record& record)
 template<class Transport>struct SinkClient : Sink

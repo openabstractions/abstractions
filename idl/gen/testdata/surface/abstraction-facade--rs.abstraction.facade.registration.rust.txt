@@ -162,6 +162,12 @@ pub struct OfferFile
 pub struct OfferResources
   base: ::std::option::Option<i64>
   peak: ::std::option::Option<i64>
+  kv_bytes_per_token: ::std::option::Option<i64>
+  conversation_slots: ::std::option::Option<i32>
+pub struct OfferTiming
+  size: ::std::string::String
+  frames: i32
+  seconds: i64
 pub struct OfferOption
   name: ::std::string::String
   values: ::std::vec::Vec<::std::string::String>
@@ -178,6 +184,9 @@ pub struct ModelOffer
   sizes: ::std::vec::Vec<::std::string::String>
   resources: ::std::option::Option<OfferResources>
   options: ::std::vec::Vec<OfferOption>
+  max_context: ::std::option::Option<i64>
+  base_model: ::std::string::String
+  timings: ::std::vec::Vec<OfferTiming>
 pub struct ModelOffers
   offers: ::std::vec::Vec<ModelOffer>
 pub struct ScopedModel
@@ -284,14 +293,23 @@ pub struct AgentHost
   package_family: ::std::string::String
   bundle_id: ::std::string::String
   programs: ::std::vec::Vec<::std::string::String>
+  other_names: ::std::vec::Vec<::std::string::String>
 pub struct BoxWidening
   kind: ::std::string::String
   reason: ::std::string::String
+pub struct ProgramDownload
+  url: ::std::string::String
+  sha256: ::std::string::String
+  size: i64
+  member: ::std::string::String
 pub struct BoxDeclaration
   widenings: ::std::vec::Vec<BoxWidening>
   host: ::std::option::Option<AgentHost>
+  host_download: ::std::option::Option<ProgramDownload>
 pub struct AgentWake
   limits_host_tools: bool
+  states_turn_start: bool
+  stops_turn: bool
 pub struct PanelManifest
   name: ::std::string::String
   settings: ::std::vec::Vec<SettingDeclaration>
@@ -402,6 +420,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait EndpointV2
   type Error
   fn describe(&self) -> ::std::result::Result<Description, Self::Error>
@@ -421,6 +443,9 @@ pub trait RegistryV3
 pub struct RegistryV3Client<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn list_offers_pages(&self) -> impl ::std::iter::Iterator<Item
+  pub fn list_offers_items(&self) -> impl ::std::iter::Iterator<Item
+  pub fn list_offers_all(&self) -> ::std::result::Result<::std::vec::Vec<ProviderOffers>, ListError<CallError<T::Error>, OffersPage>>
 pub fn encode_producer_check_document(v: &ProducerCheck) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_producer_check_document(data: &[u8]) -> ::std::result::Result<ProducerCheck, Refusal>
 pub fn encode_service_state_document(v: &ServiceState) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -437,6 +462,8 @@ pub fn encode_offer_file_document(v: &OfferFile) -> ::std::result::Result<::std:
 pub fn decode_offer_file_document(data: &[u8]) -> ::std::result::Result<OfferFile, Refusal>
 pub fn encode_offer_resources_document(v: &OfferResources) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_offer_resources_document(data: &[u8]) -> ::std::result::Result<OfferResources, Refusal>
+pub fn encode_offer_timing_document(v: &OfferTiming) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_offer_timing_document(data: &[u8]) -> ::std::result::Result<OfferTiming, Refusal>
 pub fn encode_offer_option_document(v: &OfferOption) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_offer_option_document(data: &[u8]) -> ::std::result::Result<OfferOption, Refusal>
 pub fn encode_model_offer_document(v: &ModelOffer) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -485,6 +512,8 @@ pub fn encode_agent_host_document(v: &AgentHost) -> ::std::result::Result<::std:
 pub fn decode_agent_host_document(data: &[u8]) -> ::std::result::Result<AgentHost, Refusal>
 pub fn encode_box_widening_document(v: &BoxWidening) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_box_widening_document(data: &[u8]) -> ::std::result::Result<BoxWidening, Refusal>
+pub fn encode_program_download_document(v: &ProgramDownload) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_program_download_document(data: &[u8]) -> ::std::result::Result<ProgramDownload, Refusal>
 pub fn encode_box_declaration_document(v: &BoxDeclaration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_box_declaration_document(data: &[u8]) -> ::std::result::Result<BoxDeclaration, Refusal>
 pub fn encode_agent_wake_document(v: &AgentWake) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -544,6 +573,9 @@ pub mod internal
   pub fn decode_offer_resources_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OfferResources, usize), super::Refusal>
   pub fn check_offer_resources(v: &super::OfferResources, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_offer_resources_at(v: &super::OfferResources, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_offer_timing_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OfferTiming, usize), super::Refusal>
+  pub fn check_offer_timing(v: &super::OfferTiming, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_offer_timing_at(v: &super::OfferTiming, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_offer_option_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OfferOption, usize), super::Refusal>
   pub fn check_offer_option(v: &super::OfferOption, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_offer_option_at(v: &super::OfferOption, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -616,6 +648,9 @@ pub mod internal
   pub fn decode_box_widening_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxWidening, usize), super::Refusal>
   pub fn check_box_widening(v: &super::BoxWidening, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_box_widening_at(v: &super::BoxWidening, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_program_download_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ProgramDownload, usize), super::Refusal>
+  pub fn check_program_download(v: &super::ProgramDownload, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_program_download_at(v: &super::ProgramDownload, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_box_declaration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxDeclaration, usize), super::Refusal>
   pub fn check_box_declaration(v: &super::BoxDeclaration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_box_declaration_at(v: &super::BoxDeclaration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/user"
@@ -103,7 +104,7 @@ func TestActivityAndSetupCommandsStopAtKnownSavedLogGap(t *testing.T) {
 	}
 	t.Cleanup(func() { sink.Close() })
 	server := runtimeExpectation(t)
-	panel := identity.NormalizeSubjectProgram(filepath.Join(filepath.Dir(server.Program), oaProgramFiles([]string{oaPanelProgramStem})[0]))
+	panel := identity.NormalizeSubjectProgram(filepath.Join(filepath.Dir(server.Program), oasetup.OaProgramFiles([]string{oasetup.OaPanelProgramStem})[0]))
 	policy := logservice.ApplicationHistoryPolicy{
 		Fits: func(_ *identity.Peer, q logservice.ApplicationHistoryQuery) bool {
 			return q.Selection == wire.ApplicationLogSelectionOneApp && (identity.SamePathName(q.Target.Program, server.Program) || q.Target.Program == panel)
@@ -170,8 +171,8 @@ func TestActivityAndSetupCommandsStopAtKnownSavedLogGap(t *testing.T) {
 		read func() error
 	}{{"activity", &activity, readActivity}, {"setup steps", &setup, readSetup}} {
 		err := command.read()
-		var refusal *exitError
-		if !errors.As(err, &refusal) || refusal.code != exitNotResolved || !strings.HasSuffix(refusal.Error(), "(gap)") || command.out.Len() != 0 {
+		var refusal *oasetup.ExitError
+		if !errors.As(err, &refusal) || refusal.Code != oasetup.ExitNotResolved || !strings.HasSuffix(refusal.Error(), "(gap)") || command.out.Len() != 0 {
 			t.Fatalf("%s crossed a known gap: output %s, error %v", command.name, command.out, err)
 		}
 	}

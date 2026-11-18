@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
-	"os"
 	"testing"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-router/go"
@@ -17,10 +16,7 @@ func TestNativeProfileInventoryDoesNotActivateOnDemandProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	for _, tc := range []struct{ name, contract, profile string }{
 		{"chat", inference.Contract, "chat"},
 		{"image", inference.ImageContract, "image"},
@@ -53,7 +49,7 @@ func TestNativeProfileInventoryDoesNotActivateOnDemandProvider(t *testing.T) {
 			if len(candidates) != 1 || !candidates[0].Ready || candidates[0].Activate != nil {
 				t.Fatalf("OA mediator should resolve without downstream activation: %+v", candidates)
 			}
-			catalog, err := resolution.New(candidates)
+			catalog, err := resolverhost.New(candidates)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -87,6 +87,7 @@ inline constexpr std::string_view kConnectionStateFailed
 inline constexpr std::string_view kConnectionStateTurnedOff
 inline constexpr std::string_view kConnectionStateNotTurnedOn
 inline constexpr std::string_view kConnectionStateAppMissing
+inline constexpr std::string_view kConnectionStateWaitingForYou
 inline const std::vector<std::string> kConnectedByNames
 inline constexpr std::string_view kConnectedByYourInstall
 inline constexpr std::string_view kConnectedByInstall
@@ -292,6 +293,7 @@ struct OwnRegistration
   std::string revision
   OwnRegistrationState state
   std::optional<OwnRegistrationKeep> keep
+  std::vector<::abstraction::facade::registration::ProviderFacet> providers
 struct OwnRegistrationPage
   Outcome outcome
   std::string cursor
@@ -349,21 +351,17 @@ struct LocalHostObservation
   std::string cursor
   std::optional<LocalHost> host
   std::string reason
-struct FormerStartProfile
-  std::string name
-  bool chat_settings_wake
-  bool receives_before_chat_named
 struct Integration
   std::string name
   std::string title
   std::string signer
   bool self_registers
-  std::map<std::string, std::string> helper_images
   std::string download
   std::string core_min
   std::string core_below
   std::vector<std::string> labels
-  std::optional<FormerStartProfile> former_start_profile
+  std::string application
+  std::vector<std::string> replaces
 struct Integrations
   std::vector<Integration> integrations
 struct ModelOfferDownloadPlan
@@ -392,6 +390,7 @@ struct ApplicationConnection
   std::optional<std::string> connected_by
   std::string integration_version
   std::string app_version
+  std::string host
 struct ApplicationConnectionPage
   Outcome outcome
   std::string cursor
@@ -548,8 +547,6 @@ inline std::string to_json(const LocalHost& v)
 inline LocalHost from_json<LocalHost>(std::string_view data)
 inline std::string to_json(const LocalHostObservation& v)
 inline LocalHostObservation from_json<LocalHostObservation>(std::string_view data)
-inline std::string to_json(const FormerStartProfile& v)
-inline FormerStartProfile from_json<FormerStartProfile>(std::string_view data)
 inline std::string to_json(const Integration& v)
 inline Integration from_json<Integration>(std::string_view data)
 inline std::string to_json(const Integrations& v)
@@ -812,8 +809,6 @@ inline std::string encode_local_host(const LocalHost& v)
 inline LocalHost decode_local_host(std::string_view in)
 inline std::string encode_local_host_observation(const LocalHostObservation& v)
 inline LocalHostObservation decode_local_host_observation(std::string_view in)
-inline std::string encode_former_start_profile(const FormerStartProfile& v)
-inline FormerStartProfile decode_former_start_profile(std::string_view in)
 inline std::string encode_integration(const Integration& v)
 inline Integration decode_integration(std::string_view in)
 inline std::string encode_integrations(const Integrations& v)

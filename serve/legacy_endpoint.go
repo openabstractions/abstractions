@@ -130,7 +130,7 @@ func refuseRetiredConnection(parent context.Context, conn listen.Conn, codec str
 		defer call.Close()
 		reply, err := (&wire.EndpointDispatcher{Handler: retiredEndpoint{}}).ExchangeFrameContext(listen.CallContext(call), call.Frame)
 		if err == nil { //unchecked: a failed refusal reply cannot grant a capability or forward work
-			call.Reply(reply)
+			replyLogged(ctx, call, reply)
 		}
 		return
 	}

@@ -3,11 +3,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"text/tabwriter"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
 	rwire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
+	"github.com/openabstractions/abstraction-resource/go/instrument"
 )
 
 const resourcesAskUsage = `Usage: openabstractions resources acquire [options] <resource> <bytes>
@@ -104,7 +106,7 @@ type resourcesOutput struct {
 }
 
 func resourcesCommand(args []string, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, resourcesUsage)
 		return err
 	}
@@ -114,7 +116,7 @@ func resourcesCommand(args []string, output, diagnostics io.Writer) error {
 			return resourcesAskCommand(args[1:], output, diagnostics)
 		}
 	}
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, resourcesUsage)
 		return err
 	}
@@ -142,36 +144,61 @@ func resourcesCommand(args []string, output, diagnostics io.Writer) error {
 	}
 	endpoint, _ := resolveEndpoint(options.endpoint)
 	call, done := w.call()
-	table, err := machine.ResolveResourceTable(call, client.Requirements{Scope: client.ScopeLocal})
+	binding, err := machine.ResolveService(call, client.ResourceTableContract, client.Requirements{Scope: client.ScopeLocal})
 	done()
 	if err != nil {
-		return notResolvedEndpoint(command, endpoint, source, err)
+		return notResolvedEndpoint(command, endpoint, options.runtimeProgram, source, err)
 	}
-	transport := func(err error) error { return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)} }
+	table := rwire.NewTableClient(binding.Transport())
+	transport := func(err error) error {
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+	}
 
 	if len(named) == 0 {
 		call, done = w.call()
-		list, err := table.ResourcesContext(call)
+		reply, err := table.WithContext(call).Resources()
 		done()
+		if err == nil {
+			err = resourceCallError("Resources", reply.Outcome)
+		}
 		if err != nil {
 			return transport(err)
 		}
-		named = list.Resources
+		named = reply.List.Resources
 	}
 	projected := resourcesOutput{Resources: []resourceOutput{}}
 	for _, resource := range named {
 		call, done = w.call()
-		state, err := table.HoldersContext(call, resource, *fresh)
+		reply, err := table.WithContext(call).Holders(resource, *fresh)
 		done()
+		if err == nil {
+			err = resourceCallError("Holders", reply.Outcome)
+		}
 		if err != nil {
 			return transport(err)
 		}
-		projected.Resources = append(projected.Resources, projectResource(state))
+		projected.Resources = append(projected.Resources, projectResource(*reply.State))
 	}
 	if options.asJSON {
 		return writeJSON(output, projected)
 	}
 	return printResources(output, projected)
+}
+
+// resourceCallError is the *ServiceError of a resource call that answered
+// another outcome than ok, nil for ok.
+func resourceCallError(operation string, outcome rwire.ResourceCallOutcome) error {
+	if outcome == rwire.ResourceCallOutcomeOk {
+		return nil
+	}
+	code := rwire.ServiceErrorCode(outcome.String())
+	switch outcome {
+	case rwire.ResourceCallOutcomeUnavailable:
+		code = rwire.ServiceErrorCodePolicyUnavailable
+	case rwire.ResourceCallOutcomeInvalid:
+		code = rwire.ServiceErrorCodeInvalidRequest
+	}
+	return &rwire.ServiceError{Code: code, Message: operation + " outcome " + outcome.String()}
 }
 
 func projectResource(state rwire.ResourceState) resourceOutput {
@@ -198,8 +225,14 @@ func printResources(output io.Writer, printed resourcesOutput) error {
 		if resource.Capacity > 0 {
 			capacity = gigabytes(resource.Capacity)
 		}
-		if _, err := fmt.Fprintf(output, "%s  held %s of %s  instrument %s  observed %s\n",
-			resource.Resource, gigabytes(resource.Held), capacity, resource.Instrument, resource.Observed); err != nil {
+		line := fmt.Sprintf("%s  held %s of %s  instrument %s  observed %s\n",
+			resource.Resource, gigabytes(resource.Held), capacity, resource.Instrument, resource.Observed)
+		if resource.Instrument == instrument.NameNone || resource.Instrument == instrument.NameMetalWorkingSet {
+			// This instrument measures no holder's use: held states nothing.
+			line = fmt.Sprintf("%s  use not measured  capacity %s  instrument %s  observed %s\n",
+				resource.Resource, capacity, resource.Instrument, resource.Observed)
+		}
+		if _, err := io.WriteString(output, line); err != nil {
 			return err
 		}
 		if len(resource.Holders) == 0 {

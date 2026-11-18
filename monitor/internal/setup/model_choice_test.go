@@ -10,7 +10,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 )
 
@@ -19,7 +18,7 @@ type choiceTransferFake struct{ reserved []PinnedDownload }
 
 func (f *choiceTransferFake) Reserve(_ context.Context, p PinnedDownload, key string) (WorkIdentity, error) {
 	f.reserved = append(f.reserved, p)
-	binding := client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"}
+	binding := JobBinding{Endpoint: "pipe", LogicalOwner: "owner"}
 	return WorkIdentity{Key: key, HistoryEpoch: "epoch", Binding: binding, OperationsBinding: binding}, nil
 }
 func (f *choiceTransferFake) Submit(context.Context, PinnedDownload, WorkIdentity) error { return nil }

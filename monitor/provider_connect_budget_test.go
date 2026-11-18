@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,7 +8,6 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	identity "github.com/openabstractions/abstraction-identity"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	iclient "github.com/openabstractions/abstraction-inference/go/client"
 )
 
 func TestProviderBudgetUsesAdmittedPermissionProgram(t *testing.T) {
@@ -33,7 +31,7 @@ func TestProviderBudgetUsesAdmittedPermissionProgram(t *testing.T) {
 	if admitted == raw || admitted != identity.NormalizeSubjectProgram(raw) || identity.NormalizeSubjectProgram(admitted) != admitted {
 		t.Fatal("permission did not supply the stable native spelling", raw, admitted)
 	}
-	f := &providerBudgetFixture{page: iclient.ProgramBudgetPage{Outcome: iclient.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}}
+	f := &providerBudgetFixture{page: iwire.ProgramBudgetPage{Outcome: iwire.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}}
 	if err := setProviderProgramBudget(t.Context(), f, "deepseek", admitted, 100); err != nil {
 		t.Fatal(err)
 	}
@@ -52,8 +50,8 @@ func TestProviderBudgetUsesAdmittedPermissionProgram(t *testing.T) {
 }
 
 type providerBudgetFixture struct {
-	page           iclient.ProgramBudgetPage
-	changes        []iclient.ProgramBudgetChange
+	page           iwire.ProgramBudgetPage
+	changes        []iwire.ProgramBudgetChange
 	conflict       bool
 	dropReadback   bool
 	readErr        error
@@ -61,29 +59,29 @@ type providerBudgetFixture struct {
 	concurrentSame bool
 }
 
-func (f *providerBudgetFixture) ProgramBudgets(context.Context, string) (iclient.ProgramBudgetPage, error) {
+func (f *providerBudgetFixture) ProgramBudgets(string) (iwire.ProgramBudgetPage, error) {
 	f.reads++
 	return f.page, f.readErr
 }
-func (f *providerBudgetFixture) SetProgramBudget(_ context.Context, request iclient.ProgramBudgetChange) (iclient.ProgramBudgetResult, error) {
+func (f *providerBudgetFixture) SetProgramBudget(request iwire.ProgramBudgetChange) (iwire.ProgramBudgetResult, error) {
 	f.changes = append(f.changes, request)
 	if f.conflict {
 		f.conflict = false
 		f.page.Revision = "r2"
 		if f.concurrentSame {
-			f.page.Entries = []iclient.ProgramBudgetEntry{{Program: request.Program, Budget: request.Budget, CostUnreported: true}}
+			f.page.Entries = []iwire.ProgramBudgetEntry{{Program: request.Program, Budget: request.Budget, CostUnreported: true}}
 		}
-		return iclient.ProgramBudgetResult{Outcome: iclient.ProgramBudgetEditOutcomeConflict}, nil
+		return iwire.ProgramBudgetResult{Outcome: iwire.ProgramBudgetEditOutcomeConflict}, nil
 	}
 	if !f.dropReadback {
-		f.page.Entries = []iclient.ProgramBudgetEntry{{Program: request.Program, Budget: request.Budget}}
+		f.page.Entries = []iwire.ProgramBudgetEntry{{Program: request.Program, Budget: request.Budget}}
 	}
-	return iclient.ProgramBudgetResult{Outcome: iclient.ProgramBudgetEditOutcomeApplied}, nil
+	return iwire.ProgramBudgetResult{Outcome: iwire.ProgramBudgetEditOutcomeApplied}, nil
 }
 
 func TestProviderConnectBudgetUsesNativeProgramAndChecksPersistedChoice(t *testing.T) {
 	for _, amount := range []int64{0, 100000} {
-		f := &providerBudgetFixture{page: iclient.ProgramBudgetPage{Outcome: iclient.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}, conflict: true}
+		f := &providerBudgetFixture{page: iwire.ProgramBudgetPage{Outcome: iwire.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}, conflict: true}
 		if err := setProviderProgramBudget(t.Context(), f, "deepseek", "native-question-program", amount); err != nil {
 			t.Fatal(err)
 		}
@@ -100,20 +98,20 @@ func TestProviderConnectBudgetUsesNativeProgramAndChecksPersistedChoice(t *testi
 
 func TestProviderConnectBudgetRefusesUnsupportedOrUnprovedReadback(t *testing.T) {
 	for _, mode := range []string{"unknown-method", "unsupported", "uncovered", "missing-row", "usage-only", "wrong-program", "different-limit"} {
-		f := &providerBudgetFixture{page: iclient.ProgramBudgetPage{Outcome: iclient.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}, dropReadback: true}
+		f := &providerBudgetFixture{page: iwire.ProgramBudgetPage{Outcome: iwire.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}, dropReadback: true}
 		switch mode {
 		case "unknown-method":
 			f.readErr = iwire.DispatchError("unknown_method")
 		case "unsupported":
-			f.page.Outcome = iclient.ProgramBudgetReadOutcomeUnsupported
+			f.page.Outcome = iwire.ProgramBudgetReadOutcomeUnsupported
 		case "uncovered":
 			f.page.Profiles = []string{"image"}
 		case "usage-only":
-			f.page.Entries = []iclient.ProgramBudgetEntry{{Program: "native-program"}}
+			f.page.Entries = []iwire.ProgramBudgetEntry{{Program: "native-program"}}
 		case "wrong-program":
-			f.page.Entries = []iclient.ProgramBudgetEntry{{Program: "other-program", Budget: &iclient.ProgramBudget{}}}
+			f.page.Entries = []iwire.ProgramBudgetEntry{{Program: "other-program", Budget: &iwire.ProgramBudget{}}}
 		case "different-limit":
-			f.page.Entries = []iclient.ProgramBudgetEntry{{Program: "native-program", Budget: &iclient.ProgramBudget{TokensPerDay: 1}}}
+			f.page.Entries = []iwire.ProgramBudgetEntry{{Program: "native-program", Budget: &iwire.ProgramBudget{TokensPerDay: 1}}}
 		}
 		if err := setProviderProgramBudget(t.Context(), f, "deepseek", "native-program", 0); err == nil {
 			t.Fatal(mode, "unproved budget accepted")
@@ -125,7 +123,7 @@ func TestProviderConnectBudgetRefusesUnsupportedOrUnprovedReadback(t *testing.T)
 }
 
 func TestProviderConnectBudgetRefreshesUnreportedCostWithSameRevision(t *testing.T) {
-	f := &providerBudgetFixture{page: iclient.ProgramBudgetPage{Outcome: iclient.ProgramBudgetReadOutcomePage, Revision: "same-config", Profiles: []string{"chat"}, Entries: []iclient.ProgramBudgetEntry{{Program: "native-program", Budget: &iclient.ProgramBudget{MicrosPerDay: 100000}}}}}
+	f := &providerBudgetFixture{page: iwire.ProgramBudgetPage{Outcome: iwire.ProgramBudgetReadOutcomePage, Revision: "same-config", Profiles: []string{"chat"}, Entries: []iwire.ProgramBudgetEntry{{Program: "native-program", Budget: &iwire.ProgramBudget{MicrosPerDay: 100000}}}}}
 	if err := checkProviderProgramBudget(t.Context(), f, "openrouter", "native-program", 100000); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +140,7 @@ func TestProviderConnectBudgetRefreshesUnreportedCostWithSameRevision(t *testing
 	}
 	f.page.Entries[0].Budget.MicrosPerDay--
 	f.page.Entries[0].Program = "other-program"
-	f.page.Entries = append(f.page.Entries, iclient.ProgramBudgetEntry{Program: "native-program", Budget: &iclient.ProgramBudget{MicrosPerDay: 100000}})
+	f.page.Entries = append(f.page.Entries, iwire.ProgramBudgetEntry{Program: "native-program", Budget: &iwire.ProgramBudget{MicrosPerDay: 100000}})
 	if err := checkProviderProgramBudget(t.Context(), f, "openrouter", "native-program", 100000); err != nil {
 		t.Fatal("other program cost state leaked", err)
 	}
@@ -150,7 +148,7 @@ func TestProviderConnectBudgetRefreshesUnreportedCostWithSameRevision(t *testing
 
 func TestProviderReopenPreservesConfiguredChoiceAndDailyCostFlag(t *testing.T) {
 	for _, amount := range []int64{0, 123456} {
-		f := &providerBudgetFixture{page: iclient.ProgramBudgetPage{Outcome: iclient.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}, Entries: []iclient.ProgramBudgetEntry{{Program: "native-program", Budget: &iclient.ProgramBudget{MicrosPerDay: amount}, CostUnreported: true}}}}
+		f := &providerBudgetFixture{page: iwire.ProgramBudgetPage{Outcome: iwire.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}, Entries: []iwire.ProgramBudgetEntry{{Program: "native-program", Budget: &iwire.ProgramBudget{MicrosPerDay: amount}, CostUnreported: true}}}}
 		choice, err := providerConfiguredBudgetChoice(f.page, "openrouter", "native-program")
 		if err != nil || choice == nil || *choice != amount {
 			t.Fatal(choice, err)
@@ -170,7 +168,7 @@ func TestProviderReopenPreservesConfiguredChoiceAndDailyCostFlag(t *testing.T) {
 			t.Fatal("another program supplied initial choice", choice, err)
 		}
 	}
-	f := &providerBudgetFixture{page: iclient.ProgramBudgetPage{Outcome: iclient.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}, conflict: true, concurrentSame: true}
+	f := &providerBudgetFixture{page: iwire.ProgramBudgetPage{Outcome: iwire.ProgramBudgetReadOutcomePage, Revision: "r1", Profiles: []string{"chat"}}, conflict: true, concurrentSame: true}
 	if err := setProviderProgramBudget(t.Context(), f, "openrouter", "native-program", 123); err != nil || len(f.changes) != 1 || f.reads != 2 || f.page.Revision != "r2" || !f.page.Entries[0].CostUnreported {
 		t.Fatal("CAS same-choice recovery overwrote fresh state", f, err)
 	}

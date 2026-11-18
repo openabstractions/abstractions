@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
@@ -91,8 +92,22 @@ func runInstalledAgentConnection(connection installedAgentConnection, readOnly b
 	if err != nil {
 		return err
 	}
+	if readOnly {
+		// The answer is the runtime's state of the integration's helper; the
+		// held helper image gives only the program a connected plugin runs.
+		states, err := appStates(ctx)
+		if err != nil {
+			return errors.Join(fmt.Errorf("%s connection could not be read: %w", connection.title, err), owner.close())
+		}
+		program := ""
+		if owner.helper != nil {
+			program = owner.helper.Program()
+		}
+		err = writeInstalledConnectionAnswer(os.Stdout, states, connection.party, program)
+		return errors.Join(err, owner.close())
+	}
 	view, err := owner.read(ctx)
-	if readOnly || err == nil && installedAgentConnectionReady(view) {
+	if err == nil && installedAgentConnectionReady(view) {
 		if err == nil {
 			err = writeInstalledAgentConnectionResult(os.Stdout, view)
 		}
@@ -112,6 +127,35 @@ func runInstalledAgentConnection(connection installedAgentConnection, readOnly b
 		return err
 	}
 	return writeInstalledAgentConnectionResult(os.Stdout, view)
+}
+
+// writeInstalledConnectionAnswer writes the read form's typed line from the
+// runtime's states: connected with program when the runtime reads the
+// party's helper connected, unchecked or waiting for a restart, which keep
+// the open windows' connection, and a held helper image names its program,
+// connect_pending while it connects, else not_connected.
+func writeInstalledConnectionAnswer(output io.Writer, states []applications.ApplicationConnection, party setup.AgentParty, program string) error {
+	result := struct {
+		Outcome        string `json:"outcome"`
+		HostRegistered bool   `json:"hostRegistered"`
+		HelperEnrolled bool   `json:"helperEnrolled"`
+		HelperProgram  string `json:"helperProgram,omitempty"`
+	}{Outcome: "not_connected"}
+	var helper []applications.ApplicationConnection
+	for _, state := range states {
+		if integrations.Family(state.Application) == integrations.HelperOf(string(party)) {
+			helper = append(helper, state)
+		}
+	}
+	if state, ok := integrationState(helper); ok {
+		switch {
+		case program != "" && (state.State == applications.ConnectionStateConnected || state.State == applications.ConnectionStateCouldntCheck || state.State == applications.ConnectionStateNeedsRestart):
+			result.Outcome, result.HostRegistered, result.HelperEnrolled, result.HelperProgram = "connected", true, true, program
+		case state.State == applications.ConnectionStateConnecting:
+			result.Outcome = "connect_pending"
+		}
+	}
+	return json.NewEncoder(output).Encode(result)
 }
 
 // installedAgentConnectionReady reports a registered stock host whose held helper
@@ -224,7 +268,7 @@ func runInstalledIntegrationPreparation(party setup.AgentParty, receipt string) 
 	defer stop()
 	err = prepareInstalledIntegration(ctx, party, receipt)
 	if err != nil {
-		fmt.Fprintln(diagnostics, "OA integration preparation failed:", err)
+		fmt.Fprintln(diagnostics, "OpenAbstractions integration preparation failed:", err)
 		return err
 	}
 	connectInstalledHostAtInstall(ctx, party, diagnostics)

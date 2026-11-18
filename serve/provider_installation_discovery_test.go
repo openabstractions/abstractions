@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // A shipped engine's declaration that the installation places while the
@@ -20,13 +20,13 @@ import (
 func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 	p, d, self := registry3LegacyFixture(t)
 	stage := t.TempDir()
-	if err := os.Mkdir(filepath.Join(stage, installationDeclarationsDir), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(stage, oasetup.InstallationDeclarationsDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	name := shippedFixtureProgram("lemonaded.exe")
 	copyProgram(t, self, filepath.Join(stage, name))
 	machine := installedPerMachineAt(t, trustedpathtest.PlaceTree(t, stage))
-	p.installation = filepath.Join(machine, installationDeclarationsDir)
+	p.installation = filepath.Join(machine, oasetup.InstallationDeclarationsDir)
 	program := filepath.Join(machine, name)
 	if err := p.adoptAtStartup(t.Context()); err != nil {
 		t.Fatal(err)
@@ -50,9 +50,9 @@ func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 		}
 	}
 	declarations := t.TempDir()
-	registry3WriteLegacy(t, declarations, registry3LegacyFile(product.Lemonade, program))
+	registry3WriteLegacy(t, declarations, registry3LegacyFile("lemonade-image", program))
 	trustedpathtest.PlaceInto(t, p.installation, declarations)
-	facet := registration.FacetReference{Kind: registration.FacetKindProvider, Name: product.Lemonade}
+	facet := registration.FacetReference{Kind: registration.FacetKindProvider, Name: "lemonade-image"}
 	for pass := 0; ; pass++ {
 		rows, _, _, _, _, err := d.programRegistrations(ctx)
 		if err != nil {
@@ -68,7 +68,7 @@ func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 		case <-passes:
 		case <-ctx.Done():
 			t.Fatalf("the shipped engine never registered: %d discovery passes after its declaration appeared "+
-				"left no %s registration; the lines above say why its image was refused", pass, product.Lemonade)
+				"left no %s registration; the lines above say why its image was refused", pass, "lemonade-image")
 		}
 	}
 }

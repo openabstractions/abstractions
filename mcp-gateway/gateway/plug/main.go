@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -99,7 +98,6 @@ func main(host Host, application, panel []byte) int {
 	}
 	if docs.Application != nil {
 		agentconn.SetApplicationTitle(docs.Application.Title)
-		agentconn.SetHandoverReadiness(time.Duration(docs.Application.Host.ReadinessDeadlineMs) * time.Millisecond)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

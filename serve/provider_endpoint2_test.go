@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -171,10 +170,7 @@ func TestProviderEndpoint2IdentityBoundProbeKeepsChecksIndependent(t *testing.T)
 	if err := identity.CanEver(listen.Program); err != nil {
 		t.Skip(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	principal, err := currentPrincipal()
 	if err != nil {
 		t.Fatal(err)

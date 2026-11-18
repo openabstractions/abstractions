@@ -15,8 +15,8 @@ import (
 // and one background check starts for its signer. A signer the background
 // check found revoked is then judged as unsigned.
 func TestOfflineRevocationKeepsHelperConnected(t *testing.T) {
-	savedVerify, savedChecks := verifyAgentPublisher, signerRevocationChecks
-	t.Cleanup(func() { verifyAgentPublisher, signerRevocationChecks = savedVerify, savedChecks })
+	savedVerify, savedChecks := verifyAgentCachedRevocation, signerRevocationChecks
+	t.Cleanup(func() { verifyAgentCachedRevocation, signerRevocationChecks = savedVerify, savedChecks })
 	done := make(chan identity.SignerKeys, 4)
 	fetches := 0
 	savedFetch := fetchHeldRevocation
@@ -43,12 +43,10 @@ func TestOfflineRevocationKeepsHelperConnected(t *testing.T) {
 		now:   func() time.Time { return time.Unix(1_800_000_000, 0) },
 		done:  func(k identity.SignerKeys) { done <- k },
 	}
-	verifyAgentPublisher = func(_ *os.File, opts *identity.Options) (identity.Code, identity.Proof, identity.SignerKeys, error) {
-		if opts != nil && opts.CheckRevocation {
-			// An untrusted verdict carries no keys.
-			return identity.Code{Status: identity.StatusRevocationUnknown}, identity.ProofInvalid, identity.SignerKeys{}, nil
-		}
-		return identity.Code{Trusted: true}, identity.ProofBound, testSigner, nil
+	// No cached revocation answer: the signature's own verdict, reported
+	// with the revocation unknown.
+	verifyAgentCachedRevocation = func(*os.File) (identity.Code, identity.Proof, identity.SignerKeys, bool, error) {
+		return identity.Code{Trusted: true}, identity.ProofBound, testSigner, true, nil
 	}
 	code, proof, key, unknown, err := agentPublisherVerdict(nil, helper, fileKey, true, nil)
 	if err != nil || !code.Trusted || proof != identity.ProofBound || key != testSigner.Publisher || !unknown {

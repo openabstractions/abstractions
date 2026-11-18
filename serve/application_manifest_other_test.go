@@ -5,14 +5,15 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"testing"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
 
 func TestApplicationManifestNativeReaderIsExplicitlyUnsupported(t *testing.T) {
-	h, err := openSignedApplicationManifest(context.Background(), fileid.Self, "/unopened")
-	if h != nil || !errors.Is(err, errApplicationManifestUnsupported) {
+	h, err := oasetup.OpenSignedApplicationManifest(context.Background(), fileid.Self, "/unopened")
+	if h != nil || !errors.Is(err, oasetup.ErrApplicationManifestUnsupported) {
 		t.Fatalf("%v %v", h, err)
 	}
 }

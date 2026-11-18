@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"os/exec"
 	"strings"
 	"time"
@@ -161,7 +161,7 @@ func watchSetupRequests(ctx context.Context, read func(context.Context, string) 
 				continue
 			}
 			if err := launch(*result.Request); err != nil {
-				log.Printf("start setup for an app's request: %v", err)
+				slog.Warn("start setup for an app's request: {cause}", "component", "panel", "cause", err)
 			}
 			// The next read names it, which clears it in the runtime.
 			after = result.Request.ID
@@ -169,9 +169,9 @@ func watchSetupRequests(ctx context.Context, read func(context.Context, string) 
 		case err == nil && result.Outcome == applications.OutcomePage:
 			continue
 		case err != nil:
-			log.Printf("read setup requests: %v", err)
+			slog.Warn("read setup requests failed", "component", "read setup requests", "cause", err)
 		default:
-			log.Printf("read setup requests: %s %s", result.Outcome, result.Reason)
+			slog.Info("{outcome} {reason}", "component", "read setup requests", "outcome", result.Outcome, "reason", result.Reason)
 		}
 		if pause(ctx) != nil {
 			return

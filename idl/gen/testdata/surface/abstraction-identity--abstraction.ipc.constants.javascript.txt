@@ -11,7 +11,6 @@ number ipcIoError
 number ipcNoMemory
 number ipcOk
 number ipcProofUnavailable
-number ipcRequestMaxFrame
 number ipcTimeout
 number ipcTooLarge
 number ipcUntrusted

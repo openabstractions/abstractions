@@ -54,7 +54,7 @@ const replies = {
    {Family:'maximum',Names:['maximum'],Servers:['local'],Context:16384,ContextSource:'maximum'},
    {Family:'unknown',Names:['unknown'],Servers:['lemonade'],Context:0,ContextSource:'unknown',Unknown:['lemonade/unknown']},
   ]},
-  {Offers:[{Family:'flux2-klein-4b',Names:['flux2-klein-4b'],Servers:['thenoise'],Context:0,ContextSource:'none'}]},
+  {Offers:[{Family:'flux2-klein-4b',Names:['flux2-klein-4b'],Servers:['lemonade'],Context:0,ContextSource:'none'}]},
   {Offers:[]},
   {__fail:'router forbidden: abstraction.router/inventory.read on abstraction.router/inventory'},
   {__fail:'service resolution: unavailable: abstraction.router/router@1'},
@@ -100,7 +100,7 @@ const context = {URLSearchParams, document:{documentElement:{getAttribute:()=>pl
  fetch:async(path,opts)=>{
   assert.strictEqual(opts.headers['X-Panel-Key'], 'test');
   if (path === '/card/table') return {ok:true, json:async()=>cardTableReply};
-  if (path === '/apps/registrations?source=applications&wait_ms=0') return {ok:true, json:async()=>registeredApps};
+  if (path === '/apps/registrations?source=applications&wait_ms=0&rules=1') return {ok:true, json:async()=>registeredApps};
   const base = path.split('?')[0];
   calls.push({path, body: opts.body ? JSON.parse(opts.body) : null});
   const reply = replies[base].shift();
@@ -357,10 +357,13 @@ const cells = row => row.children.map(td => td.textContent);
 // a path or a hash. Every live check changes the server's state between
 // ticks, then asserts the row element and its sentence stay.
 function goScript(file, name) {
- const source = fs.readFileSync(__dirname + '/' + file, 'utf8'), marker = 'const ' + name + ' = `<script>';
- const start = source.indexOf(marker);
+ const source = fs.readFileSync(__dirname + '/' + file, 'utf8');
+ // The script is a Go const or var; a Go value spliced in (` + name + `)
+ // reads as a JavaScript string of that name.
+ const marker = [' ' + name + ' = `<script>'].find(m => source.includes('const' + m) || source.includes('var' + m));
+ const start = marker ? source.indexOf(marker) : -1;
  assert(start >= 0, name + ' not found in ' + file);
- return source.slice(start + marker.length, source.indexOf('</script>`', start));
+ return source.slice(start + marker.length, source.indexOf('</script>`', start)).replace(/`\s*\+\s*(\w+)\s*\+\s*`/g, (_, value) => JSON.stringify(value));
 }
 // The established setup's row (setup_step.go): setupStepScript is
 // setupStepRead followed by its own click handler.
@@ -403,7 +406,7 @@ async function modelsPage() {
    {Family: 'reported', Names: ['reported'], Servers: ['cloud'], Context: 8192, ContextSource: 'effective'},
    {Family: 'maximum.gguf', Names: ['maximum'], Servers: ['native-runtime', 'local-http'], Context: 0, ContextSource: 'unknown'},
    {Family: 'sha256-0123456789abcdef0123456789abcdef', Names: ['x'], Servers: ['local-http'], Context: 0, ContextSource: 'none'}],
-  image: [{Family: 'flux2-klein-4b', Names: ['flux2-klein-4b'], Servers: ['thenoise'], Context: 0, ContextSource: 'none'}],
+  image: [{Family: 'flux2-klein-4b', Names: ['flux2-klein-4b'], Servers: ['lemonade'], Context: 0, ContextSource: 'none'}],
   video: [{Family: 'ltx-2.5', Names: ['ltx-2.5'], Title: 'LTX-2.5 (video with sound)', Servers: ['modelhost']}],
   speech: []};
  const hosts = {Outcome: 'page', Revision: 'h1', Hosts: [
@@ -431,7 +434,7 @@ async function modelsPage() {
   {key: 'qwen3.6-demo', name: 'qwen3.6-demo', names: ['qwen3.6-demo', 'qwen/tiny'], uses: ['chat'], ready: true, running: true, engines: ['modelhost'], size: 21 * GB, places: [oaFolder], objects: [{store: 'store-1', id: 'm2', size: 21 * GB, hosted: true}],
    context: {automatic: {context: 32768, slots: 2}, sizes: [{context: 32768, slots: 2}, {context: 65536, slots: 1}]}},
   {key: 'maximum.gguf', name: 'maximum.gguf', names: ['maximum'], uses: ['chat'], ready: true, running: false, engines: ['native-runtime'], size: 4 * GB, places: [{name: '.lmstudio › models', path: 'C:\\Users\\p\\.lmstudio\\models'}], objects: [{store: 'lms', id: 'o-max', size: 4 * GB}]},
-  {key: 'flux2-klein-4b', name: 'diffusion_models/flux2-klein-4b.safetensors', names: ['flux2-klein-4b'], uses: ['image'], ready: true, running: false, engines: ['thenoise'], size: 8 * GB, places: [comfyFolder], objects: [{store: 'comfy', id: 'o-flux2', size: 8 * GB}]},
+  {key: 'flux2-klein-4b', name: 'diffusion_models/flux2-klein-4b.safetensors', names: ['flux2-klein-4b'], uses: ['image'], ready: true, running: false, engines: ['lemonade'], size: 8 * GB, places: [comfyFolder], objects: [{store: 'comfy', id: 'o-flux2', size: 8 * GB}]},
   {key: 'nomic-embed', name: 'nomic-embed', names: ['nomic-embed'], uses: ['embed'], ready: true, running: false, engines: ['local-http'], size: 0, places: [], objects: []},
   {key: 'flux1-dev', name: 'flux1-dev.safetensors', names: ['flux1-dev.safetensors'], uses: [], ready: false, running: false, engines: [], size: 23.8 * GB, places: [comfyFolder, {name: 'another computer', path: 'mac'}], objects: [{store: 'comfy', id: 'o-flux1', size: 23.8 * GB}, {store: 'peer', id: 'o-flux1b', size: 23.8 * GB}]},
   {key: 'qwen3', name: 'Qwen3-8B-Q4.gguf', names: ['Qwen3-8B-Q4.gguf'], uses: [], ready: false, running: false, engines: [], size: 5 * GB, places: [oaFolder], objects: [{store: 'store-1', id: 'm1', size: 5 * GB}]}],
@@ -519,8 +522,8 @@ async function modelsPage() {
   ], 'Models', { naming: true });
  }
  const dom = load();
- assert.strictEqual(dom.context.libraryRunsOn({engines: ['hf', 'pytorchd', 'unknown-provider']}), 'Runs on Diffusers');
- assert.strictEqual(dom.context.libraryRunsOn({engines: ['pytorch']}), 'Runs on Diffusers', 'a recipe fact with the engine ID pytorch reads by its engine name');
+ assert.strictEqual(dom.context.libraryRunsOn({engines: ['hf', 'pytorchd', 'unknown-provider']}), 'Runs on Diffusers Image');
+ assert.strictEqual(dom.context.libraryRunsOn({engines: ['pytorch']}), 'Runs on Diffusers Image', 'a recipe fact with the engine ID pytorch reads by its engine name');
  assert.strictEqual(dom.context.libraryRunsOn({runs_on: ['unknown-provider']}), 'Runs on Unknown provider');
  const {element} = dom;
  const text = id => element(id).textContent;
@@ -530,11 +533,11 @@ async function modelsPage() {
  const lastPut = () => {const body=calls.filter(c => c.body && c.body.edit === 'put').at(-1).body;return {...body,candidates:nativeCandidates(body.candidates)}};
  await settle();
 
- // Arrival: ready, the chat use, and the models on this computer by use,
+ // Arrival: ready, the chat use, and the models on this PC by use,
  // each by its friendly name with its size, folder and state.
  const pageGo = fs.readFileSync(__dirname + '/inference_page.go', 'utf8');
  assert(pageGo.includes('var inferencePage = `<div data-ready-owner="page" hidden></div>`'), 'the served markup declares that the page owns its ready signal');
- assert(pageGo.includes('libraryReadingStatus("models-local-status", "Reading model folders…")'), 'On this computer arrives saying it reads the model folders, never as an empty list');
+ assert(pageGo.includes('libraryReadingStatus("models-local-status", "Reading model folders…")'), 'On this PC arrives saying it reads the model folders, never as an empty list');
  assert.strictEqual(dom.root.dataset.ready, '1', 'the page says it is ready once its first reads finish');
  assert.strictEqual(element('models-profile').value, 'chat');
  const groups = d => kids(d.element('models-local-rows')).map(g => [g.children[0].textContent,
@@ -545,7 +548,7 @@ async function modelsPage() {
   // Layout ruling 2026-11-10: size, engine, state; the folders stay on the
   // caption's title and under Technical details.
   ['Chat and coding', ['Qwen3.6 demo | 21 GB · Runs on llama.cpp · In memory', 'Maximum | 4 GB · Not in memory']],
-  ['Pictures', ['FLUX.2 klein 4B | 8 GB · Runs on TheNoise, which keeps its file · Not in memory']],
+  ['Pictures', ['FLUX.2 klein 4B | 8 GB · Runs on Lemonade Image, which keeps its file · Not in memory']],
   ['Other uses', ['Nomic embed | Search · Not in memory']],
   ['', ['FLUX.1 dev | 23.8 GB · No engine runs it yet', 'Qwen3-8B-Q4 | 5 GB · No engine runs it yet']]]);
  const ungrouped=kids(element('models-local-rows')).find(g=>!g.children[0].textContent);
@@ -573,7 +576,7 @@ async function modelsPage() {
  assert.strictEqual(qwenControls[0].disabled, false);
  qwenControls[0].value = '32768'; await qwenControls[0].onchange(); await settle();
  assert.deepStrictEqual(calls.filter(c => c.path === '/settings/typed').at(-1).body, {revision: 's1', changes: [{key: 'model_context', set: {kind: 'text_map', text_map: {'qwen3.6-demo': '32768'}}}]});
- assert.strictEqual(modelRow(dom, 'qwen3.6-demo').parts.status.textContent, 'The new size applies to the next conversation.');
+ assert.strictEqual(modelRow(dom, 'qwen3.6-demo').parts.status.textContent, 'The new size applies to the next chat.');
  function oaFolderTitle() { return 'C:\\Users\\p\\AppData\\Local\\Programs\\OpenAbstractions\\models' }
  assert.strictEqual(text('models-local-status'), '', 'the rows say it; the status line waits for an error');
  // Memory: the card's bar names the loaded model by its name, the other
@@ -588,12 +591,12 @@ async function modelsPage() {
  assert.strictEqual(memoryRow.parts.note.textContent, 'Qwen3.6 demo takes most of the graphics memory. Other models load once some is free.');
  const rowsNow = kids(element('models-memory-rows'));
  assert.strictEqual(rowsNow.length, 2, 'the torn record is left out; the card and the computer memory draw');
- assert.deepStrictEqual([rowsNow[1].parts.label.textContent, rowsNow[1].parts.caption.textContent], ['Computer memory', '18 of 64 GB in use']);
+ assert.deepStrictEqual([rowsNow[1].parts.label.textContent, rowsNow[1].parts.caption.textContent], ['PC memory', '18 of 64 GB in use']);
  assert.deepStrictEqual(kids(element('models-running-rows')).map(r => rowText(r)[0]), ['Qwen3.6 demo | Chat and coding · Holds 21.4 GB | Last used by chat 2 minutes ago | '], 'In memory now names the loaded model, what it is for and the memory it holds; its engine is in the details');
  // Free memory shows only on a model its host can free, and posts the row's host and model.
  const inMemory = kids(element('models-running-rows'))[0];
  assert.strictEqual(inMemory.parts.free.hidden, true, 'a model its host cannot free shows no Free memory');
- assert.deepStrictEqual(kids(element('models-engine-rows')).map(r => rowText(r)[0]), [ 'Local http | On this computer · Up', 'llama.cpp | On this computer · Runs Qwen3.6 demo', 'ComfyUI | On this computer · Starts when an app asks'], 'native inference providers are engines too; an online service is under Services');
+ assert.deepStrictEqual(kids(element('models-engine-rows')).map(r => rowText(r)[0]), [ 'Local http | On this PC · Up', 'llama.cpp | On this PC · Runs Qwen3.6 demo', 'ComfyUI | On this PC · Starts when an app asks'], 'native inference providers are engines too; an online service is under Services');
  assert.strictEqual(element('models-providers').href, '/registry?k=test');
  assert.strictEqual(text('setup-step-caption'), 'Not set up yet');
  assert.strictEqual(element('setup-step-action').textContent, 'Set up');
@@ -792,7 +795,7 @@ async function modelsPage() {
  assert.strictEqual(other.element('add-model-reason').textContent, 'ModelHost Setup requires the installed runtime\'s user state');
  rules(other);
  // A known limitation has a caption and a technical reason.
- for (const [unavailable, caption] of [['platform', 'Not supported on this computer.'], ['installation', 'Available in the installed OpenAbstractions.'], ['isolated', 'Not available in this test home.']]) {
+ for (const [unavailable, caption] of [['platform', 'Not supported on this PC.'], ['installation', 'Available in the installed OpenAbstractions.'], ['isolated', 'Not available in this test home.']]) {
   const page = load({local: {available: false, unavailable, reason: 'reason ' + unavailable}}); await settle();
   assert.strictEqual(rowText(page.element('add-model-rows').children[0])[0], 'Local models | ' + caption, unavailable || 'read error');
   assert.strictEqual(page.element('add-model-reason').textContent, 'reason ' + unavailable);
@@ -811,8 +814,8 @@ async function modelsPage() {
   {Declaration: {Name: 'broken-engine', Contracts: ['abstraction.inference/chat@1']}, Role: 'provider', Readiness: 'refused', Why: 'program C:\missing.exe not found'}]}};
  const ready = load({view: readinessView}); await settle();
  const engineRows = kids(ready.element('models-engine-rows')), byName = name => engineRows.find(r => r.parts.label.title === name);
- assert.strictEqual(byName('modelhost').parts.caption.textContent, 'On this computer · Runs Qwen3.6 demo');
- assert.strictEqual(byName('comfy-image-1828').parts.caption.textContent, 'On this computer · Starts when an app asks');
+ assert.strictEqual(byName('modelhost').parts.caption.textContent, 'On this PC · Runs Qwen3.6 demo');
+ assert.strictEqual(byName('comfy-image-1828').parts.caption.textContent, 'On this PC · Starts when an app asks');
  assert.strictEqual(byName('broken-engine').parts.caption.textContent, 'Stopped: it was refused', 'a reason shaped like a path stays in the details');
  assert.strictEqual(byName('broken-engine').parts.go.hidden, false, 'a stopped engine offers Open Services');
  assert.strictEqual(byName('broken-engine').parts.details.hidden, false);
@@ -830,7 +833,7 @@ async function modelsPage() {
  await settle();
  const packages = kids(declared.element('models-engine-rows')).filter(r => r.parts.label.title === 'modelhost');
  assert.deepStrictEqual(packages.map(r => r.parts.label.textContent), ['llama.cpp', 'stable-diffusion.cpp']);
- assert(packages.every(r => r.parts.caption.textContent === 'On this computer'), 'a loaded model on a shared provider cannot identify a package');
+ assert(packages.every(r => r.parts.caption.textContent === 'On this PC'), 'a loaded model on a shared provider cannot identify a package');
  assert.strictEqual(packages[0].parts.details.children[1].textContent, 'Version b10825\noa-ipc');
  const ownedLabels = kids(declared.element('models-engine-rows')).map(r => r.parts.label.textContent);
  assert(ownedLabels.includes('Image package'), 'equal package IDs under different declaring hosts keep separate rows');
@@ -866,13 +869,13 @@ async function modelsPage() {
  assert.strictEqual(engineRow.children[1].children[0].textContent, 'Set up');
  assert.strictEqual(engineRow.children[1].children[0].hidden, false);
  assert.strictEqual(engineRow.children[1].children[1].href, '/setup?k=test#setup-modelhost', 'the pinned ZIP recovery stays in Setup');
- assert.strictEqual(engineRow.children[1].children[1].textContent, 'Set up engines');
+ assert.strictEqual(engineRow.children[1].children[1].textContent, 'Open Catalog');
  for (const [plan_id, approval_digest] of [['', 'ad'], ['p', '']]) {
   const setupUnknown = load({local: {available: true, plan_id, feature: {installed: true}, engine: {staged: false, bundled: {available: true, approval_digest}}}, view: readinessView});
   await settle();
   const setup = setupUnknown.element('add-model-rows').children[0];
   const live = kids(setupUnknown.element('models-engine-rows')).find(r => r.parts.label.title === 'modelhost');
-  assert.strictEqual(live.parts.caption.textContent, 'On this computer · Runs Qwen3.6 demo');
+  assert.strictEqual(live.parts.caption.textContent, 'On this PC · Runs Qwen3.6 demo');
   assert.strictEqual(setup.parts.caption.textContent,'');
   const prepare = setup.children[1].children[0];
   assert.strictEqual(prepare.hidden, true);
@@ -973,7 +976,7 @@ async function modelsPage() {
  await libraryStates();
  console.log('PASS models page');
 
- // On this computer's states and actions on fresh pages: reading, empty
+ // On this PC's states and actions on fresh pages: reading, empty
  // with an explanation, a failed read, Use for chat, Use for pictures, Set
  // up through Setup, Remove from OA, and the Settings row's link.
  async function libraryStates() {
@@ -1000,11 +1003,14 @@ async function modelsPage() {
   const freeRow = kids(freeable.element('models-running-rows'))[0];
   assert.strictEqual(freeRow.parts.free.hidden, false, 'a model its host can free shows Free memory');
   const freeBefore = calls.length;
+  freeRow.parts.free.onclick({preventDefault() {}});
+  assert.strictEqual(freeRow.parts.free.textContent, 'Confirm', 'the first press asks to confirm');
   await freeRow.parts.free.onclick({preventDefault() {}}); await settle();
   assert.deepStrictEqual(calls.slice(freeBefore).find(c => c.path === "/models/free").body, {host: 'modelhost', model: 'qwen3.6-demo'});
   assert.strictEqual(freeRow.parts.status.textContent, 'Freed 21.4 GB.');
   const keptPage = load({freeReply: {Outcome: 'kept', Reason: "The person keeps OpenCode's memory."}, library: {reading: false, files_known: true, catalog_known: true, models: [], running: [{key: 'qwen3.6-demo', name: 'qwen3.6-demo', engine: 'modelhost', uses: ['chat'], memory: 21.4 * GB, resident: 'qwen3.6-demo', unloadable: true}]}}); await settle();
   const keptRow = kids(keptPage.element('models-running-rows'))[0];
+  keptRow.parts.free.onclick({preventDefault() {}});
   const pressed = keptRow.parts.free.onclick({preventDefault() {}});
   assert.strictEqual(keptRow.parts.status.textContent, 'Waiting for your answer', 'a held call shows it waits');
   await pressed; await settle();
@@ -1026,7 +1032,7 @@ async function modelsPage() {
   const setupDefault = afterSetup.element('selection-defaults').children[0];
   assert.strictEqual(setupDefault.parts.select.value, '', 'no account default of its own is stored');
   assert.strictEqual(setupDefault.parts.select.children[0].textContent, 'Recommended — Qwen3.6 demo');
-  assert.strictEqual(setupDefault.parts.caption.textContent, 'Recommended for this computer.');
+  assert.strictEqual(setupDefault.parts.caption.textContent, 'Recommended for this PC.');
   const followingApp = afterSetup.element('selection-apps').children[0];
   assert.strictEqual(followingApp.parts.select.children[0].textContent, 'Recommended — Qwen3.6 demo');
   assert.strictEqual(followingApp.parts.caption.textContent, 'Follows the chat model Setup chose.');
@@ -1051,7 +1057,7 @@ async function modelsPage() {
   assert.strictEqual(lastPut().name, 'oa-image-default');
   assert.strictEqual(lastPut().candidates[0].model, 'flux2-klein-4b');
   assert.strictEqual(flux2.parts.status.textContent, 'FLUX.2 klein 4B is now the picture model for your apps.');
-  assert.strictEqual(flux2.parts.caption.textContent, '8 GB · Runs on TheNoise, which keeps its file · Picture model for your apps');
+  assert.strictEqual(flux2.parts.caption.textContent, '8 GB · Runs on Lemonade Image, which keeps its file · Picture model for your apps');
   // A stored file has no row Set up action; the established setup row remains.
   assert.deepStrictEqual(actions(page, 'flux1-dev'), []);
   // Remove from OA stops hosting the copy and keeps the file; a refusal
@@ -1070,7 +1076,7 @@ async function modelsPage() {
   assert(!JSON.stringify(hosted.parts.status).includes('install'), 'no JSON in the details');
   unhostReply = null;
   await remove.onclick(); await remove.onclick(); await settle();
-  assert.deepStrictEqual(calls.filter(c => c.path === '/setup/modelhost/unhost').at(-1).body, {store: 'store-1', id: 'm2', confirm: true});
+  assert.deepStrictEqual(calls.filter(c => c.path === '/setup/modelhost/unhost').at(-1).body, {store: 'store-1', id: 'm2', confirm: true, models: ['qwen3.6-demo', 'qwen/tiny']});
   assert.strictEqual(hosted.parts.status.textContent, 'Qwen3.6 demo is removed from OpenAbstractions; its file stays where it is.');
   assert(!calls.some(c => /delete|remove/.test(c.path) && c.path !== '/setup/modelhost/unhost'), 'no file is deleted');
   // Removing the model apps use says they stop using it until Set up runs
@@ -1113,7 +1119,7 @@ async function modelsPage() {
   assert.strictEqual(modelRow(external,'qwen3.6-demo').parts.status.textContent,'Another step is running.');
   assert.strictEqual(calls.slice(removeStart).filter(c=>c.path==='/setup/modelhost/unhost').length,1,'busy Remove starts no second operation');
   finishRemove();await removing;await settle();
-  assert.deepStrictEqual(calls.slice(removeStart).filter(c=>c.path==='/setup/modelhost/unhost').map(c=>c.body),[{store:'lms',id:'o-max',confirm:true},{store:'second-store',id:'second-object',confirm:true}],'Remove unhosts every hosted copy before claiming completion');
+  assert.deepStrictEqual(calls.slice(removeStart).filter(c=>c.path==='/setup/modelhost/unhost').map(c=>c.body),[{store:'lms',id:'o-max',confirm:true,models:['maximum.gguf','maximum']},{store:'second-store',id:'second-object',confirm:true,models:['maximum.gguf','maximum']}],'Remove unhosts every hosted copy before claiming completion');
   assert(!external.element('selection-defaults').children[0].parts.caption.textContent.includes('oa-chat-default'));
   rules(external);
   const titledLibrary=fresh();titledLibrary.models[1].title='Friendly / model';titledLibrary.models[1].name='Friendly / model';
@@ -1132,9 +1138,14 @@ async function modelsPage() {
   const downloads = load({library:pictureLibrary}); await settle();
   const pictureRow = modelRow(downloads,'z-image-turbo');
   assert.deepStrictEqual(actions(downloads,'z-image-turbo'), ['Download']);
-  assert.strictEqual(downloads.element('models-offers-group').hidden,false,'a model with no copy sits under Can be added');
+  assert.strictEqual(downloads.element('models-offers-group').hidden,false,'a model with no copy sits under Suggested by installed engines');
   assert.strictEqual(kids(downloads.element('models-offers-rows'))[0],pictureRow);
-  assert.strictEqual(pictureRow.parts.caption.textContent,'43 bytes · Not on this computer');
+  assert.strictEqual(pictureRow.parts.caption.textContent,'stable-diffusion.cpp · 43 bytes · Not on this PC','the caption leads with the engine that offers the model');
+  const twoEngines = {...picture,offers:[standalone,{modelHost:'modelhost',model:'z-image-turbo',engine:'modelhost',size:43}],preferred_offer:null};
+  const unoffered = {key:'catalog-only',title:'Catalog only',names:['catalog-only'],uses:['chat'],ready:false,offers:[]};
+  const both = load({library:{...libraryReply,models:[twoEngines,unoffered],running:[]}}); await settle();
+  assert.strictEqual(modelRow(both,'z-image-turbo').parts.caption.textContent,'stable-diffusion.cpp or llama.cpp · 43 bytes · Not on this PC','two offering engines both lead the caption');
+  assert.deepStrictEqual(kids(both.element('models-offers-rows')).map(r=>r.parts.label.textContent),['Z-Image Turbo'],'a model no installed engine offers stays out of Suggested by installed engines');
   assert.strictEqual(pictureRow.parts.details.children[0].textContent,'Technical details');
   assert.deepStrictEqual(kids(pictureRow.parts.downloadAlternates).map(b=>b.textContent),['Download for stable-diffusion.cpp']);
   const initialDownload = pictureRow.parts.control.children[0];
@@ -1166,5 +1177,11 @@ async function modelsPage() {
   assert.strictEqual(pictureRow.parts.downloadAlternates.children.length,2,'available alternatives stay discoverable without a chosen engine');
   await pictureRow.parts.downloadAlternates.children[1].onclick();
   assert.deepStrictEqual(requests().at(-1).body,{modelHost:standalone.modelHost,model:standalone.model,engine:standalone.engine});
+  const ownClick = pictureRow.parts.status.textContent;
+  assert.strictEqual(ownClick,'Downloading Z-Image Turbo, 42 bytes.');
+
+  // A download Setup or another window started shows as the own click does.
+  const started = load({library:{...pictureLibrary,models:[{...picture,downloading:true}]}}); await settle();
+  assert.strictEqual(modelRow(started,'z-image-turbo').parts.status.textContent,ownClick);
  }
 }

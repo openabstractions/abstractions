@@ -21,7 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
 
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
+	inferencewire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	contentwire "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
@@ -37,12 +37,12 @@ func pictureBytes(seed string) ([]byte, string) {
 // says so, with one PNG delivery. Each picture call gets its own handle, and a
 // permission retry keeps it.
 type fakePictures struct {
-	mu        sync.Mutex
-	folder    string
-	refusal   error
-	data      []byte
-	digest    string
-	ready     atomic.Bool
+	mu      sync.Mutex
+	folder  string
+	refusal error
+	data    []byte
+	digest  string
+	ready   atomic.Bool
 	// readied is closed and replaced when ready changes (setReady); a
 	// follow read waits on it.
 	readied   chan struct{}
@@ -434,19 +434,19 @@ func TestPictureFailureNamesTheSizesTheEngineMakes(t *testing.T) {
 }
 
 func TestPicturePolicyAnswers(t *testing.T) {
-	local := inferenceclient.SelectionReadV2{Outcome: inferenceclient.SelectionReadOutcomeFound, Policy: &inferenceclient.SelectionPolicyV2{Name: picturePolicy,
-		Candidates: []inferenceclient.SelectionCandidateV2{{Model: "starter-picture", Placement: inferenceclient.CandidatePlacementLocal}}}}
+	local := inferencewire.SelectionReadV2{Outcome: inferencewire.SelectionReadOutcomeFound, Policy: &inferencewire.SelectionPolicyV2{Name: picturePolicy,
+		Candidates: []inferencewire.SelectionCandidateV2{{Model: "starter-picture", Placement: inferencewire.CandidatePlacementLocal}}}}
 	if model, answer := pictureCandidate(picturePolicy, local); model != "starter-picture" || answer != nil {
 		t.Fatal(model, answer)
 	}
-	if _, answer := pictureCandidate(picturePolicy, inferenceclient.SelectionReadV2{Outcome: inferenceclient.SelectionReadOutcomeUnknown}); answer == nil || answer.Message != "Pictures are not set up yet." {
+	if _, answer := pictureCandidate(picturePolicy, inferencewire.SelectionReadV2{Outcome: inferencewire.SelectionReadOutcomeUnknown}); answer == nil || answer.Message != "Pictures are not set up yet." {
 		t.Fatal(answer)
 	}
-	if _, answer := pictureCandidate("pictures", inferenceclient.SelectionReadV2{Outcome: inferenceclient.SelectionReadOutcomeUnknown}); answer == nil || answer.Message != "The saved policy pictures names no picture model." {
+	if _, answer := pictureCandidate("pictures", inferencewire.SelectionReadV2{Outcome: inferencewire.SelectionReadOutcomeUnknown}); answer == nil || answer.Message != "The saved policy pictures names no picture model." {
 		t.Fatal(answer)
 	}
 	hosted := local
-	hosted.Policy = &inferenceclient.SelectionPolicyV2{Name: picturePolicy, Candidates: []inferenceclient.SelectionCandidateV2{{Model: "flux", Placement: inferenceclient.CandidatePlacementHosted, Credential: "fal"}}}
+	hosted.Policy = &inferencewire.SelectionPolicyV2{Name: picturePolicy, Candidates: []inferencewire.SelectionCandidateV2{{Model: "flux", Placement: inferencewire.CandidatePlacementHosted, Credential: "fal"}}}
 	if _, answer := pictureCandidate(picturePolicy, hosted); answer == nil || answer.Message != "Pictures are set to a hosted model, which this tool does not use yet." {
 		t.Fatal(answer)
 	}
@@ -609,7 +609,7 @@ type fakeContent struct {
 	closed int
 }
 
-func (f *fakeContent) Open(_ context.Context, digest string) (contentwire.OpenResult, error) {
+func (f *fakeContent) Open(digest string) (contentwire.OpenResult, error) {
 	data, ok := f.bytes[digest]
 	if !ok {
 		return contentwire.OpenResult{Outcome: contentwire.OpenOutcomeForbidden}, nil
@@ -617,13 +617,14 @@ func (f *fakeContent) Open(_ context.Context, digest string) (contentwire.OpenRe
 	return contentwire.OpenResult{Outcome: contentwire.OpenOutcomeOpened, Resource: &contentwire.Resource{Handle: digest, Digest: digest, Size: int64(len(data))}}, nil
 }
 
-func (f *fakeContent) Read(_ context.Context, resource contentwire.Resource, offset, limit int64) (contentwire.ReadResult, error) {
-	data := f.bytes[resource.Handle][offset:]
+func (f *fakeContent) Read(handle string, offset, limit int64) (contentwire.ReadResult, error) {
+	size := int64(len(f.bytes[handle]))
+	data := f.bytes[handle][offset:]
 	data = data[:min(int64(len(data)), limit)]
-	return contentwire.ReadResult{Outcome: contentwire.ReadOutcomeData, Chunk: &contentwire.Chunk{Offset: offset, Total: resource.Size, Data: data, EOF: offset+int64(len(data)) == resource.Size}}, nil
+	return contentwire.ReadResult{Outcome: contentwire.ReadOutcomeData, Chunk: &contentwire.Chunk{Offset: offset, Total: size, Data: data, EOF: offset+int64(len(data)) == size}}, nil
 }
 
-func (f *fakeContent) Close(context.Context, contentwire.Resource) (contentwire.CloseResult, error) {
+func (f *fakeContent) Close(string) (contentwire.CloseResult, error) {
 	f.closed++
 	return contentwire.CloseResult{}, nil
 }
@@ -841,5 +842,14 @@ func TestPictureProgressNotificationsFollowTheToken(t *testing.T) {
 	if len(seen) == 0 || seen[0].ProgressToken != "picture-1" || seen[0].Total != 9 || seen[0].Progress != 5 ||
 		!strings.HasPrefix(seen[0].Message, "Making the picture: step 5 of 9") {
 		t.Fatalf("progress %+v", seen)
+	}
+}
+
+// A picture without a model names the model the effective policy read gave.
+func TestImageGenerateUsesEffectiveModel(t *testing.T) {
+	f := newFakePictures(t)
+	out, err := makePicture(context.Background(), f.steps(), ImageInput{Prompt: "a fox", Size: "auto"})
+	if err != nil || out.Outcome != "saved" || out.Model != "starter-picture" || len(f.policies) != 1 || f.policies[0] != picturePolicy {
+		t.Fatalf("%+v %v %v", out, err, f.policies)
 	}
 }

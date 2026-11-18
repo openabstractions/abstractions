@@ -1,6 +1,6 @@
 package main
 
-// inferencePage is the Panel's one Models page: "AI models on this computer
+// inferencePage is the Panel's one Models page: "AI models on this PC
 // and the apps that use them." Its groups, in the order a person asks
 // about models:
 //
@@ -8,12 +8,13 @@ package main
 //     programs that hold it and what is free (/card/table).
 //   - In memory now: the models an engine has loaded, what each is for,
 //     the memory it holds, its engine and its speed.
-//   - On this computer: every model file the storage inventory found, by
+//   - On this PC: every model file the storage inventory found, by
 //     use, with its size, engine and state, and what the person can do with
 //     it (models_library.go, libraryScript).
-//   - Can be added: models OpenAbstractions can download and has no copy
-//     of; the group is hidden while there are none.
-//   - Runs AI models on this computer: the model servers, the model folder
+//   - Suggested by installed engines: models an installed engine package
+//     offers and this PC has no copy of, each led by the engines that
+//     offer it; the group is hidden while there are none.
+//   - Engines: the model servers, the model folder
 //     and the local engine, and a link to Services.
 //   - Used by default: the established setup's row and the choice group
 //     (selection_page.go).
@@ -23,12 +24,12 @@ package main
 // The page says itself when its first reads are done (oaReady), which the
 // hidden data-ready-owner marker declares. Groups read from the runtime are
 // hidden whole while the runtime-down banner shows (runtimeGroup).
-var inferencePage = `<div data-ready-owner="page" hidden></div>` + oaPageHead("inference", "Models", "AI models on this computer and the apps that use them.") +
+var inferencePage = `<div data-ready-owner="page" hidden></div>` + oaPageHead("inference", "Models", "AI models on this PC and the apps that use them.") +
 	runtimeGroup(oaGroup("models-memory", "Memory", "", oaStatus("models-memory-status"), `<div id="models-memory-rows"></div>`)) +
 	runtimeGroup(oaGroup("models-running", "In memory now", "", runtimeEcho(oaStatus("models-running-status")), `<div id="models-running-rows"></div>`)) +
-	runtimeGroup(oaGroup("models-local", "On this computer", "", libraryReadingStatus("models-local-status", "Reading model folders…"), `<div id="models-local-rows"></div>`)) +
-	runtimeGroup(`<div id="models-offers-group" hidden>` + oaGroup("models-offers", "Can be added", "", `<div id="models-offers-rows"></div>`) + `</div>`) +
-	runtimeGroup(oaGroup("add-model", "Runs AI models on this computer", "", oaStatusLine("models-engine-status", false), `<div id="models-engine-rows"></div>`, oaStatus("add-model-status"), `<div id="add-model-rows"></div>`,
+	runtimeGroup(oaGroup("models-local", "On this PC", "", libraryReadingStatus("models-local-status", "Reading model folders…"), `<div id="models-local-rows"></div>`)) +
+	runtimeGroup(`<div id="models-offers-group" hidden>` + oaGroup("models-offers", "Suggested by installed engines", "", `<div id="models-offers-rows"></div>`) + `</div>`) +
+	runtimeGroup(oaGroup("add-model", "Engines", "", oaStatusLine("models-engine-status", false), `<div id="models-engine-rows"></div>`, oaStatus("add-model-status"), `<div id="add-model-rows"></div>`,
 		`<div id="add-model-folder" hidden>`+oaRow("Folder", "", `<input id="add-model-path" type="text" data-oa-other aria-label="Folder" autocomplete="off" spellcheck="false"><button id="add-model-check" type="button">Check folder</button>`, "add-model-folder-status")+`</div>`,
 		`<div id="add-model-tech" hidden>`+oaTechnicalDetails(`<pre id="add-model-reason"></pre>`)+`</div>`,
 		`<a class="oa-row oa-row-nav" id="models-providers" href="/registry"><span class="oa-row-text"><span class="oa-row-label">Services</span><span class="oa-row-caption">Add model servers and give apps keys.</span></span><span class="oa-row-chevron" aria-hidden="true"></span></a>`)) +
@@ -41,7 +42,7 @@ func libraryReadingStatus(id, sentence string) string {
 	return `<p class="oa-status" id="` + id + `" role="status" aria-live="polite" data-state="loading" aria-busy="true">` + sentence + `</p>`
 }
 
-const inferenceScript = `<script>
+var inferenceScript = `<script>const oaChatEngine=` + chatEngineJS + `;
 const key=new URLSearchParams(location.search).get('k');
 const el=id=>document.getElementById(id);
 // oaModelsHooks are the page parts that redraw when the use changes or the
@@ -80,7 +81,7 @@ function serial(fn){let running=null,again=false;return function(){if(running){a
 el('models-profile').onchange=()=>{for(const hook of oaModelsHooks)hook(false)};
 
 // Engines: the local engine and the model folder it reads in place. The
-// models in that folder are rows of On this computer (libraryScript), where
+// models in that folder are rows of On this PC (libraryScript), where
 // Set up hosts one on demand and Remove from OA stops hosting it. A step
 // that needs approval asks once more on the same button ("Confirm"), with
 // the exact approval behind the status line's Technical details. One step
@@ -103,7 +104,7 @@ async function localStep(row,request,done,working){if(localBusy){oaSetStatus(row
 function openFolderRow(row,sentence){el('add-model-folder').hidden=false;oaSetStatus(row.parts.status.id,'ok',sentence)}
 async function chooseFolder(row){if(localBusy){oaSetStatus(row.parts.status.id,'ok',anotherStep);return}localBusy=true;oaSetStatus(row.parts.status.id,'loading','Choosing a folder…');try{const picked=await call('/inference/folder',{});if(!picked.available){openFolderRow(row,'Name the folder that holds your model files.');return}if(!picked.path){oaSetStatus(row.parts.status.id,'idle','');return}folderPreview=null;disarm(el('add-model-check'));el('add-model-path').value=picked.path;openFolderRow(row,'Check the selected folder before adding it.')}catch(e){modelsShowError(row.parts.status.id,e)}finally{localBusy=false}}
 // The local Setup row offers the next available step.
-function localUnavailable(state){return {platform:'Not supported on this computer.',installation:'Available in the installed OpenAbstractions.',isolated:'Not available in this test home.'}[state.unavailable]||''}
+function localUnavailable(state){return {platform:'Not supported on this PC.',installation:'Available in the installed OpenAbstractions.',isolated:'Not available in this test home.'}[state.unavailable]||''}
 function localItems(state){
  if(!state.available)return localUnavailable(state)?[{key:'unavailable'}]:[];
  const feature=state.feature||{},engine=state.engine||{};
@@ -115,21 +116,21 @@ function localCanPrepareEngine(state){
  const engine=state.engine||{},bundled=engine.bundled||{};
  return !!(state.available&&state.plan_id&&(state.feature||{}).installed&&!engine.staged&&bundled.available&&bundled.approval_digest);
 }
-function createLocalRow(item){const row=localRow();if(item.key==='unavailable');else if(item.key==='feature')row.parts.control.append(button('Add',()=>localStep(row,()=>call('/setup/modelhost/feature/add',{plan_id:(local||{}).plan_id||'',confirm:true}),r=>r.feature&&r.feature.installed?'llama.cpp is added.':'llama.cpp was not added.')));
+function createLocalRow(item){const row=localRow();if(item.key==='unavailable');else if(item.key==='feature')row.parts.control.append(button('Add',()=>localStep(row,()=>call('/setup/modelhost/feature/add',{plan_id:(local||{}).plan_id||'',confirm:true}),r=>r.feature&&r.feature.installed?oaChatEngine+' is added.':oaChatEngine+' was not added.')));
  else if(item.key==='engine'){
   const prepare=button('Set up',()=>{
    const state=local||{};
    if(!localCanPrepareEngine(state))return;
    return localStep(row,()=>call('/setup/modelhost/engine/bundled',{plan_id:state.plan_id,approval_digest:state.engine.bundled.approval_digest,confirm:true}),
-    r=>r.staged?'llama.cpp package verified.':'Setup could not verify the llama.cpp package.','Setting up llama.cpp…');
+    r=>r.staged?oaChatEngine+' package verified.':'Setup could not verify the '+oaChatEngine+' package.','Setting up '+oaChatEngine+'…');
   });
   row.parts.prepare=prepare;
-  const recovery=node('a',null,'Set up engines');recovery.href='/setup?k='+encodeURIComponent(key)+'#setup-modelhost';
+  const recovery=node('a',null,'Open Catalog');recovery.href='/setup?k='+encodeURIComponent(key)+'#setup-modelhost';
   row.parts.control.append(prepare,recovery);
  }
  else if(item.key==='folder')row.parts.control.append(button('Choose folder…',()=>chooseFolder(row)));
  return row}
-function updateLocalRow(row,item){const state=local||{},root=state.root;if(item.key==='unavailable')setRowText(row,'Local models',localUnavailable(state));else if(item.key==='feature')setRowText(row,'llama.cpp','Not added yet.');else if(item.key==='engine'){const canPrepare=localCanPrepareEngine(state);row.parts.prepare.hidden=!canPrepare;setRowText(row,'Local engine setup',canPrepare?'Needs setting up before first use.':'')}else if(item.key==='folder'){const models=root&&root.models||[];setRowText(row,'Model folder',!root?'None chosen yet':models.length?(models.length===1?'1 model':models.length+' models')+' in your "'+folderName(root.path)+'" folder. Apps use '+(models.length===1?'it':'them')+' from there, with no copy.':'No models this computer can run in your "'+folderName(root.path)+'" folder');if(root)row.parts.label.title=root.path}}
+function updateLocalRow(row,item){const state=local||{},root=state.root;if(item.key==='unavailable')setRowText(row,'Local models',localUnavailable(state));else if(item.key==='feature')setRowText(row,oaChatEngine,'Not added yet.');else if(item.key==='engine'){const canPrepare=localCanPrepareEngine(state);row.parts.prepare.hidden=!canPrepare;setRowText(row,'Local engine setup',canPrepare?'Needs setting up before first use.':'')}else if(item.key==='folder'){const models=root&&root.models||[];setRowText(row,'Model folder',!root?'None chosen yet':models.length?(models.length===1?'1 model':models.length+' models')+' in your "'+folderName(root.path)+'" folder. Apps use '+(models.length===1?'it':'them')+' from there, with no copy.':'No models this PC can run in your "'+folderName(root.path)+'" folder');if(root)row.parts.label.title=root.path}}
 // A computer without local models shows one row saying so, its reason
 // under the group's Technical details.
 // modelsEmptyNote is the Model files group's empty sentence. It names the

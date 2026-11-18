@@ -179,7 +179,7 @@ func TestRuntimeRegistersARemoteRuntime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		snapshot, err := routes.HostsContext(call, true)
+		snapshot, err := routes.WithContext(call).Hosts(true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +189,7 @@ func TestRuntimeRegistersARemoteRuntime(t *testing.T) {
 		}
 		return out
 	}
-	if hosts := routerHosts(); !slices.Contains(hosts, "lab/openrouter@lab") {
+	if hosts := routerHosts(); !slices.Contains(hosts, "lab/models@lab") {
 		t.Fatalf("router@1 hosts lack the remote's host: %v", hosts)
 	}
 	call, stop := context.WithTimeout(context.Background(), 30*time.Second)

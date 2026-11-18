@@ -1,0 +1,112 @@
+{
+ "Probes": {
+  "dotted": {
+   "Place": "dotted",
+   "Launched": "\\\\?\\{{STATE}}\\programs\\places\\dotted.\\dotted.exe",
+   "Image": "{{STATE}}\\programs\\places\\dotted.\\dotted.exe",
+   "Subject": "{{STATE}}\\programs\\places\\dotted.\\dotted.exe",
+   "Decisions": {}
+  },
+  "dotted-trimmed": {
+   "Place": "dotted",
+   "Launched": "{{STATE}}\\programs\\places\\dotted\\dotted.exe",
+   "Image": "{{STATE}}\\programs\\places\\dotted\\dotted.exe",
+   "Subject": "{{STATE}}\\programs\\places\\dotted\\dotted.exe",
+   "Decisions": {}
+  },
+  "junction": {
+   "Place": "junction",
+   "Launched": "{{STATE}}\\programs\\places\\link\\junctioned.exe",
+   "Image": "{{STATE}}\\programs\\places\\real\\junctioned.exe",
+   "Subject": "{{STATE}}\\programs\\places\\real\\junctioned.exe",
+   "Decisions": {
+    "abstraction.facade/application.message app:place-junction": true
+   }
+  },
+  "junction-sibling": {
+   "Place": "junction",
+   "Launched": "{{STATE}}\\programs\\places\\link\\sibling.exe",
+   "Image": "{{STATE}}\\programs\\places\\real\\sibling.exe",
+   "Subject": "{{STATE}}\\programs\\places\\real\\sibling.exe",
+   "Decisions": {
+    "abstraction.facade/application.message app:place-junction": false
+   }
+  },
+  "junction-target": {
+   "Place": "junction",
+   "Launched": "{{STATE}}\\programs\\places\\real\\junctioned.exe",
+   "Image": "{{STATE}}\\programs\\places\\real\\junctioned.exe",
+   "Subject": "{{STATE}}\\programs\\places\\real\\junctioned.exe",
+   "Decisions": {
+    "abstraction.facade/application.message app:place-junction": true
+   }
+  },
+  "short": {
+   "Place": "short",
+   "Launched": "{{STATE}}\\programs\\places\\LONGPR~1\\LONGPR~1.EXE",
+   "Image": "{{STATE}}\\programs\\places\\LONGPR~1\\LONGPR~1.EXE",
+   "Subject": "{{STATE}}\\programs\\places\\Long Program Folder\\longprogramname.exe",
+   "Decisions": {
+    "abstraction.facade/application.message app:place-short": true
+   }
+  },
+  "short-long": {
+   "Place": "short",
+   "Launched": "{{STATE}}\\programs\\places\\Long Program Folder\\longprogramname.exe",
+   "Image": "{{STATE}}\\programs\\places\\Long Program Folder\\longprogramname.exe",
+   "Subject": "{{STATE}}\\programs\\places\\Long Program Folder\\longprogramname.exe",
+   "Decisions": {
+    "abstraction.facade/application.message app:place-short": true
+   }
+  },
+  "short-other": {
+   "Place": "short",
+   "Launched": "{{STATE}}\\programs\\places\\LONGPR~1\\LONGPR~2.EXE",
+   "Image": "{{STATE}}\\programs\\places\\LONGPR~1\\LONGPR~2.EXE",
+   "Subject": "{{STATE}}\\programs\\places\\Long Program Folder\\longprogramother.exe",
+   "Decisions": {
+    "abstraction.facade/application.message app:place-short": false
+   }
+  },
+  "spaced": {
+   "Place": "spaced",
+   "Launched": "\\\\?\\{{STATE}}\\programs\\places\\spaced \\spaced.exe",
+   "Image": "{{STATE}}\\programs\\places\\spaced \\spaced.exe",
+   "Subject": "{{STATE}}\\programs\\places\\spaced \\spaced.exe",
+   "Decisions": {}
+  },
+  "spaced-trimmed": {
+   "Place": "spaced",
+   "Launched": "{{STATE}}\\programs\\places\\spaced\\spaced.exe",
+   "Image": "{{STATE}}\\programs\\places\\spaced\\spaced.exe",
+   "Subject": "{{STATE}}\\programs\\places\\spaced\\spaced.exe",
+   "Decisions": {}
+  }
+ },
+ "Enrolled": {
+  "place-dotted": "none",
+  "place-junction": "enrolled",
+  "place-short": "enrolled",
+  "place-spaced": "none"
+ },
+ "Keys": {
+  "dotted": "{{KEY:places/dotted}}",
+  "dotted-trimmed": "{{KEY:places/dotted-trimmed}}",
+  "junctioned": "{{KEY:places/junctioned}}",
+  "longprogramname": "{{KEY:places/longprogramname}}",
+  "longprogramother": "{{KEY:places/longprogramother}}",
+  "sibling": "{{KEY:places/sibling}}",
+  "spaced": "{{KEY:places/spaced}}",
+  "spaced-trimmed": "{{KEY:places/spaced-trimmed}}"
+ },
+ "Outcomes": {
+  "enroll dotted": "conflict registration",
+  "enroll junction": "applied ",
+  "enroll short": "applied ",
+  "enroll spaced": "unavailable native_identity",
+  "rule dotted": "unavailable",
+  "rule junction": "applied",
+  "rule short": "applied",
+  "rule spaced": "unavailable"
+ }
+}

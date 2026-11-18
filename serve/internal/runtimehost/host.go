@@ -150,6 +150,13 @@ func Start(ctx context.Context, o Options) (*Host, error) {
 	case err = <-ready:
 		if err != nil {
 			h.Close()
+			// A child that ended before readiness keeps its exit code, as
+			// exit 7 asks its supervisor to start it again.
+			select {
+			case <-h.done:
+				err = errors.Join(err, h.exitErr)
+			default:
+			}
 			return nil, fmt.Errorf("runtimehost readiness: %w", err)
 		}
 	case <-h.done:

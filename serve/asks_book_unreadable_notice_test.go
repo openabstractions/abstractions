@@ -20,6 +20,7 @@ func TestBookWithOneUnreadableNotifierRowLoads(t *testing.T) {
 	start := func() *runtimeAsks {
 		t.Helper()
 		policy, err := composeRights(options)
+		closeRightsAtCleanup(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}

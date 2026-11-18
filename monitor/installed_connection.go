@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
+	"path/filepath"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -33,7 +36,7 @@ func installedConnection() installedAgentConnection {
 			}
 		}
 	}
-	log.Print("panel: the integration catalogue names no self-registering host")
+	slog.Info("panel: the integration catalogue names no self-registering host", "component", "panel")
 	return installedAgentConnection{}
 }
 
@@ -87,6 +90,13 @@ type installedAgentConnectionOwner struct {
 	register   func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error)
 	admit      func(context.Context, agentImage) (agentImage, error)
 	currency   func(context.Context) agentHelperReading
+
+	// hostDeclared is whether the runtime's kept declaration of this
+	// integration names the held host, at its path and with the signer its
+	// file carries. The runtime keeps that declaration only from an image
+	// OpenAbstractions' release proof covers, so the host needs no entry of
+	// its own.
+	hostDeclared bool
 }
 
 func (o *installedAgentConnectionOwner) close() error {
@@ -111,10 +121,22 @@ func (o *installedAgentConnectionOwner) read(ctx context.Context) (installedAgen
 	hostDigest := applicationDigest(registered)
 	v.hostDigest = hostDigest
 	if registered != nil {
-		v.HostRegistration = "conflict"
-		if hostDigest == applicationDigest(&o.descriptor) {
+		switch {
+		case hostDigest == applicationDigest(&o.descriptor):
 			v.HostRegistration = "registered"
+		case appservice.SameApplicationIdentity(*registered, o.descriptor, identity.SameSubjectProgram):
+			// The same app's entry with other words: connect registers the
+			// installed manifest's words over it.
+			v.HostRegistration = "words"
+		default:
+			v.HostRegistration = "conflict"
 		}
+	}
+	// The declared host connects without an entry of its own. An entry an
+	// earlier package wrote for the same program stays as it is; an entry
+	// another program holds stays a conflict.
+	if o.hostDeclared && v.HostRegistration != "conflict" {
+		v.HostRegistration = "registered"
 	}
 	name := integrations.HelperOf(string(o.connection.party))
 	if o.helper != nil {
@@ -242,19 +264,44 @@ func (o *installedAgentConnectionOwner) connectFirstUse(ctx context.Context, pan
 			return applicationUnknown("the registration outcome is unknown; check Apps: " + err.Error())
 		}
 		if applicationDigest(current) == applicationDigest(&descriptor) {
-			panel.removeApplicationRequest(descriptor.Name)
 			return nil
 		}
 		return applicationConflict("the entry changed by another program; review Apps")
 	})
 }
 
+// installedHostRefusal is why the installed package's manifest descriptor
+// names no host the runtime's kept declaration official declares for app,
+// placed under the account's local application data folder local, or "".
+func installedHostRefusal(descriptor fwire.ApplicationDescriptor, app string, official setup.OfficialProgram, found bool, local string) string {
+	switch {
+	case !found:
+		return "names a host the runtime holds no declaration for yet"
+	case descriptor.Name != app || descriptor.Activation != nil:
+		return "is not the package's own manifest"
+	case descriptor.Program != filepath.Join(local, filepath.FromSlash(official.LocalAppData)):
+		return "names another program than its declared host"
+	}
+	return ""
+}
+
+// declaredHostSigned reports whether program, the host the installed
+// package's manifest names, carries the signer the runtime's kept
+// declaration official declares.
+func declaredHostSigned(official setup.OfficialProgram, found bool, program string) bool {
+	if !found || official.Signer == "" {
+		return false
+	}
+	signer, signed := officialSigner(program)
+	return signed && signer == official.Signer
+}
+
 func installedAgentConnectionOwnerFor(ctx context.Context, connection installedAgentConnection, prepare bool, p *servicePanel) (*installedAgentConnectionOwner, error) {
-	descriptor, host, err := holdInstalledConnectionHost(ctx, connection)
+	descriptor, host, declared, err := holdInstalledConnectionHost(ctx, connection)
 	if err != nil {
 		return nil, err
 	}
-	o := &installedAgentConnectionOwner{connection: connection, descriptor: descriptor, host: host}
+	o := &installedAgentConnectionOwner{connection: connection, descriptor: descriptor, host: host, hostDeclared: declared}
 	var image installerIntegrationImage
 	if prepare {
 		image, err = prepareInstalledAgentInstallerImage(ctx, connection.party)

@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,39 +34,43 @@ import (
 func openChatImage(t *testing.T) func(string) {
 	return func(program string) {
 		t.Helper()
-		exe, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := os.ReadFile(exe)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(program, data, 0o700); err != nil {
-			t.Fatal(err)
-		}
 		app, panel := exampleIntegrationDocuments(t)
-		path, _ := windows.UTF16PtrFromString(program)
-		h, _, callErr := procBeginUpdateRes.Call(uintptr(unsafe.Pointer(path)), 0)
-		if h == 0 {
-			t.Fatalf("BeginUpdateResource: %v", callErr)
-		}
-		const rtRCData = 10
-		for _, r := range []struct {
-			name string
-			body []byte
-		}{{applicationManifestResourceName, app}, {applicationPanelResourceName, panel}} {
-			name, _ := windows.UTF16PtrFromString(r.name)
-			if ok, _, callErr := procUpdateRes.Call(h, rtRCData, uintptr(unsafe.Pointer(name)), 0, uintptr(unsafe.Pointer(&r.body[0])), uintptr(len(r.body))); ok == 0 {
-				procEndUpdateRes.Call(h, 1)
-				t.Fatalf("UpdateResource %s: %v", r.name, callErr)
-			}
-		}
-		if ok, _, callErr := procEndUpdateRes.Call(h, 0); ok == 0 {
-			t.Fatalf("EndUpdateResource: %v", callErr)
-		}
-		openChatUTF8Resources(t, program)
+		writeRunnableImage(t, program, app, panel)
 	}
+}
+
+// writeRunnableImage places a copy of the test binary at program with app and
+// panel as its two named RCDATA resources.
+func writeRunnableImage(t *testing.T, program string, app, panel []byte) {
+	t.Helper()
+	exe := testProgram(t)
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(program, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := windows.UTF16PtrFromString(program)
+	h, _, callErr := procBeginUpdateRes.Call(uintptr(unsafe.Pointer(path)), 0)
+	if h == 0 {
+		t.Fatalf("BeginUpdateResource: %v", callErr)
+	}
+	const rtRCData = 10
+	for _, r := range []struct {
+		name string
+		body []byte
+	}{{oasetup.ApplicationManifestResourceName, app}, {oasetup.ApplicationPanelResourceName, panel}} {
+		name, _ := windows.UTF16PtrFromString(r.name)
+		if ok, _, callErr := procUpdateRes.Call(h, rtRCData, uintptr(unsafe.Pointer(name)), 0, uintptr(unsafe.Pointer(&r.body[0])), uintptr(len(r.body))); ok == 0 {
+			procEndUpdateRes.Call(h, 1)
+			t.Fatalf("UpdateResource %s: %v", r.name, callErr)
+		}
+	}
+	if ok, _, callErr := procEndUpdateRes.Call(h, 0); ok == 0 {
+		t.Fatalf("EndUpdateResource: %v", callErr)
+	}
+	openChatUTF8Resources(t, program)
 }
 
 // openChatUTF8Resources marks every resource data entry of program as UTF-8
@@ -362,10 +367,18 @@ func (o *openChatRestart) decide(t *testing.T, h *applicationsHost, n int) *msg.
 // test's own limit.
 func (o *openChatRestart) awaitWake(t *testing.T) {
 	t.Helper()
-	select {
-	case <-o.woke:
-	case <-testWait(t):
-		t.Fatalf("no wake of the closed chat; wakes %v", o.f.helper.calls())
+	// A wake attempt the helper did not take signals too, and the start is
+	// tried again: the wait ends at the first wake the helper took.
+	until := testWait(t)
+	for {
+		select {
+		case <-o.woke:
+			if len(o.f.helper.calls()) > 0 {
+				return
+			}
+		case <-until:
+			t.Fatalf("no wake of the closed chat; wakes %v", o.f.helper.calls())
+		}
 	}
 }
 
@@ -501,6 +514,39 @@ func TestRestartUnreadHelperListIsReadAgain(t *testing.T) {
 	}
 }
 
+// The helper runs, and the list of running helpers cannot be read past the
+// re-admission bound. The message is decided again and starts nothing
+// beside the helper; once the list is read, the helper is past its bound
+// and the chat is woken once.
+func TestRestartUnreadHelperListPastBoundIsNotGone(t *testing.T) {
+	o := newOpenChatRestart(t, true)
+	listed := reconnectHelperProcesses
+	t.Cleanup(func() { reconnectHelperProcesses = listed })
+	var readable atomic.Bool
+	reconnectHelperProcesses = func(ctx context.Context, d *applicationDirectory, application string) ([]identity.Process, error) {
+		if !readable.Load() {
+			return nil, errors.New("the process list is unavailable")
+		}
+		return listed(ctx, d, application)
+	}
+	h := o.restart(t, nil)
+	o.f.later.Add(int64(reconnectBound))
+	key, r, _ := o.f.send(1)
+	// The host's own progress loop decides the same message; a wake it
+	// holds is a decision too.
+	if err := h.progressMessageStartSettled(h.ctx, key, r); err == nil || errors.Is(err, errMessageChatHeld) {
+		t.Fatalf("a message beside an unread helper list past the bound was decided: %v", err)
+	}
+	if n, calls := o.asked.Load(), o.f.helper.calls(); n != 0 || len(calls) != 0 {
+		t.Fatalf("beside the unread helper the runtime asked %d times and woke %d times", n, len(calls))
+	}
+	readable.Store(true)
+	o.awaitWake(t)
+	if calls := o.f.helper.calls(); len(calls) != 1 {
+		t.Fatalf("wakes once the list was read past the bound: %d", len(calls))
+	}
+}
+
 // The first runtime woke the chat: its helper process runs the turn, and
 // the turn's own inbox is not open yet. The runtime restarts before the
 // helper re-admits. A second message waits and starts nothing beside the
@@ -559,6 +605,34 @@ func TestRestartHungHelperStartsAtBound(t *testing.T) {
 	o.decide(t, h, 2)
 	if calls := o.f.helper.calls(); len(calls) != 1 {
 		t.Fatalf("wakes after the late helper's return: %d", len(calls))
+	}
+}
+
+// The helper runs and its end cannot be watched for a reason that does not
+// say it ended. The chat waits as reconnecting and is woken once at the
+// helper's bound on the test clock.
+func TestRestartUnwatchableHelperWaitsForItsBound(t *testing.T) {
+	o := newOpenChatRestart(t, true)
+	watched := watchReconnectEnd
+	t.Cleanup(func() { watchReconnectEnd = watched })
+	watchReconnectEnd = func(context.Context, identity.Process) (<-chan struct{}, <-chan error, error) {
+		return nil, nil, windows.ERROR_ACCESS_DENIED
+	}
+	h := o.restart(t, nil)
+	o.decide(t, h, 1)
+	if !chatReconnects(t, h.directory, exampleIntegrationApp, o.f.chat) {
+		t.Fatal("a running helper whose end is not known counts as gone")
+	}
+	if n, calls := o.asked.Load(), o.f.helper.calls(); n != 0 || len(calls) != 0 {
+		t.Fatalf("beside the running helper the runtime asked %d times and woke %d times", n, len(calls))
+	}
+	o.f.later.Add(int64(reconnectBound))
+	h.directory.mu.Lock()
+	h.directory.wakePresenceDeadlineLocked()
+	h.directory.mu.Unlock()
+	o.awaitWake(t)
+	if calls := o.f.helper.calls(); len(calls) != 1 {
+		t.Fatalf("wakes at the bound: %d", len(calls))
 	}
 }
 

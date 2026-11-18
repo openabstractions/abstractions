@@ -13,7 +13,7 @@ import (
 // from its kept ModelNeed declaration asks through RequestSetup, and the
 // step sets up the account's model for that use. No catalog app is named
 // or consulted: the question names only the requester, and no app gets a
-// rule or a Keep. An image request brings the picture engine this computer
+// rule or a Keep. An image request brings the picture engine this PC
 // fits, with its package download and licences in the one question.
 func TestStepRequestSetupPreparesTheModelWithNoCatalogApp(t *testing.T) {
 	for _, use := range []string{UseCode, UseImage} {

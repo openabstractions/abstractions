@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -6,7 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/openabstractions/abstraction-facade/go-core/crashoutput"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/crashoutput"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -81,21 +83,39 @@ type providerSupervisor struct {
 	readingRetryAt time.Time
 	readingSpacing time.Duration
 	file           providerFile
-	endpoint       string
-	endpointErr    error
+	// current is the current registration of file's binding when a field
+	// bindingID leaves out has changed since the supervisor was made (its
+	// provider facet with its recipes, or its registration key); nil while
+	// file is current. A launch check and a successor read launchFile.
+	current     atomic.Pointer[providerFile]
+	endpoint    string
+	endpointErr error
 
-	mu          sync.Mutex
+	mu sync.Mutex
+	// stuckCause is the cause of the last unverified launch check and
+	// stuckLogged whether its log line is written; both under mu.
+	stuckCause  string
+	stuckLogged bool
 	readiness   wire.DeclarationReadiness
 	why         string
 	restarts    int64
 	child       providerChild
 	childServer atomic.Pointer[providerChildServer]
 	// leaf is the running child's runtime leaf; nil without one.
-	leaf                 atomic.Pointer[providerLeaf]
-	childExitErr         error
-	configImage          activationImageHold
-	configSource         applicationV3Source
-	described            []wire.ServiceState
+	leaf         atomic.Pointer[providerLeaf]
+	childExitErr error
+	configImage  activationImageHold
+	configSource applicationV3Source
+	// launchedSource is the registered image the running child was started
+	// from; zero when no saved image was checked at its start.
+	launchedSource applicationV3Source
+	// passAskedFor is the replaced file state of the running child's
+	// program for which an installation pass was last asked.
+	passAskedFor string
+	described    []wire.ServiceState
+	// describedRead closes when a description is next recorded; nil until a
+	// stored-text read waits for one.
+	describedRead        chan struct{}
 	endpointDescription  []byte
 	accepted             []string
 	attachedReadiness    *attachedInventoryReadiness
@@ -126,6 +146,9 @@ type providerSupervisor struct {
 	// never launched. A launch that finds its program moved into a package
 	// folder since reads refused for that launch alone (launch).
 	refused atomic.Pointer[string]
+	// haltBlocked records that the declaration s replaced could not be
+	// halted, so s does not start.
+	haltBlocked atomic.Bool
 	// missing records that the declared program image was gone at its last
 	// reading (recheckProgram); guarded by mu.
 	missing bool
@@ -133,6 +156,10 @@ type providerSupervisor struct {
 	// registration are being checked. It is read with the presence state.
 	imageWhy            string
 	imageActivationWait bool
+	// imageChecked is set once recheckSavedProvider has read the saved
+	// image the first time; until then a call that finds no host waits for
+	// that check (awaitProjection).
+	imageChecked atomic.Bool
 	// failedStarts counts launches in a row that ended before the child read
 	// ready; stopped is the time the supervisor stopped relaunching after
 	// too many, zero while it relaunches; retry wakes a stopped supervisor
@@ -140,6 +167,13 @@ type providerSupervisor struct {
 	failedStarts int
 	stopped      time.Time
 	retry        chan struct{}
+	// lentTo are the borrowers the running residency child was launched
+	// with (residencyBorrowersNow); nil for every other provider. Guarded
+	// by mu.
+	lentTo []string
+	// relaunching marks residency's child stopped to start again with a
+	// new borrower set: its exit is no failure and waits no backoff.
+	relaunching bool
 }
 
 // providerActivation retains the first launch outcome for its callers. The
@@ -190,14 +224,56 @@ func (s *providerSupervisor) liveServerChild() *providerChildServer {
 	}
 }
 
+// launchFile is the registration a new process of this supervisor starts
+// from: file with the launch fields of its binding's current registration.
+func (s *providerSupervisor) launchFile() providerFile {
+	if f := s.current.Load(); f != nil {
+		return *f
+	}
+	return s.file
+}
+
+// followLaunchFields takes the launch fields of next, a registration with
+// the binding of s, and names the fields that differed. A running child
+// keeps the process it has; its next start reads them.
+func (s *providerSupervisor) followLaunchFields(next providerFile) []string {
+	differ := s.launchFile().launchFieldsDiffer(next)
+	if len(differ) > 0 {
+		s.current.Store(&next)
+	}
+	return differ
+}
+
+// noteStuckCheck writes one log line when a launch check ends unverified
+// for the same cause on a second pass in a row, and nothing more while the
+// cause stays. A pass that passes, or ends for another cause, starts over.
+func (s *providerSupervisor) noteStuckCheck(why, detail string) {
+	cause := ""
+	if why == programUnverifiedReason {
+		cause = detail
+	}
+	s.mu.Lock()
+	again := cause != "" && cause == s.stuckCause && !s.stuckLogged
+	if cause != s.stuckCause {
+		s.stuckCause, s.stuckLogged = cause, false
+	}
+	if again {
+		s.stuckLogged = true
+	}
+	s.mu.Unlock()
+	if again {
+		slog.Warn("provider: the program check cannot end", "provider", s.file.Declaration.Name, "reason", why, "cause", cause)
+	}
+}
+
 func newProviderSupervisor(p *runtimeProviders, f providerFile) *providerSupervisor {
 	s := &providerSupervisor{p: p, file: f, wanted: make(chan struct{}), followWake: make(chan struct{}, 1), firstRead: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), retry: make(chan struct{}, 1)}
 	if !f.Declaration.remote() {
-		s.endpoint, s.endpointErr = p.supervisedEndpoint(f.Declaration)
+		s.endpoint, s.endpointErr = p.supervisedEndpoint(f.Declaration, f.Generation)
 	}
 	s.readiness = wire.DeclarationReadinessIdle
 	if f.Declaration.Activation != wire.ActivationOnDemand.String() {
-		s.readiness, s.why = wire.DeclarationReadinessUnreachable, "not probed yet"
+		s.readiness, s.why = wire.DeclarationReadinessUnreachable, notProbedYet
 	}
 	// A native provider on a platform that runs none (macOS in 0.4.0) reads
 	// not_ready with the platform's reason from the start, and run never
@@ -226,23 +302,23 @@ func newProviderSupervisor(p *runtimeProviders, f providerFile) *providerSupervi
 }
 
 // refusesByPath reports whether this runtime refuses d as an engine package
-// served by path, one the Catalog did not admit, (architect rulings 48.4 and 48a.2), and reports why when a
-// folder could not be read. Nil providers are a runtime other than engine
+// served by path, and reports why when a folder could not be read. A
+// serve-package line is one whatever folder it names: an installed package
+// root's own provider is the only package served with standing. Nil providers are a runtime other than engine
 // check's.
 func (p *runtimeProviders) refusesByPath(d providerDeclaration) bool {
 	if p != nil && p.packagesByPath {
 		return false
 	}
-	// A package the Catalog admitted is served from OA's engine folder
-	// (admittedEnginePackage), whatever starts it.
-	// The admission vouches for the folder alone: a program that itself lies
-	// in an engine package folder is still that package's.
-	if d.servesPackageByPath() && admittedEnginePackage(d.packageFolder()) {
-		in, err := inEnginePackage(d.Program)
-		if in {
-			p.reportByPath(d.Name, err)
-		}
-		return in
+	// An installed package root's own provider, by the name its declaration
+	// gives, with an image that passes the standing check, is no package
+	// served by path.
+	if p != nil && !d.servesPackageByPath() && p.installedPackageProvider(d) {
+		return false
+	}
+	// Its serve-package line that serves its own root is none either.
+	if p != nil && d.servesPackageByPath() && p.ownRootLine(d) {
+		return false
 	}
 	byPath, err := d.byPathPackage()
 	if byPath {
@@ -285,7 +361,7 @@ func (s *providerSupervisor) unavailableReason() string {
 // supervisedEndpoint gives tokenized runtime-launched providers one stable
 // address within their account and state directory. Attach-only and legacy
 // no-token declarations retain the address their program already chooses.
-func (p *runtimeProviders) supervisedEndpoint(d providerDeclaration) (string, error) {
+func (p *runtimeProviders) supervisedEndpoint(d providerDeclaration, generation string) (string, error) {
 	endpointFor := providerEndpointPath
 	if p != nil && p.endpointFor != nil {
 		endpointFor = p.endpointFor
@@ -301,7 +377,12 @@ func (p *runtimeProviders) supervisedEndpoint(d providerDeclaration) (string, er
 	if fileKey, err := identity.FileKey(dir); err == nil {
 		dir = "file:" + fileKey
 	}
+	// Each generation has its own endpoint: a successor serves while the
+	// program it replaces finishes its open calls.
 	key := strings.Join([]string{"provider-child-endpoint-v1", dir, p.principal.Kind, sid, strconv.Itoa(p.principal.UID), d.Name, d.Endpoint}, "\x00")
+	if generation != "" {
+		key += "\x00" + generation
+	}
 	sum := sha256.Sum256([]byte(key))
 	return endpointFor("provider-" + hex.EncodeToString(sum[:16]))
 }
@@ -495,6 +576,39 @@ func (s *providerSupervisor) ready() bool {
 	return s.readiness == wire.DeclarationReadinessReady && !s.missing
 }
 
+// listPending reports whether s's model list is still coming: its engine is
+// starting or restarting after an update. A stopped, failed or missing
+// engine has no list coming.
+func (s *providerSupervisor) listPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.missing || !s.stopped.IsZero() {
+		return false
+	}
+	return s.readiness == wire.DeclarationReadinessStarting || s.readiness == wire.DeclarationReadinessRestarting
+}
+
+// notProbedYet is the reason of an always-on provider before its first probe.
+const notProbedYet = "not probed yet"
+
+// inventoryPending reports whether a read of s as an inventory source is
+// still coming: it is starting or restarting, or it is always-on and not
+// probed yet. A stopped, failed or missing source has no read coming.
+func (s *providerSupervisor) inventoryPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.missing || !s.stopped.IsZero() {
+		return false
+	}
+	switch s.readiness {
+	case wire.DeclarationReadinessStarting, wire.DeclarationReadinessRestarting:
+		return true
+	case wire.DeclarationReadinessUnreachable:
+		return s.why == notProbedYet
+	}
+	return false
+}
+
 // activatingReason is the unavailable reason a mediated call reads when it
 // reached its deadline while waiting for an on-demand provider's readiness.
 func (s *providerSupervisor) activatingReason() string {
@@ -639,6 +753,9 @@ func (s *providerSupervisor) run() {
 			}
 			continue
 		}
+		if s.takeRelaunch() {
+			continue
+		}
 		launches++
 		if time.Since(up) >= s.p.timing.stable {
 			backoff = s.p.timing.backoffFirst
@@ -660,6 +777,22 @@ func (s *providerSupervisor) run() {
 		}
 		backoff = min(backoff*2, s.p.timing.backoffMax)
 	}
+}
+
+// relaunchPlanned reports a child stopped to start again at once.
+func (s *providerSupervisor) relaunchPlanned() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.relaunching
+}
+
+// takeRelaunch reports and clears a planned relaunch.
+func (s *providerSupervisor) takeRelaunch() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	planned := s.relaunching
+	s.relaunching = false
+	return planned
 }
 
 func (s *providerSupervisor) waitForImageActivation() bool {
@@ -696,7 +829,33 @@ func (s *providerSupervisor) arguments() []string {
 			out[i] = endpoint
 		}
 	}
-	return out
+	if s.file.Declaration.Name == residencyName && s.p != nil && slices.Contains(s.file.Declaration.Contracts, storageLoan) {
+		borrowers := s.p.residencyBorrowersNow(out)
+		out = residencyWithConfigs(residencyLaunchArguments(out, borrowers), s.p.residencySourceConfigs())
+		s.mu.Lock()
+		s.lentTo = append([]string{}, borrowers...)
+		s.mu.Unlock()
+	}
+	return s.withRuntimeProgram(out)
+}
+
+// withRuntimeProgram is an installed package provider's launch words with
+// the runtime's own program named after the command word: a package root
+// in the account's folder lies apart from the runtime, so the provider
+// learns from the runtime which program it serves. A line that names a
+// runtime program already, and every other provider, launch as declared.
+func (s *providerSupervisor) withRuntimeProgram(args []string) []string {
+	d := s.file.Declaration
+	if len(args) == 0 || slices.ContainsFunc(args, func(a string) bool {
+		return a == argRuntimeProgram || strings.HasPrefix(a, argRuntimeProgram+"=")
+	}) || s.p == nil || !s.p.installedPackageProvider(d) {
+		return args
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return args
+	}
+	return slices.Concat(args[:1], []string{argRuntimeProgram, identity.CanonicalProgramPath(self)}, args[1:])
 }
 
 // launch runs one child until it exits (more) or supervision stops (not
@@ -751,7 +910,10 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 		s.set(wire.DeclarationReadinessRestarting, "launch:"+err.Error())
 		return true, false
 	}
-	env := s.p.providerChildEnvironment()
+	env := s.p.providerChildEnvironmentFor(d.Name)
+	listCtx, listDone := context.WithTimeout(context.Background(), providerRegistrationReadBudget)
+	env = append(env, s.p.storeLists.launchEnvironment(listCtx, d)...)
+	listDone()
 	// The provider's crash output is a private file passed as an inherited
 	// handle; the variable carries the handle's value (rulings 2026-11-23, 6).
 	crash := &crashLaunch{}
@@ -800,13 +962,16 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 		s.launchEndpoint = handoff
 		s.mu.Unlock()
 	}
+	// The launch words read the providers (residency's borrowers), so
+	// they are made before the saved image's hold is taken.
+	arguments := s.arguments()
 	child, err, imageWhy := s.startWithSavedImage(context.Background(), func() (providerChild, error) {
 		if launches > 0 {
 			s.mu.Lock()
 			s.restarts++
 			s.mu.Unlock()
 		}
-		child, err := startProviderChild(d.Program, s.arguments(), env, output.stdout, output.stderr, crash, leaf)
+		child, err := startProviderChild(d.Program, arguments, env, output.stdout, output.stderr, crash, leaf)
 		if err == nil && handoff != "" {
 			if handErr := listen.HandoffStarted(handoff, child.PID()); handErr != nil && s.p.report != nil {
 				s.p.report(fmt.Errorf("provider %s handoff: %w", d.Name, handErr))
@@ -925,7 +1090,7 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 				if last := output.tail(); last != "" {
 					why += ": " + last
 				}
-				if s.p.report != nil {
+				if s.p.report != nil && !s.relaunchPlanned() {
 					s.p.report(fmt.Errorf("provider %s %s; output launch %s", d.Name, status, launch.id))
 				}
 			}
@@ -1055,6 +1220,10 @@ func (s *providerSupervisor) finishConfigChild(confirmed bool) {
 	held := s.configImage
 	s.configImage, s.configSource = nil, applicationV3Source{}
 	s.mu.Unlock()
+	if s.p != nil && s.file.Declaration.Name != residencyName {
+		// A borrower's ended child can free residency to take a new set.
+		go s.p.relaunchResidencyForBorrowers()
+	}
 	if held != nil {
 		if err := held.Close(); err != nil && s.p != nil && s.p.report != nil {
 			s.p.report(err)
@@ -1393,4 +1562,17 @@ func (s *providerSupervisor) probeEndpointOn(ctx context.Context, transport wire
 // record keeps the described services and accepts the described stores.
 func (s *providerSupervisor) record(ctx context.Context, services []wire.ServiceState, stores []string) {
 	s.recordEndpoint(ctx, services, stores, nil)
+}
+
+// awaitsStart reports whether s is an on-demand provider that is not
+// running yet and can start: its program is present, its image is not
+// refused (an image still awaiting review can start), and the declaration it
+// replaced was halted.
+func (s *providerSupervisor) awaitsStart() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readiness != wire.DeclarationReadinessIdle || s.missing || s.haltBlocked.Load() {
+		return false
+	}
+	return s.imageWhy == "" || s.imageWhy == programUnverifiedReason
 }

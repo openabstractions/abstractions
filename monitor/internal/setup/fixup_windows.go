@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"sync"
 	"unsafe"
 
@@ -20,14 +20,12 @@ import (
 var installerSettingsMu sync.Mutex
 
 var setInternalUI = msi.NewProc("MsiSetInternalUI")
-var reinstallProduct = msi.NewProc("MsiReinstallProductW")
 
 const (
 	installUILevelNone = 2
-	// reinstallOMUS is msiexec /fomus, its default repair: files missing or
-	// older, the package's machine and user registry entries and shortcuts.
-	// Custom actions run as on install.
-	reinstallOMUS            = 0x004 | 0x080 | 0x100 | 0x200
+	// installUILevelConsent is a progress bar without Cancel: Windows
+	// Installer can show its administrator question.
+	installUILevelConsent    = 3 | 0x20 | 0x40
 	msiSuccessRebootRequired = 3010
 	msiInstallAlreadyRunning = 1618
 )
@@ -36,38 +34,6 @@ const (
 func installedPackage(upgradeCode string) (bool, error) {
 	products, err := relatedProducts(upgradeCode)
 	return len(products) > 0, err
-}
-
-// repairPackage runs the Windows Installer repair of upgradeCode's one
-// installed product with no installer window: msiexec /fomus <product> /qn.
-func repairPackage(ctx context.Context, upgradeCode string) error {
-	products, err := relatedProducts(upgradeCode)
-	if err != nil {
-		return err
-	}
-	if len(products) != 1 {
-		return fmt.Errorf("expected one installed package of %s, found %d", upgradeCode, len(products))
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	product, _ := windows.UTF16PtrFromString(products[0])
-	installerSettingsMu.Lock()
-	defer installerSettingsMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	previous, _, _ := setInternalUI.Call(installUILevelNone, 0)
-	code, _, _ := reinstallProduct.Call(uintptr(unsafe.Pointer(product)), reinstallOMUS)
-	setInternalUI.Call(previous, 0)
-	switch code {
-	case msiSuccess, msiSuccessRebootRequired:
-		return nil
-	case msiInstallAlreadyRunning:
-		return fmt.Errorf("%w (Windows Installer code %d)", ErrFixupInstallerBusy, code)
-	default:
-		return fmt.Errorf("Windows Installer did not repair %s (Windows Installer code %d)", products[0], code)
-	}
 }
 
 // folderProgramRunning reports whether a process runs a program inside
@@ -120,7 +86,7 @@ func observeScannedExits(ctx context.Context, scan func(func(windows.Handle)) ([
 		source, err := watch.Exits(ctx, folderProcessExitHandle(handle))
 		if err != nil {
 			if ctx.Err() == nil {
-				log.Printf("setup: application process exit: %v", err)
+				slog.Warn("application process exit: {cause}", "component", "setup", "cause", err)
 			}
 			return
 		}
@@ -193,7 +159,7 @@ func scanFolderProcesses(folders []string, observe func(windows.Handle)) ([]uint
 			if canWait {
 				observe(handle)
 			} else {
-				log.Printf("setup: native exit wait unavailable for an observed application process")
+				slog.Warn("native exit wait unavailable for an observed application process", "component", "setup")
 			}
 		}
 		windows.CloseHandle(handle)

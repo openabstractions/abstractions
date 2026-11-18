@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -30,17 +31,17 @@ func ownedApplicationLaunchContext(b ownedApplicationBinding) error {
 
 // A normal direct child may execute before capture. Protected OA dispatch is
 // admitted only after its retained occurrence and sealed main image match.
-func startOwnedApplication(ctx context.Context, image ownedApplicationImage, binding ownedApplicationBinding, args []string, authority func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+func startOwnedApplication(ctx context.Context, image oasetup.OwnedApplicationImage, binding ownedApplicationBinding, args []string, authority func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 	transferred := false
 	defer func() {
-		if !transferred && image.close != nil {
-			_ = image.close()
+		if !transferred && image.Close != nil {
+			_ = image.Close()
 		}
 	}()
-	if authority == nil || image.sealed == nil {
+	if authority == nil || image.Sealed == nil && image.File == nil {
 		return nil, errors.New("application host: missing native image authority")
 	}
-	if err := image.admit(ctx); err != nil {
+	if err := image.Admit(ctx); err != nil {
 		return nil, err
 	}
 	if err := ownedApplicationLaunchContext(binding); err != nil {
@@ -49,9 +50,9 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	if err := authority(ctx, binding); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(image.program, args...)
-	cmd.Dir = filepath.Dir(image.program)
-	cmd.Env = image.env
+	cmd := exec.Command(image.Program, args...)
+	cmd.Dir = filepath.Dir(image.Program)
+	cmd.Env = image.Env
 	// The null device is a file: Wait copies nothing and returns on the
 	// launcher's exit, even while a process it started holds the device.
 	cmd.Stderr = nil
@@ -68,7 +69,7 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 		return nil, err
 	}
 	cleanup := func() { _ = in.Close(); _ = out.Close() }
-	if err = image.admit(ctx); err == nil {
+	if err = image.Admit(ctx); err == nil {
 		err = authority(ctx, binding)
 	}
 	if err == nil {
@@ -122,9 +123,12 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 }
 
 // runsImage requires the pinned occurrence to run the image's trusted
-// sealed code.
+// sealed code, or the code of the held signed file.
 func (p *ownedApplicationProcess) runsImage() error {
-	code, proof, err := p.image.sealed.MatchStartedProcess(p.pin)
+	if p.image.Sealed == nil {
+		return p.pin.RunsFile(p.image.File)
+	}
+	code, proof, err := p.image.Sealed.MatchStartedProcess(p.pin)
 	if err != nil {
 		return err
 	}
@@ -135,9 +139,14 @@ func (p *ownedApplicationProcess) runsImage() error {
 }
 
 // matchRequest requires the request's native sender to be the pinned
-// occurrence running the image's trusted sealed code.
+// occurrence running the image's trusted sealed code. A held-file image adds
+// nothing: authenticate compares the request's kernel-bound process with the
+// pin, whose occurrence runsImage proves alive and running the held code.
 func (p *ownedApplicationProcess) matchRequest(match ownedApplicationRequestMatcher) error {
-	code, proof, err := match(p.pin, p.image.sealed)
+	if p.image.Sealed == nil {
+		return nil
+	}
+	code, proof, err := match(p.pin, p.image.Sealed)
 	if err != nil {
 		return err
 	}

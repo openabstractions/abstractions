@@ -653,9 +653,8 @@ new field without a bound fails the inventory.
 **A struct or document may declare `max_encoded = "<n>"`.** The 2026-11-02
 architectural ruling uses this aggregate ceiling for legitimately composed
 records whose independent field maxima exceed a frame. `<n>` is a canonical
-positive decimal at most 67108864, `ipc_request_max_frame`, the largest request
-an endpoint may state. A ceiling above 1048576 belongs to a record that travels
-in a request; a reply keeps IPC-F1's default frame. The definition
+positive decimal at most 67108864. A ceiling above 1048576 belongs to a record that travels
+in a request, or a document read from a file, whose reader owns the raw-file bound; a reply keeps IPC-F1's default frame. The definition
 declares `encoded_size(stage="structure")`, the typed refusal for exceeding it.
 
 The ceiling counts the record **compact value span**, from its opening `{`
@@ -1047,6 +1046,93 @@ reader refuses, `trailing_bytes` included.
 Go has no generic record type to check at compile time, so a foreign value
 is a refusal there; Python and JavaScript raise the language's own type error.
 
+## Short calls
+
+Short calls are a preview in 0.9.1: the file format and the generated functions may change in 0.9.2.
+
+A short call is one function for a common sequence of existing calls, such
+as a picture from Start to its final reply. It is declared once in
+`<service>.recipes.json` beside the definition, in Arazzo 1.1.0's JSON shape
+(`sourceDescriptions`, `workflows`, `inputs`, `steps` with `stepId` and
+`operationId` as `<wire_name>.<Method>`, `parameters`, `successCriteria`,
+`onSuccess`, `onFailure`, `outputs`). A source whose `url` ends in `.thrift` is a Thrift
+definition; a source carries no `type`. The generator adds no service, method or wire record.
+
+The constructs are a closed list, and every object is decoded strictly:
+
+| construct | from | meaning |
+|---|---|---|
+| step | Arazzo | one call, or one call of another workflow by `workflowId` |
+| `onFailure` | Arazzo | `end`, `goto` a step, or `retry` up to `retryLimit` times; a `retry` with `stepId` runs that step and then the current one again; `retryAfter` is refused |
+| `x-oa-submit` | Smithy `idempotencyToken` | key, reconcile, attempt |
+| `x-oa-wait` | Smithy `waitable` | served by `FollowWork` and `FollowJob` |
+| `x-oa-paginate` | Smithy `paginated` | repeat the call with the argument `inputToken` set to `outputToken`, over `items`, until an item meets `until`; `atEnd` and `collect` |
+| `x-oa-each` | | run the step per list element, or per `cut` bytes of a binary input, at most `parallel` at once |
+| `x-oa-on-leave` | | `cancel` calls an operation when the workflow ends before its last step succeeds; `keep` leaves the work |
+
+Expressions are Arazzo's `$inputs.<name>`, `$steps.<id>.outputs.<name>` and
+`$response.body#/<pointer>`, with `$x-oa-item`, `$x-oa-offset` and
+`$x-oa-collected`. `$x-oa-item` is the current element in `x-oa-each` and
+`x-oa-paginate`; after a paginated step it is the item that met `until`.
+`$x-oa-offset` is the byte offset of an `x-oa-each` cut. They are valid only in
+the step that carries the construct. Conditions are Arazzo's simple criteria:
+`<expression>`, `!<expression>`, or `<expression> == 'word'` and `!=`. A
+reason is a stable word, and a condition compares it whole.
+
+A recipe holds no whole input in memory. An input a client stores or sends
+piece by piece, such as a long chat or a recording, stays with the
+hand-written client.
+
+Short calls are generated for Go, JavaScript, C++, Python and Rust. The shared
+cases hold in all five: `abstraction-inference/testdata/short-calls.json` for
+`Answer`, `Picture` and an embed@1 call (`conformance/clients/short_calls/run.py`),
+and `abstraction-job/testdata/recipes-cases.json` for the job calls. Go's
+short calls go into the package `recipes` beside the first source's
+package. Every call runs under the caller's context, and every `wait_ms`
+argument is cut to the caller's remaining time. A failed step returns a `*StepError` that names
+the workflow, the step, the operation and the step's own cause in the service's
+words. `x-oa-submit`, `x-oa-wait`, `x-oa-each`, a step that calls another
+workflow and a `retry` with `stepId` are accepted in the file and refused by
+the Go generator until a recipe uses them.
+
+A picture in Go, from `abstraction-inference/inference.recipes.json`. It needs
+`abstraction-inference` and `abstraction-facade` 0.9.1, which proxy.golang.org
+does not carry yet (`backlog/PACKAGES-PUBLISHED-FOR-EXAMPLES.md`):
+
+```go
+m := client.Discover()
+image, err := m.ResolveService(ctx, client.InferenceImageV2Contract, client.Requirements{})
+if err != nil {
+	return err
+}
+out, err := recipes.Picture(ctx, image.Transport(), recipes.PictureInput{Request: inference.ImageRequestV2{
+	Target:  inference.Target{SelectionPolicy: "pictures"}, // a selection policy your app declares
+	Content: inference.ImageRequestContent{Mode: inference.ImageModeGenerate, Prompt: "a red bicycle", Size: "auto", Count: 1},
+}})
+```
+
+A question in Go, with a picture the app stored by digest:
+
+```go
+chat, err := m.ResolveService(ctx, client.InferenceChatV4Contract, client.Requirements{})
+if err != nil {
+	return err
+}
+out, err := recipes.Answer(ctx, chat.Transport(), recipes.AnswerInput{Request: inference.RequestV4{
+	Target: inference.ChatTarget{SelectionPolicy: "answers"},
+	Content: inference.ChatContentV4{Messages: []inference.ChatMessage{{Role: inference.RoleUser, Parts: []inference.ChatInputPart{
+		{Kind: inference.PartKindImage, Digest: pictureDigest, MediaType: "image/png"},
+		{Kind: inference.PartKindText, Text: "What is in the picture?"},
+	}}}},
+}})
+```
+
+`out.Parts` holds the answer's parts in order and `out.Result` its final answer.
+
+`client` is `github.com/openabstractions/abstraction-facade/go/client`,
+`inference` is `github.com/openabstractions/abstraction-inference/go/abstraction/inference/api`
+and `recipes` is `github.com/openabstractions/abstraction-inference/go/abstraction/inference/recipes`.
+
 ## What the generator does not emit, and will not
 
 **A generator that opens a socket has left its jurisdiction.** The definition
@@ -1429,6 +1515,28 @@ the lookup returns local for missing/unknown metadata. Required ServedService
 and closed endpoint@1 [Description](https://openabstractions.github.io/reference.html#concept-facade.endpoint-description)/[ServiceState](https://openabstractions.github.io/reference.html#concept-facade.endpoint-service-state) remain unchanged, as do their
 wire hashes. Generated source must be regenerated and rebuilt. Wire policy
 descriptions require their separate IPC-V3 version window.
+
+### [DEF-S5] Requests in parts
+
+`request="stream"` belongs to a replying method of one argument. It says the
+method takes a request longer than one frame, which arrives in parts
+(abstraction-ipc IPC-S13). Any other value, a oneway method and a method of
+more than one argument refuse. Only generated Go dispatchers read the
+annotation: clients, the wire and the definition hash are unchanged.
+
+A dispatcher of such a method offers `TakesRequestStream(service, method)` and
+`ExchangeRequestStream(ctx, *RequestStream)`. `ReadRequestStream` reads the
+envelope up to its arguments: version 1, service and method, each once, then
+arguments. `ServeRequestStream` routes the stream to the service it names. The
+dispatcher hands the handler's `<Method>Stream(io.Reader)` the argument's
+value as it arrives. That reader ends with `io.EOF` only after the envelope's
+end and the request's last byte, and the handler acts only then. A handler
+that returns a `*Refusal` found a string or value that does not decode: the
+call ends with that refusal and no reply, as a request in one frame whose
+envelope does not decode ends. A method
+without the annotation, or a handler without `<Method>Stream`, answers
+`ErrRequestNotStreamed` before any handler runs, and the receiver refuses the
+call as too large.
 
 ### Request-response methods
 

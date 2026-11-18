@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
@@ -42,8 +44,8 @@ func TestClaude090ChatWaitsWithoutTheIntegration(t *testing.T) {
 func claude090Chat(t *testing.T, placed bool) {
 	const app = "oa-claude-integration"
 	run, root := newIntegrationRun(t)
-	run.d.panelProof = func(context.Context, string) bool { return true }
-	run.d.imageTrust = func(context.Context, string, *heldApplicationManifest) error { return nil }
+	run.d.panelProof = func(context.Context, string) error { return nil }
+	run.d.imageTrust = func(context.Context, string, *oasetup.HeldApplicationManifest) error { return nil }
 	agent1478Attach(t, run.selfRegisteredRun)
 	ctx := run.ctx
 	r := run.f.a.rights
@@ -63,7 +65,7 @@ func claude090Chat(t *testing.T, placed bool) {
 	folder := t.TempDir()
 	profile := startprofile.Profile{Name: "claude-v1", Context: "ctx", Folder: folder, StateDir: folder, CLIFileID: "inert-fixture", Model: "inert-fixture", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 1}
 	old := perAccountHelper(t, app)
-	if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+	if err := privatedir.Ensure(filepath.Dir(old)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(old, []byte("0.9.0 helper"), 0o600); err != nil {
@@ -73,10 +75,7 @@ func claude090Chat(t *testing.T, placed bool) {
 	if got := run.d.register(ctx, run.f.panel, wire.ApplicationDescriptor{Name: app, Title: "Claude", Program: old, Activation: activation}); got.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(got)
 	}
-	sender, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	sender := testProgram(t)
 	agent1478Register(t, run.selfRegisteredRun, "sender", sender)
 	for _, name := range []string{"sender", app} {
 		agent1478Set(t, run.selfRegisteredRun, name, "", true)
@@ -131,7 +130,7 @@ func claude090Chat(t *testing.T, placed bool) {
 	if err := os.MkdirAll(filepath.Dir(installed), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(installed, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{manifest, panel}), 0o600); err != nil {
+	if err := os.WriteFile(installed, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{manifest, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run.d.discoverIntegrations(ctx)

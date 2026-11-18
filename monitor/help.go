@@ -44,7 +44,9 @@ var helpAnchors = []helpEntry{
 	// "Your apps" lists the registered applications; it links to the
 	// Applications reference, which documents registering and observing them.
 	{"status", "service-check", helpSite + "reference.html#panel-status-apps"},
-	{"status", "apps-more", helpSite + "reference.html#panel-status-apps"},
+	{"catalog", "catalog-agent-box", helpSite + "reference.html#panel-catalog"},
+	{"catalog", "catalog-app-box", helpSite + "reference.html#panel-catalog"},
+	{"catalog", "catalog-engine-box", helpSite + "reference.html#panel-catalog"},
 	{"work", "account-work", helpSite + "reference.html#panel-work-account-work"},
 	// Downloads lists the download rows of the same units of work.
 	{"downloads", "downloads", helpSite + "reference.html#panel-work-account-work"},
@@ -57,10 +59,9 @@ var helpAnchors = []helpEntry{
 	{"work", "agent-exits", helpSite + "reference.html#panel-work-agent-exits"},
 	{"work", "timeline", helpSite + "reference.html#panel-work-account-work"},
 	{"work", "model-requests", helpSite + "reference.html#panel-work-model-requests"},
-	{"work", "week-by-app", helpSite + "reference.html#panel-work-model-requests"},
 	{"work", "activity-more", helpSite + "reference.html#panel-work-account-work"},
 	{"work", "logging", helpSite + "reference.html#panel-logging-logging"},
-	// Logs reads the same records, with this computer's system logs.
+	// Logs reads the same records, with this PC's system logs.
 	{"logs", "logs-records", helpSite + "reference.html#panel-logging-logging"},
 	{"rights", "questions", helpSite + "reference.html#panel-rights-questions"},
 	{"rights", "rights-section", helpSite + "reference.html#panel-rights-permissions"},

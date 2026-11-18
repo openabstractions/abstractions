@@ -10,8 +10,8 @@ import (
 
 // Home is where Setup keeps what it saves for the runtime the Panel serves.
 // Config holds the plan journal, the model journals and staged app
-// downloads. Data is the base folder installed apps and ComfyUI's local data
-// live under. Pictures is ComfyUI's output folder; empty selects the
+// downloads. Data is the base folder installed apps and their local data
+// live under. Pictures is the folder made pictures are saved in; empty selects the
 // person's Pictures folder. Isolated marks a runtime started with its own
 // state folder: the selection provider keeps its state in this account's own
 // folders, so Setup refuses every provider verb there.
@@ -36,8 +36,8 @@ var chosenHome atomic.Pointer[homeChoice]
 // UseRuntimeState keeps Setup's state under the served runtime's own state
 // folder, the --state-dir that runtime was started with (live walkthrough
 // 2026-10-02, D6): <state>/setup for the journals, <state>/setup/local for
-// installed apps and their data and <state>/setup/pictures for ComfyUI's
-// output. Nothing is written to the person's own Setup state.
+// installed apps and their data and <state>/setup/pictures for made
+// pictures. Nothing is written to the person's own Setup state.
 func UseRuntimeState(stateDir string) error {
 	if !filepath.IsAbs(stateDir) {
 		return errors.New("the runtime's state folder must be an absolute path")

@@ -47,10 +47,7 @@ func TestRuntimeDiagnosticsAreRecordsOfTheRuntime(t *testing.T) {
 		"fixture slog line " + id:              int64(logstore.LevelError),
 		"fixture complaint " + id:              int64(logstore.LevelWarn),
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	var out, diagnostics bytes.Buffer
 	found := map[string]logwire.ViewRow{}
 	for deadline := time.Now().Add(30 * time.Second); len(found) < len(want) && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {

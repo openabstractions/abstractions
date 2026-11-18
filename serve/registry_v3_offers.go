@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"log"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -20,6 +22,7 @@ import (
 	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	digest "github.com/openabstractions/abstraction-storage/go/digest"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // Keep a bounded set that can span multiple whole-provider reply pages. The
@@ -79,7 +82,7 @@ func validProviderOffers(facet *registration.ProviderFacet, offers []registratio
 		}
 		seen[key] = true
 		for _, modality := range offer.Modalities {
-			if contract := profileContracts[modality]; contract == "" || !slices.Contains(facet.Services, contract) {
+			if !facetServesModality(*facet, modality) {
 				return false
 			}
 		}
@@ -88,7 +91,7 @@ func validProviderOffers(facet *registration.ProviderFacet, offers []registratio
 				return false
 			}
 			for _, source := range file.Sources {
-				if source.Scheme == "" || source.Locator == "" {
+				if source.Scheme == "" || source.Locator == "" || source.Credential != "" {
 					return false
 				}
 			}
@@ -254,7 +257,7 @@ func (d *applicationDirectory) readOfferRegistration(ctx context.Context, read f
 			return nil, errOffersUnreadable
 		}
 		snapshot.loadHoldsLocked()
-		if snapshot.holds.incomplete {
+		if snapshot.holds.incomplete || snapshot.holds.unknown {
 			return nil, errOffersUnreadable
 		}
 		return descriptors, read(snapshot)
@@ -339,7 +342,7 @@ func (r *registryV3Receiver) DeclareOffers(provider string, offers []registratio
 	}); err != nil {
 		return unavailable, nil
 	}
-	if facet == nil || !samePrograms(caller.Program, holder.Source.Program) {
+	if facet == nil || !oasetup.SamePrograms(caller.Program, holder.Source.Program) {
 		return forbidden, nil
 	}
 	page := registration.ProviderOffers{Provider: provider, Offers: offers}
@@ -363,7 +366,7 @@ func (r *registryV3Receiver) DeclareOffers(provider string, offers []registratio
 		return forbidden, nil
 	}
 	if source.ImageSHA256 != "" {
-		hash, err := registryHeldImageSHA256(r.ctx, held)
+		hash, err := oasetup.RegistryHeldImageSHA256(r.ctx, held)
 		if err != nil || hash != source.ImageSHA256 {
 			return forbidden, nil
 		}
@@ -389,7 +392,20 @@ func (s *applicationV3Registrations) visibleProviderOffers(ctx context.Context) 
 			continue
 		}
 		list, err := registration.DecodeProviderOffers(row.Offers)
-		if err != nil || !validProviderOffers(facet, list.Offers) {
+		if err != nil {
+			return nil, errOffersUnreadable
+		}
+		if kept := slices.DeleteFunc(slices.Clone(list.Offers), product.OfferNamesCredential); len(kept) != len(list.Offers) {
+			log.Printf("providers: %s offers %d model(s) whose source names a credential; they are left out", row.Identity.Facet.Name, len(list.Offers)-len(kept))
+			if len(kept) == 0 {
+				continue
+			}
+			list.Offers = kept
+			if row.Offers, err = registrationEncoded(registration.EncodeProviderOffers, list); err != nil {
+				return nil, errOffersUnreadable
+			}
+		}
+		if !validProviderOffers(facet, list.Offers) {
 			return nil, errOffersUnreadable
 		}
 		visible = append(visible, row)
@@ -408,8 +424,11 @@ func (d *applicationDirectory) invalidateOfferViewLocked() {
 }
 
 type registryOfferView struct {
-	rows    []storedProviderOffers
-	files   map[string]providerFile
+	rows  []storedProviderOffers
+	files map[string]providerFile
+	// kin maps each provider facet's name to every provider facet of the
+	// registration that declares it, turned on or off.
+	kin     map[string][]registration.ProviderFacet
 	changed <-chan struct{}
 }
 
@@ -421,6 +440,12 @@ func (d *applicationDirectory) readRegistryOfferView(ctx context.Context) (regis
 			return err
 		}
 		view.files = make(map[string]providerFile, len(rows))
+		view.kin = map[string][]registration.ProviderFacet{}
+		for _, record := range snapshot.programs {
+			for _, facet := range record.Spec.Providers {
+				view.kin[facet.Name] = append(view.kin[facet.Name], record.Spec.Providers...)
+			}
+		}
 		for _, row := range rows {
 			id := row.Identity
 			files, err := snapshot.programProviderProjection(ctx, id.Key, false)

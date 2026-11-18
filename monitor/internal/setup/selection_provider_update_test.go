@@ -295,7 +295,7 @@ func TestSelectionProviderBridgeRefusesAnUnrecognisedRetainedPin(t *testing.T) {
 	}
 	f.journal.catalogOverride.PreviousInstallPins = nil
 	active, err = activeSelectionProvider(f.ctx)
-	if active != nil || err == nil || err.Error() != "the installed Lemonade pin is not known to this release" || len(l.calls) != 0 {
+	if active != nil || err == nil || err.Error() != "the installed Lemonade Image pin is not known to this release" || len(l.calls) != 0 {
 		t.Fatalf("the unrecognised pin reached the provider: %+v (%v), calls %v", active, err, l.calls)
 	}
 }

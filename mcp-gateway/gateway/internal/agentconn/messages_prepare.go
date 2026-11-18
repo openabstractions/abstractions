@@ -6,22 +6,30 @@ import (
 	"fmt"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"strconv"
 	"strings"
 	"time"
 )
 
 func (b *messagesBackend) MessagesPrepare(ctx context.Context, in gateway.MessagesPrepareInput) (gateway.MessagesPrepareOutput, error) {
-	// Native registration/enrollment resolves family aliases before access;
-	// permission-filtered inbox discovery cannot resolve a first-use target.
-	receiver, conversation := gateway.ReceiverName(integrations.Names{}, in.Receiver), in.Context
+	// A runtime whose names read answered resolves the receiver word from
+	// each receiver's own registration; before that the catalogue's
+	// receiver words translate it.
+	if gateway.ReceiverTooLong(in.Receiver) {
+		return gateway.MessagesPrepareOutput{Outcome: "invalid", Guidance: "This receiver name is too long. Send again with receiver app:<name>, using a program from oa_messages_inboxes_list. Nothing was sent."}, nil
+	}
+	receiver, conversation := gateway.ReceiverName(b, in.Receiver), in.Context
 	// A reply-only turn that read from one chat of this program prepares for
 	// that chat: its thread (S5 ruling, 2026-11-22).
-	if conversation == "" && in.ContextTitle == "" {
-		conversation = b.turnBackend().replyOnly.ThreadContext(gateway.ReceiverResource(integrations.Names{}, receiver))
+	sendAs := b.prepareReceiver(receiver)
+	if turn := b.turnBackend().replyOnly; turn.Active() {
+		// A woken turn resolves the word once and prepares for that name.
+		sendAs = gateway.ReceiverResource(b, b.turnReceiver(ctx, receiver))
+		if conversation == "" && in.ContextTitle == "" {
+			conversation = turn.ThreadContext(sendAs)
+		}
 	}
-	request := wire.PrepareRequest{Receiver: gateway.ReceiverResource(integrations.Names{}, receiver), Context: conversation, ContextTitle: in.ContextTitle, Subject: in.Subject, Body: in.Body, TTLMs: in.TTLMs, AnswerWithinMs: in.AnswerWithinMs}
+	request := wire.PrepareRequest{Receiver: sendAs, Context: conversation, ContextTitle: in.ContextTitle, Subject: in.Subject, Body: in.Body, TTLMs: in.TTLMs, AnswerWithinMs: in.AnswerWithinMs}
 	if in.Kind != "" {
 		kind, ok := wire.ParseKind(in.Kind)
 		if !ok {
@@ -57,27 +65,34 @@ func (b *messagesBackend) MessagesPrepare(ctx context.Context, in gateway.Messag
 		result.Guidance = fmt.Sprintf("Use oa_messages_request_access with receiver %q and a stable idempotency_key. Only the person can allow this direction. If access is pending or unconfirmed, tell the person to ask their agent to continue in the same chat, then end the turn. It will check access again before sending. When the person asks you to continue, use the same receiver and idempotency_key. Prepare and send only after permission is confirmed.", strings.TrimPrefix(out.Reason, "access:"))
 	case out.Outcome == wire.OutcomeForbidden:
 		result.Reason = out.Reason
-		result.Guidance = gateway.MessageForbiddenGuidance(gateway.AgentTitle(integrations.Names{}, request.Receiver), out.Reason)
+		result.Guidance = gateway.MessageForbiddenGuidance(gateway.AgentTitleText(b, request.Receiver), out.Reason)
 	case out.Outcome == wire.OutcomeUnavailable && out.Reason == "not_found":
 		result.Outcome = "not_found"
 		result.Guidance = "No application is registered with this receiver name."
+		if titles := gateway.QuotedAgentTitles(b); titles != "" {
+			result.Guidance += " Send again with one of these names: " + titles + "."
+		}
 	case out.Outcome == wire.OutcomeUnavailable && out.Reason == "discovery_incomplete":
 		result.Reason = out.Reason
 		result.Guidance = "Inbox discovery could not be confirmed; prepare again. Nothing was sent."
 	case out.Outcome == wire.OutcomeConflict && out.Reason == "ambiguous_receiver":
 		result.Outcome = "ambiguous_receiver"
 		if len(out.Choices) == 0 {
-			result.Guidance = "More than one registered application matches this receiver. Use authorized inbox discovery to identify the intended application. Ask the person to clarify which application they meant when needed. Keep internal identifiers out of the conversation."
+			if named := gateway.AgentAppsTitled(b, in.Receiver); len(named) > 1 {
+				result.Guidance = "More than one registered application matches this receiver: " + strings.Join(named, ", ") + ". Ask the person which one they meant, then send again with that app's app:<name>. Nothing was sent."
+				break
+			}
+			result.Guidance = "More than one registered application matches this receiver. Read oa_messages_inboxes_list and send again with the program written there. Ask the person which application they meant when needed. Nothing was sent."
 			break
 		}
 		if in.Context == "" && in.ContextTitle == "" {
-			result.Guidance = messageProgramChoiceGuidance(gateway.AgentTitle(integrations.Names{}, request.Receiver), out.Choices)
+			result.Guidance = messageProgramChoiceGuidance(receiverText(b, request.Receiver), out.Choices)
 			break
 		}
 		result.Guidance = messagePrepareChoiceGuidance(out.Choices)
 	case out.Outcome == wire.OutcomeUnavailable && out.Reason == "no_reachable_chat":
 		result.Outcome = "no_reachable_chat"
-		program := gateway.AgentTitle(integrations.Names{}, request.Receiver)
+		program := receiverText(b, request.Receiver)
 		result.Guidance = "OpenAbstractions knows no " + program + " chat yet, so nothing was sent. Tell the person to open a " + program + " chat with OpenAbstractions connected once; after that it stays reachable."
 	case out.Outcome == wire.OutcomeUnavailable && out.Reason == "receiver_lapsed":
 		result.Outcome = "receiver_lapsed"
@@ -87,7 +102,7 @@ func (b *messagesBackend) MessagesPrepare(ctx context.Context, in gateway.Messag
 		result.Guidance = "The receiver's last OpenAbstractions connection closed normally and none is open now. The person can reopen that agent's chat. Do not guess or ask the person for internal identifiers."
 	case out.Outcome == wire.OutcomeInvalid && out.Reason == "chat_required":
 		result.Outcome, result.Reason = "chat_required", out.Reason
-		result.Guidance = messageChatRequiredGuidance(gateway.AgentTitle(integrations.Names{}, request.Receiver), out.Choices)
+		result.Guidance = messageChatRequiredGuidance(receiverText(b, request.Receiver), out.Choices)
 	case out.Outcome == wire.OutcomeInvalid && messagePrepareInvalidSteps[out.Reason] != "":
 		result.Reason = out.Reason
 		result.Guidance = messagePrepareInvalidSteps[out.Reason]
@@ -126,6 +141,15 @@ const messageUnclearChoiceGuidance = " If the displayed titles do not identify t
 // live chats (architect rulings P3, 2026-11-22, and 2026-11-28 on a receiver
 // name with several chats). The sending agent chooses; the hints are shown and
 // OA acts on none of them.
+// receiverText names a receiver in guidance as gateway.AgentTitleText does,
+// or as "that agent app" when the name cannot stand in text.
+func receiverText(names gateway.AgentNames, receiver string) string {
+	if text := gateway.AgentTitleText(names, receiver); text != "" {
+		return text
+	}
+	return "that agent app"
+}
+
 func messageProgramChoiceGuidance(program string, choices []wire.Inbox) string {
 	titles := make([]string, 0, len(choices))
 	for _, choice := range choices {
@@ -150,12 +174,53 @@ func messageChatRequiredGuidance(program string, choices []wire.Inbox) string {
 		if choice.ChatTitle != "" {
 			title = strconv.Quote(choice.ChatTitle)
 		}
+		var facts []string
+		if state := messageChoiceState(choice); state != "" {
+			facts = append(facts, state)
+		}
 		if choice.LastExchangedUnixMs != 0 {
-			title += " (last exchanged with you " + time.UnixMilli(choice.LastExchangedUnixMs).UTC().Format("2006-01-02 15:04 UTC") + ")"
+			facts = append(facts, "last exchanged with you "+time.UnixMilli(choice.LastExchangedUnixMs).UTC().Format("2006-01-02 15:04 UTC"))
+		}
+		if len(facts) != 0 {
+			title += " (" + strings.Join(facts, ", ") + ")"
 		}
 		titles = append(titles, title)
 	}
 	return "Nothing was sent. Name the " + program + " chat: " + strings.Join(titles, ", ") + ". Pick the one the person means from your conversation, then call oa_messages_send with the same receiver and body plus that chat's context. If you can't tell, ask the person."
+}
+
+// messageChoiceState says whether a choice's chat is open now, how a closed
+// chat gets the message, or what keeps OA from waking it. A choice without
+// reach states nothing.
+func messageChoiceState(choice wire.Inbox) string {
+	if choice.Reach != nil && *choice.Reach == wire.InboxReachOpen {
+		return "open now"
+	}
+	if choice.WakeBlocked != nil {
+		switch *choice.WakeBlocked {
+		case wire.WakeBlockedHelperUnsigned:
+			return "closed; OA can't wake it because its connector isn't signed"
+		case wire.WakeBlockedHelperOtherPublisher:
+			return "closed; OA can't wake it because another publisher signed its connector"
+		case wire.WakeBlockedHelperMissing:
+			return "closed; OA can't wake it because its connector is missing"
+		case wire.WakeBlockedWakeUnsupported:
+			return "closed; its app can't start a turn, so it reads the message when someone next uses it"
+		case wire.WakeBlockedAppClosed, wire.WakeBlockedHopLimit:
+			return "closed; it reads the message when its app is opened"
+		}
+		return "closed; OA couldn't wake it, so it reads the message when someone next uses it"
+	}
+	if choice.Reach == nil {
+		return ""
+	}
+	switch *choice.Reach {
+	case wire.InboxReachQueued:
+		return "closed; it reads the message when it opens"
+	case wire.InboxReachStartsOnQuestion:
+		return "closed; a question starts it"
+	}
+	return ""
 }
 
 // The native listing gives each chat that shares a host title a distinct

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -114,7 +115,7 @@ func TestApplicationV3DuplicateStartKeepsTheRunningSession(t *testing.T) {
 	f := slowCommandFixture(t, 900*time.Millisecond)
 	var starts atomic.Int32
 	f.g.mu.Lock()
-	f.g.start = func(ctx context.Context, _ ownedApplicationImage, _ ownedApplicationBinding, _ []string, _ func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+	f.g.start = func(ctx context.Context, _ oasetup.OwnedApplicationImage, _ ownedApplicationBinding, _ []string, _ func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 		starts.Add(1)
 		return nil, errors.Join(errOwnedApplicationUncertain, errors.New("a second host"))
 	}
@@ -210,7 +211,7 @@ func TestApplicationV3HungCommandRetiresTheSession(t *testing.T) {
 	var launches, starts atomic.Int32
 	f.g.directory.startAttempt = func(string, bool) { launches.Add(1) }
 	f.g.mu.Lock()
-	f.g.start = func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+	f.g.start = func(context.Context, oasetup.OwnedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 		starts.Add(1)
 		return nil, errors.New("fixture start")
 	}

@@ -343,12 +343,16 @@ func TestAccountScopeOffersAreIgnoredForTheCatalogs(t *testing.T) {
 	if len(files) != 0 || err != nil {
 		t.Fatalf("the account-scope offers counted: %+v, %v", files, err)
 	}
-	prior := installedOffersFiles
+	prior, priorRoots := installedOffersFiles, installedRoots
 	installedOffersFiles = func(context.Context) ([]EngineOffersFile, error) { return files, err }
-	t.Cleanup(func() { installedOffersFiles = prior })
-	got := EngineOffers(t.Context(), "pytorch")
+	installedRoots = func() []InstalledPackage { return nil }
+	t.Cleanup(func() { installedOffersFiles, installedRoots = prior, priorRoots })
+	if got := EngineOffers(t.Context(), "pytorch"); len(got) != 0 {
+		t.Fatalf("an engine with no proven offers lists %d", len(got))
+	}
+	got := SetupOffers(t.Context(), "pytorch")
 	want := CatalogEngineOffers("pytorch")
 	if len(got) == 0 || len(got) != len(want) || got[0].Model != want[0].Model {
-		t.Fatalf("listed %d offers; the catalog has %d", len(got), len(want))
+		t.Fatalf("Setup lists %d offers; the catalogue has %d", len(got), len(want))
 	}
 }

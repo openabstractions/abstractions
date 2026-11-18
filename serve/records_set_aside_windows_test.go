@@ -223,7 +223,7 @@ func TestARecordSetAsideByAnOlderReaderComesBackAfterTheUpgrade(t *testing.T) {
 	retainedEarlierLayouts = true
 	options, h, after := composedRuntime(t, func(state string) {
 		for _, folder := range []string{"applications", "applications-v3"} {
-			copyUpgradeState(t, filepath.Join(before, folder), filepath.Join(state, folder))
+			copyRecords(t, filepath.Join(before, folder), filepath.Join(state, folder))
 		}
 	})
 	requireApplicationsServed(t, options, h)
@@ -237,4 +237,32 @@ func TestARecordSetAsideByAnOlderReaderComesBackAfterTheUpgrade(t *testing.T) {
 		t.Fatalf("records stay set aside after the upgrade: %v", items)
 	}
 	requireSetAsideLines(t, options, recordRestoredEvent, identity.NormalizeSubjectProgram(inventoryProgram), identity.NormalizeSubjectProgram(lemonadeProgram))
+}
+
+// copyRecords copies the record files of a state folder whose runtime still
+// runs. Its .lock files are held by that runtime and carry no records; an
+// upgrade's new runtime starts without them.
+func copyRecords(t *testing.T, from, to string) {
+	t.Helper()
+	err := filepath.WalkDir(from, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || strings.HasSuffix(entry.Name(), ".lock") {
+			return err
+		}
+		relative, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, relative)
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(target, b, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

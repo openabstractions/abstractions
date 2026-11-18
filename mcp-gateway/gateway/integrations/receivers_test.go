@@ -2,33 +2,30 @@ package integrations
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
-// A catalogue label translates a person's word into its own entry's helper
-// only. A label shaped as another app's name, or a word another entry
-// already claims, would take messages addressed elsewhere and is dropped.
+// A catalogue entry translates its own title and name into its helper only.
+// An entry carries no signer, labels are read by no runtime, and a word
+// another entry already claims is dropped. An earlier release's further words
+// keep reaching their entry.
 func TestReceiverWordsNameOnlyTheirOwnEntry(t *testing.T) {
 	entries, words := parse([]byte(`{"integrations":[
-		{"name":"claude","title":"Claude","signer":"openabstractions-release","helper_images":{"windows":"oa-claude-integration.exe"},
-		 "labels":["claude","Claude Code"]},
-		{"name":"codex","title":"Codex","signer":"openabstractions-release","helper_images":{"windows":"oa-codex-integration.exe"},
-		 "labels":["codex","notes","oa-claude-integration","claude","Claude Code","Codex CLI"]}]}`))
+		{"name":"claude","title":"Claude","application":"oa-claude-integration",
+		 "labels":["Claude Code"]},
+		{"name":"codex","title":"claude","application":"oa-codex-integration"}]}`))
 	if len(entries) != 2 {
 		t.Fatalf("entries = %v", entries)
 	}
-	want := map[string]int{"Claude": 0, "claude": 0, "Claude Code": 0, "Codex": 1, "codex": 1, "Codex CLI": 1}
+	want := map[string]int{"Claude": 0, "claude": 0, "codex": 1, "Claude Code": 0, "claude code": 0}
 	if !reflect.DeepEqual(words, want) {
 		t.Fatalf("receiver words = %v, want %v", words, want)
 	}
-	if got := entries[1].Labels; !reflect.DeepEqual(got, []string{"codex", "Codex CLI"}) {
-		t.Fatalf("codex labels = %v", got)
-	}
 	shipped, _ := parse(document)
 	for _, e := range shipped {
-		original := map[string][]string{"claude": {"claude", "Claude Code", "claude code"}, "codex": {"codex"}, "opencode": {"opencode"}}[e.Name]
-		if !reflect.DeepEqual(e.Labels, original) {
-			t.Fatalf("shipped %s labels = %v, want %v", e.Name, e.Labels, original)
+		if e.Signer != "" || len(e.Labels) != 0 {
+			t.Fatalf("shipped %s carries signer %q and labels %v", e.Name, e.Signer, e.Labels)
 		}
 	}
 }
@@ -41,5 +38,30 @@ func TestCompiledCatalogueDecodes(t *testing.T) {
 	}
 	if _, words := parse([]byte(`{"integrations":[{"name":"x"}]}`)); words != nil {
 		t.Fatal("an undecodable catalogue reads as readable")
+	}
+}
+
+// Each entry's registered name is its own: an entry whose application another
+// entry already lists is skipped, and the shipped catalogue lists each once.
+func TestCatalogueApplicationNamesAreUnique(t *testing.T) {
+	entries, _ := parse([]byte(`{"integrations":[
+		{"name":"one","title":"One","application":"oa-one-integration"},
+		{"name":"two","title":"Two","application":"oa-one-integration"}]}`))
+	if len(entries) != 1 || entries[0].Name != "one" {
+		t.Fatalf("entries = %v, want only one", entries)
+	}
+	shipped, _ := parse(document)
+	seen := map[string]bool{}
+	for _, e := range shipped {
+		if e.Application == "" || seen[e.Application] {
+			t.Fatalf("shipped %s lists application %q twice or not at all", e.Name, e.Application)
+		}
+		seen[e.Application] = true
+		// Every shipped entry is OpenAbstractions' own, so the runtime's
+		// signer check holds its name. Another maker's entry brings its
+		// publisher, checked by product.SameSigner, before it ships.
+		if !strings.HasPrefix(e.Application, "oa-") || !strings.HasSuffix(e.Application, "-integration") {
+			t.Fatalf("shipped %s registers %q, a name of another maker, with no publisher to check", e.Name, e.Application)
+		}
 	}
 }

@@ -30,10 +30,7 @@ func TestRuntimePinsAnUnsignedAppsGrantToItsImage(t *testing.T) {
 		}
 		return r
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	self, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

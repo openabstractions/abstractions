@@ -1,0 +1,23 @@
+// Client-owned component selection only. Importing record/protocol modules is pure.
+import {createRequire} from 'node:module';
+const require = createRequire(import.meta.url);
+let component;
+export function nativeComponent(explicit) {
+  if (explicit) {
+    if (explicit.abiVersion?.() !== {{version}} || typeof explicit.watch!=='function' || typeof explicit.watchRef!=='function' || typeof explicit.sessionActivation!=='function' || typeof explicit.callbackFault!=='function') throw new Error('unsupported AppModel native component ABI');
+    return explicit;
+  }
+  if (!component) {
+    const name = `@openabstractions/facade-native-${process.platform}-${process.arch}`;
+    try {
+      const metadata = require('../package.json');
+      if (!Object.hasOwn(metadata.optionalDependencies ?? {}, name)) throw new Error('unsupported platform');
+      component = require(name);
+      if (component.abiVersion?.() !== {{version}} || typeof component.watch!=='function' || typeof component.watchRef!=='function' || typeof component.sessionActivation!=='function' || typeof component.callbackFault!=='function') throw new Error('unsupported ABI exports');
+    } catch (cause) {
+      component = undefined;
+      throw new Error(`AppModel native component unavailable: ${name}`, {cause});
+    }
+  }
+  return component;
+}

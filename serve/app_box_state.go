@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"path/filepath"
 	"slices"
@@ -151,7 +152,7 @@ func (d *applicationDirectory) registersOwnBoxLocked(ctx context.Context, app st
 	}
 	proof, err := ownBoxProof(ctx, snapshot.file)
 	if err != nil {
-		if errors.Is(err, errImageUntrusted) {
+		if errors.Is(err, oasetup.ErrImageUntrusted) {
 			return false, nil
 		}
 		return false, err

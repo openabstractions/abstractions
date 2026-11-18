@@ -3,23 +3,27 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"log"
 	"maps"
-	"slices"
 	"strings"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
+// agentHelperServed reports whether an installer placed the helper image
+// named base in an integrations folder; tests replace it.
+var agentHelperServed = product.AgentHelperServed
+
 // agentUpdateUnserved reports whether application is one of
 // OpenAbstractions' own connections, oa-<party>-integration with an optional
-// -<32 hex> version, whose party the helper update batch no longer serves.
-// It reads the raw name only.
+// -<32 hex> version, whose helper image no integrations folder carries any
+// more. The helper update batch serves only images installers placed there.
 func agentUpdateUnserved(application string) bool {
 	base := application
-	if i := strings.LastIndexByte(base, '-'); i > 0 && agentHex(base[i+1:], 16) {
+	if i := strings.LastIndexByte(base, '-'); i > 0 && oasetup.AgentHex(base[i+1:], 16) {
 		base = base[:i]
 	}
 	party, ok := strings.CutPrefix(base, "oa-")
@@ -27,7 +31,7 @@ func agentUpdateUnserved(application string) bool {
 		return false
 	}
 	party, ok = strings.CutSuffix(party, "-integration")
-	return ok && party != "" && !slices.Contains(product.AgentConnectionUpdateOrder(), party)
+	return ok && party != "" && !agentHelperServed(base)
 }
 
 // unservedAgentUpdateMember is the first member of u the batch no longer
@@ -121,6 +125,10 @@ func (d *applicationDirectory) retireUnservedAgentUpdates(ctx context.Context) {
 		live := map[string]bool{}
 		for id, u := range agentUpdateIndex(marks) {
 			if retire[id] && !u.Committed {
+				if unpublished, ok := d.agentUpdateUnpublishedLocked(ctx, legacy, u); !ok || !unpublished {
+					log.Printf("applications: connection update %s stays: its images changed while the start read them", id)
+					continue
+				}
 				live[id] = true
 				log.Printf("applications: connection update %s is retired: %s is no longer updated by OpenAbstractions; the other connections get a new update", id, unservedAgentUpdateMember(u))
 			}
@@ -147,6 +155,29 @@ func (d *applicationDirectory) retireUnservedAgentUpdates(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// agentUpdateUnpublishedLocked is agentUpdateUnpublished for a caller that
+// holds the directory and registration locks, so the images it reads belong
+// to the record it retires.
+func (d *applicationDirectory) agentUpdateUnpublishedLocked(ctx context.Context, legacy map[string]wire.ApplicationDescriptor, u *applicationAgentUpdate) (unpublished, ok bool) {
+	for _, m := range u.Members {
+		v, _, found := d.agentEntryLocked(legacy, m.Application)
+		if !found {
+			continue
+		}
+		now, err := updateImage(ctx, v.Program)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, false
+		}
+		if sameUpdateImage(m.Staged, now) {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 // removeUnservedStagedCopy removes the staged copy OpenAbstractions placed for

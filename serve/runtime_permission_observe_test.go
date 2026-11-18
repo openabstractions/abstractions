@@ -6,7 +6,6 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	asksservice "github.com/openabstractions/abstraction-asks/go/application"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -88,9 +87,9 @@ func TestRuntimePermissionObservationLegacyAndPairedCurrentRevision(t *testing.T
 					t.Error("host did not drain")
 				}
 			})
-			client := askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+			client := askswire.NewPermissionApplicationClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 			target := []byte(test.resource)
-			request, err := client.RequestContext(t.Context(), askswire.PermissionIntent{RequestKey: "native-first-use", Selection: &rwire.PermissionSelection{Permission: rwire.PermissionKey{Action: test.action, ResourceProfile: rights.LegacyExactResourceProfile}, Selector: rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: target}}})
+			request, err := client.WithContext(t.Context()).Request(askswire.PermissionIntent{RequestKey: "native-first-use", Selection: &rwire.PermissionSelection{Permission: rwire.PermissionKey{Action: test.action, ResourceProfile: rights.LegacyExactResourceProfile}, Selector: rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: target}}})
 			if err != nil || request.Outcome != askswire.PermissionOutcomePending || request.Answer == nil {
 				t.Fatal(request, err)
 			}
@@ -98,14 +97,11 @@ func TestRuntimePermissionObservationLegacyAndPairedCurrentRevision(t *testing.T
 			if _, _, err = book.AnswerApplication(id, "allow"); err != nil {
 				t.Fatal(err)
 			}
-			program, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			program := testProgram(t)
 			subject := rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(program)}
 			check := func(want askswire.PermissionOutcome) {
 				t.Helper()
-				out, err := client.ObserveQuestionContext(context.Background(), id, 0)
+				out, err := client.WithContext(context.Background()).ObserveQuestion(id, 0)
 				if err != nil || out.Observation.Outcome != want || want == askswire.PermissionOutcomePermitted && out.Observation.PolicyRevision == "" {
 					t.Fatal(out, err)
 				}

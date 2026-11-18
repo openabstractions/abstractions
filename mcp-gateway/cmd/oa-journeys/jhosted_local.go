@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -46,7 +47,15 @@ func serveHostedLocalChat(endpoint, runtimeProgram, model string) error {
 	defer srv.Close()
 	rt := router.New(router.OpenAICompatible("journey-local", "http://"+ln.Addr().String(), "/v1", []string{model}))
 	rt.Survey()
+	// The host runs its engine itself, so the engine's address is its
+	// verified local route.
 	provider, err := inference.New(inference.Config{Router: rt,
+		LocalHTTP: func(_ context.Context, h *router.Host) (*http.Client, error) {
+			if h.Name != "journey-local" {
+				return nil, fmt.Errorf("the J-CLOUD-LOSS host runs no engine for %s", h.Name)
+			}
+			return &http.Client{Transport: http.DefaultTransport}, nil
+		},
 		Decide: func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 			return nil, "applied"
@@ -55,7 +64,12 @@ func serveHostedLocalChat(endpoint, runtimeProgram, model string) error {
 		return err
 	}
 	defer provider.Close()
-	leaf, err := service.ListenDesignatedLeaf(provider, inference.ExecutionLocal, runtimeProgram)
+	// A designated leaf binds its chat history to its declared provider name,
+	// as a shipped host does; without it every chat ends as remote:history.
+	if err := provider.BindChatV3LogicalOwner("journey-local"); err != nil {
+		return err
+	}
+	leaf, err := service.ListenDesignatedLeaf(provider, inference.ExecutionThisComputer, runtimeProgram)
 	if err != nil {
 		return err
 	}

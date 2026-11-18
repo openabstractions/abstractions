@@ -25,8 +25,8 @@ func keepQuestion(t *testing.T, run *selfRegisteredRun, name, program string) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, outcome, err := run.f.a.book.AskApplicationFrom(run.f.a.scope, run.f.a.display, key, asks.SelfRegisteredNoRequestsKey,
-		map[string]string{"program": program, "title": name}, listen.Seen{Why: "0.9.0 fixture"}, asks.Publisher{})
+	record, outcome, err := run.f.a.book.AskApplicationFrom(run.f.a.scope, run.f.a.display, key, asks.ConnectKey,
+		map[string]string{"program": program, "title": name, "name": name, "requests": "", "purposes": ""}, listen.Seen{Why: "0.9.0 fixture"}, asks.Publisher{})
 	if err != nil || outcome != "pending" {
 		t.Fatalf("admitting the question: %s %v", outcome, err)
 	}
@@ -36,7 +36,8 @@ func keepQuestion(t *testing.T, run *selfRegisteredRun, name, program string) st
 
 // asEarlierQuestion rewrites the waiting self-registration question record
 // in the Book at path to the form 0.9.0 wrote: its key, its options Keep and
-// Remove, and its text.
+// Remove, its text, and its two slots program and title, as the published
+// 0.9.0 Book holds them.
 func asEarlierQuestion(t *testing.T, path string, record asks.Record, title string) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -53,11 +54,17 @@ func asEarlierQuestion(t *testing.T, path string, record asks.Record, title stri
 	}
 	text, _ := json.Marshal(record.Text)
 	old, _ := json.Marshal("Let " + title + " work with OpenAbstractions?")
+	if record.Content == nil {
+		t.Fatal("the question holds no slots")
+	}
+	slots, _ := json.Marshal(record.Content.Slots)
+	earlierSlots, _ := json.Marshal(map[string]string{"program": record.Content.Slots["program"], "title": record.Content.Slots["title"]})
 	span := raw[start:end]
 	for _, edit := range [][2]string{
-		{`"key":"` + asks.SelfRegisteredNoRequestsKey + `"`, `"key":"` + asks.SelfRegisteredKey + `"`},
+		{`"key":"` + asks.ConnectKey + `"`, `"key":"` + asks.SelfRegisteredKey + `"`},
 		{`"text":` + string(text), `"text":` + string(old)},
 		{`"options":["keep","not_now"]`, `"options":["keep","remove"]`},
+		{`"Slots":` + string(slots), `"Slots":` + string(earlierSlots)},
 	} {
 		if !bytes.Contains(span, []byte(edit[0])) {
 			t.Fatalf("the question lacks %s", edit[0])
@@ -74,7 +81,7 @@ func asEarlierQuestion(t *testing.T, path string, record asks.Record, title stri
 func openKeepQuestions(run *selfRegisteredRun) []string {
 	var ids []string
 	for _, r := range run.f.a.book.List(true) {
-		if r.Key == asks.SelfRegisteredKey {
+		if asks.IsSelfRegistered(r.Key) {
 			ids = append(ids, r.ID)
 		}
 	}

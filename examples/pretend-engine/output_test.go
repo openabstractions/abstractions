@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -84,11 +86,11 @@ func TestExistingOutputChoicesPreserveCompletedJob(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	jobs, err := machine().ResolveJobAcceptance(ctx, facade.Requirements{})
+	jobs, err := machine().ResolveService(ctx, facade.JobAcceptanceContract, facade.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,14 +106,14 @@ func TestExistingOutputChoicesPreserveCompletedJob(t *testing.T) {
 			var out bytes.Buffer
 			done := make(chan error, 1)
 			go func() { done <- run(append([]string{"--ask-before-replace", "--wait-output-choice"}, args...), &out) }()
-			var pending asks.ChoiceRecord
+			var pending asksapi.ChoiceRecord
 			for pending.ID == "" {
 				page, err := op.ListChoicesContext(ctx, "", 64)
 				if err != nil {
 					t.Fatal(err)
 				}
 				for _, record := range page.Records {
-					if record.State == asks.ChoiceStatePending {
+					if record.State == asksapi.ChoiceStatePending {
 						pending = record
 					}
 				}
@@ -125,7 +127,7 @@ func TestExistingOutputChoicesPreserveCompletedJob(t *testing.T) {
 				t.Fatal("new invocation reused the previous local intent")
 			}
 			keys[pending.Request.RequestRef.Key] = true
-			var decision asks.ChoiceDecision
+			var decision asksapi.ChoiceDecision
 			if option == "dismiss" {
 				decision, err = op.DismissChoiceContext(ctx, pending.ID)
 			} else {
@@ -150,12 +152,12 @@ func TestExistingOutputChoicesPreserveCompletedJob(t *testing.T) {
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("local output changed incorrectly: %q %v", got, err)
 			}
-			observed, err := jobs.ObserveWork(ctx, ref)
+			observed, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ObserveWork(ref)
 			if err != nil || observed.Snapshot == nil || observed.Snapshot.State != api.WorkStateComplete || submittedOperation(out.String()) != operation || transfers.Load() != 1 {
 				t.Fatalf("completed download changed or repeated: %+v transfers=%d output=%s error=%v", observed, transfers.Load(), out.String(), err)
 			}
 			gone, err := c.ObserveContext(ctx, pending.Request.RequestRef, 0)
-			if err != nil || gone.Outcome != asks.ChoiceOutcomeGone {
+			if err != nil || gone.Outcome != asksapi.ChoiceOutcomeGone {
 				t.Fatalf("local decision was not acknowledged: %+v %v", gone, err)
 			}
 		})
@@ -206,26 +208,26 @@ func TestOptionalChoiceCreatesMissingOutputWithoutChoiceService(t *testing.T) {
 type lostChoiceReplies struct {
 	c                 *asks.ChoiceClient
 	op                *asks.Operator
-	q                 asks.ChoiceRequest
+	q                 asksapi.ChoiceRequest
 	ask, observe, ack int
 	where, digest     string
 	size              int64
 }
 
-func (l *lostChoiceReplies) AskContext(ctx context.Context, q asks.ChoiceRequest) (asks.ChoiceObservation, error) {
+func (l *lostChoiceReplies) AskContext(ctx context.Context, q asksapi.ChoiceRequest) (asksapi.ChoiceObservation, error) {
 	if !reflect.DeepEqual(q, l.q) {
-		return asks.ChoiceObservation{}, errors.New("request changed during admission retry")
+		return asksapi.ChoiceObservation{}, errors.New("request changed during admission retry")
 	}
 	l.ask++
 	r, err := l.c.AskContext(ctx, q)
 	if err == nil && l.ask == 1 {
-		return asks.ChoiceObservation{}, errors.New("test dropped admitted reply")
+		return asksapi.ChoiceObservation{}, errors.New("test dropped admitted reply")
 	}
 	return r, err
 }
-func (l *lostChoiceReplies) ObserveContext(ctx context.Context, ref asks.RequestRef, waitMS int64) (asks.ChoiceObservation, error) {
+func (l *lostChoiceReplies) ObserveContext(ctx context.Context, ref asksapi.RequestRef, waitMS int64) (asksapi.ChoiceObservation, error) {
 	if ref != l.q.RequestRef {
-		return asks.ChoiceObservation{}, errors.New("request changed during observation retry")
+		return asksapi.ChoiceObservation{}, errors.New("request changed during observation retry")
 	}
 	l.observe++
 	if l.observe == 1 {
@@ -234,23 +236,23 @@ func (l *lostChoiceReplies) ObserveContext(ctx context.Context, ref asks.Request
 			return r, err
 		}
 		if _, err := l.op.AnswerChoiceContext(ctx, r.ID, "replace"); err != nil {
-			return asks.ChoiceObservation{}, err
+			return asksapi.ChoiceObservation{}, err
 		}
 	}
 	r, err := l.c.ObserveContext(ctx, ref, waitMS)
 	if err == nil && l.observe == 1 {
-		return asks.ChoiceObservation{}, errors.New("test dropped recorded answer reply")
+		return asksapi.ChoiceObservation{}, errors.New("test dropped recorded answer reply")
 	}
 	return r, err
 }
-func (l *lostChoiceReplies) AcknowledgeContext(ctx context.Context, ref asks.RequestRef, answer asks.ChoiceAnswer) (asks.ChoiceAcknowledgement, error) {
+func (l *lostChoiceReplies) AcknowledgeContext(ctx context.Context, ref asksapi.RequestRef, answer asksapi.ChoiceAnswer) (asksapi.ChoiceAcknowledgement, error) {
 	if ref != l.q.RequestRef || !matchesOutput(l.where, l.size, l.digest) {
-		return asks.ChoiceAcknowledgement{}, errors.New("ack preceded durable local effect or changed reference")
+		return asksapi.ChoiceAcknowledgement{}, errors.New("ack preceded durable local effect or changed reference")
 	}
 	l.ack++
 	r, err := l.c.AcknowledgeContext(ctx, ref, answer)
 	if err == nil && l.ack == 1 {
-		return asks.ChoiceAcknowledgement{}, errors.New("test dropped completed ack reply")
+		return asksapi.ChoiceAcknowledgement{}, errors.New("test dropped completed ack reply")
 	}
 	return r, err
 }
@@ -280,7 +282,7 @@ func TestLostChoiceRepliesRetainIntentAndCopyOnce(t *testing.T) {
 		t.Fatalf("lost replies repeated or changed intent/effect: ask=%d observe=%d ack=%d copies=%d message=%s err=%v", lost.ask, lost.observe, lost.ack, copies, message, err)
 	}
 	observed, err := c.ObserveContext(ctx, q.RequestRef, 0)
-	if err != nil || observed.Outcome != asks.ChoiceOutcomeGone {
+	if err != nil || observed.Outcome != asksapi.ChoiceOutcomeGone {
 		t.Fatal(observed, err)
 	}
 }
@@ -386,34 +388,34 @@ func TestStagedReplacementFailureAndUncertainCompletion(t *testing.T) {
 }
 
 type terminalChoice struct {
-	observation asks.ChoiceObservation
+	observation asksapi.ChoiceObservation
 	ask, ack    int
-	firstAck    *asks.ChoiceAnswer
+	firstAck    *asksapi.ChoiceAnswer
 	expireAck   bool
 }
 
-func (c *terminalChoice) AskContext(context.Context, asks.ChoiceRequest) (asks.ChoiceObservation, error) {
+func (c *terminalChoice) AskContext(context.Context, asksapi.ChoiceRequest) (asksapi.ChoiceObservation, error) {
 	c.ask++
 	return c.observation, nil
 }
-func (c *terminalChoice) ObserveContext(context.Context, asks.RequestRef, int64) (asks.ChoiceObservation, error) {
-	return asks.ChoiceObservation{}, errors.New("unexpected observation after terminal choice")
+func (c *terminalChoice) ObserveContext(context.Context, asksapi.RequestRef, int64) (asksapi.ChoiceObservation, error) {
+	return asksapi.ChoiceObservation{}, errors.New("unexpected observation after terminal choice")
 }
-func (c *terminalChoice) AcknowledgeContext(_ context.Context, _ asks.RequestRef, answer asks.ChoiceAnswer) (asks.ChoiceAcknowledgement, error) {
+func (c *terminalChoice) AcknowledgeContext(_ context.Context, _ asksapi.RequestRef, answer asksapi.ChoiceAnswer) (asksapi.ChoiceAcknowledgement, error) {
 	c.ack++
 	if c.firstAck == nil {
 		copy := answer
 		c.firstAck = &copy
 	} else if answer != *c.firstAck {
-		return asks.ChoiceAcknowledgement{}, errors.New("acknowledgement changed answer")
+		return asksapi.ChoiceAcknowledgement{}, errors.New("acknowledgement changed answer")
 	}
 	if c.expireAck {
 		if c.ack == 1 {
-			return asks.ChoiceAcknowledgement{}, errors.New("test dropped ack reply")
+			return asksapi.ChoiceAcknowledgement{}, errors.New("test dropped ack reply")
 		}
-		return asks.ChoiceAcknowledgement{Outcome: asks.ChoiceAckOutcomeExpired}, nil
+		return asksapi.ChoiceAcknowledgement{Outcome: asksapi.ChoiceAckOutcomeExpired}, nil
 	}
-	return asks.ChoiceAcknowledgement{Outcome: asks.ChoiceAckOutcomeAcknowledged}, nil
+	return asksapi.ChoiceAcknowledgement{Outcome: asksapi.ChoiceAckOutcomeAcknowledged}, nil
 }
 
 func TestUnknownAndInvalidChoicesDoNotCopyOrAcknowledge(t *testing.T) {
@@ -425,15 +427,15 @@ func TestUnknownAndInvalidChoicesDoNotCopyOrAcknowledge(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer := &asks.ChoiceAnswer{ID: "record", Option: "replace", AnsweredMs: time.Now().UnixMilli(), AnsweredBy: "test-operator"}
-			c := &terminalChoice{observation: asks.ChoiceObservation{Outcome: asks.ChoiceOutcomeAnswered, ID: answer.ID, Answer: answer}}
+			answer := &asksapi.ChoiceAnswer{ID: "record", Option: "replace", AnsweredMs: time.Now().UnixMilli(), AnsweredBy: "test-operator"}
+			c := &terminalChoice{observation: asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomeAnswered, ID: answer.ID, Answer: answer}}
 			switch mode {
 			case "unknown":
-				c.observation = asks.ChoiceObservation{Outcome: asks.ChoiceOutcomeUnknown}
+				c.observation = asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomeUnknown}
 			case "gone":
-				c.observation = asks.ChoiceObservation{Outcome: asks.ChoiceOutcomeGone}
+				c.observation = asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomeGone}
 			case "expired":
-				c.observation = asks.ChoiceObservation{Outcome: asks.ChoiceOutcomeExpired}
+				c.observation = asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomeExpired}
 			case "unoffered":
 				answer.Option = "delete"
 			case "replay-expired":
@@ -462,8 +464,8 @@ func TestExpiredAcknowledgementDoesNotRepeatFinishedCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer := &asks.ChoiceAnswer{ID: "record", Option: "replace", AnsweredMs: time.Now().UnixMilli(), AnsweredBy: "test-operator"}
-	c := &terminalChoice{observation: asks.ChoiceObservation{Outcome: asks.ChoiceOutcomeAnswered, ID: answer.ID, Answer: answer}, expireAck: true}
+	answer := &asksapi.ChoiceAnswer{ID: "record", Option: "replace", AnsweredMs: time.Now().UnixMilli(), AnsweredBy: "test-operator"}
+	c := &terminalChoice{observation: asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomeAnswered, ID: answer.ID, Answer: answer}, expireAck: true}
 	if err := os.WriteFile(where, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}

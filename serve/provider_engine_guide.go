@@ -10,6 +10,7 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // engineSourceBytes is router@1's capacity for Engine.source and
@@ -84,7 +85,7 @@ func projectHostedObjects(host *router.Host, hosted []hostedModel, models, profi
 		projected = true
 	}
 	if projected && !slices.ContainsFunc(host.Engines, func(e router.Engine) bool { return e.ID == hostedEngineID }) {
-		host.Engines = append(host.Engines, router.Engine{ID: hostedEngineID, Name: "llama.cpp", Source: source})
+		host.Engines = append(host.Engines, router.Engine{ID: hostedEngineID, Name: hostedEngineName(), Source: source})
 	}
 }
 
@@ -117,10 +118,11 @@ func describedEngineBindings(described []wire.ServiceState) map[string]router.En
 }
 
 // modelHostOutputLimits are the output token limits of a model host
-// declaration's chat models: the limit modelhostd's bundled chat engine
-// package states in its profile key output (architect ruling 49.10).
-func modelHostOutputLimits(models, profiles []string) map[string]int64 {
-	return chatOutputLimits(models, profiles, modelhost.ChatOutput())
+// declaration's chat models: the limit the oa-engine.json of the engine
+// package holding program states in its profile key output. A program
+// outside a package root states none.
+func modelHostOutputLimits(program string, models, profiles []string) map[string]int64 {
+	return chatOutputLimits(models, profiles, modelhost.PackageOutput(packageManifest(program)))
 }
 
 // chatOutputLimits names limit for each chat model the declaration lists,
@@ -139,3 +141,12 @@ func chatOutputLimits(models, profiles []string, limit int64) map[string]int64 {
 
 // hostedEngineID is the engine id modelhostd's declaration names llama.cpp by.
 const hostedEngineID = "llamacpp"
+
+// hostedEngineName is the chat engine's title as its engine package declares
+// it, else the hosted engine id.
+func hostedEngineName() string {
+	if title, ok := product.EngineName(product.ModelHost); ok {
+		return title
+	}
+	return hostedEngineID
+}

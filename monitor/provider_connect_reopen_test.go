@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,7 +35,7 @@ func (s *providerNativeAnswerSpy) ReadQuestionAskerContext(ctx context.Context, 
 
 // ObserveContext is the runtime operator's change feed, which the open form
 // follows.
-func (s *providerNativeAnswerSpy) ObserveContext(ctx context.Context, cursor string, waitMS int64) (askclient.OccurrenceChangePage, error) {
+func (s *providerNativeAnswerSpy) ObserveContext(ctx context.Context, cursor string, waitMS int64) (asksapi.OccurrenceChangePage, error) {
 	return s.presenterOperator.(questionObserver).ObserveContext(ctx, cursor, waitMS)
 }
 
@@ -99,7 +101,7 @@ func TestProviderFinishSetupReopensNativeOccurrenceAndReconcilesReceipt(t *testi
 			noticeIDs := []string{}
 			makePresenter := func(first bool) *questionPresenter {
 				surface := &providerTestSurface{fakeSurface: &fakeSurface{option: "allow", dismissed: make(chan struct{})}, supported: true}
-				p := &questionPresenter{session: unlockedSession(), surface: surface, operator: func(context.Context) (presenterOperator, error) { return spy, nil }, rules: func() grants.RuleOperator { return rules }, account: account, budget: time.Second}
+				p := &questionPresenter{session: unlockedSession(), surface: surface, operator: func(context.Context) (presenterOperator, error) { return spy, nil }, rules: func() grants.RuleOperator { return rules }, account: account, budget: testWait(t)}
 				var showing atomic.Bool
 				reads := make(chan struct{}, 8)
 				spy.onRead = func() {

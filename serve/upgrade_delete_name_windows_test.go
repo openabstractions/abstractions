@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,7 +35,7 @@ func TestUpgradeDeleteLeavesNoNameWhileAnotherHandleIsOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := os.NewFile(uintptr(h), path)
-	if err := deleteUpgradeFile(file); err != nil {
+	if err := oasetup.DeleteUpgradeFile(file); err != nil {
 		_ = file.Close()
 		t.Fatalf("delete: %v", err)
 	}

@@ -2,12 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-provider-kit/go/residency"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	storage "github.com/openabstractions/abstraction-storage/go"
@@ -127,6 +132,41 @@ func TestBorrowEnrollmentAcceptsCurrentTrustedLocalManifestOnly(t *testing.T) {
 	}
 }
 
+// installedModelHostPackage places an engine package that declares the model
+// host in the administrator-only engines folder of the per-machine
+// installation machine, as 0.9.1 ships it. It returns the package's program
+// and the installation's declarations folder.
+func installedModelHostPackage(t *testing.T, machine string) (program, declarations string) {
+	t.Helper()
+	root := filepath.Join(machine, enginePackagesDir, "acme")
+	declarations = filepath.Join(machine, oasetup.InstallationDeclarationsDir)
+	for _, folder := range []string{root, declarations} {
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	program = copyTestBinaryTo(t, root, "acme-provider")
+	declared, err := json.Marshal(registry3LegacyFile(modelHostName, filepath.Base(program)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, packageDeclarationFile), declared, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	savedImage, savedCheck := standingPackageImage, integrationMachineCheck
+	t.Cleanup(func() { standingPackageImage, integrationMachineCheck = savedImage, savedCheck })
+	standingPackageImage = func(candidate string, protected bool) bool {
+		return protected && identity.SamePathName(candidate, program)
+	}
+	integrationMachineCheck = func(image string) error {
+		if identity.SamePathName(image, program) {
+			return nil
+		}
+		return savedCheck(image)
+	}
+	return program, declarations
+}
+
 // borrowVerifyReader is an inventory source whose Verify starts the hash of
 // a model; hashed runs once the source has recorded its digest.
 type borrowVerifyReader struct {
@@ -148,9 +188,9 @@ func (r borrowVerifyReader) Verify(target string) (content.SourcePage, error) {
 
 // A fresh GGUF in a shipped source's store has no digest, so the model host
 // holds no borrow rule for it. A load about to borrow it asks the source to
-// hash it; the digest the source records reaches the next inventory
-// observation, which writes the rule, and the load then borrows. A load
-// whose deadline ends before the digest reads its file and logs one line.
+// hash it, reads its file at once and logs one line; the digest the source
+// records reaches the next inventory observation, which writes the rule,
+// and the next load borrows.
 func TestBorrowHashesAModelWithNoDigestThenWritesItsRule(t *testing.T) {
 	r := testRights(t, t.TempDir())
 	var options host.Options
@@ -161,10 +201,10 @@ func TestBorrowHashesAModelWithNoDigestThenWritesItsRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := installedPerMachine(t)
-	borrower := filepath.Join(machine, "modelhostd.exe")
+	borrower, declarations := installedModelHostPackage(t, machine)
 	inventory := filepath.Join(machine, "inventoryd.exe")
 	var lines []string
-	providers := &runtimeProviders{report: func(err error) { lines = append(lines, err.Error()) }, supervisors: map[string]*providerSupervisor{
+	providers := &runtimeProviders{installation: declarations, report: func(err error) { lines = append(lines, err.Error()) }, supervisors: map[string]*providerSupervisor{
 		modelHostName: {file: providerFile{Source: declarationSourceInstallation,
 			Declaration: providerDeclaration{Name: modelHostName, Program: borrower}}},
 		"local-stores": {file: providerFile{Source: declarationSourceInstallation,
@@ -196,37 +236,124 @@ func TestBorrowHashesAModelWithNoDigestThenWritesItsRule(t *testing.T) {
 		t.Fatal("a model with no digest was borrowable before it was hashed")
 	}
 
-	// A load whose deadline has ended reads the file and logs one line.
-	ended, cancel := context.WithCancel(ctx)
-	cancel()
+	// The load does not wait for the hash: it reads the file and logs one
+	// line, and the source starts hashing the model.
+	recorded := make(chan struct{})
 	hashing := reader.hashed
-	reader.hashed = nil
+	reader.hashed = func() { hashing(); close(recorded) }
 	designated[0].Reader = reader
 	if err := b.observe(ctx, storageservice.ComposedInventory{Stores: stores, Manifests: []content.ManifestHolders{{Manifest: fresh}}}, designated, generation); err != nil {
 		t.Fatal(err)
 	}
-	if b.awaitDigest(ended, resource) {
-		t.Fatal("a load past its deadline borrowed an unhashed model")
+	lines = nil
+	if b.awaitDigest(ctx, resource) {
+		t.Fatal("a load borrowed an unhashed model")
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "still being hashed") {
-		t.Fatalf("lines %q, want one line naming the pending hash", lines)
-	}
-	<-reader.verified
-
-	reader.hashed = hashing
-	designated[0].Reader = reader
-	if err := b.observe(ctx, storageservice.ComposedInventory{Stores: stores, Manifests: []content.ManifestHolders{{Manifest: fresh}}}, designated, generation); err != nil {
-		t.Fatal(err)
-	}
-	waiting, stop := testWaitContext(t, ctx)
-	defer stop()
-	if !b.awaitDigest(waiting, resource) {
-		t.Fatalf("the load did not borrow once the model was hashed: %q", lines)
+	if len(lines) != 1 || !strings.Contains(lines[0], "no recorded digest") {
+		t.Fatalf("lines %q, want one line naming the hash", lines)
 	}
 	if got := <-reader.verified; got != fresh.ID {
 		t.Fatalf("verified %q, want %q", got, fresh.ID)
 	}
+	<-recorded
+	// The next load borrows.
+	if !b.awaitDigest(ctx, resource) {
+		t.Fatalf("the load after the hash did not borrow: %q", lines)
+	}
 	if got := r.policy.DecideContext(ctx, subject, storage.BorrowAction, resource); got.Outcome != rwire.DecisionOutcomePermitted {
 		t.Fatalf("borrow after the hash = %+v", got)
+	}
+}
+
+// borrowHeldReader is an inventory source whose Verify holds until release
+// closes, and counts its calls.
+type borrowHeldReader struct {
+	calls   chan string
+	release chan struct{}
+}
+
+func (borrowHeldReader) Snapshot(string, int64) (content.SourcePage, error) {
+	return content.SourcePage{Outcome: content.SourcePageOutcomeUnavailable}, nil
+}
+
+func (r borrowHeldReader) Verify(target string) (content.SourcePage, error) {
+	r.calls <- target
+	<-r.release
+	return content.SourcePage{Outcome: content.SourcePageOutcomePage}, nil
+}
+
+// borrowWithHeldVerify is a model host borrower with one unhashed model in
+// a shipped source's store whose Verify holds; it returns the model's
+// resource and the reported lines.
+func borrowWithHeldVerify(t *testing.T, reader borrowHeldReader) (*runtimeBorrow, string, *[]string) {
+	t.Helper()
+	r := testRights(t, t.TempDir())
+	var options host.Options
+	if err := r.configure(&options, runtimeComposedActions(options)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.installContext(t.Context(), options.RightsActions, nil); err != nil {
+		t.Fatal(err)
+	}
+	machine := installedPerMachine(t)
+	borrower, declarations := installedModelHostPackage(t, machine)
+	inventory := filepath.Join(machine, "inventoryd.exe")
+	var mu sync.Mutex
+	lines := &[]string{}
+	providers := &runtimeProviders{installation: declarations, report: func(err error) { mu.Lock(); *lines = append(*lines, err.Error()); mu.Unlock() },
+		supervisors: map[string]*providerSupervisor{
+			modelHostName: {file: providerFile{Source: declarationSourceInstallation,
+				Declaration: providerDeclaration{Name: modelHostName, Program: borrower}}},
+			"local-stores": {file: providerFile{Source: declarationSourceInstallation,
+				Declaration: providerDeclaration{Name: "local-stores", Program: inventory, Contracts: []string{storageInventorySource}}}},
+		}}
+	b := &runtimeBorrow{rights: r, providers: providers, life: t.Context()}
+	fresh := content.Manifest{ID: "sha256:" + strings.Repeat("a", 64), Store: "lmstudio", Kind: modelDescriptor, Addressing: content.AddressingContent,
+		Entries: []content.Entry{{Role: "weights", Evidence: content.EvidenceNone, Locator: "oa-check/model.gguf"}}}
+	designated := []storageservice.DesignatedSource{{Program: inventory, Stores: []string{"lmstudio"}, Reader: reader}}
+	b.sources = func(context.Context) []storageservice.DesignatedSource { return designated }
+	stores := []content.Store{{Name: "lmstudio", Placement: content.PlacementLocal}}
+	if err := b.observe(t.Context(), storageservice.ComposedInventory{Stores: stores, Manifests: []content.ManifestHolders{{Manifest: fresh}}},
+		designated, inventoryGeneration{registry: make(chan struct{})}); err != nil {
+		t.Fatal(err)
+	}
+	*lines = nil
+	return b, residency.ResourceModel(fresh.ID), lines
+}
+
+// A load about to borrow an unhashed model answers at once while its
+// inventory source is still reading the stores for the hash.
+func TestALoadNeverWaitsForTheHashCheck(t *testing.T) {
+	reader := borrowHeldReader{calls: make(chan string, 4), release: make(chan struct{})}
+	defer close(reader.release)
+	b, resource, _ := borrowWithHeldVerify(t, reader)
+	if b.awaitDigest(t.Context(), resource) {
+		t.Fatal("a load borrowed an unhashed model")
+	}
+	<-reader.calls
+}
+
+// Every load of an unhashed model asks for its hash again, and the model's
+// line is written once.
+func TestAnUnhashedModelIsReportedOnce(t *testing.T) {
+	reader := borrowHeldReader{calls: make(chan string, 64), release: make(chan struct{})}
+	close(reader.release)
+	b, resource, lines := borrowWithHeldVerify(t, reader)
+	for calls := 0; calls < 2; {
+		if b.awaitDigest(t.Context(), resource) {
+			t.Fatal("a load borrowed an unhashed model")
+		}
+		select {
+		case <-reader.calls:
+			calls++
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		default:
+		}
+	}
+	b.verifyMu.Lock()
+	defer b.verifyMu.Unlock()
+	if len(*lines) != 1 || !strings.Contains((*lines)[0], "no recorded digest") {
+		t.Fatalf("lines %q, want one line for the model", *lines)
 	}
 }

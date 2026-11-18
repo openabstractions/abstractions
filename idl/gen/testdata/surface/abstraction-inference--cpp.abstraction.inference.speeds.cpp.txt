@@ -196,6 +196,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct Speeds
   virtual SpeedList list(const std::string& cursor, const std::int64_t& limit)
   virtual SpeedObservation observe(const std::string& version, const std::int64_t& wait_ms)
@@ -204,6 +209,9 @@ template<class Transport>struct SpeedsClient : Speeds
   SpeedList list(const std::string& cursor, const std::int64_t& limit) override
   SpeedObservation observe(const std::string& version, const std::int64_t& wait_ms) override
   auto observe_pages(const std::string& version, const std::int64_t& wait_ms)
+  auto list_pages(const std::int64_t& limit)
+  auto list_items(const std::int64_t& limit)
+  std::vector<Speed> list_all(const std::int64_t& limit)
 struct SpeedsService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -39,7 +40,7 @@ func readMessageQueue(raw []byte) (messageQueue, error) {
 		return q, errors.New("messages: invalid inbox queue")
 	}
 	for _, ref := range q.Pointers {
-		if !agentHex(ref.Key, 32) || ref.Token == "" || ref.Alias {
+		if !oasetup.AgentHex(ref.Key, 32) || ref.Token == "" || ref.Alias {
 			return q, errors.New("messages: invalid inbox pointer")
 		}
 	}

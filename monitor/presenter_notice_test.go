@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"errors"
 	"strings"
 	"testing"
@@ -12,7 +14,7 @@ import (
 )
 
 // Architect popup ruling 2026-11-10, row 28: Setup the person started that
-// didn't finish is one notification with Set up engines; a removed permission is
+// didn't finish is one notification with Open Catalog; a removed permission is
 // no popup.
 func TestSetupThatDidNotFinishIsOneNoticeWithOpenSetup(t *testing.T) {
 	report := presenterResultReport(presentResult{Outcome: presentUnavailable, Err: providerConnectError("DeepSeek refused the key.")})
@@ -46,7 +48,7 @@ func TestSetupThatDidNotFinishIsOneNoticeWithOpenSetup(t *testing.T) {
 func TestPresenterNoticeOpensSetup(t *testing.T) {
 	q := presenterNoticeRequest(presenterNotice{Title: "DeepSeek not connected", Body: "The key was refused.", Action: noticeOpenSetup}, time.Now())
 	if !asks.ValidNotificationRequest(q) || !strings.HasPrefix(q.RequestRef.Key, presenterNoticePrefix) || len(q.Actions) != 1 ||
-		q.Actions[0].ID != noticeOpenSetup || q.Actions[0].Title != "Set up engines" || q.Actions[0].Activation != askclient.NotificationActivationApp {
+		q.Actions[0].ID != noticeOpenSetup || q.Actions[0].Title != "Open Catalog" || q.Actions[0].Activation != asksapi.NotificationActivationApp {
 		t.Fatalf("request %+v", q)
 	}
 	if plain := presenterNoticeRequest(presenterNotice{Title: "Couldn't save that permission", Body: "OpenCode will ask again."}, time.Now()); len(plain.Actions) != 0 || !asks.ValidNotificationRequest(plain) {
@@ -56,14 +58,14 @@ func TestPresenterNoticeOpensSetup(t *testing.T) {
 	saved := launchSetupPanel
 	launchSetupPanel = func() error { opened++; return nil }
 	t.Cleanup(func() { launchSetupPanel = saved })
-	record := askclient.NotificationRecord{Request: q}
+	record := asksapi.NotificationRecord{Request: q}
 	if handled, err := activatePresenterNotice(record, noticeOpenSetup); !handled || err != nil || opened != 1 {
 		t.Fatal(handled, err, opened)
 	}
 	if handled, err := activatePresenterNotice(record, "undo"); !handled || err == nil || opened != 1 {
 		t.Fatal("an unknown action ran", handled, err)
 	}
-	other := askclient.NotificationRecord{Request: askclient.NotificationRequest{RequestRef: askclient.RequestRef{Key: "oa-agent-update-x"}}}
+	other := asksapi.NotificationRecord{Request: asksapi.NotificationRequest{RequestRef: asksapi.RequestRef{Key: "oa-agent-update-x"}}}
 	if handled, _ := activatePresenterNotice(other, noticeOpenSetup); handled || opened != 1 {
 		t.Fatal("another owner's notice opened Setup")
 	}
@@ -72,7 +74,7 @@ func TestPresenterNoticeOpensSetup(t *testing.T) {
 // Row 19: the app's own question, "From <App>." and the inline publisher
 // line; the publisher and what closing does sit in the details.
 func TestAppChoiceReadsFromTheApp(t *testing.T) {
-	record := askclient.ChoiceRecord{ID: "c1", Asker: `C:\apps\opencode.exe`, Request: askclient.ChoiceRequest{Title: "Which model?", Options: []askclient.ChoiceOption{{ID: "a", Label: "Small"}}}}
+	record := asksapi.ChoiceRecord{ID: "c1", Asker: `C:\apps\opencode.exe`, Request: asksapi.ChoiceRequest{Title: "Which model?", Options: []asksapi.ChoiceOption{{ID: "a", Label: "Small"}}}}
 	view := trayChoiceView(record, nil)
 	if view.Title != "OpenAbstractions" || view.Instruction != "Which model?" || view.Content != "From opencode.\nPublisher not verified." || view.Footer != "" ||
 		!strings.Contains(view.Details, "Closing this window dismisses the request") {

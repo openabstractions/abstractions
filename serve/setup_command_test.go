@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -39,13 +40,13 @@ func TestSetupStepsOnlyAcceptsTheRegisteredRuntimeLocator(t *testing.T) {
 			options.endpoint = ""
 		}
 		machine, _, panel, err := setupRuntime(t.Context(), options, io.Discard, selectInstalled)
-		var usage *exitError
-		if !errors.As(err, &usage) || usage.code != exitUsage || machine != nil || panel != "" {
+		var usage *oasetup.ExitError
+		if !errors.As(err, &usage) || usage.Code != oasetup.ExitUsage || machine != nil || panel != "" {
 			t.Fatalf("unregistered alias selected an emitter: %q %v", panel, err)
 		}
 		options.runtimeProgram = installed
 		machine, _, panel, err = setupRuntime(t.Context(), options, io.Discard, selectInstalled)
-		want := identity.NormalizeSubjectProgram(filepath.Join(filepath.Dir(installed), oaProgramFiles([]string{oaPanelProgramStem})[0]))
+		want := identity.NormalizeSubjectProgram(filepath.Join(filepath.Dir(installed), oasetup.OaProgramFiles([]string{oasetup.OaPanelProgramStem})[0]))
 		if err != nil || machine == nil || panel != want {
 			t.Fatalf("registered runtime selected %q, want %q: %v", panel, want, err)
 		}

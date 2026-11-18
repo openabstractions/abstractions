@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -80,8 +81,8 @@ type adminConnectPathKey struct{}
 // withAdminConnectPath marks a registration on the applications@3 manifest
 // path whose held image an admin Connect entry may connect: on Linux the
 // root-only custody holds it, elsewhere its signature does.
-func withAdminConnectPath(ctx context.Context, h *heldApplicationManifest) context.Context {
-	return context.WithValue(ctx, adminConnectPathKey{}, runtime.GOOS == "linux" || h != nil && heldSigned(h))
+func withAdminConnectPath(ctx context.Context, h *oasetup.HeldApplicationManifest) context.Context {
+	return context.WithValue(ctx, adminConnectPathKey{}, runtime.GOOS == "linux" || h != nil && oasetup.HeldSigned(h))
 }
 
 func adminConnectPath(ctx context.Context) (eligible, marked bool) {

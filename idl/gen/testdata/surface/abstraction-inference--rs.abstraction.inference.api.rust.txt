@@ -225,6 +225,15 @@ pub enum ChatHistoryOutcome
   pub const ALL: [Self; 4]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum TimingOutcome
+  Available
+  Unknown
+  Invalid
+  Forbidden
+  Unavailable
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum PreloadOutcome
   Evaluated
   Loaded
@@ -355,6 +364,11 @@ pub enum AuditOutcome
   pub const ALL: [Self; 5]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod cost_basis
+  pub const REPORTED: &str
+  pub const LISTED: &str
+  pub const SUBSCRIPTION: &str
+  pub const ALL: [&str; 3]
 pub enum ProgramBudgetReadOutcome
   Page
   Invalid
@@ -698,6 +712,11 @@ pub struct ChatHistoryRead
   outcome: ChatHistoryOutcome
   window: ::std::option::Option<OAImported2>
   refusal: ::std::option::Option<OAImported1>
+pub struct Timing
+  load_ms: ::std::option::Option<i64>
+pub struct TimingRead
+  outcome: TimingOutcome
+  timing: ::std::option::Option<Timing>
 pub struct PreloadReply
   outcome: PreloadOutcome
   reason: ::std::string::String
@@ -947,6 +966,10 @@ pub struct RequestEntry
   unavailable_hosts: ::std::vec::Vec<::std::string::String>
   selection: ::std::string::String
   placement: ::std::option::Option<::std::string::String>
+  cost: ::std::option::Option<Cost>
+  cost_basis: ::std::option::Option<::std::string::String>
+  served_by: ::std::option::Option<ServedBy>
+  host_reason: ::std::string::String
 pub struct RequestPage
   outcome: AuditOutcome
   entries: ::std::vec::Vec<RequestEntry>
@@ -1038,6 +1061,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait Chat
   type Error
   fn start(&self, request: Request) -> ::std::result::Result<Admission, Self::Error>
@@ -1118,6 +1145,7 @@ pub trait Image
   fn start(&self, request: ImageRequest) -> ::std::result::Result<Admission, Self::Error>
   fn observe(&self, operation: ::std::string::String, cursor: i64, max_deltas: i64, max_bytes: i64, wait_ms: i64) -> ::std::result::Result<DeltaPage, Self::Error>
   fn cancel(&self, operation: ::std::string::String) -> ::std::result::Result<Cancellation, Self::Error>
+  fn get_timing(&self, operation: ::std::string::String) -> ::std::result::Result<TimingRead, Self::Error>
 pub struct ImageClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -1127,6 +1155,7 @@ pub trait ImageV2
   fn start(&self, request: ImageRequestV2) -> ::std::result::Result<AdmissionV2, Self::Error>
   fn observe(&self, operation: ::std::string::String, cursor: i64, max_deltas: i64, max_bytes: i64, wait_ms: i64) -> ::std::result::Result<DeltaPage, Self::Error>
   fn cancel(&self, operation: ::std::string::String) -> ::std::result::Result<Cancellation, Self::Error>
+  fn get_timing(&self, operation: ::std::string::String) -> ::std::result::Result<TimingRead, Self::Error>
 pub struct ImageV2Client<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -1158,7 +1187,7 @@ pub trait Operator
 pub struct OperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_operator_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<OperatorObservation,CallError<T::Error>>> + '_
+  pub fn observe_operator_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<OperatorObservation,ListError<CallError<T::Error>,OperatorObservation>>> + '_
 pub trait SelectionOperatorV2
   type Error
   fn read_effective(&self, name: ::std::string::String) -> ::std::result::Result<SelectionReadV2, Self::Error>
@@ -1262,6 +1291,10 @@ pub fn encode_chat_cancellation_document(v: &ChatCancellation) -> ::std::result:
 pub fn decode_chat_cancellation_document(data: &[u8]) -> ::std::result::Result<ChatCancellation, Refusal>
 pub fn encode_chat_history_read_document(v: &ChatHistoryRead) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_chat_history_read_document(data: &[u8]) -> ::std::result::Result<ChatHistoryRead, Refusal>
+pub fn encode_timing_document(v: &Timing) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_timing_document(data: &[u8]) -> ::std::result::Result<Timing, Refusal>
+pub fn encode_timing_read_document(v: &TimingRead) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_timing_read_document(data: &[u8]) -> ::std::result::Result<TimingRead, Refusal>
 pub fn encode_preload_reply_document(v: &PreloadReply) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_preload_reply_document(data: &[u8]) -> ::std::result::Result<PreloadReply, Refusal>
 pub fn encode_embed_request_document(v: &EmbedRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -1500,6 +1533,12 @@ pub mod internal
   pub fn decode_chat_history_read_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatHistoryRead, usize), super::Refusal>
   pub fn check_chat_history_read(v: &super::ChatHistoryRead, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_chat_history_read_at(v: &super::ChatHistoryRead, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_timing_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Timing, usize), super::Refusal>
+  pub fn check_timing(v: &super::Timing, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_timing_at(v: &super::Timing, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_timing_read_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::TimingRead, usize), super::Refusal>
+  pub fn check_timing_read(v: &super::TimingRead, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_timing_read_at(v: &super::TimingRead, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_preload_reply_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PreloadReply, usize), super::Refusal>
   pub fn check_preload_reply(v: &super::PreloadReply, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_preload_reply_at(v: &super::PreloadReply, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

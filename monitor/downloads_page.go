@@ -57,8 +57,8 @@ function dlFailure(r){return String((r.Failure||{}).Message||'').trim()}
 // unfinished, the whole size once done, nothing when no size is known.
 function dlSize(r){const p=r.Progress||{},total=Number(p.Total||0),done=Number(p.Done||0);if(dlFinished(r)&&r.State!=='failed'&&r.State!=='cancelled')return total>0?oaBytes(total):done>0?oaBytes(done):'';if(total>0&&done>0&&done<total)return oaBytes(done)+' of '+oaBytes(total);return total>0?oaBytes(total):''}
 // dlKept is what a stopped download keeps for Try again: "21.4 GB kept on
-// this computer".
-function dlKept(r){const n=Number(r.PartialBytes||0);return n>0?oaBytes(n)+' kept on this computer':''}
+// this PC".
+function dlKept(r){const n=Number(r.PartialBytes||0);return n>0?oaBytes(n)+' kept on this PC':''}
 // dlStopped is a download that ended without its file: Try again applies.
 function dlStopped(r){return r.State==='failed'||r.State==='cancelled'}
 // dlSource is where a finished download's bytes came from, in the
@@ -170,7 +170,7 @@ function dlArchiveGroup(row){const g=dlNode('section','oa-group'),h=document.cre
 function dlArchiveSet(s,top,end){const place=String(s.folder).split(/[\\\\/]+/).filter(Boolean).slice(-2).join(' › '),state=s.reachable===true?['Reachable'].concat(s.free>0?[oaBytes(s.free)+' free']:[]):s.reachable===false?['Not reachable now']:[];top.replaceChildren(dlArchiveGroup(dlArchiveRow(place,state.concat([s.keep===false?'Models are read from here first':'Models are saved here and read from here first']).join(' · '),'Change')));top.hidden=false;end.hidden=true}
 // dlArchive shows the stored setting at once, then asks the folder whether
 // it answers and how much room it has.
-async function dlArchive(){const top=el('downloads-archive-top'),end=el('downloads-archive-end');try{const s=await call('/settings/archive');if(s&&s.folder){dlArchiveSet(s,top,end);try{const probed=await call('/settings/archive?probe=1');if(probed&&probed.folder)dlArchiveSet(probed,top,end)}catch(e){console.warn('Downloads could not ask the network folder whether it answers')}}else{end.replaceChildren(dlArchiveGroup(dlArchiveRow('Not set','Choose a folder on your network, and models download once for every computer that uses it','Choose folder')));end.hidden=false;top.hidden=true}}catch(e){console.warn('Downloads could not read the network folder setting');top.hidden=true;end.hidden=true}}
+async function dlArchive(){const top=el('downloads-archive-top'),end=el('downloads-archive-end');try{const s=await call('/settings/archive');if(s&&s.folder){dlArchiveSet(s,top,end);try{const probed=await call('/settings/archive?probe=1');if(probed&&probed.folder)dlArchiveSet(probed,top,end)}catch(e){console.warn('Downloads could not ask the network folder whether it answers')}}else{end.replaceChildren(dlArchiveGroup(dlArchiveRow('Not set','Choose a folder on your network, and models download once for every PC that uses it','Choose folder')));end.hidden=false;top.hidden=true}}catch(e){console.warn('Downloads could not read the network folder setting');top.hidden=true;end.hidden=true}}
 dlArchive();
 el('downloads-clear').onclick=async()=>{await dlClear();oaSetStatus('downloads-clear-status','ok','The list is cleared. No files were deleted.')};
 // The list follows the account's jobs through the Panel's change long-poll

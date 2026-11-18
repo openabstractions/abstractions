@@ -66,6 +66,9 @@ type runtimePacking struct {
 	// store is the catalogue and admissions once the packer opened, which
 	// the inventory's refresh lists to the router (packagesHeld).
 	store atomic.Pointer[packageStore]
+	// recipes is every digest a recipe names, which the Storage page does
+	// not offer for cleanup; nil names none.
+	recipes func(context.Context) (map[string]bool, bool)
 }
 
 // packageStore is the runtime's open model store.

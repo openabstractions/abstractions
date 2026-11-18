@@ -216,18 +216,18 @@ func (f *groupFixture) works(ctx context.Context, c ModelController) []WorkIdent
 	return out
 }
 
-func (f *groupFixture) jobs(ctx context.Context, work WorkIdentity) *client.JobsClient {
+func (f *groupFixture) jobs(ctx context.Context, work WorkIdentity) *api.OperationControlClient {
 	f.t.Helper()
-	jobs, err := f.machine.RestoreJobs(ctx, work.OperationsBinding)
+	jobs, err := PublicTransfer{Machine: f.machine}.restore(ctx, work, work.OperationsBinding)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return jobs
+	return api.NewOperationControlClient(jobs.Transport()).WithContext(ctx)
 }
 
 func (f *groupFixture) observe(ctx context.Context, work WorkIdentity) api.OperationSnapshot {
 	f.t.Helper()
-	v, err := f.jobs(ctx, work).ObserveWork(ctx, api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt})
+	v, err := f.jobs(ctx, work).ObserveWork(api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt})
 	if err != nil || v.Outcome != api.ObservationOutcomeObserved || v.Snapshot == nil {
 		f.t.Fatalf("observe %s: %+v %v", work.Key, v, err)
 	}
@@ -278,7 +278,7 @@ func TestThreeFileModelInstallKilledAndResumedAppearsOnceAndComplete(t *testing.
 	}
 	works := f.works(ctx, c)
 	root := works[0]
-	tree, err := f.jobs(ctx, root).Tree(ctx, api.RequestIdentity{Key: root.Key, HistoryEpoch: root.HistoryEpoch})
+	tree, err := f.jobs(ctx, root).Tree(api.RequestIdentity{Key: root.Key, HistoryEpoch: root.HistoryEpoch})
 	if err != nil || tree.Outcome != api.ObservationOutcomeObserved || len(tree.Nodes) != 3 || tree.Nodes[0].Group == "" {
 		t.Fatalf("the install is not one group under its first file: %+v %v", tree, err)
 	}
@@ -358,7 +358,7 @@ func TestThreeFileModelInstallKilledAndResumedAppearsOnceAndComplete(t *testing.
 	if !slices.Equal(f.catalog, []string{f.plan.Model}) {
 		t.Fatalf("catalogue after the install: %v", f.catalog)
 	}
-	tree, err = f.jobs(ctx, root).Tree(ctx, api.RequestIdentity{Key: root.Key, HistoryEpoch: root.HistoryEpoch})
+	tree, err = f.jobs(ctx, root).Tree(api.RequestIdentity{Key: root.Key, HistoryEpoch: root.HistoryEpoch})
 	if err != nil || len(tree.Nodes) != 3 || tree.Progress.Total != f.plan.DownloadBytes || tree.Progress.Done != tree.Progress.Total {
 		t.Fatalf("the install's combined progress: %+v %v", tree, err)
 	}

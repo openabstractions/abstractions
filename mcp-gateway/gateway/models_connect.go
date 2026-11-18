@@ -55,24 +55,19 @@ func addModelsConnectTool(server *mcp.Server, backend ModelsConnectBackend, boun
 		})
 }
 
-type modelsConnectPermission interface {
-	permissionQuestionObserver
-	RequestContext(context.Context, askswire.PermissionIntent) (askswire.PermissionObservation, error)
-}
-
 func (o *OA) ModelsConnect(ctx context.Context, in ModelsConnectInput) (ModelsConnectOutput, error) {
 	client, err := o.machine.ResolveRouter(ctx, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: []string{router.GuaranteeProviderSetup}})
 	if err != nil {
 		return ModelsConnectOutput{Outcome: "unavailable", Reason: "provider_setup_unsupported"}, nil
 	}
-	return connectModels(ctx, in, func(ctx context.Context) (modelsConnectPermission, error) {
+	return connectModels(ctx, in, func(ctx context.Context) (*askswire.PermissionApplicationClient, error) {
 		return o.machine.ResolveAsksPermission(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	}, func(ctx context.Context) (routerwire.HostsSnapshot, error) {
-		return client.HostsContext(ctx, true)
+		return client.WithContext(ctx).Hosts(true)
 	})
 }
 
-func connectModels(ctx context.Context, in ModelsConnectInput, permission func(context.Context) (modelsConnectPermission, error), hosts func(context.Context) (routerwire.HostsSnapshot, error)) (ModelsConnectOutput, error) {
+func connectModels(ctx context.Context, in ModelsConnectInput, permission func(context.Context) (*askswire.PermissionApplicationClient, error), hosts func(context.Context) (routerwire.HostsSnapshot, error)) (ModelsConnectOutput, error) {
 	binding, err := hostedcatalogue.Select(in.Provider)
 	if err != nil {
 		return ModelsConnectOutput{Outcome: "invalid", Reason: "provider"}, nil
@@ -87,7 +82,7 @@ func connectModels(ctx context.Context, in ModelsConnectInput, permission func(c
 	}
 	key := "models-connect-" + hex.EncodeToString(nonce[:])
 	selection := rwire.PermissionSelection{Permission: rwire.PermissionKey{Action: credentials.ActionApply, ResourceProfile: rights.LegacyExactResourceProfile}, Selector: rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: []byte(credentials.ResourceFor(binding.Credential))}}
-	out, err := client.RequestContext(ctx, askswire.PermissionIntent{RequestKey: key, Selection: &selection})
+	out, err := client.WithContext(ctx).Request(askswire.PermissionIntent{RequestKey: key, Selection: &selection})
 	if err != nil {
 		return ModelsConnectOutput{Outcome: "unknown", Reason: "permission_request_unknown"}, nil
 	}

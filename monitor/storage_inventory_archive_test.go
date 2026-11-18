@@ -23,6 +23,7 @@ func TestStorageInventoryNamesTheDownloadArchiveAndCountsItNowhere(t *testing.T)
 		Stores:  []content.Store{{Name: "oa-models"}, {Name: archive.StoreName}},
 		Objects: []content.ObjectHolders{object("oa-models", "oa-models/"+digest), object(archive.StoreName, "models/llama.gguf")},
 	}}}
+	offerDigests(t, digest)
 	view, err := readStorageInventory(context.Background(), f)
 	if err != nil {
 		t.Fatal(err)

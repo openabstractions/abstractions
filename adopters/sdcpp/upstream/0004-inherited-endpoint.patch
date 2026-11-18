@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 4/4] server : serve on a listening socket inherited from the
+ launcher
+
+--listen-ip oa-endpoint:<N> names a listening AF_UNIX socket the launching
+process created and handed down, beside a handle to the launcher itself.
+sd-server serves HTTP on it with Server::listen_on_socket and opens no
+socket of its own. A connection is kept only while the launcher runs and
+the kernel's peer process id equals the launcher's.
+
+The checks come from the receiver headers SD_OA_INCLUDE names; with the
+option unset the server builds and listens as before.
+---
+ examples/server/CMakeLists.txt |  8 +++++
+ examples/server/main.cpp       | 37 +++++++++++++++++++--
+ examples/server/oa_endpoint.h  | 60 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 103 insertions(+), 2 deletions(-)
+ create mode 100644 examples/server/oa_endpoint.h
+
+diff --git a/examples/server/CMakeLists.txt b/examples/server/CMakeLists.txt
+index 5c462258bc1eec42afba235fe4cbe4ac84028e44..607032edf29998c21c93f5d5cbd59a43854762fb 100644
+--- a/examples/server/CMakeLists.txt
++++ b/examples/server/CMakeLists.txt
+@@ -88,6 +88,14 @@ else()
+     message(STATUS "HAVE_INDEX_HTML disabled")
+ endif()
+ 
++# OA: the folder holding OA's receiver headers (abstraction/ipc/receiver.hpp).
++# Set, sd-server serves --listen-ip oa-endpoint:<N> (oa_endpoint.h).
++set(SD_OA_INCLUDE "" CACHE PATH "OA's receiver headers")
++if(SD_OA_INCLUDE)
++    target_include_directories(${TARGET} PRIVATE "${SD_OA_INCLUDE}")
++    target_compile_definitions(${TARGET} PRIVATE SD_OA_ENDPOINT)
++endif()
++
+ install(TARGETS ${TARGET} RUNTIME)
+ target_link_libraries(${TARGET} PRIVATE stable-diffusion ${CMAKE_THREAD_LIBS_INIT})
+ if(SD_WEBP)
+diff --git a/examples/server/main.cpp b/examples/server/main.cpp
+index 77e0c367376a9f465fbcfa733d1fe608de9b4bd8..59092ab1b3e918362f4574e1d646f25c35e092fa 100644
+--- a/examples/server/main.cpp
++++ b/examples/server/main.cpp
+@@ -5,6 +5,10 @@
+ #include <thread>
+ #include <vector>
+ 
++#ifdef SD_OA_ENDPOINT
++#include "oa_endpoint.h"
++#endif
++
+ #include "httplib.h"
+ 
+ #include "async_jobs.h"
+@@ -89,6 +93,18 @@ int main(int argc, const char** argv) {
+         register_model_file("hires upscaler", svr_params.hires_upscaler_name, svr_params.hires_upscaler_path);
+     }
+ 
++#ifdef SD_OA_ENDPOINT
++    oa_endpoint::Endpoint endpoint{};
++    if (oa_endpoint::named(svr_params.listen_ip)) {
++        try {
++            endpoint = oa_endpoint::adopt(svr_params.listen_ip);
++        } catch (const std::exception& e) {
++            LOG_ERROR("%s", e.what());
++            return 1;
++        }
++    }
++#endif
++
+     LOG_DEBUG("version: %s", version_string().c_str());
+     LOG_DEBUG("%s", sd_get_system_info());
+     LOG_DEBUG("%s", svr_params.to_string().c_str());
+@@ -155,8 +171,25 @@ int main(int argc, const char** argv) {
+     register_sdapi_endpoints(svr, runtime);
+     register_sdcpp_api_endpoints(svr, runtime);
+ 
+-    LOG_INFO("listening on: http://%s:%d\n", svr_params.listen_ip.c_str(), svr_params.listen_port);
+-    svr.listen(svr_params.listen_ip, svr_params.listen_port);
++#ifdef SD_OA_ENDPOINT
++    if (endpoint.launcher) {
++        const oa_endpoint::Launcher& launcher = *endpoint.launcher;
++        LOG_INFO("listening on: %s for process %llu\n", svr_params.listen_ip.c_str(),
++                 static_cast<unsigned long long>(launcher.pid()));
++        svr.listen_on_socket(endpoint.listener, [&launcher](oa_endpoint::Socket c) {
++            std::uint64_t peer = 0;
++            if (oa_endpoint::admits(launcher, c, peer)) {
++                return true;
++            }
++            LOG_WARN("refused a connection from process %llu", static_cast<unsigned long long>(peer));
++            return false;
++        });
++    } else
++#endif
++    {
++        LOG_INFO("listening on: http://%s:%d\n", svr_params.listen_ip.c_str(), svr_params.listen_port);
++        svr.listen(svr_params.listen_ip, svr_params.listen_port);
++    }
+ 
+     {
+         std::lock_guard<std::mutex> lock(async_job_manager.mutex);
+diff --git a/examples/server/oa_endpoint.h b/examples/server/oa_endpoint.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..83120e9cf125ba063440b775fff958152c1eb753
+--- /dev/null
++++ b/examples/server/oa_endpoint.h
+@@ -0,0 +1,60 @@
++#pragma once
++// OA: sd-server on its launcher's inherited endpoint. --listen-ip
++// oa-endpoint:<N> names a listening AF_UNIX socket the launcher created and
++// handed over beside a handle to itself (ABSTRACTION_LAUNCHER); sd-server
++// serves HTTP on it and opens no socket of its own. A connection is kept
++// only when the kernel's peer process id equals the launcher's while the
++// launcher still runs. The checks are OA's receiver's
++// (abstraction/ipc/receiver.hpp; provider kit KIT-PK4).
++#include <abstraction/ipc/receiver.hpp>
++
++#include <cstdint>
++#include <memory>
++#include <string>
++
++namespace oa_endpoint {
++
++constexpr const char* kPrefix = "oa-endpoint:";
++
++using Launcher = abstraction::ipc::receiver_detail::Launcher;
++using Socket   = abstraction::ipc::receiver_detail::Socket;
++
++inline bool named(const std::string& listen_ip) {
++    return listen_ip.rfind(kPrefix, 0) == 0;
++}
++
++struct Endpoint {
++    Socket listener;
++    std::unique_ptr<Launcher> launcher;
++};
++
++// Takes the inherited listener and the launcher. Throws
++// abstraction::ipc::ReceiverError when the argument names no listening
++// AF_UNIX stream socket or the launcher is not named as the receiver
++// requires.
++inline Endpoint adopt(const std::string& listen_ip) {
++    namespace d = abstraction::ipc::receiver_detail;
++#ifdef _WIN32
++    WSADATA data;
++    if (::WSAStartup(MAKEWORD(2, 2), &data) != 0) throw abstraction::ipc::ReceiverError("oa-endpoint: WSAStartup failed");
++#endif
++    Endpoint e{d::parse_endpoint(listen_ip), std::make_unique<Launcher>()};
++    d::check_listener(e.listener);
++#ifdef _WIN32
++    if (!::SetHandleInformation(reinterpret_cast<HANDLE>(e.listener), HANDLE_FLAG_INHERIT, 0))
++        throw abstraction::ipc::ReceiverError("oa-endpoint: the inherited endpoint cannot be configured");
++#else
++    const int flags = ::fcntl(e.listener, F_GETFD);
++    if (flags < 0 || ::fcntl(e.listener, F_SETFD, flags | FD_CLOEXEC) != 0)
++        throw abstraction::ipc::ReceiverError("oa-endpoint: the inherited endpoint cannot be configured");
++#endif
++    return e;
++}
++
++// Whether the accepted connection c is the launcher's.
++inline bool admits(const Launcher& launcher, Socket c, std::uint64_t& peer) {
++    peer = 0;
++    return abstraction::ipc::receiver_detail::peer_pid(c, peer) && peer == launcher.pid() && launcher.present();
++}
++
++}  // namespace oa_endpoint

@@ -1,12 +1,15 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,16 +19,20 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-facade/go/probe"
 	"github.com/openabstractions/abstraction-identity/listen"
+	rightsapi "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
 type fakePermissionOperator struct {
 	mu           sync.Mutex
-	details      askclient.TypedPermissionDetails
+	details      asksapi.TypedPermissionDetails
 	err          error
 	answers      []string
 	beforeAnswer func()
-	list         func() ([]askclient.RecordMetadata, error)
+	// afterAnswer runs once the answer is recorded, before its reply; a
+	// non-nil error it returns is the reply lost in place of the decision.
+	afterAnswer func() error
+	list        func() ([]askclient.RecordMetadata, error)
 	// changes, when set, is the operator@1 feed an answer commits to.
 	changes *fakeFeed
 }
@@ -50,7 +57,7 @@ func (o *fakePermissionOperator) ListAllPermissionsContext(ctx context.Context) 
 	return page.Records, nil
 }
 
-func (o *fakePermissionOperator) ReadPermissionDetailsContext(context.Context, string) (askclient.TypedPermissionDetails, error) {
+func (o *fakePermissionOperator) ReadPermissionDetailsContext(context.Context, string) (asksapi.TypedPermissionDetails, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	v, err := typedpermission.ClonePermissionDetails(o.details)
@@ -85,7 +92,15 @@ func (o *fakePermissionOperator) AnswerPermissionIfPendingContext(_ context.Cont
 	answerer := askclient.AnswererOperator
 	o.details.Question.Question.AnsweredBy = &answerer
 	if o.changes != nil {
-		o.changes.note(id, askclient.OccurrenceStateAnswered)
+		o.changes.note(id, asksapi.OccurrenceStateAnswered)
+	}
+	if after := o.afterAnswer; after != nil {
+		o.mu.Unlock()
+		err := after()
+		o.mu.Lock()
+		if err != nil {
+			return askclient.OperatorDecision{}, err
+		}
 	}
 	return askclient.OperatorDecision{Outcome: askclient.OperatorDecisionOutcomeAnswered, Record: &record}, nil
 }
@@ -110,7 +125,7 @@ type fakePermissionRules struct {
 func (o *fakePermissionOperator) release() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.details = askclient.TypedPermissionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeUnknown}}}
+	o.details = asksapi.TypedPermissionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeUnknown}}}
 }
 
 func (r *fakePermissionRules) UndoPermissionEffectContext(_ context.Context, expected, id string) (rightsclient.SelectorEdit, error) {
@@ -147,7 +162,7 @@ func (r *fakePermissionRules) ApplyPermissionAllowContext(_ context.Context, exp
 	return rightsclient.SelectorEdit{Outcome: outcome, Revision: "applied-revision"}, nil
 }
 
-func typedNativeFixture(t *testing.T, all, bundle bool) (askclient.RecordMetadata, askclient.TypedPermissionDetails) {
+func typedNativeFixture(t *testing.T, all, bundle bool) (askclient.RecordMetadata, asksapi.TypedPermissionDetails) {
 	t.Helper()
 	record := pendingFixture()
 	record.Key = asks.TypedPermissionKey
@@ -161,8 +176,8 @@ func typedNativeFixture(t *testing.T, all, bundle bool) (askclient.RecordMetadat
 	if bundle {
 		operations = []string{"Use", "Read secret value", "Read metadata", "Create", "Rotate", "Revoke"}
 	}
-	effect := rightsclient.PermissionEffect{Subject: rightsclient.Subject{Account: "S-1-5-21-test", Program: record.About}}
-	display := askclient.PermissionDisplay{}
+	effect := rightsapi.PermissionEffect{Subject: rightsclient.Subject{Account: "S-1-5-21-test", Program: record.About}}
+	display := asksapi.PermissionDisplay{}
 	for index, operation := range operations {
 		selected := selector
 		selected.Target = slices.Clone(selector.Target)
@@ -175,7 +190,7 @@ func typedNativeFixture(t *testing.T, all, bundle bool) (askclient.RecordMetadat
 		if operation == "Read secret value" {
 			disclosure = "Exports the raw secret value to this app. The app can copy it and use it elsewhere."
 		}
-		display.Selections = append(display.Selections, askclient.PermissionDisplaySelection{Operation: operation,
+		display.Selections = append(display.Selections, asksapi.PermissionDisplaySelection{Operation: operation,
 			Target: "Saved app secret “alpha”", Collection: "saved app secrets", AllEffect: "Includes every current and future saved app secret. Runtime-managed keys are excluded.", Disclosure: disclosure})
 	}
 	if bundle {
@@ -183,7 +198,7 @@ func typedNativeFixture(t *testing.T, all, bundle bool) (askclient.RecordMetadat
 		display.BundleLabel = "Full control"
 		display.BundleDisclosure = "Includes these six operations. Later operations require new consent."
 	}
-	details := askclient.TypedPermissionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeFound,
+	details := asksapi.TypedPermissionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeFound,
 		Record: &record, PublisherTrusted: true, Publisher: "Recorded Publisher", ProgramDescription: "Recorded App"}}, Effect: &effect,
 		EffectDigest: asks.PermissionEffectDigest(effect), Origin: "application", Purpose: "App-supplied purpose claims administrator access and a different secret.", Display: &display}
 	if !asks.ValidTypedPermission(asks.TypedPermission{Effect: effect, Digest: details.EffectDigest, Origin: details.Origin, Purpose: details.Purpose, Display: display}) {
@@ -345,8 +360,8 @@ func (o *feedOnlyOperator) ReadQuestionAskerContext(context.Context, string) (as
 	return askclient.QuestionAsker{}, o.legacy()
 }
 
-func (o *feedOnlyOperator) ReadQuestionContentContext(context.Context, string) (askclient.QuestionContent, error) {
-	return askclient.QuestionContent{}, o.legacy()
+func (o *feedOnlyOperator) ReadQuestionContentContext(context.Context, string) (asksapi.QuestionContent, error) {
+	return asksapi.QuestionContent{}, o.legacy()
 }
 
 func (o *feedOnlyOperator) ReadAttributedQuestionContext(context.Context, string) (askclient.AttributedQuestion, error) {
@@ -424,10 +439,15 @@ func TestTypedNativeLogsOnlyIncompleteAllowEffects(t *testing.T) {
 		record.ID = strings.Repeat(string(rune('a'+i)), 32)
 		details.Question.Question.Record = &record
 		operator := &fakePermissionOperator{details: details}
-		rules := &fakePermissionRules{outcome: c.edit, err: c.err}
-		presenter := nativeTypedPresenter(unlockedSession(), &fakeSurface{option: c.option}, operator, rules)
+		// A save that fails with no outcome ends unconfirmed only when the
+		// presenter stops before it tries again.
+		ctx, session, rules := stopAfterFailedSave(t, &fakePermissionRules{outcome: c.edit, err: c.err})
+		if c.err == nil {
+			rules.onApply = nil
+		}
+		presenter := nativeTypedPresenter(session, &fakeSurface{option: c.option}, operator, rules)
 		presenter.permissionFailures = pending
-		result := presenter.present(t.Context(), record)
+		result := presenter.present(ctx, record)
 		report := presenterResultReport(result)
 		if c.outcome == "" {
 			if report.OpenQuestions {
@@ -611,7 +631,7 @@ func TestTypedNativeDismissesChangedDisplayAndDefersAcrossLock(t *testing.T) {
 			operator.mu.Lock()
 			operator.details.Display.Selections[0].AllEffect = "A changed collection effect."
 			operator.mu.Unlock()
-			questions.note(record.ID, askclient.OccurrenceStatePending)
+			questions.note(record.ID, asksapi.OccurrenceStatePending)
 		}}
 		presenter := nativeTypedPresenter(session, surface, operator, &fakePermissionRules{})
 		questions = operator.observedBy(presenter)
@@ -630,11 +650,12 @@ func TestTypedNativeRechecksSessionAfterAnswerResolution(t *testing.T) {
 	record, details := typedNativeFixture(t, true, true)
 	operator := &fakePermissionOperator{details: details}
 	session := unlockedSession()
-	presenter := nativeTypedPresenter(session, &fakeSurface{option: "allow"}, operator, &fakePermissionRules{})
-	calls := 0
+	// The session changes as the answer resolves its operator, after the
+	// window closed and before the answer is sent.
+	var answering atomic.Bool
+	presenter := nativeTypedPresenter(session, &fakeSurface{option: "allow", during: func() { answering.Store(true) }}, operator, &fakePermissionRules{})
 	presenter.permissions = func(context.Context) (presenterPermissionOperator, error) {
-		calls++
-		if calls == 3 {
+		if answering.CompareAndSwap(true, false) {
 			session.revision.Add(1)
 		}
 		return operator, nil
@@ -653,7 +674,7 @@ func TestTypedPermissionObservationReadsOnlyTypedRecords(t *testing.T) {
 	questions := &fakeOperator{}
 	permission := &fakePermissionOperator{details: details}
 	permissions := func(context.Context) (presenterPermissionOperator, error) { return permission, nil }
-	questions.noteKind(record.ID, askclient.OccurrenceKindPermission, askclient.OccurrenceStatePending)
+	questions.noteKind(record.ID, asksapi.OccurrenceKindPermission, asksapi.OccurrenceStatePending)
 	observed, err := observeTray(t.Context(), questions, permissions, "0", 0, nil)
 	if err != nil || len(observed.fresh) != 1 || observed.fresh[0].ID != record.ID || observed.next != "1" {
 		t.Fatalf("observed=%+v %v", observed, err)

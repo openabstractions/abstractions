@@ -141,9 +141,9 @@ func TestRustAdoptEmitsStartIntoTheFacadeCrate(t *testing.T) {
 	for _, want := range []string{
 		"#[cfg(feature = \"native\")]\npub fn start(program: &str) -> Result<Started, Box<Error<abstraction_facade_native::TransportError>>>",
 		"pub fn start_with<C>(machine: Machine<C>, program: &str) -> Result<Started, Box<Error<TransportError<C>>>>",
-		"ResolvedSink::resolve(machine.clone(), vec![], Scope::Local).map_err(Box::new)?",
-		`machine.resolve_service("example.log/crash@1", vec![], Scope::Local)`,
-		"CrashReporterClient::new(binding).install_crash_hook(program);",
+		"pub fn check(&self, deadline: Option<Instant>) -> Result<(), CheckError>",
+		`self.machine.resolve_service("example.log/crash@1", vec![], Scope::Local)`,
+		"CrashReporterClient::new(CrashTransport(crash)).install_crash_hook(program);",
 		"pub fn info(&self, message: &str, attrs: &[(&str, &str)]) -> bool",
 		"const CRASH_FLUSH: Duration = Duration::from_millis(crate::logging::CRASH_FLUSH_TIMEOUT_MS as u64);",
 		"self.log(crate::logging::LEVEL_DEBUG, message, attrs)",

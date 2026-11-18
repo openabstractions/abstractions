@@ -6,7 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
+	"maps"
+
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +39,7 @@ func TestApplicationAgentEnrollmentProductionScopeSurvivesBookReloadAndRetry(t *
 	agent1478Register(t, run, "scope-agent", run.f.answerer.Program)
 	view := agent1478Set(t, run, "scope-agent", "", true)
 	question := agent1478Question(t, run, "scope-agent") // Actual on-disk Book reload.
-	if !question.Pending() || question.Key != asks.AgentEnrollmentKey {
+	if !question.Pending() || question.Key != asks.ConnectKey {
 		t.Fatal("pending occurrence changed")
 	}
 	run.d.mu.Lock()
@@ -63,7 +67,7 @@ func expireAgentQuestionFixture(t *testing.T, run *selfRegisteredRun) {
 	// question is answered, and no live account data is used. Its slots are
 	// short: a slot longer than asks' bound refuses the ask without writing,
 	// and a long temporary folder made the fixture's program path that long.
-	asked, outcome, err := run.f.a.book.AskApplicationFrom("fixture-expiry", "runtime", "expiry-cleanup", asks.SelfRegisteredNoRequestsKey, map[string]string{"program": "expiry-fixture.exe", "title": "Expiry fixture"}, listen.Seen{}, asks.Publisher{})
+	asked, outcome, err := run.f.a.book.AskApplicationFrom("fixture-expiry", "runtime", "expiry-cleanup", asks.ConnectKey, map[string]string{"program": "expiry-fixture.exe", "title": "Expiry fixture", "name": "expiry", "requests": "", "purposes": ""}, listen.Seen{}, asks.Publisher{})
 	if err != nil || asked.ID == "" {
 		t.Fatal("expiry fixture ask was not written", outcome, err)
 	}
@@ -171,11 +175,12 @@ func agent1478Question(t *testing.T, run *selfRegisteredRun, name string) asks.R
 	if err != nil || !found {
 		t.Fatal("missing agent question", err)
 	}
-	if r.Key != asks.AgentEnrollmentKey {
+	if r.Key != asks.ConnectKey {
 		t.Fatal("wrong question", r)
 	}
 	return r
 }
+
 // agent1478Wait waits until name's agent mark reads state, at most until the
 // test's wait deadline: a person answer applies on the questions follower.
 func agent1478Wait(t *testing.T, run *selfRegisteredRun, name, state string) {
@@ -252,10 +257,10 @@ func TestApplicationAgentOpenCodeKeepReceiptUsesExistingPersonAnswerOwner(t *tes
 	agent1478Register(t, run, name, run.f.answerer.Program)
 	pending := agent1478Set(t, run, name, "", true)
 	question := agent1478Question(t, run, name)
-	if question.Key != asks.AgentEnrollmentKey || question.AnsweredBy != "" {
+	if question.Key != asks.ConnectKey || question.AnsweredBy != "" {
 		t.Fatal(question)
 	}
-	answer(t, run.f, question.ID, "refuse")
+	answer(t, run.f, question.ID, "not_now")
 	agent1478Wait(t, run, name, "none")
 	declined := run.d.readAgentEnrollment(run.ctx, run.f.panel, name)
 	if declined.Enrollment == nil || declined.Enrollment.State != applications.AgentEnrollmentStateNone {
@@ -444,7 +449,7 @@ func TestApplicationAgentEnrollmentPendingRestartRefusalAndReplacement(t *testin
 				return
 			}
 			if variant == "refuse" {
-				answer(t, run.f, q.ID, "refuse")
+				answer(t, run.f, q.ID, "not_now")
 				agent1478Wait(t, run, "agent", "none")
 				return
 			}
@@ -489,7 +494,7 @@ func TestApplicationAgentEnrollmentV3DisableDoesNotRestoreOldApproval(t *testing
 func TestApplicationAgentEnrollmentReadsOneRegistrationSnapshot(t *testing.T) {
 	run := agent1478Fixture(t)
 	var decodes atomic.Int32
-	decode := func(raw []byte, program string, held *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+	decode := func(raw []byte, program string, held *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
 		decodes.Add(1)
 		return registration1459Decoder(raw, program, held)
 	}
@@ -555,7 +560,7 @@ func TestApplicationAgentEnrollmentRecoversAnsweredAdmissionBeforeQuestionPublic
 			}
 			// Reproduce the actual two-owner crash interval: Asks commits its
 			// deterministic occurrence and answers it before metadata has its ID.
-			q, out, err := actualBook.AskApplicationFrom(agentEnrollmentScope(run.f.a.scope, m.RegistrationRevision), run.f.a.display, "agent-enrollment:"+m.RegistrationRevision, asks.AgentEnrollmentKey, map[string]string{"program": selfRegisteredSlot(m.Program), "title": selfRegisteredTitle(v)}, listen.Seen{Why: "explicit operator request for person-kept native agent enrollment"}, m.publisher())
+			q, out, err := actualBook.AskApplicationFrom(agentEnrollmentScope(run.f.a.scope, m.RegistrationRevision), run.f.a.display, "agent-enrollment:"+m.RegistrationRevision, asks.ConnectKey, map[string]string{"program": selfRegisteredSlot(m.Program), "title": selfRegisteredTitle(v), "name": selfRegisteredSlot("agent"), "requests": "", "purposes": "", "digest": run.d.manifestDigest(run.ctx, "agent")}, listen.Seen{Why: "explicit operator request for person-kept native agent enrollment"}, m.publisher())
 			if err != nil || out != "pending" {
 				t.Fatal(q, out, err)
 			}
@@ -613,5 +618,120 @@ func TestApplicationAgentEnrollmentReadAppliesTheRecordedAnswer(t *testing.T) {
 	answer(t, run.f, q.ID, "keep")
 	if got := run.d.readAgentEnrollment(run.ctx, run.f.panel, "agent"); got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
 		t.Fatal("the first read after the answer", got)
+	}
+}
+
+// A register whose rights decision fails answers unavailable and names the
+// rights check as its reason.
+func TestRegisterUnavailableNamesTheRightsCheck(t *testing.T) {
+	run := agent1478Fixture(t)
+	run.d.decide = func(context.Context, rights.Subject, string, string) (bool, error) {
+		return false, errors.New("rights store busy")
+	}
+	got := run.d.register(run.ctx, run.f.panel, wire.ApplicationDescriptor{Name: "busy-agent", Title: "Fixture agent", Program: run.f.answerer.Program})
+	if got.Outcome != wire.ApplicationOutcomeUnavailable || got.Reason != "rights" {
+		t.Fatalf("register during a failed rights decision answered %+v", got)
+	}
+}
+
+// A Panel enrollment that races the person's Connect answers applied when the
+// Connect enrolled the image the Panel asked about, and conflict when it
+// enrolled other bytes at the same path. The Panel's own question closes in
+// both cases.
+func TestEnrollmentRacingAConnectComparesTheEnrolledImage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hash func(string) string
+		want applications.Outcome
+	}{
+		{"same image", func(h string) string { return h }, applications.OutcomeApplied},
+		{"other bytes", func(string) string { return strings.Repeat("b", 64) }, applications.OutcomeConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := agent1478Fixture(t)
+			agent1478Register(t, run, "race-agent", run.f.answerer.Program)
+			var raised string
+			before := selfRegisteredQuestionRaised
+			t.Cleanup(func() { selfRegisteredQuestionRaised = before })
+			selfRegisteredQuestionRaised = func(_, question string) {
+				raised = question
+				// The person's Connect lands between the Panel's pending mark
+				// and its question.
+				if !run.d.lock(run.ctx) {
+					t.Error("directory lock")
+					return
+				}
+				defer run.d.unlock()
+				if err := run.d.withRegistrationStorageLocked(run.ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+					marks, base, err := run.d.readSelfMarksAtDescriptorLocked(run.ctx)
+					if err != nil {
+						return err
+					}
+					m := marks["race-agent"]
+					if m.Agent == nil {
+						return errors.New("no agent mark")
+					}
+					// The mark Turn on writes for the person's Connect.
+					agent := *m.Agent
+					agent.State, agent.ImageHash = "enrolled", tc.hash(agent.ImageHash)
+					agent.Basis, agent.AnsweredMs = agentBasisTurnOn, time.Now().UnixMilli()
+					agent.TurnedOnBy, agent.TurnedOnRevision = "the person's Connect", m.RegistrationRevision
+					m.Agent, m.Question = &agent, ""
+					next := maps.Clone(marks)
+					next["race-agent"] = m
+					run.d.selfBase = base
+					return run.d.persistUnconfirmedAtDescriptorLocked(run.ctx, next, legacy)
+				}); err != nil {
+					t.Error("the racing Connect:", err)
+				}
+			}
+			got := run.d.setAgentEnrollment(run.ctx, run.f.panel, applications.AgentEnrollmentRequest{Application: "race-agent", Enabled: true})
+			if raised == "" {
+				t.Fatal("the enrollment raised no question; the race never ran")
+			}
+			if got.Outcome != tc.want {
+				t.Fatalf("outcome %+v, want %s", got, tc.want)
+			}
+			if tc.want == applications.OutcomeApplied && (got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled) {
+				t.Fatalf("applied without the enrolled view: %+v", got)
+			}
+			// A retired question leaves the Book.
+			r, found, err := run.f.a.book.ApplicationRecord(raised)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found && r.Pending() {
+				t.Fatal("the Panel's question stays open after the Connect")
+			}
+		})
+	}
+}
+
+// The person's Connect answers the app's open connect question under the
+// Book's edit lock, with a check that reads the Book again, as the carried
+// out Allow of another connect question does: the press answers it and the
+// Book stays free.
+func TestPressAnswersAConnectQuestionWithACheckThatReadsTheBook(t *testing.T) {
+	run := agent1478Fixture(t)
+	agent1478Register(t, run, "press-agent", run.f.answerer.Program)
+	agent1478Set(t, run, "press-agent", "", true)
+	q := agent1478Question(t, run, "press-agent")
+	authorize := func() error {
+		_, _, err := run.f.a.book.ApplicationRecord(q.ID)
+		return err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run.f.a.answerConnectByPress(run.f.answerer.Program, "press-agent", authorize)
+	}()
+	select {
+	case <-done:
+	case <-testWait(t):
+		t.Fatal("the press blocked on the Book its own check reads")
+	}
+	r, found, err := run.f.a.book.ApplicationRecord(q.ID)
+	if err != nil || !found || r.Pending() || r.Option != "keep" {
+		t.Fatalf("the press left the connect question %+v (found %v, %v)", r, found, err)
 	}
 }

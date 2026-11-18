@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -27,7 +27,7 @@ import (
 // use's question. Native application startup is requested from Apps.
 
 // picturePermissionRulesFor is the same rule set on another picture engine's
-// host (setup.PictureHost), for the setup step's engine on this computer.
+// host (setup.PictureHost), for the setup step's engine on this PC.
 func picturePermissionRulesFor(host string) ([]setup.ApprovedRule, error) {
 	if !isPictureEngineHost(host) {
 		return nil, fmt.Errorf("%q is not a picture engine host", host)
@@ -79,7 +79,7 @@ func permissionSentence(rule setup.ApprovedRule, use permissionUse) (string, err
 	case use == usePictures && rule.Action == grants.ContentReadAction && rule.Resource == "output:image":
 		return asks.SetupPermissionWords("read_pictures"), nil
 	case use == useChat && rule.Action == inference.ActionComplete && rule.Resource == inference.ResourceHost(setup.ChatHost):
-		return "Chat with the coding model Setup set up on this computer.", nil
+		return "Chat with the coding model Setup set up on this PC.", nil
 	}
 	return "", fmt.Errorf("no sentence states %s on %s", rule.Action, rule.Resource)
 }
@@ -129,7 +129,7 @@ func setupPictureOffers(ctx context.Context, journal setup.Journal, engine setup
 	for _, offer := range all {
 		prepared, err := setup.PictureModelConfigured(ctx, journal, offer.Plan)
 		if err != nil {
-			log.Printf("setup: %s picture model journal: %v", engine, err)
+			slog.Warn("{engine} picture model journal: {cause}", "component", "setup", "engine", engine, "cause", err)
 			return nil, nil, nil, nil
 		}
 		hasModel = hasModel || prepared
@@ -172,7 +172,7 @@ func newSetupInstallReply(journal setup.Journal, state setupPanelStatus, record 
 	if engine == "" && (record.ModelPlanID != "" || len(record.PictureModelPlanIDs) > 0) {
 		engine, _ = setup.PictureEngineOf(state.Plan)
 		if record.ModelPlanID != "" {
-			log.Printf("setup: the Install record's picture plan %.16s matches no offered plan; Setup drives %s's page", record.ModelPlanID, engine)
+			slog.Info("the Install record's picture plan {model_plan_i_d} matches no offered plan; Setup drives {engine}'s page", "component", "setup", "model_plan_i_d", record.ModelPlanID, "engine", engine)
 		}
 	}
 	return setupInstallReply{setupPanelStatus: state, Install: record, ModelEngine: engine}

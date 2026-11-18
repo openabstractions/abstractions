@@ -118,13 +118,13 @@ func TestPlugIsDetached(t *testing.T) {
 		t.Fatalf("go list: %v", err)
 	}
 	const own = "github.com/openabstractions/abstractions/"
-	runtime := []string{"integrations", "nativecli", "startprofile", "cacheproducer", "connector"}
+	runtime := []string{"integrations", "nativecli", "startprofile", "connector"}
 	// The agent connection serves a Host-backed chat and still holds the
 	// per-agent files, which pull in these runtime packages. They are
 	// allowed as dependencies of the agent connection only, until the
 	// per-agent files leave it.
 	allowed := map[string]bool{}
-	for _, p := range []string{"integrations", "nativecli", "startprofile", "cacheproducer", "connector/setupio", "connector/claude-plugin/hooks"} {
+	for _, p := range []string{"integrations", "nativecli", "startprofile"} {
 		allowed[own+"mcp-gateway/gateway/"+p] = true
 	}
 	for _, p := range strings.Fields(string(out)) {

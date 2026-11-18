@@ -148,7 +148,7 @@ func testRegistryV3UnchangedPanelReview(t *testing.T, contained, grouped bool) {
 		t.Fatalf("Review changed the pinned program or question: %+v %+v %+v", got, source, mark)
 	}
 	questions, _, err := run.f.a.book.ApplicationHistory()
-	if err != nil || len(questions) != 1 || questions[0].ID != question.ID || questions[0].Key != asks.SelfRegisteredNoRequestsKey || !questions[0].Pending() {
+	if err != nil || len(questions) != 1 || questions[0].ID != question.ID || questions[0].Key != asks.ConnectKey || !questions[0].Pending() {
 		t.Fatal("the exact Review must own one pending question", questions, err)
 	}
 }
@@ -198,10 +198,7 @@ func assertGroupedReviewOwnsPendingProgram(t *testing.T, run *selfRegisteredRun,
 
 func registryReviewContainedFixture(t *testing.T) string {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)

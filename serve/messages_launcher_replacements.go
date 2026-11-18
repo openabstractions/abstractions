@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -48,7 +49,7 @@ func (s *messageStore) readLauncherRoster(ctx context.Context, raw []byte, accou
 		original := s.chatContextName(account, program, chat.VendorChat)
 		legacy, live := roster.Chats[original]
 		archived, retired := roster.Retired[original]
-		if name != nativecli.LegacyChatReplacement(original) || !agentHex(entry.Enrollment, 24) ||
+		if name != nativecli.LegacyChatReplacement(original) || !oasetup.AgentHex(entry.Enrollment, 24) ||
 			!validLauncherChat(chat) || entry.Pending && !entry.Retired ||
 			live && (legacy.Box != chat.Box || legacy.VendorChat != chat.VendorChat) ||
 			retired && archived.Box != chat.Box || !live && !retired {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log"
 	"os"
@@ -232,7 +233,7 @@ func (d *applicationDirectory) currentQuestionGrants(ctx context.Context, name s
 	if raw == nil {
 		return nil, false
 	}
-	current, _ := applicationV3RetainedManifest(raw)
+	current, _ := oasetup.ApplicationV3RetainedManifest(raw)
 	m, err := registration.DecodeManifest(current)
 	if err != nil {
 		log.Printf("applications: the manifest of %s does not read, so its question lists no requests: %v", name, err)
@@ -330,4 +331,8 @@ type connectAnswerKey struct{}
 type connectAnswer struct {
 	id       string
 	retained []string
+	// digest is the manifest digest the answered question showed. The
+	// Connect writes only while the registered manifest still has it; empty
+	// checks nothing beyond the registration's revision.
+	digest string
 }

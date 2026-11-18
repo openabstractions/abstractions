@@ -27,7 +27,7 @@ func TestDeclaredSetNotHeldIsNeverOffered(t *testing.T) {
 	if len(models) != 3 {
 		t.Fatalf("the PyTorch package offers %v", models)
 	}
-	host, err := router.NewNative(pytorchName, "fixture", listen.ServerExpectation{}, models, []string{router.ProfileImage})
+	host, err := router.NewNative(pytorchTestName, "fixture", listen.ServerExpectation{}, models, []string{router.ProfileImage})
 	if err != nil {
 		t.Fatal(err)
 	}

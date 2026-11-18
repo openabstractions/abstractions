@@ -164,7 +164,7 @@ func TestPythonAndJavaScriptAdoptionModulesParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`SINK_CONTRACT = "abstraction.logging/sink@1"`, `CRASH_CONTRACT = "abstraction.logging/crash@1"`,
-		"from . import SinkClient, CrashReporterClient, install_crash_hook", "return reporter.report(crash)",
+		"from . import SinkClient, CrashReporterClient, install_crash_hook", "return bound.report(crash_record)", "def check(self, timeout=None):",
 		"from . import CRASH_FLUSH_TIMEOUT_MS\n", "CRASH_FLUSH_TIMEOUT = CRASH_FLUSH_TIMEOUT_MS / 1000\n"} {
 		if !strings.Contains(py, want) {
 			t.Fatalf("adopt.py lacks %q", want)

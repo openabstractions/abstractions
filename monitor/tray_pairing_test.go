@@ -41,7 +41,7 @@ func TestNativePairingProjectionUsesConsentAppearanceAndFullFrozenText(t *testin
 	if view.Permission == nil || view.AppChoice {
 		t.Fatalf("reserved pairing did not select native consent appearance: %+v", view)
 	}
-	if view.Title != "OpenAbstractions" || view.Instruction != "Pair this computer with Studio workstation?" || view.Permission.Question != view.Instruction {
+	if view.Title != "OpenAbstractions" || view.Instruction != "Pair this PC with Studio workstation?" || view.Permission.Question != view.Instruction {
 		t.Fatalf("native pairing heading differs across renderers: %+v", view)
 	}
 	body, rest, _, canonical := pairingDisplayText(record.Text)
@@ -50,11 +50,11 @@ func TestNativePairingProjectionUsesConsentAppearanceAndFullFrozenText(t *testin
 		t.Fatalf("native pairing body is not the one check line, or lost the exact frozen agreement: %q", view.Content)
 	}
 	_, allows, _ := strings.Cut(body, "\n\n")
-	if !strings.HasPrefix(allows, "This computer allows: ") || !strings.HasPrefix(view.Details, allows+"\n\n") {
+	if !strings.HasPrefix(allows, "This PC allows: ") || !strings.HasPrefix(view.Details, allows+"\n\n") {
 		t.Fatalf("both allows lists do not open the details: %q", view.Details)
 	}
 	human, _, _ := strings.Cut(record.Text, " Details: Verified peer key ")
-	if strings.ReplaceAll(body, "\n\n", " ")+" "+rest != strings.TrimPrefix(human, "Pair these computers? ") {
+	if strings.ReplaceAll(body, "\n\n", " ")+" "+rest != strings.TrimPrefix(human, "Pair these PCs? ") {
 		t.Fatal("display formatting changed a comparison, scope or lifetime term")
 	}
 	for _, technical := range []string{strings.Repeat("a", 64), "localhost:18080", "0123456789abcdef", "2026-10-26T15:30:00Z"} {

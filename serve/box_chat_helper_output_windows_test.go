@@ -15,6 +15,7 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/supervision"
+	"github.com/openabstractions/abstraction-identity/fileid"
 
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
@@ -27,10 +28,7 @@ func TestAChatHelpersStandardErrorBecomesLauncherRecords(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	options, raw, _ := memoryRuntime(t, ctx, nil)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	dir := t.TempDir()
 	output := newBoxChatHelperOutput(ctx, client.New(options.Endpoint))
 	h := &boxChatHelper{id: "ses_output", ready: make(chan struct{})}
@@ -85,7 +83,7 @@ func TestAChatHelpersStandardErrorBecomesLauncherRecords(t *testing.T) {
 		}
 		// The emitter is the launcher's long path; the runner's temporary
 		// folder may be spelled in 8.3 form.
-		if !strings.EqualFold(longPath(filepath.Clean(r.Emitter.Program)), longPath(filepath.Clean(self))) {
+		if !fileid.SameName(filepath.Clean(r.Emitter.Program), filepath.Clean(self)) {
 			t.Errorf("record %d emitter %q, want the launcher %q", i, r.Emitter.Program, self)
 		}
 		if strings.Contains(r.Record.Msg, "pa55word") {

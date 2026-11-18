@@ -180,7 +180,11 @@ func (d *permissionDialog) layoutCredentialForm(y, width int) int {
 			keyWidth -= d.px(108)
 		}
 		place(c.key, pad, keyWidth, 28)
-		place(c.getKey, pad+keyWidth+d.px(8), d.px(100), 28)
+		if c.getKey != 0 {
+			sendMessage.Call(c.getKey, wmSetFont, d.fonts[0], 0)
+			d.placeButton(c.getKey, pad+keyWidth+d.px(8), y, d.px(100), d.px(28))
+			showWindow.Call(c.getKey, 1)
+		}
 		y += d.px(40)
 	} else {
 		for _, h := range []uintptr{c.key, c.label, c.getKey} {
@@ -344,7 +348,7 @@ func (d *permissionDialog) credentialResult(err error) error {
 		for i, choice := range d.prompt.Choices {
 			label := "Close"
 			if choice.Value == "allow" {
-				label = "Check again"
+				label = "Try again"
 			}
 			setWindowText.Call(d.buttons[i], uintptr(unsafe.Pointer(utf16(label))))
 		}

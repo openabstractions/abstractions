@@ -31,7 +31,7 @@ func expectedArchiveRoster(ctx context.Context, a Artifact, source string) ([]ar
 	if err != nil {
 		return nil, nil, err
 	}
-	files := normalizedArchiveMembers(a, reader.File)
+	files := reader.File
 	if err := validateMembers(files, a.PeakBytes); err != nil {
 		return nil, nil, err
 	}
@@ -62,16 +62,6 @@ func expectedArchiveRoster(ctx context.Context, a Artifact, source string) ([]ar
 		}
 		records = append(records, archiveFileRecord{Path: name, Size: total - start, SHA256: hex.EncodeToString(h.Sum(nil))})
 	}
-	if a.InstallIdentity == "tn" {
-		for i := range records {
-			records[i].Path = "e/" + records[i].Path
-		}
-		prefixed := map[string]bool{"e": true}
-		for name := range dirs {
-			prefixed["e/"+name] = true
-		}
-		dirs = prefixed
-	}
 	ordered := make([]string, 0, len(dirs))
 	for name := range dirs {
 		ordered = append(ordered, name)
@@ -101,20 +91,4 @@ func receiptHasExpectedRoster(ctx context.Context, a Artifact, r archiveReceipt)
 		return errors.New("install receipt differs from the catalog-pinned archive roster")
 	}
 	return nil
-}
-
-func normalizedArchiveMembers(a Artifact, files []*zip.File) []*zip.File {
-	if a.InstallIdentity != "tn" {
-		return files
-	}
-	result := make([]*zip.File, 0, len(files))
-	for _, f := range files {
-		if f.Name == "./" && f.Mode().IsDir() {
-			continue
-		}
-		copy := *f
-		copy.Name = strings.TrimPrefix(copy.Name, "./")
-		result = append(result, &copy)
-	}
-	return result
 }

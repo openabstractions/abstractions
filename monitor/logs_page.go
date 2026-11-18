@@ -7,7 +7,7 @@ import (
 
 // logsPage is the Panel's Logs page (architect ruling C3 of 2026-11-23, the
 // 0.9.0 viewer): one list of every log this Panel may read, OA records and
-// this computer's system logs merged by time through
+// this PC's system logs merged by time through
 // abstraction.logging/view@1 (/logs/view, logs_view.go). It opens on the
 // last hour, newest first, following: new rows arrive at the top. Filters
 // are the source or app, the level, a search text and the window; changing
@@ -18,7 +18,7 @@ import (
 // (/logging/package, logging_package.go) as a browser download; a refusal
 // reads as one sentence in the status line. An app's
 // page links here with ?program=.
-var logsPage = pageOwnsReady(oaPageHead("logs", "Logs", "Records from your apps and this computer's system logs.")) +
+var logsPage = pageOwnsReady(oaPageHead("logs", "Logs", "Records from your apps and this PC's system logs.")) +
 	runtimeGroup(oaGroup("logs-records", "Records", "",
 		oaRow("", "", `<select id="logs-source" aria-label="Source">`+logsSourceOptions()+`</select> <span id="logs-range"></span> <span id="logs-level"></span> `+
 			`<input id="logs-text" type="search" placeholder="Search messages" aria-label="Search messages" maxlength="256">`, ""),

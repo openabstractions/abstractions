@@ -38,8 +38,6 @@ func checkFolderRule(declared product.EngineInstall, destination string) error {
 	switch declared.FolderRule {
 	case "":
 		return nil
-	case "short-batch-folder":
-		return shortBatchFolder(filepath.Join(destination, "e"))
 	}
 	return fmt.Errorf("the package declares the unknown install folder rule %q", declared.FolderRule)
 }

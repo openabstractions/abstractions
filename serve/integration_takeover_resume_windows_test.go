@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func TestInstalledIntegrationTakeoverResumesTheRegistration(t *testing.T) {
 	}
 
 	run.discover(t)
-	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, installed) {
+	if _, f, ok := run.entry(); !ok || !oasetup.SamePrograms(f.Source.Program, installed) {
 		t.Fatalf("the registration stayed with the displaced copy: %v %+v", ok, f.Source)
 	}
 }

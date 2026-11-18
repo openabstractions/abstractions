@@ -2,8 +2,11 @@
 
 package main
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
-func launchApplication(string, []string) error {
+func launchApplication(context.Context, string, []string) error {
 	return errors.New("application activation has no verified interactive session on this platform")
 }

@@ -41,9 +41,13 @@ type heldAct struct {
 }
 
 // appWords names a program as a person reads it: a registered app by its
-// registered title, any other program by its file title. A title that
-// could not be read on ctx is logged, and the program reads by its file title.
+// registered title, any other program by its file title. A shared
+// interpreter runs whatever script it is given and reads "a script". A title
+// that could not be read on ctx is logged, and the program reads by its file title.
 func (c *rightsChanges) appWords(ctx context.Context, program string) string {
+	if identity.SharedInterpreterFileName(program) {
+		return scriptRequester
+	}
 	if c != nil && c.title != nil {
 		title, err := c.title(ctx, program)
 		if err != nil {
@@ -70,6 +74,9 @@ func sizeGB(n int64) string {
 	return strconv.FormatFloat(float64(n)/1e9, 'f', 1, 64) + " GB"
 }
 
+// scriptRequester names a shared interpreter in a question.
+const scriptRequester = "a script"
+
 // panelRequester names the Panel window's held act in its question.
 const panelRequester = "the OpenAbstractions Panel"
 
@@ -79,7 +86,7 @@ var (
 	errHeldExpired     = errors.New("the question expired")
 	errHeldWithdrawn   = errors.New("the call ended before the answer")
 	errHeldUnavailable = errors.New("the question could not be asked")
-	errHeldNoPresenter = errors.New("This needs your yes on this computer's screen. Run it as administrator to do it without a question.")
+	errHeldNoPresenter = errors.New("This needs your yes on this PC's screen. Run it as administrator to do it without a question.")
 )
 
 // heldFull is errHeldUnavailable when a limit on open questions refused
@@ -146,7 +153,7 @@ func (c *rightsChanges) operatorRoute(ctx context.Context, peer *identity.Peer, 
 	key := "held\x00" + by.Account + "\x00" + identity.NormalizeSubjectProgram(by.Program) + "\x00" + act.key
 	req, outcome, full := c.admitKeyed(by, who, key, rwire.PolicyChange{}, func(context.Context) (rwire.ChangeRequestOutcome, string) {
 		return rwire.ChangeRequestOutcomeApplied, ""
-	}, asked, true)
+	}, asked, true, nil)
 	if outcome != rwire.ChangeRequestOutcomePending || req == nil {
 		if full != nil {
 			return nil, heldFull{full}

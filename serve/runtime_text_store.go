@@ -57,11 +57,29 @@ type textKeys interface {
 	unwrap(subject inference.Subject, wrapped, aad []byte) ([]byte, error)
 }
 
-// holderTextKeys is textKeys over the runtime's credentials holder.
-type holderTextKeys struct{ holder *credentials.Holder }
+// holderTextKeys is textKeys over the runtime's credentials holder. self is
+// the runtime's own program.
+type holderTextKeys struct {
+	holder *credentials.Holder
+	self   string
+}
+
+// wrapSubject is the subject a key is wrapped for and the associated data
+// it is bound to. A paired key's program names no file: its
+// keys are wrapped for the runtime's own program, with that program name
+// bound into the associated data, so only the same paired key opens them.
+func (k holderTextKeys) wrapSubject(subject inference.Subject, aad []byte) (credwire.Subject, []byte) {
+	if remoteid.ValidSubjectProgram(subject.Program) && k.self != "" {
+		bound := make([]byte, 0, len(aad)+len(subject.Program)+1)
+		bound = append(append(append(bound, aad...), 0), subject.Program...)
+		return credwire.Subject{Account: subject.Account, Program: k.self}, bound
+	}
+	return credwire.Subject{Account: subject.Account, Program: subject.Program}, aad
+}
 
 func (k holderTextKeys) wrap(subject inference.Subject, key, aad []byte) ([]byte, error) {
-	r := k.holder.WrapKey(credwire.Subject{Account: subject.Account, Program: subject.Program}, textWrapScope, key, aad)
+	caller, bound := k.wrapSubject(subject, aad)
+	r := k.holder.WrapKey(caller, textWrapScope, key, bound)
 	if r.Outcome != credwire.WrapKeyOutcomeWrapped {
 		return nil, fmt.Errorf("stored text: wrap@1 %s", r.Outcome)
 	}
@@ -69,7 +87,8 @@ func (k holderTextKeys) wrap(subject inference.Subject, key, aad []byte) ([]byte
 }
 
 func (k holderTextKeys) unwrap(subject inference.Subject, wrapped, aad []byte) ([]byte, error) {
-	r := k.holder.UnwrapKey(credwire.Subject{Account: subject.Account, Program: subject.Program}, textWrapScope, wrapped, aad)
+	caller, bound := k.wrapSubject(subject, aad)
+	r := k.holder.UnwrapKey(caller, textWrapScope, wrapped, bound)
 	if r.Outcome == credwire.UnwrapKeyOutcomeMismatch {
 		return nil, errTextKeyGone
 	}

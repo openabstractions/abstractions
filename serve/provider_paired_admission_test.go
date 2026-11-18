@@ -5,13 +5,17 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 )
 
-func TestPairedProviderNameBusyIsUnavailableBeforeAnyWrite(t *testing.T) {
+// The name check at an edit's entry waits for a busy pairing state; the
+// recheck under the commit's CAS lock answers unavailable while the state is
+// busy, before any write.
+func TestPairedProviderNameWaitsAtEntryAndIsUnavailableUnderTheCommitLock(t *testing.T) {
 	for _, operation := range []string{"declare", "replace"} {
 		for _, phase := range []string{"entry", "commit"} {
 			t.Run(operation+"/"+phase, func(t *testing.T) {
@@ -37,19 +41,35 @@ func TestPairedProviderNameBusyIsUnavailableBeforeAnyWrite(t *testing.T) {
 					declaration.Models = []string{"changed-model"}
 				}
 				calls := 0
-				registry.providers.pairedNameAdmission = func(name string) error {
+				registry.providers.pairedNameAdmission = func(ctx context.Context, name string, wait bool) error {
 					calls++
-					if phase == "entry" || calls == 2 {
+					if phase == "entry" && calls == 1 {
+						if !wait {
+							t.Error("the entry check did not wait")
+						}
+						state.mu.Lock()
+						go func() {
+							awaitGoroutineIn(t, "(*pairingStateLock).lockContext")
+							state.mu.Unlock()
+						}()
+					}
+					if phase == "commit" && calls == 2 {
 						state.mu.Lock()
 						defer state.mu.Unlock()
 					}
-					return pairing.bindingNameAdmission(name)
+					return pairing.bindingNameAdmission(ctx, name, wait)
 				}
 				var got wire.DeclarationChange
 				if operation == "declare" {
 					got = registry.DeclarePinned(context.Background(), caller, before.Revision, wire.PinnedDeclaration{Declaration: declaration})
 				} else {
 					got = registry.ReplacePinned(context.Background(), caller, before.Revision, wire.PinnedDeclaration{Declaration: declaration})
+				}
+				if phase == "entry" {
+					if got.Outcome != wire.DeclarationEditOutcomeApplied {
+						t.Fatalf("the edit did not wait for the pairing state: %+v", got)
+					}
+					return
 				}
 				if got.Outcome != wire.DeclarationEditOutcomeUnavailable || got.Revision != "" || got.Reason != "" {
 					t.Fatalf("uncertain name facts: %+v", got)
@@ -121,5 +141,23 @@ func TestPairedProviderNameReservationAndUnavailableFactsStayDistinct(t *testing
 				t.Fatalf("refusal wrote declaration: %v", err)
 			}
 		})
+	}
+}
+
+// awaitGoroutineIn returns once a goroutine of this test binary waits in a
+// function whose frame contains frame, within the test's time.
+func awaitGoroutineIn(t *testing.T, frame string) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if bytes.Contains(buf[:n], []byte(frame)) {
+			return
+		}
+		if t.Context().Err() != nil {
+			t.Error("no goroutine waited in", frame)
+			return
+		}
+		runtime.Gosched()
 	}
 }

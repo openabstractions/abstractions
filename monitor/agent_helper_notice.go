@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -29,14 +30,37 @@ type agentHelperParty struct {
 	name  string
 }
 
-var agentHelperParties = func() []agentHelperParty {
-	order := product.AgentConnectionUpdateOrder()
-	parties := make([]agentHelperParty, 0, len(order))
-	for _, party := range order {
-		parties = append(parties, agentHelperParty{setup.AgentParty(party), product.AgentConnectionTitle(party)})
+// agentHelperServed reports whether an installer placed the helper image
+// named base in an integrations folder; tests replace it.
+var agentHelperServed = product.AgentHelperServed
+
+// agentHelperParties lists the connections the helper update batch serves:
+// each integration whose helper image an installer placed in an
+// integrations folder, in integration catalogue order. No member's update
+// depends on another's.
+func agentHelperParties() []agentHelperParty {
+	var parties []agentHelperParty
+	for _, p := range knownAgentHelperParties() {
+		if agentHelperServed(integrations.HelperOf(string(p.party))) {
+			parties = append(parties, p)
+		}
 	}
 	return parties
-}()
+}
+
+// knownAgentHelperParties lists every integration of the catalogue with a
+// helper, whether its image is installed now or not. A recorded update is
+// read against this list: its copies and its Undo stay while a package is
+// missing.
+func knownAgentHelperParties() []agentHelperParty {
+	var parties []agentHelperParty
+	for _, e := range integrations.All() {
+		if integrations.HelperOf(e.Name) != "" {
+			parties = append(parties, agentHelperParty{setup.AgentParty(e.Name), product.AgentConnectionTitle(e.Name)})
+		}
+	}
+	return parties
+}
 
 func (n agentHelperNotices) raise(ctx context.Context) error { return n.batch(ctx) }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -66,13 +67,13 @@ func (g *applicationV3Gateway) announce(ctx context.Context, c applicationV3Call
 		return appChange(legacy.ApplicationOutcomeUnavailable, "manifest")
 	}
 	defer k.close()
-	if presence.Instance == "" && g.directory.startAttempt != nil && samePrograms(k.program, c.subject.Program) {
+	if presence.Instance == "" && g.directory.startAttempt != nil && oasetup.SamePrograms(k.program, c.subject.Program) {
 		// A first announcement is the program starting; a lease renewal names
 		// its instance.
 		g.directory.startAttempt(presence.Application, false)
 	}
 	quiet := func() error { return g.quiet(ctx, c, k, ActionApplicationAnnounce) }
-	if !samePrograms(k.program, c.subject.Program) {
+	if !oasetup.SamePrograms(k.program, c.subject.Program) {
 		slog.Info("presence: announce from another program than the registered one", "application", presence.Application, "registered", k.program, "caller", c.subject.Program)
 		return appChange(legacy.ApplicationOutcomeForbidden, "rights")
 	}

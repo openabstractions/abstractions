@@ -9,6 +9,9 @@ enum ActionEditOutcome
 class AuthorizationClient
   decideForAtLeastRevision(subject, action, resource, atLeastRevision)
   listActionDescriptions(cursor, limit)
+  listActionDescriptionsPages(limit)
+  listActionDescriptionsItems(limit)
+  listActionDescriptionsAll(limit)
   decide(action, resource)
   decideFor(subject, action, resource)
 class AuthorizationOperatorClient
@@ -75,6 +78,8 @@ enum DecisionSource
   AccountDefault
   DefaultExcluded
 class DispatchError
+class ListRefusal
+class ListRestart
 enum PermissionFirstUse
   None
   Exact
@@ -127,13 +132,22 @@ enum RuleReadOutcome
   Unavailable
 class SelectorAuthorizationClient
   listPermissionDefinitions(cursor, limit)
+  listPermissionDefinitionsPages(limit)
+  listPermissionDefinitionsItems(limit)
+  listPermissionDefinitionsAll(limit)
   listPermissionBundles(cursor, limit)
+  listPermissionBundlesPages(limit)
+  listPermissionBundlesItems(limit)
+  listPermissionBundlesAll(limit)
   checkBatch(request)
   checkBatchFor(subject, request)
   checkLegacyOperationFor(subject, request)
 class SelectorAuthorizationOperatorClient
   editSelectorRules(edit)
   listSelectorRules(cursor, limit)
+  listSelectorRulesPages(limit)
+  listSelectorRulesItems(limit)
+  listSelectorRulesAll(limit)
   readSelectorRule(subject, selection)
   setSelectorRule(expectedRevision, rule, ttlMs, why)
   removeSelectorRule(expectedRevision, subject, selection)

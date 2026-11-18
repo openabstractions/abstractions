@@ -157,7 +157,7 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 				catalog, err := loadSetupStoreDocument(config)
 				return err == nil && len(catalog.ExtraRoots) == 1 && catalog.ExtraRoots[0].Store == "oa-picture"
 			}
-			registry := coldPictureRegistry{theNoiseRegistryFake: f.registry, row: row, refreshed: refreshed,
+			registry := coldPictureRegistry{engineRegistryFake: f.registry, row: row, refreshed: refreshed,
 				blocked: scenario.blocked, refused: scenario.refused, warming: scenario.warming}
 			savedResolver, savedWait := installedPictureStoreProgram, pictureStoreWait
 			installedPictureStoreProgram = func() (string, error) { return storeProgram, nil }
@@ -401,7 +401,7 @@ func rewriteReplacementFixture(t *testing.T, path string, raw []byte, fault stri
 }
 
 type coldPictureRegistry struct {
-	*theNoiseRegistryFake
+	*engineRegistryFake
 	row              fwire.DeclarationStateV2
 	refreshed        func() bool
 	beforeEngineEdit func(fwire.DeclarationWithExtensions)
@@ -424,17 +424,17 @@ func (r *coldPictureRegistry) Declarations(ctx context.Context) (fwire.Declarati
 		}
 	}
 	r.pictureStore = &row
-	return r.theNoiseRegistryFake.Declarations(ctx)
+	return r.engineRegistryFake.Declarations(ctx)
 }
 
 func (r *coldPictureRegistry) Declare(ctx context.Context, revision string, d fwire.DeclarationWithExtensions) (fwire.DeclarationChange, error) {
 	r.beforeEngineEdit(d)
-	return r.theNoiseRegistryFake.Declare(ctx, revision, d)
+	return r.engineRegistryFake.Declare(ctx, revision, d)
 }
 
 func (r *coldPictureRegistry) ReplacePinned(ctx context.Context, revision string, d fwire.PinnedDeclaration) (fwire.DeclarationChange, error) {
 	r.beforeEngineEdit(fwire.DeclarationWithExtensions{Declaration: d.Declaration, SupportedExtensions: d.SupportedExtensions})
-	return r.theNoiseRegistryFake.ReplacePinned(ctx, revision, d)
+	return r.engineRegistryFake.ReplacePinned(ctx, revision, d)
 }
 
 func writeColdPictureModel(t *testing.T, controller ModelController, configured, configuring bool) {
@@ -468,8 +468,39 @@ func writeColdPictureModel(t *testing.T, controller ModelController, configured,
 
 type pictureInventoryList func(context.Context, string, string, int64) (content.InventoryPage, error)
 
-func (list pictureInventoryList) ListStore(ctx context.Context, store, cursor string, limit int64) (content.InventoryPage, error) {
-	return list(ctx, store, cursor, limit)
+// ListStorePages pages list as the generated list helpers do: a page is
+// given, gap restarts, another outcome ends with a ListRefusal.
+func (list pictureInventoryList) ListStorePages(store string, limit int64) func(func(content.InventoryPage, error) bool) {
+	return func(yield func(content.InventoryPage, error) bool) {
+		cursor, held := "", false
+		for {
+			page, err := list(context.Background(), store, cursor, limit)
+			if err != nil {
+				yield(content.InventoryPage{}, err)
+				return
+			}
+			switch page.Outcome {
+			case content.InventoryOutcomePage:
+			case content.InventoryOutcomeGap:
+				cursor = ""
+				if held {
+					held = false
+					if !yield(content.InventoryPage{}, &content.ListRestart{}) {
+						return
+					}
+				}
+				continue
+			default:
+				yield(content.InventoryPage{}, &content.ListRefusal{Outcome: page.Outcome.String(), Page: page})
+				return
+			}
+			held = true
+			if !yield(page, nil) || page.Complete || page.Continuation == "" {
+				return
+			}
+			cursor = page.Continuation
+		}
+	}
 }
 
 func TestPictureInventoryRejectsChangedSnapshotPage(t *testing.T) {

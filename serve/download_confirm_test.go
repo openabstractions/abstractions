@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	downloadoperators "github.com/openabstractions/abstraction-download/go/abstraction/download/operators"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -47,8 +48,7 @@ func TestDeletePartialIsHeldForThePersonsAnswer(t *testing.T) {
 			out <- answer{v, err}
 		}()
 	}
-	f := &heldUnloadFixture{asks: c.asks.book}
-	question := f.pending(t, 1)[0]
+	question := pendingAsks(t, c.asks.book, 1)[0]
 	heldCalls(t, c, 2)
 	if want := "Let the OpenAbstractions Panel delete the 6.1 GB kept from qwen's download? Program "; !strings.Contains(question.Text, want) {
 		t.Fatalf("the question read %q, want %q", question.Text, want)
@@ -83,7 +83,7 @@ func TestDeletePartialIsHeldForThePersonsAnswer(t *testing.T) {
 		})
 		refused <- err
 	}()
-	if _, _, err := c.asks.book.AnswerApplication(f.pending(t, 1)[0].ID, "allow"); err != nil {
+	if _, _, err := c.asks.book.AnswerApplication(pendingAsks(t, c.asks.book, 1)[0].ID, "allow"); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-refused; err != nil {
@@ -141,6 +141,38 @@ func heldCalls(t *testing.T, c *rightsChanges, calls int) {
 		select {
 		case <-ctx.Done():
 			t.Fatalf("%d calls wait on the held request, want %d", waiting, calls)
+		case <-time.After(questionPoll):
+		}
+	}
+}
+
+// questionPoll is how often a test reads held questions again; each wait
+// itself ends with the test's context.
+const questionPoll = time.Millisecond
+
+// pendingAsks waits until count questions are pending in book and
+// returns them.
+func pendingAsks(t *testing.T, book *asks.Book, count int) []asks.Record {
+	t.Helper()
+	ctx, cancel := testWaitContext(t, context.Background())
+	defer cancel()
+	for {
+		records, _, err := book.ApplicationHistory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var open []asks.Record
+		for _, q := range records {
+			if q.Pending() {
+				open = append(open, q)
+			}
+		}
+		if len(open) == count {
+			return open
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%d questions pending, want %d", len(open), count)
 		case <-time.After(questionPoll):
 		}
 	}

@@ -121,6 +121,8 @@ timed=TimedTransport();timed_client=r.QueryClient(timed)
 embedded=b'{"timeout_ms": 0}';assert timed_client.opaque(embedded)==embedded
 assert len(timed.timed)==1 and r._service_payload(timed.frame).timeout_ms==7
 assert timed_client.notify() is None and len(timed.timed)==1 and r._service_payload(timed.frame).timeout_ms is None
+big=b'"'+b'x'*(3<<20)+b'"';assert timed_client.opaque(big)==big
+assert len(timed.timed)==1 and r._service_payload(timed.frame).timeout_ms is None
 count=t.calls
 for args in [(r.Record(value='x'),'',False,True),(r.Record(value='x'),'',False,1.5),(r.Record(value='x'),'',False,2**63),(r.Record(value='x'),'',0,0),(r.Record(value=1),'',False,0)]:
  try:c.echo(*args);raise AssertionError('coerced wrong type')

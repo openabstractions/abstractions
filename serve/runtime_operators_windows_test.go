@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -134,7 +135,7 @@ func TestSameFolderRefusesALoopbackShareWithoutOpeningIt(t *testing.T) {
 func TestOperatorProgramRefusesAStateFolderResolvingToAShare(t *testing.T) {
 	local := t.TempDir()
 	t.Setenv("LOCALAPPDATA", local)
-	installed, err := runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	installed, err := oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 	if err != nil {
 		t.Fatal(err)
 	}

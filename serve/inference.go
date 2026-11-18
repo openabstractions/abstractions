@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"path/filepath"
 	"runtime"
@@ -119,12 +121,12 @@ no_secure_store), 4 unknown.
 `
 
 func inferenceCommand(args []string, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, inferenceUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "inference: a command is required", "openabstractions inference --help")
+		return oasetup.CommandMistake(diagnostics, "inference: a command is required", "openabstractions inference --help")
 	}
 	group := args[0]
 	if group == "host" {
@@ -136,26 +138,26 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 	rest := args[1:]
 	switch group {
 	case "server", "key", "gateway":
-		if len(rest) > 0 && isHelp(rest[0]) {
+		if len(rest) > 0 && oasetup.IsHelp(rest[0]) {
 			_, err := io.WriteString(output, inferenceUsage)
 			return err
 		}
 		if len(rest) == 0 {
-			return commandMistake(diagnostics, command+": a command is required", "openabstractions inference --help")
+			return oasetup.CommandMistake(diagnostics, command+": a command is required", "openabstractions inference --help")
 		}
 		command += " " + rest[0]
 		switch command {
 		case "inference server list", "inference server add", "inference server remove", "inference key issue", "inference key revoke", "inference key list",
 			"inference gateway status", "inference gateway on", "inference gateway off":
 		default:
-			return commandMistake(diagnostics, fmt.Sprintf("%s: no such command", command), "openabstractions inference --help")
+			return oasetup.CommandMistake(diagnostics, fmt.Sprintf("%s: no such command", command), "openabstractions inference --help")
 		}
 		rest = rest[1:]
 	case "audit":
 	default:
-		return commandMistake(diagnostics, fmt.Sprintf("inference: no command called %q", args[0]), "openabstractions inference --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("inference: no command called %q", args[0]), "openabstractions inference --help")
 	}
-	if containsHelp(rest) {
+	if oasetup.ContainsHelp(rest) {
 		_, err := io.WriteString(output, inferenceUsage)
 		return err
 	}
@@ -212,11 +214,13 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 	if err != nil {
 		return notResolved(command, source, err)
 	}
-	transport := func(err error) error { return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)} }
+	transport := func(err error) error {
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+	}
 	switch command {
 	case "inference server list":
 		call, done := w.call()
-		list, err := operator.Hosts(call)
+		list, err := operator.WithContext(call).Hosts()
 		done()
 		if err != nil {
 			return transport(err)
@@ -262,7 +266,7 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		return table.Flush()
 	case "inference server add", "inference server remove":
 		call, done := w.call()
-		list, err := operator.Hosts(call)
+		list, err := operator.WithContext(call).Hosts()
 		done()
 		if err != nil {
 			return transport(err)
@@ -281,9 +285,9 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 			if *tokens > 0 || *micros > 0 {
 				entry.Ceiling = &iclient.CeilingLimit{TokensPerDay: *tokens, MicrosPerDay: *micros}
 			}
-			change, err = operator.AddHost(call, list.Revision, entry)
+			change, err = operator.WithContext(call).AddHost(list.Revision, entry)
 		} else {
-			change, err = operator.RemoveHost(call, list.Revision, name)
+			change, err = operator.WithContext(call).RemoveHost(list.Revision, name)
 		}
 		done()
 		if err != nil {
@@ -307,7 +311,7 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		return credentialReport(output, options.asJSON, change, text)
 	case "inference gateway status", "inference gateway on", "inference gateway off":
 		call, done := w.call()
-		state, err := operator.Gateway(call)
+		state, err := operator.WithContext(call).Gateway()
 		done()
 		if err != nil {
 			return transport(err)
@@ -317,7 +321,7 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		}
 		if command != "inference gateway status" {
 			call, done = w.call()
-			change, err := operator.SetGateway(call, state.Revision, command == "inference gateway on", *address)
+			change, err := operator.WithContext(call).SetGateway(state.Revision, command == "inference gateway on", *address)
 			done()
 			if err != nil {
 				return transport(err)
@@ -326,7 +330,7 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 				return refusal(command, change.Outcome.String(), change.Reason)
 			}
 			call, done = w.call()
-			state, err = operator.Gateway(call)
+			state, err = operator.WithContext(call).Gateway()
 			done()
 			if err != nil {
 				return transport(err)
@@ -351,14 +355,24 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		_, err = fmt.Fprintf(output, "setting: %s\nwindow:  %s\nrevision: %s\n", setting, now, state.Revision)
 		return err
 	case "inference key issue":
-		call, done := w.call()
-		issued, err := operator.IssueKey(call, filepath.Clean(*program), *credential)
-		done()
-		if err != nil {
-			return transport(err)
-		}
-		if issued.Outcome != iclient.EditOutcomeApplied {
-			return refusal(command, issued.Outcome.String(), issued.Reason)
+		var issued iclient.KeyIssued
+		// A yes to the Linux file store question writes the choice the
+		// runtime reads at its next call; the key is issued once more.
+		for {
+			call, done := w.call()
+			var err error
+			issued, err = operator.WithContext(call).IssueKey(filepath.Clean(*program), *credential)
+			done()
+			if err != nil {
+				return transport(err)
+			}
+			if issued.Outcome == iclient.EditOutcomeApplied {
+				break
+			}
+			chosen, reason := chooseLinuxFileStore(output, diagnostics, issued.Outcome.String(), issued.Reason, "")
+			if !chosen {
+				return refusal(command, issued.Outcome.String(), reason)
+			}
 		}
 		// A key minted for a script host shows the script-host warning
 		// (architect ruling 40, 2026-11-24).
@@ -382,7 +396,7 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		return err
 	case "inference key revoke":
 		call, done := w.call()
-		revoked, err := operator.RevokeKey(call, filepath.Clean(*program))
+		revoked, err := operator.WithContext(call).RevokeKey(filepath.Clean(*program))
 		done()
 		if err != nil {
 			return transport(err)
@@ -393,7 +407,7 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		return credentialReport(output, options.asJSON, revoked, "revoked the key of "+*program)
 	case "inference key list":
 		call, done := w.call()
-		list, err := operator.Keys(call)
+		list, err := operator.WithContext(call).Keys()
 		done()
 		if err != nil {
 			return transport(err)
@@ -413,27 +427,20 @@ func inferenceCommand(args []string, output, diagnostics io.Writer) error {
 		}
 		return table.Flush()
 	case "inference audit":
-		entries := []iclient.AuditEntry{}
-		next := *cursor
-		for *limit == 0 || len(entries) < *limit {
+		entries, next, err := readAudit(*cursor, *limit, func(next int64) (iclient.AuditPage, error) {
 			call, done := w.call()
-			page, err := operator.Audit(call, next, 256)
-			done()
-			if err != nil {
-				return transport(err)
+			defer done()
+			return operator.WithContext(call).Audit(next, 256)
+		}, func() error { return requestAuditRead(machine, source, w, command, diagnostics) })
+		if err != nil {
+			var refused auditRefused
+			if errors.As(err, &refused) {
+				return refusal(command, string(refused), "")
 			}
-			if page.Outcome == iclient.AuditOutcomeGap && next == *cursor {
-				next = page.Next
-				continue
+			if _, isExit := err.(*oasetup.ExitError); isExit {
+				return err
 			}
-			if page.Outcome != iclient.AuditOutcomePage {
-				return refusal(command, page.Outcome.String(), "")
-			}
-			entries = append(entries, page.Entries...)
-			next = page.Next
-			if page.AtEnd || len(page.Entries) == 0 {
-				break
-			}
+			return transport(err)
 		}
 		if *limit > 0 && len(entries) > *limit {
 			entries = entries[:*limit]

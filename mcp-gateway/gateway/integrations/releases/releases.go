@@ -7,6 +7,7 @@
 package releases
 
 import (
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +18,9 @@ import (
 // CoreBelow is set, below CoreBelow. App names the catalog app; Contracts
 // are the contracts the release's own provider declaration serves; Title is
 // the app's title from the integration's own manifest.
-// Installable is whether the build pins a package Setup can install.
+// Installable is whether the build pins a package Setup can install, and
+// ProductCode is that package's Windows Installer product code, "" when the
+// row names none.
 type Release struct {
 	UpgradeCode string
 	App         string
@@ -27,6 +30,7 @@ type Release struct {
 	Contracts   []string
 	Title       string
 	Installable bool
+	ProductCode string
 }
 
 // WorksWith is whether the release works with core version core.
@@ -36,9 +40,14 @@ func (r Release) WorksWith(core string) bool {
 
 // Update is what an installed release of upgradeCode needs once the core is
 // at version core: needed reports that the installed release no longer works
-// with core, and target is the index in releases of the newest installable
-// release that does, or -1. A placed copy at PlacedRelease always needs it.
-func Update(releases []Release, upgradeCode, installed, core string) (target int, needed bool) {
+// with core, or that another build of the same version replaces it, and
+// target is the index in releases of the newest installable release that
+// works, or -1. product is the installed package's product code, "" when
+// unknown. An installed package of a row's version whose product code
+// differs from that installable row's product code is another build, such
+// as a preview, and needs that row. A placed copy at PlacedRelease always
+// needs it.
+func Update(releases []Release, upgradeCode, installed, product, core string) (target int, needed bool) {
 	target = -1
 	needed = installed == PlacedRelease
 	for _, release := range releases {
@@ -46,11 +55,15 @@ func Update(releases []Release, upgradeCode, installed, core string) (target int
 			needed = !release.WorksWith(core)
 		}
 	}
-	if !needed {
+	rebuild := !needed && slices.ContainsFunc(releases, func(r Release) bool { return anotherBuild(r, upgradeCode, installed, product, core) })
+	if !needed && !rebuild {
 		return -1, false
 	}
 	for i, release := range releases {
-		if release.UpgradeCode != upgradeCode || !release.Installable || !release.WorksWith(core) || !VersionBelow(installed, release.Version) {
+		if release.UpgradeCode != upgradeCode || !release.Installable || !release.WorksWith(core) {
+			continue
+		}
+		if !VersionBelow(installed, release.Version) && !(rebuild && anotherBuild(release, upgradeCode, installed, product, core)) {
 			continue
 		}
 		if target < 0 || VersionBelow(releases[target].Version, release.Version) {
@@ -58,6 +71,14 @@ func Update(releases []Release, upgradeCode, installed, core string) (target int
 		}
 	}
 	return target, true
+}
+
+// anotherBuild is whether the installed package of version installed and
+// known product code product is another build of r: an installable row of
+// the same version that works with core and names another product code.
+func anotherBuild(r Release, upgradeCode, installed, product, core string) bool {
+	return r.UpgradeCode == upgradeCode && r.Version == installed && r.Installable && r.WorksWith(core) &&
+		product != "" && r.ProductCode != "" && !strings.EqualFold(r.ProductCode, product)
 }
 
 // VersionBelow compares two X.Y.Z versions.
@@ -77,20 +98,27 @@ func VersionBelow(a, b string) bool {
 // ok is false when none is installed.
 type InstalledFunc func(upgradeCode string) (version, title string, ok bool, err error)
 
+// ProductFunc reads the product code of the installed package of one
+// upgrade code, of the copy InstalledFunc reads; "" when unknown.
+type ProductFunc func(upgradeCode string) (string, error)
+
 // Pending is one installed integration whose installed release does not work
-// with the core. Target is the index of the release that replaces it, or -1.
-// Err is a failed read of the installed release; Title is then the upgrade
-// code.
+// with the core, or that another build of its version replaces. Target is
+// the index of the release that replaces it, or -1. Build is whether the
+// installed release works with the core and only its build differs. Err is a
+// failed read of the installed release; Title is then the upgrade code.
 type Pending struct {
 	UpgradeCode, App, Title, Installed string
 	Target                             int
+	Build                              bool
 	Err                                error
 }
 
 // Pendings is every installed integration of the table whose installed
-// release does not work with core, read through installed. It changes
-// nothing.
-func Pendings(releases []Release, core string, installed InstalledFunc) []Pending {
+// release does not work with core, read through installed, and, when product
+// is set, every one another build of its version replaces. A failed product
+// read writes a log line and reads as unknown. It changes nothing.
+func Pendings(releases []Release, core string, installed InstalledFunc, product ProductFunc) []Pending {
 	var out []Pending
 	seen := map[string]bool{}
 	for _, release := range releases {
@@ -106,8 +134,18 @@ func Pendings(releases []Release, core string, installed InstalledFunc) []Pendin
 		if !ok {
 			continue
 		}
-		if target, needed := Update(releases, release.UpgradeCode, version, core); needed {
-			out = append(out, Pending{UpgradeCode: release.UpgradeCode, App: release.App, Title: title, Installed: version, Target: target})
+		code := ""
+		if product != nil {
+			if code, err = product(release.UpgradeCode); err != nil {
+				log.Printf("integration releases: the product code of %s is unreadable, its build is not compared: %v", title, err)
+				code = ""
+			}
+		}
+		if target, needed := Update(releases, release.UpgradeCode, version, code, core); needed {
+			build := slices.ContainsFunc(releases, func(r Release) bool {
+				return r.UpgradeCode == release.UpgradeCode && r.Version == version && r.WorksWith(core)
+			})
+			out = append(out, Pending{UpgradeCode: release.UpgradeCode, App: release.App, Title: title, Installed: version, Target: target, Build: build})
 		}
 	}
 	return out
@@ -136,8 +174,8 @@ func WaitingFor(releases []Release, core string, serves func(contract string) bo
 		return nil
 	}
 	var apps []string
-	for _, pending := range Pendings(listed, core, installed) {
-		if pending.Err != nil || pending.App == "" || pending.Target < 0 || slices.Contains(apps, pending.App) {
+	for _, pending := range Pendings(listed, core, installed, nil) {
+		if pending.Err != nil || pending.Build || pending.App == "" || pending.Target < 0 || slices.Contains(apps, pending.App) {
 			continue
 		}
 		apps = append(apps, pending.App)

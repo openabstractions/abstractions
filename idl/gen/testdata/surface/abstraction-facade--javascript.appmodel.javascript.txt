@@ -1,0 +1,38 @@
+class AppModel
+  kind(name, title, schema, fields)
+  command(spec)
+  withdrawKind(name)
+  withdrawCommand(name)
+  context(options)
+  onCommit(fn)
+  onUpdate(fn)
+  onRegistry(fn)
+  close()
+  dispose()
+  describe()
+  serves(tool)
+  refusal(tool, outcome, reason, revision, context)
+  call(tool, raw)
+class Context
+  onProposals(fn)
+  commit(owner)
+  replace()
+  close()
+  closeCause(reason, detail)
+  dismiss(id)
+  applyProposal(id)
+  reversed(group)
+  select(view, entities, focus)
+class McpSession
+  receive(raw)
+  close()
+const classes
+function createAppModel(options)
+object defaultBounds {snapshotBytes, changeBytes, retainedRevisions, pendingProposals, callsInFlight}
+function hints(cls, idempotent)
+const protocolVersions
+function serveOwnedFrames(app, name, version, frames, writeFrame, retire, activation)
+function serveStdio(app, name, version, input, output)
+object toolClasses {app_describe, app_contexts, app_read, app_changes, app_reveal, app_undo, app_job}
+function toolList(app)
+function toolResult(answer)

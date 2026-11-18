@@ -27,7 +27,7 @@ func TestConfiguredDownloadExecutorRefusesLinkedAcceptanceEntry(t *testing.T) {
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
 		t.Fatalf("mklink /J %v (%s)", err, out)
 	}
-	options := runtimeFlags{jobRoot: root, executeDownloads: true}
+	options := downloadRootFlags(root)
 	executor, err := configuredDownloadExecutor(t.Context(), options, false, func(err error) { t.Error(err) })
 	if executor != nil || err == nil || err.Error() != "OpenAbstractions couldn't check this jobs folder: "+link {
 		t.Fatalf("configured linked acceptance entry, executor %v, error %v", executor, err)
@@ -90,7 +90,7 @@ func TestConfiguredDownloadExecutorChecksAcceptanceFileAccess(t *testing.T) {
 			}
 			before := observeDownloadRootFixture(t, root)
 
-			options := runtimeFlags{jobRoot: root, executeDownloads: true}
+			options := downloadRootFlags(root)
 			executor, err := configuredDownloadExecutor(t.Context(), options, false, func(err error) { t.Error(err) })
 			if tc.otherWriter {
 				want := "OpenAbstractions can't run downloads from this jobs folder because another account or a sandboxed app can change it: " + path

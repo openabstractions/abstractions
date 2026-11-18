@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,10 +15,10 @@ import (
 // helper elsewhere, or one a user could change, is refused.
 func TestCatalogueHostAcceptsOnlyTheAdminInstalledHelper(t *testing.T) {
 	root := t.TempDir()
-	machine := integrationMachineRoot
+	machine := oasetup.IntegrationMachineRoot
 	trusted := catalogueInstalledTrusted
-	integrationMachineRoot = func() string { return root }
-	t.Cleanup(func() { integrationMachineRoot, catalogueInstalledTrusted = machine, trusted })
+	oasetup.IntegrationMachineRoot = func() string { return root }
+	t.Cleanup(func() { oasetup.IntegrationMachineRoot, catalogueInstalledTrusted = machine, trusted })
 	installed := filepath.Join(root, catalogueAgentApplication, catalogueAgentApplication+".exe")
 	if err := os.MkdirAll(filepath.Dir(installed), 0o700); err != nil {
 		t.Fatal(err)

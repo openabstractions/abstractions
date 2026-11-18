@@ -41,7 +41,7 @@ func TestEarlierCoreAgentCopiesCountUnderTheBuildCatalog(t *testing.T) {
 	paths := map[string]string{}
 	for _, app := range []string{"claude", "codex"} {
 		entry, _ := integrations.Named(app)
-		paths[integrations.HelperBase(entry, "windows")] = filepath.Join(folder, entry.HelperImages["windows"])
+		paths[integrations.HelperBase(entry, "windows")] = filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 		if err := os.WriteFile(paths[integrations.HelperBase(entry, "windows")], body, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -105,10 +105,14 @@ func TestEarlierCoreAgentCopiesCountUnderTheBuildCatalog(t *testing.T) {
 		t.Fatalf("after the failed pass a copy no longer counts: %v", failed)
 	}
 
-	// The real packages install per machine: the account's pass leaves them
-	// to Setup's elevated chain, tries no install and offers no Update.
+	// The real packages install per machine: the pass installs each with
+	// Windows Installer's administrator question.
 	tried := 0
 	applyIntegrationUpdate = func(context.Context, DesktopIntegration, Transfer) error { tried++; return nil }
+	restorePerUser := perUserIntegration
+	standInMachineInstall(t)
+	perUserIntegration = func(string) (bool, error) { return false, nil }
+	t.Cleanup(func() { perUserIntegration = restorePerUser })
 	for i := range catalog.IntegrationReleases {
 		if catalog.IntegrationReleases[i].File != "" && (catalog.IntegrationReleases[i].App == "claude" || catalog.IntegrationReleases[i].App == "codex") {
 			catalog.IntegrationReleases[i].Machine = true
@@ -116,12 +120,12 @@ func TestEarlierCoreAgentCopiesCountUnderTheBuildCatalog(t *testing.T) {
 	}
 	left := map[AppID]bool{}
 	for _, result := range catalog.MaintainIntegrations(t.Context(), "0.9.1", nil) {
-		if errors.Is(result.Err, ErrMachineIntegrationPackage) && result.NeedsUpdate && !result.Ready() {
+		if result.Updated {
 			left[result.App] = true
 		}
 	}
-	if tried != 0 || !left["claude"] || !left["codex"] {
-		t.Fatalf("the pass tried %d installs of machine packages; left to Setup: %v", tried, left)
+	if tried == 0 || !left["claude"] || !left["codex"] {
+		t.Fatalf("the pass tried %d installs of machine packages; updated: %v", tried, left)
 	}
 	for _, path := range paths {
 		if _, err := os.Lstat(path); err != nil {

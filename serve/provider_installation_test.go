@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -24,10 +25,7 @@ import (
 // resolves against.
 func copyTestBinaryTo(t *testing.T, dir, name string) string {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
@@ -58,7 +56,7 @@ func copyTestBinaryTo(t *testing.T, dir, name string) string {
 func newInstallationDir(t *testing.T) (tools, dir string) {
 	t.Helper()
 	tools = t.TempDir()
-	dir = filepath.Join(tools, installationDeclarationsDir)
+	dir = filepath.Join(tools, oasetup.InstallationDeclarationsDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +120,7 @@ func TestAuthoredInstallerDeclarationsLoad(t *testing.T) {
 				t.Fatal(err)
 			}
 			tools := t.TempDir()
-			dir := filepath.Join(tools, installationDeclarationsDir)
+			dir := filepath.Join(tools, oasetup.InstallationDeclarationsDir)
 			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}

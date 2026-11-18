@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -331,10 +330,7 @@ func TestNativeInferenceHostsIncludesOnDemandBeforeFirstReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}}
 	onDemand := providerFile{Version: providerFileVersion, DeclaredBy: program,
 		Declaration: providerDeclaration{Name: "ondemand", Program: program, Endpoint: "private-ondemand", Transport: transportNative,

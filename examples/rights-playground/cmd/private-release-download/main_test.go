@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/openabstractions/abstractions/examples/rights-playground/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"io"
 	"os"
 	"path/filepath"

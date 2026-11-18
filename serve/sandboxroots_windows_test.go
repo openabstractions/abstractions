@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,12 +16,12 @@ import (
 
 // fakeSandboxRoots keeps each root's capabilities in state; revoke fails on
 // the root failing names.
-func fakeSandboxRoots(state map[string][]string, failing string, recorded *[]string, asked *[]string) sandboxRootOps {
+func fakeSandboxRoots(state map[string][]string, failing string, recorded *[]string, asked *[]string) oasetup.SandboxRootOps {
 	roots := []string{`C:\`, `C:\Users`}
-	return sandboxRootOps{
-		capability: func(app string) (string, error) { return "S-1-15-3-1024-" + app, nil },
-		apps:       func() ([]string, []string, []string) { return []string{"opencode"}, nil, nil },
-		grant: func(sids, kept []string) ([]sandbox.RootEntry, []string, error) {
+	return oasetup.SandboxRootOps{
+		Capability: func(app string) (string, error) { return "S-1-15-3-1024-" + app, nil },
+		Apps:       func() ([]string, []string, []string) { return []string{"opencode"}, nil, nil },
+		Grant: func(sids, kept []string) ([]sandbox.RootEntry, []string, error) {
 			*asked = sids
 			var out []sandbox.RootEntry
 			for _, root := range roots {
@@ -39,7 +40,7 @@ func fakeSandboxRoots(state map[string][]string, failing string, recorded *[]str
 			}
 			return out, nil, nil
 		},
-		revoke: func(sids []string) ([]sandbox.RootEntry, []string, error) {
+		Revoke: func(sids []string) ([]sandbox.RootEntry, []string, error) {
 			*asked = sids
 			var out []sandbox.RootEntry
 			var err error
@@ -58,7 +59,7 @@ func fakeSandboxRoots(state map[string][]string, failing string, recorded *[]str
 			}
 			return out, nil, err
 		},
-		show: func(sids []string) ([]sandbox.RootEntry, error) {
+		Show: func(sids []string) ([]sandbox.RootEntry, error) {
 			var out []sandbox.RootEntry
 			for _, root := range roots {
 				for _, sid := range sids {
@@ -67,7 +68,7 @@ func fakeSandboxRoots(state map[string][]string, failing string, recorded *[]str
 			}
 			return out, nil
 		},
-		recordFailure: func(command string, err error) { *recorded = append(*recorded, command+": "+err.Error()) },
+		RecordFailure: func(command string, err error) { *recorded = append(*recorded, command+": "+err.Error()) },
 	}
 }
 
@@ -89,7 +90,7 @@ func TestSandboxRootsCommand(t *testing.T) {
 		{"revoke", "C:\\: opencode: no entry to remove\nC:\\Users: opencode: no entry to remove\n"},
 	} {
 		var out, diagnostics bytes.Buffer
-		if err := sandboxRootsCommand([]string{c.args}, &out, &diagnostics, ops); err != nil || out.String() != c.want {
+		if err := oasetup.SandboxRootsCommand([]string{c.args}, &out, &diagnostics, ops); err != nil || out.String() != c.want {
 			t.Fatalf("%s: %v %q", c.args, err, out.String())
 		}
 		if c.args != "show" && !slices.Equal(asked, []string{"S-1-15-3-1024-opencode"}) {
@@ -100,12 +101,12 @@ func TestSandboxRootsCommand(t *testing.T) {
 		t.Fatalf("recorded %v", recorded)
 	}
 	var out, diagnostics bytes.Buffer
-	if err := sandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
+	if err := oasetup.SandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
 		t.Fatal(err)
 	}
 	ops = fakeSandboxRoots(state, `C:\Users`, &recorded, &asked)
 	out.Reset()
-	err := sandboxRootsCommand([]string{"revoke"}, &out, &diagnostics, ops)
+	err := oasetup.SandboxRootsCommand([]string{"revoke"}, &out, &diagnostics, ops)
 	if err == nil || !strings.Contains(err.Error(), `C:\Users`) || out.String() != "C:\\: opencode: entry removed\n" {
 		t.Fatalf("a failed revoke: %v %q", err, out.String())
 	}
@@ -113,13 +114,13 @@ func TestSandboxRootsCommand(t *testing.T) {
 		t.Fatalf("recorded %v", recorded)
 	}
 	for _, args := range [][]string{nil, {"add"}, {"grant", "now"}} {
-		var exit *exitError
-		if err := sandboxRootsCommand(args, &out, &diagnostics, ops); !errors.As(err, &exit) || exit.code != 2 {
+		var exit *oasetup.ExitError
+		if err := oasetup.SandboxRootsCommand(args, &out, &diagnostics, ops); !errors.As(err, &exit) || exit.Code != 2 {
 			t.Fatalf("%v accepted: %v", args, err)
 		}
 	}
 	out.Reset()
-	if err := hostCommand([]string{"sandbox-roots", "--help"}, &out, &diagnostics); err != nil || !strings.Contains(out.String(), "host sandbox-roots grant|revoke|show") {
+	if err := oasetup.HostCommand([]string{"sandbox-roots", "--help"}, &out, &diagnostics); err != nil || !strings.Contains(out.String(), "host sandbox-roots grant|revoke|show") {
 		t.Fatalf("help: %v %q", err, out.String())
 	}
 }
@@ -131,9 +132,9 @@ func TestSandboxRootsTakesBackOnlyOnProof(t *testing.T) {
 	state := map[string][]string{`C:\`: {"S-1-15-3-1024-held"}, `C:\Users`: {"S-1-15-3-1024-held"}}
 	var recorded, asked []string
 	ops := fakeSandboxRoots(state, "", &recorded, &asked)
-	ops.apps = func() ([]string, []string, []string) { return []string{"opencode"}, []string{"held", "absent"}, nil }
+	ops.Apps = func() ([]string, []string, []string) { return []string{"opencode"}, []string{"held", "absent"}, nil }
 	var out, diagnostics bytes.Buffer
-	if err := sandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
+	if err := oasetup.SandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(asked, []string{"S-1-15-3-1024-opencode"}) {
@@ -157,19 +158,19 @@ func TestSandboxRootsRoutesKitLinesToInstallerActions(t *testing.T) {
 	var recorded, asked []string
 	ops := fakeSandboxRoots(state, "", &recorded, &asked)
 	held := `C:\ProgramData\abstraction\sandbox\accounts\S-1-5-18`
-	grant := ops.grant
-	ops.grant = func(sids, kept []string) ([]sandbox.RootEntry, []string, error) {
+	grant := ops.Grant
+	ops.Grant = func(sids, kept []string) ([]sandbox.RootEntry, []string, error) {
 		entries, _, err := grant(sids, kept)
 		return entries, []string{"sandbox: " + held + ", which another account made, could not be moved aside: in use"}, err
 	}
 	dir := t.TempDir()
 	actions := filepath.Join(dir, "user", "upgrade-v1", "installer-actions.txt")
 	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	ops.recordNote = func(command, line string) {
-		recordInstallerNote(func(string) (string, error) { return actions, nil }, "user", command, line, at)
+	ops.RecordNote = func(command, line string) {
+		oasetup.RecordInstallerNote(func(string) (string, error) { return actions, nil }, "user", command, line, at)
 	}
 	var out, diagnostics bytes.Buffer
-	if err := sandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
+	if err := oasetup.SandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(actions)
@@ -187,10 +188,10 @@ func TestSandboxRootsRoutesKitLinesToInstallerActions(t *testing.T) {
 // update from 0.9.0 or .4, and again after going back to .4.
 func TestSandboxRootsFollowMachineDeclarations(t *testing.T) {
 	root := t.TempDir()
-	machine, account := integrationMachineRoot, integrationAccountRoot
-	integrationMachineRoot = func() string { return root }
-	integrationAccountRoot = func() string { return "" }
-	t.Cleanup(func() { integrationMachineRoot, integrationAccountRoot = machine, account })
+	machine, account := oasetup.IntegrationMachineRoot, oasetup.IntegrationAccountRoot
+	oasetup.IntegrationMachineRoot = func() string { return root }
+	oasetup.IntegrationAccountRoot = func() string { return "" }
+	t.Cleanup(func() { oasetup.IntegrationMachineRoot, oasetup.IntegrationAccountRoot = machine, account })
 	folder := filepath.Join(root, "oa-opencode-integration")
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
@@ -202,11 +203,11 @@ func TestSandboxRootsFollowMachineDeclarations(t *testing.T) {
 	state := map[string][]string{`C:\`: {"S-1-15-3-1024-opencode"}, `C:\Users`: {"S-1-15-3-1024-opencode"}}
 	var recorded, asked, notes []string
 	ops := fakeSandboxRoots(state, "", &recorded, &asked)
-	ops.apps = func() ([]string, []string, []string) { return machineRootWideningApps(t.Context()) }
-	ops.recordNote = func(_, line string) { notes = append(notes, line) }
+	ops.Apps = func() ([]string, []string, []string) { return oasetup.MachineRootWideningApps(t.Context()) }
+	ops.RecordNote = func(_, line string) { notes = append(notes, line) }
 	for range 2 {
 		var out, diagnostics bytes.Buffer
-		if err := sandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
+		if err := oasetup.SandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
 			t.Fatal(err)
 		}
 		if len(asked) != 0 || !strings.Contains(out.String(), "opencode: entry already present") {
@@ -226,15 +227,15 @@ func TestKeptRootEntriesKeepOnlyAnEntryAlreadyHeld(t *testing.T) {
 	state := map[string][]string{`C:\`: {"S-1-15-3-1024-held", "S-1-15-3-1024-partial"}, `C:\Users`: {"S-1-15-3-1024-held"}}
 	var recorded, asked, notes []string
 	ops := fakeSandboxRoots(state, "", &recorded, &asked)
-	capability := ops.capability
-	ops.capability = func(app string) (string, error) {
+	capability := ops.Capability
+	ops.Capability = func(app string) (string, error) {
 		if app == "unreadable" {
 			return "", errors.New("the capability did not read")
 		}
 		return capability(app)
 	}
 	names := map[string]string{}
-	kept, err := keptRootEntries(ops, []string{"held", "absent", "unreadable", "held", "partial"}, names, func(line string) { notes = append(notes, line) })
+	kept, err := oasetup.KeptRootEntries(ops, []string{"held", "absent", "unreadable", "held", "partial"}, names, func(line string) { notes = append(notes, line) })
 	if err != nil || !slices.Equal(kept, []string{"S-1-15-3-1024-held", "S-1-15-3-1024-partial"}) {
 		t.Fatalf("kept %v, %v", kept, err)
 	}
@@ -242,9 +243,9 @@ func TestKeptRootEntriesKeepOnlyAnEntryAlreadyHeld(t *testing.T) {
 		t.Fatalf("notes %v, grant asked for %v", notes, asked)
 	}
 	// A grant run keeps the partial app's one entry and adds it nowhere else.
-	ops.apps = func() ([]string, []string, []string) { return []string{"opencode"}, []string{"partial"}, nil }
+	ops.Apps = func() ([]string, []string, []string) { return []string{"opencode"}, []string{"partial"}, nil }
 	var out, diag bytes.Buffer
-	if err := sandboxRootsCommand([]string{"grant"}, &out, &diag, ops); err != nil {
+	if err := oasetup.SandboxRootsCommand([]string{"grant"}, &out, &diag, ops); err != nil {
 		t.Fatal(err)
 	}
 	if slices.Contains(state[`C:\Users`], "S-1-15-3-1024-partial") || slices.Contains(asked, "S-1-15-3-1024-partial") {

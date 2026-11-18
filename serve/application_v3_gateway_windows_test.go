@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"net"
 	"path/filepath"
@@ -33,6 +34,8 @@ import (
 // seam is synthetic; these tests make no signed executable or GUI claim.
 type applicationV3GatewayFixture struct {
 	g *applicationV3Gateway
+	// rightsPath is the decision state's file the gateway's policy reads.
+	rightsPath string
 	// host is the runtime's applications host serving the fixture's calls.
 	host *applicationsHost
 	c *applications.ApplicationsClient
@@ -93,6 +96,7 @@ func newApplicationV3GatewayFixtureWith(t *testing.T, newHost func(string, *appl
 	actions := append([]string(nil), appmodel.CommandActions...)
 	actions = append(actions, ActionApplicationRead, ActionApplicationAnnounce, ActionApplicationActivate)
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(state, "rights.json"), actions)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +111,7 @@ func newApplicationV3GatewayFixtureWith(t *testing.T, newHost func(string, *appl
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &applicationV3GatewayFixture{subject: subject, state: "enabled"}
+	f := &applicationV3GatewayFixture{subject: subject, state: "enabled", rightsPath: filepath.Join(state, "rights.json")}
 	f.manifest = &registrationwire.Manifest{Version: "applications@3", Name: "fixture", Title: "Fixture", Host: registrationwire.HostRecipe{ReadinessDeadlineMs: 1000}, Offers: appmodel.CommandDeclaration{Version: "appmodel@1", Commands: []appmodel.DeclaredCommand{{Name: "note.read", Class: appmodel.CommandClassRead}}}}
 	f.description = &appmodel.Description{Version: "appmodel@1", Kinds: []appmodel.Kind{{Name: "note", Schema: `{}`, Fields: []appmodel.KindField{}}}, Commands: []appmodel.CommandSpec{{Name: "note.read", Class: appmodel.CommandClassRead, Title: "Read", InputSchema: `{}`, OutputSchema: `{}`, Targets: []string{}}}, Extensions: []string{}, Bounds: appmodel.ContextBounds{SnapshotBytes: 4096, ChangeBytes: 1024, RetainedRevisions: 16, PendingProposals: 1, CallsInFlight: 1}}
 	g := &applicationV3Gateway{directory: d, policy: &runtimeRights{owner: subject.Account, policy: policy}, receipts: store, epoch: d.epoch, owned: map[string]*ownedApplicationSession{}}
@@ -1518,5 +1522,89 @@ func TestApplicationV3GatewayPassesTheApplicationsCause(t *testing.T) {
 				t.Fatalf("log lines %q", logged)
 			}
 		})
+	}
+}
+
+// A target app titled like a protected name is named by its program's file
+// name in the question window, in its Details and in Activity.
+func TestALookAlikeTargetTitleShowsItsFileName(t *testing.T) {
+	f := newApplicationV3GatewayFixture(t)
+	f.manifest.Title = "Claude"
+	f.manifest.Offers.Commands[0].Class = appmodel.CommandClassDestroy
+	f.description.Commands[0].Class = appmodel.CommandClassDestroy
+	stem := programFileStem(f.subject.Program)
+	a, book := firstUseBook(t)
+	a.rights = f.g.policy
+	f.g.asks = a
+	a.keepAgentEnrollments(t.Context(), f.g.directory)
+	var mu sync.Mutex
+	var titles []string
+	f.g.directory.activity = func(_, _ string, attrs map[string]string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if title, ok := attrs["title"]; ok {
+			titles = append(titles, title)
+		}
+	}
+	key := receiptKey(12, time.Now())
+	call := appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "note.read", Arguments: `{}`, ExpectedRevision: "r1", IdempotencyKey: "inner1"}
+	caller := f.client(openTestWait(t))
+	done := make(chan error, 1)
+	go func() { _, err := caller.Call(key, call); done <- err }()
+	ctx, cancel := context.WithTimeout(t.Context(), openTestWait(t))
+	defer cancel()
+	var question asks.Record
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for question.ID == "" && ctx.Err() == nil {
+		records, _, err := book.ApplicationHistory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range records {
+			if r.Pending() {
+				question = r
+			}
+		}
+		if question.ID == "" {
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+			}
+		}
+	}
+	if question.ID == "" {
+		t.Fatal("no question")
+	}
+	if strings.Contains(question.Text, "Claude") || !strings.Contains(question.Text, stem) {
+		t.Fatalf("window text %q, want the file name %q", question.Text, stem)
+	}
+	if details := fmt.Sprintf("%+v", question); strings.Contains(details, "Claude") {
+		t.Fatalf("Details name the look-alike title: %s", details)
+	}
+	if _, state, err := book.AnswerApplicationScopedAuthorized(question.ID, "once", func(asks.Record, string) error { return nil }); err != nil || state != "answered" {
+		t.Fatal(state, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("answered call did not join")
+	}
+	// The Activity line of an exactly allowed command, written as dispatch
+	// writes it for the kept target.
+	k := &applicationV3Kept{manifest: f.manifest, program: f.subject.Program}
+	f.g.noteAllowedCommand(ctx, applicationV3Caller{subject: f.subject}, k, call.Tool)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(titles) == 0 {
+		t.Fatal("no Activity line names the target")
+	}
+	for _, title := range titles {
+		if title != stem {
+			t.Fatalf("Activity names the target %q, want %q", title, stem)
+		}
 	}
 }

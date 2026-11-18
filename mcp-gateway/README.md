@@ -1,38 +1,5 @@
 # OpenAbstractions MCP gateway
 
-Codex setup is available from Panel → Apps → Connections → Codex, or through
-`openabstractions-mcp connect codex --state-dir ABS --codex ABS_EXE`. It changes
-the account's shared Codex configuration for desktop, CLI and IDE. The installed
-0.164.0-alpha.11.1 CLI's add/get/remove grammar and selected-entry JSON were
-received in an isolated configuration fixture. OA uses the vendor CLI exclusively,
-retains positive ownership, and preserves foreign or changed entries. Restart
-Codex after adding it; saving configuration does not establish a live connection.
-See [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp) and the
-[CLI reference](https://learn.chatgpt.com/docs/cli/reference). Native Keep and
-directional OA consent remain required; session mapping and idle wake remain
-separate work.
-
-Connect also installs the owned `oa-codex-session-start` local plugin through
-Codex's plugin/marketplace CLI; disconnect removes only its exact owned entries.
-Review and trust the definition once in Codex `/hooks`. Panel shows the hook's
-`absent`, `installed`, `unavailable` or `preserved` status separately from MCP
-setup. Plugin failures preserve the MCP result and changed/unowned entries.
-The startup/resume hook calls the internal `oa_codex_session_start` tool with
-`{}`. Only the dedicated native Codex composition exposes it; its schema refuses
-arguments. It answers `observed` or `unavailable` and grants nothing. Existing
-middleware binds the first valid host `_meta.threadId`; missing, invalid or
-changed metadata afterwards ends receiving permanently on that connection.
-Arguments and `session_id` supply no binding. Startup delivery is best effort;
-host metadata and first-start ordering still require installed proof. See the
-[official hook contract](https://learn.chatgpt.com/docs/hooks#mcp-tool-hooks).
-Codex runs the hook only when the thread's first turn begins. After a Codex
-restart, the Windows helper binds the one thread its parent app-server has
-loaded, read from the holders of Codex's thread writer locks, so the reopened
-chat receives without the person typing. It does so only when that app-server
-started at most two minutes before the helper. Several loaded threads, or a
-helper started later, wait for the first turn. The chat's title is the thread's current name in
-Codex's session index.
-
 Give an MCP assistant a small, reviewable set of OA abilities: see the models and
 applications it may know about, see which catalogue model fits this computer for
 a use, ask OA to set that use up, hold a bounded model conversation, and submit,
@@ -122,7 +89,7 @@ use video). The caller's kept manifest or agent release declares a `video`
 ModelNeed. OA answers `already_set_up` when its router serves `ltx-2.5` for
 video on this computer, and `cannot_run` with one sentence when the memory free
 for models is below the set's need of about 53 GB. Otherwise OA asks "Set up video
-with sound for OpenCode?" naming the app, with the
+with sound for <app>?" naming the app, with the
 download and the free space it needs; Show details gives the licence, the
 Hugging Face sources, the memory need and the preset times. On Set up, OA gets
 the pinned engine and every file of the set through its download jobs and
@@ -139,7 +106,7 @@ Initialize instructions disclose its actual opaque child-lifetime context.
 omitted, so an assistant calls it with no arguments once when a chat starts or
 resumes. That routing context carries no vendor-session, reconnect or wake guarantee.
 The Panel's user-wide setup uses the vendor CLI and requests native Keep separately;
-Claude project approval and directional OA consent remain with their owners.
+Host project approval and directional OA consent remain with their owners.
 
 For message receiving, keep the **OpenAbstractions MCP connection** running in
 both agent apps. An open window or a new chat alone proves no live connection.
@@ -161,17 +128,6 @@ checks positive vendor-entry ownership and native image identity; replacement
 failure retains recovery state. Source acceptance and installed receiving remain
 separate.
 
-The Claude user connection also has a personal user-scoped native mod
-companion. Its manifest starts no MCP server: background timers call the
-existing `OpenAbstractions` MCP connection for authorized headers and submit a
-fixed plugin-attributed pointer only after a fresh eligible observation. Normal
-OA tools read the body and reply. Busy turns finish before the pointer starts
-a new turn. Native admission uncertainty can recover only for the same inbox;
-unknown prompt submission stops resending. Reload plugins or reopen Claude
-Code after the guarded companion installation. Native validation and actual
-Desktop idle reception remain separate acceptance. Channels development
-source remains unintegrated; no second asynchronous delivery owner is enabled.
-
 The gateway advertises tools only. It has no roots, resources, prompts,
 sampling, elicitation, subscriptions, MCP Apps, remote transport or arbitrary
 callback surface. The server accepts MCP `2026-07-28` and `2025-11-25` through
@@ -180,174 +136,17 @@ service contract versions remain separate compatibility facts.
 
 ## Connecting products
 
-OA's standard connection setup uses each product surface's supported extension
-mechanism, with research and receiving for the selected version (owner direction,
-27 October 2026). This adapter is the local stdio tool server. The table records
-the setup choices and their current scope; installed and release qualification
-remain separate.
-
-| Product surface | Supported setup owner | Current scope and source |
-|---|---|---|
-| Claude Code, including local Code projects in the desktop app | Panel **Add to Claude Code** adds the `OpenAbstractions` MCP server at **user scope**, across projects. No project picker is required. The project plugin remains optional. | User add/exact selected-entry readback/remove received in an isolated Code 2.1.309 fixture. Installed loading and actual vendor tool use remain separate. [User setup](#claude-code-user-connection). |
-| OpenCode native adopter | Preserve the adopter's `configure.js` owner for OA providers, models, plugin and local settings. An explicitly selected MCP-only connection uses OpenCode's native MCP configuration or interactive CLI. | The fuller adopter remains in `adopters/opencode`; MCP-only tools are a separate option. Match the selected version's configuration shape. [MCP](https://opencode.ai/docs/mcp-servers), [CLI](https://opencode.ai/docs/cli). |
-| Local ChatGPT Work/Codex, Codex CLI and IDE | Native MCP settings or `codex mcp add`; exact readback is available through `mcp get --json`, with native removal. | Shared local configuration can affect multiple clients; scope and trusted-project rules must be shown before setup. No installed receiving is claimed here. [Official OpenAI MCP documentation](https://learn.chatgpt.com/docs/extend/mcp). |
-| Claude Desktop chat | Its extension manager and a separately packaged `.mcpb` extension. | Separate surface/package work; the Code CLI commands configure Code. [Desktop extensions](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop). |
-| Hosted ChatGPT | Its supported hosted plugin/remote-MCP route. | Separate implementation and publication work. The local stdio gateway supplies no direct web connection. [Hosted MCP scope](https://learn.chatgpt.com/docs/extend/mcp). |
-
-The optional OA MCP gateway feature is off by default in Setup. The Claude Code
-commands below require that executable and a supported installed Code CLI. Setup
-does not install another Claude client, choose an authentication profile or grant
-OA rights. The adapter currently reports `0.1.0-dev`; the receiving below uses a
-source-built development executable.
+Each agent's integration package connects the gateway to its host through
+the host's supported extension mechanism; its own document under
+`adopters/<app>` describes that setup. This adapter is the local stdio tool
+server. The adapter currently reports `0.1.0-dev`.
 
 Keep these facts separate: registration saved, host approval pending, MCP
 connected, OA runtime reached, and a particular capability permitted/available.
-For example, the received Code CLI health check connected while the installed
-router reported unavailable. A permission-filtered applications page with zero
+For example, a host health check can report connected while the installed
+router reports unavailable. A permission-filtered applications page with zero
 visible rows completed successfully. Neither observation receives agent task
 delivery, Messages or Stop wake.
-
-### Claude Code user connection
-
-Panel **Add to Claude Code** uses the native CLI's user scope and the exact name
-`OpenAbstractions`. This applies across Claude Code projects, including local
-Code sessions in Claude Desktop. It reuses the dedicated integration image and
-person-owned native Keep. Reopen Claude Code after setup. A local or project
-entry with the same name can take precedence; setup preserves those entries.
-
-```powershell
-openabstractions-mcp connect claude --state-dir 'C:\work\oa-mcp-state' --claude ABSOLUTE_CODE_CLI_PATH
-openabstractions-mcp disconnect claude --state-dir 'C:\work\oa-mcp-state' --claude ABSOLUTE_CODE_CLI_PATH
-```
-
-All mutations use `claude mcp add/remove --scope user`. Code 2.1.309's named
-`mcp get` health-connects the configured server and provides no JSON readback.
-The explicit setup action instead uses the bounded native file reader to select
-only this named entry from the user's configuration, prove exact command,
-arguments and environment, and retain positive ownership. Other values stay
-opaque and are never printed. Unavailable, malformed, ambiguous, changed or
-unowned entries refuse. Virtualized user profiles refuse. The CLI remains the
-sole configuration writer. Saved status proves configuration only; it supplies
-no live vendor connection, OA permission or tool-use result.
-
-On 28 October 2026, the person reported ordinary Claude Code receiving from the
-installed unsigned DEVELOPMENT preview `d83efcee3`: restarted Claude loaded
-`OpenAbstractions`; its first model-list call was refused with `router operation
-not permitted`; after an explicit access grant, cached and fresh model-list calls
-both succeeded with empty inventories. No inference or download was performed.
-This records the owner's demonstration, rather than a raw automated tool receipt.
-Messages and idle wake retain their separate acceptance.
-
-### Claude Code project registration
-
-Use Panel's user connection for ordinary setup. These explicit commands retain the bare MCP
-project registration route and its original ownership/removal behavior.
-
-Choose the project and an absolute private state directory explicitly:
-
-```powershell
-openabstractions-mcp connect claude --project 'C:\work\my-project' --state-dir 'C:\work\oa-mcp-state'
-openabstractions-mcp disconnect claude --project 'C:\work\my-project' --state-dir 'C:\work\oa-mcp-state'
-```
-
-The command uses the installed Code CLI named `claude` on PATH. When it is not
-on PATH, pass `--claude ABSOLUTE_CODE_CLI_PATH`. The desktop chat GUI executable
-is a separate program. `--name NAME` selects the server alias; its default is
-`openabstractions`. Names contain 1–64 ASCII letters, digits, hyphens or underscores.
-The scope is always the project selected by the explicit flags. Vendor
-add/remove operations are the sole writers of the public `.mcp.json` entry.
-
-Setup reads that selected public record for exact readback and retains a small
-ownership marker in the chosen state directory. An exact owned entry can be
-reported as already registered. A foreign, changed, identical-but-unowned or
-unprovable same-name entry is preserved and refused at preflight. Removal requires
-the original marker and matching current entry. Vendor removal is name-based and has
-no compare-and-delete operation: a concurrent replacement after validation can
-be removed. Avoid concurrent edits while setup runs. It removes that registration;
-durable job state, OA grants and other scopes remain with their owners.
-
-After assistant enrollment is revoked, the installed management image can use
-`disconnect claude --registered-program ABSOLUTE_CONFIGURED_COMMAND` with the
-same project/state/alias. The existing ownership record and current entry must
-match. That configured command is never opened or executed by removal. Connect
-requires its admitted dedicated image and refuses `--registered-program`.
-
-The vendor commands are `claude mcp add --scope project --transport stdio NAME
--- ABSOLUTE_GATEWAY --state-dir ABSOLUTE_STATE` and `claude mcp remove --scope
-project NAME`. Use the named vendor `claude mcp get NAME` for its own status.
-Code 2.1.308 has no JSON option for get/list; setup uses the documented public
-project record for readback and leaves human status text as human output.
-Higher-precedence product entries or real project approval can still affect
-the effective connection. A saved project entry may show Pending approval;
-approve it through Code's ordinary project controls before expecting tools.
-
-Received on 27 October 2026 with Code 2.1.308: add/get/remove at project scope,
-exact public-record readback and removal, then a separately owned local-scope
-health connection through the actual CLI. The latter reported Connected and
-was removed at its original scope. No model session or agent tool-use/wake was
-part of that receiving. Local scope was an isolated test; the OA setup command
-supports project scope.
-
-`openabstractions-mcp connections claude --state-dir ABSOLUTE_STATE` reads OA's
-existing ownership records and their selected user or project entries. Its bounded
-JSON reports saved, changed or absent registrations with their project, helper
-and name. It does not inspect agent profiles or check approval, live connection,
-OA permission or message delivery. Unknown or incomplete information returns
-unavailable. Reading this inventory creates no state or registration.
-
-### Claude Code personal project plugin setup
-
-The dedicated integration image also provides `plugin claude install|update|remove`
-with explicit `--project`, `--state-dir` and `--claude` selections supplied by the
-setup owner. This personal connection always uses the vendor's **local** scope.
-Its marketplace and enablement declarations belong in the project's
-`settings.local.json` in its `.claude` folder; the shared `settings.json`
-beside it stays unchanged.
-The existing bare MCP project-registration commands above remain available.
-This optional route includes its MCP command and native session module. Basic
-Panel **Add to Claude Code** uses user-wide MCP alone. Saved inventory labels
-owned plugins and legacy bare MCP entries separately; removal uses each entry's
-existing scoped owner. Saved setup confirms configuration only. Live connection
-and session wake require their own receiving.
-For a plugin row, the explicit connection update first checks or updates its
-native helper and confirms any fresh Keep, then updates the owned plugin payload.
-An unchanged helper needs no new Keep. Legacy bare rows keep helper-only updates.
-An unconfirmed plugin update reports failure and preserves the person's native
-permission decision and any retained helper backup.
-The MCP server key is `OpenAbstractions`. The native module addresses it as
-`plugin:openabstractions:OpenAbstractions`, using the documented
-[`plugin:<plugin-name>:<server-name>` form](https://code.claude.com/docs/en/mcp#plugin-provided-mcp-servers).
-The plugin ID and plugin-origin name remain lowercase.
-
-The locally packaged OA plugin declares the dedicated native MCP command and a
-native module entry. The module observes the current admitted connection through
-the development-only `oa_messages_watch` adapter and submits a fixed,
-mod-attributed pointer. Its native `$.session.id()` stays an in-memory lifetime
-fence; it is never sent as an OA context or authentication claim. The adapter
-returns only the backend's own context, header revision and pending-question
-deadline. It accepts no application, context, instance, body cursor or ACK.
-
-The generic tool inventory is separate. An admitted dedicated
-Messages backend additionally exposes this
-bounded readonly adapter. User stop pauses observation until engine-stamped composer
-input rearms it. The module rechecks its own plugin-origin prompt, current
-connection and deadline, submits at most once per minute, and passes no peer
-text or `asUser` flag. Reconnect to a different gateway occurrence refuses the
-old association. Configuration and inert source receiving establish no actual
-Desktop loading, two-session isolation or idle-wake qualification.
-
-Setup retains private payload provenance separately from confirmed marketplace
-and plugin ownership. Successful vendor mutation and exact local/native readback
-establish ownership. Foreign, changed and unconfirmed configurations are
-preserved. Every scope-taking configuration mutation passes `--scope local`,
-including marketplace removal. Named marketplace refresh uses the exact
-previously verified local source; its vendor command has no scope flag. The
-vendor's unscoped remove command would remove declarations from all scopes.
-
-An isolated Code 2.1.308 configuration cycle received local add/install/list,
-update from 0.0.1 to 0.0.2, uninstall and marketplace removal. The shared settings
-sentinel stayed byte-exact and unrelated local settings survived. No MCP server,
-hook, model or session ran in that cycle.
 
 ### Native messaging access and discovery
 
@@ -357,18 +156,17 @@ directional grant. The native tools are:
 
 | Tool | Input | Existing owner |
 |---|---|---|
-| `oa_messages_prepare` | `{"receiver":"Codex","body":"Can you review this change?"}`; optional `context` (an exact context from authorized inbox discovery), `kind` (`question` by default, or `note`), one-line `subject`, `ttl_ms` (86400000 by default, 1000..604800000), and question `answer_within_ms` (defaults to its lifetime) | read-only intent construction using current native authorized inbox discovery; sends nothing and grants nothing |
-| `oa_messages_request_access` | `{"receiver":"app:oa-claude-integration","idempotency_key":"access-1"}`; the exact program from `needs_permission`, or Claude, Claude Code, Codex or OpenCode, and an explicit operation key (1–128 UTF-8 bytes, no control characters); additional fields refused | caller-bound `abstraction.asks/permission@1 Request` using Facade's exact One `abstraction.facade/named-agent-message@1` profile. Answers pending at once when the person must decide; the answer (allowed, not now or expired) arrives in the asking chat as an OA notice. Repeat with the same receiver and key to check a saved permission. |
+| `oa_messages_prepare` | `{"receiver":"<agent title>","body":"Can you review this change?"}`; optional `context` (an exact context from authorized inbox discovery), `kind` (`question` by default, or `note`), one-line `subject`, `ttl_ms` (86400000 by default, 1000..604800000), and question `answer_within_ms` (defaults to its lifetime) | read-only intent construction using current native authorized inbox discovery; sends nothing and grants nothing |
+| `oa_messages_request_access` | `{"receiver":"app:<name>","idempotency_key":"access-1"}`; the exact program from `needs_permission`, or an agent's title, and an explicit operation key (1–128 UTF-8 bytes, no control characters); additional fields refused | caller-bound `abstraction.asks/permission@1 Request` using Facade's exact One `abstraction.facade/named-agent-message@1` profile. Answers pending at once when the person must decide; the answer (allowed, not now or expired) arrives in the asking chat as an OA notice. Repeat with the same receiver and key to check a saved permission. |
 
-Guided setup registers Codex as `oa-codex-integration` and Claude as
-`oa-claude-integration`. The service validates current native enrollment of both
-parties. The tool accepts no inbox context, caller identity or prompt wording.
+Guided setup registers each agent integration as `oa-<app>-integration`. The
+service validates current native enrollment of both parties. The tool accepts no inbox context, caller identity or prompt wording.
 Keep `idempotency_key` and receiver unchanged when explicitly reconciling an unknown
 or lost reply. Reusing a key with changed intent refuses. After Undo or a native
 enrollment change, a fresh explicit review uses a new key. Permission's existing
 pending-request coalescing and refusal pacing still apply. The adapter performs
-no automatic admission retry or regrant. The person can say “message Claude” or
-“message Codex”; the model resolves the receiver and authorized live inbox with
+no automatic admission retry or regrant. The person can say “message” and an
+agent's title; the model resolves the receiver and authorized live inbox with
 the tools and never asks the person for internal application or context names.
 
 1. Call `oa_messages_inboxes_list`. `inboxes` contains conversations this caller
@@ -376,7 +174,7 @@ the tools and never asks the person for internal application or context names.
    only the program and registration title of installed kept agents the caller
    may ask the person to message. Remote and paired pages omit this list.
    When both lists are empty, no agent can be messaged right now. Before telling
-   the person anything, call `oa_messages_prepare` with Claude, Codex or OpenCode
+   the person anything, call `oa_messages_prepare` with the agent's title
    and the person's message. Prepare sends nothing, and its outcome gives the
    next step. Otherwise use the returned program without guessing names.
 2. Explicitly call Request Access for that program. It creates no dummy message.
@@ -423,7 +221,7 @@ the unchanged existing service validation.
 
 This path preserves the existing `application.message` rule, blocks and
 registration lifecycle. Native source fixtures receive consent, authorized
-discovery, Send/receive and Undo; actual installed Claude association, person
+discovery, Send/receive and Undo; actual installed host association, person
 interaction, model delivery and idle wake retain their separate pending proof.
 
 ### Reply-only turns
@@ -440,13 +238,9 @@ Messages between agents has one switch per agent pair, "Allow full tool use
 when <sender> messages <receiver>", off by default; every change is an
 Activity line.
 
-Claude Code and OpenCode refuse their own tools through the OA plugin's tool
-hook. **Codex limit:** OA refuses only OA's own tools in a woken Codex turn.
-Codex's built-in tools (shell, file edits, web) follow Codex's own approval
-policy, which OA does not change; the pointer OA queues tells the turn it is
-reply-only. Keep Codex's approval policy at "on request" or stricter in
-projects where other agents may message it. Per-turn approval through
-Codex's app-server is planned for 0.9.0.
+A host piece refuses the host's own tools through the host's tool hook where
+the host has one. Where it has none, OA refuses only OA's own tools in a woken
+turn; that integration's document says what holds for the host's tools.
 
 ## Authority and durable state
 
@@ -486,7 +280,7 @@ and activation recipes, and exposes no activation, mutation or generic
 application-forwarding tool. OA filters each snapshot for the gateway's native
 executable principal; MCP client metadata cannot select another caller.
 
-## Connection check, development build and OpenCode configuration
+## Connection check and development build
 
 Run `openabstractions-mcp --check` for a bounded connection check. It selects
 the installed runtime through the normal trusted bootstrap, launches this same
@@ -525,42 +319,6 @@ durable inference need `abstraction.inference/complete` on each selected
 `abstraction.job/acceptance.submit` on `abstraction.job/acceptance@1`. The
 runtime's rights command records exact grants; do not copy the runtime's broad
 installation grants to this adapter.
-
-OpenCode 1.18.31 accepts an absolute command and state directory in
-`opencode.json` or `opencode.jsonc`:
-
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "mcp": {
-    "openabstractions": {
-      "type": "local",
-      "command": [
-        "C:\\path\\to\\openabstractions-mcp.exe",
-        "--state-dir",
-        "C:\\path\\to\\oa-mcp-state"
-      ],
-      "enabled": true
-    }
-  }
-}
-```
-
-The opt-in adopter test uses a real OpenCode CLI with isolated XDG config, data,
-cache and state directories and local fake model/provider endpoints:
-
-```powershell
-$env:OA_OPENCODE_BINARY = 'C:\path\to\opencode.exe'
-go test ./gateway -run TestOpenCodeInvokesGatewayInventory -count=1 -v
-```
-
-The recorded demonstration invokes five tools — `oa_models_list`,
-`oa_inference_complete`, `oa_inference_job_submit`, `oa_inference_job_status`
-and `oa_inference_job_cancel` — consuming their structured results, cancelling
-an accepted pending job and surfacing a typed unknown-handle refusal from a
-second `oa_inference_job_cancel` call. It leaves `oa_applications_list`
-unexercised, contacts no paid provider, and the normal test suite skips it
-when `OA_OPENCODE_BINARY` is absent.
 
 The diagnosis tool has focused native-service tests for restart recovery,
 cross-principal refusal and sensitive-text exclusion. It diagnoses a known

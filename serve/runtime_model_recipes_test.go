@@ -12,21 +12,22 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	model "github.com/openabstractions/abstraction-model/go"
-	modelclient "github.com/openabstractions/abstraction-model/go/client"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+	modelclient "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("current Program proof limitation on the AF_UNIX fixture")
 	}
-	set := modelhost.LTX25
+	set := sdcppOffer(t, "ltx-2.5")
+	peak := product.OfferNeed(set)
 	var permit atomic.Bool
 	var memberMissing atomic.Bool
 	var snapshots atomic.Int64
@@ -35,7 +36,7 @@ func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 		return content.SourcePage{
 			Outcome: content.SourcePageOutcomePage, Complete: true,
 			Manifests: []content.ManifestHolders{{Manifest: content.Manifest{Store: "local-models", Entries: []content.Entry{{
-				Digest: "sha256:" + set.Files[0].SHA256, Size: set.Files[0].Size, Evidence: content.EvidenceHashed,
+				Digest: set.Files[0].Artifact.Digest, Size: set.Files[0].Artifact.Size, Evidence: content.EvidenceHashed,
 			}}}}},
 		}, nil
 	}
@@ -44,7 +45,7 @@ func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 		page := content.SourcePage{Outcome: content.SourcePageOutcomePage, Complete: true}
 		for i, file := range set.Files[1:] {
 			page.Objects = append(page.Objects, content.ObjectHolders{Store: "download-archive", Object: content.Object{
-				Digest: "sha256:" + file.SHA256, Size: file.Size, Evidence: content.EvidenceNamed, Partial: i == 0 && memberMissing.Load(),
+				Digest: file.Artifact.Digest, Size: file.Artifact.Size, Evidence: content.EvidenceNamed, Partial: i == 0 && memberMissing.Load(),
 			}})
 		}
 		// A listing may contain other digests. Nothing about them reaches the caller.
@@ -60,7 +61,7 @@ func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 		}
 	}
 	fixed := instrument.NewFixed()
-	fixed.Set(instrument.Card0, instrument.FixedResource{Capacity: set.PeakBytes + 1<<30})
+	fixed.Set(instrument.Card0, instrument.FixedResource{Capacity: peak + 1<<30})
 	table := resourceservice.NewTable(fixed, nil, runtimeWait)
 	book, err := resourceservice.OpenBook(resourceservice.BookOptions{Table: table})
 	if err != nil {
@@ -70,7 +71,7 @@ func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 	modelEndpoint := o.endpoint + "-model"
 	h, err := host.Listen(host.Options{
 		Endpoint: o.endpoint, ConfigEndpoint: o.configEndpoint, LogEndpoint: o.logEndpoint, ConfigWithoutMachine: true,
-		ModelRegistry: model.NewServiceRegistry(), ModelEndpoint: modelEndpoint, ModelRecipes: recipeCatalogue(sources),
+		ModelRegistry: model.NewServiceRegistry(), ModelEndpoint: modelEndpoint, ModelRecipes: recipeCatalogue(sources), ModelCatalogue: chatCatalogueRead(nil),
 		Router: router.New(), RouterEndpoint: o.endpoint + "-router", ResourceTable: table,
 		ResourceTableEndpoint: o.endpoint + "-table", ResourceLeases: book,
 		RouterPolicy: func(_ context.Context, _ *identity.Peer, action, resource string) error {
@@ -93,10 +94,10 @@ func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	c := modelclient.NewWithTransport(listen.FrameClient{Endpoint: modelEndpoint, Server: fixtureServer(modelEndpoint)})
+	c := modelclient.NewModelCatalogClient(listen.FrameClient{Endpoint: modelEndpoint, Server: fixtureServer(modelEndpoint)})
 	fit := func(frames int64) modelclient.RecipeFitResult {
 		t.Helper()
-		got, err := c.FitRecipesContext(ctx, modelclient.CatalogUseVideo, 1280, 704, frames)
+		got, err := c.WithContext(ctx).FitRecipes(modelclient.CatalogUseVideo, 1280, 704, frames)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +112,7 @@ func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 		t.Fatalf("authorized FitRecipes = %+v, Storage reads = %d", got, snapshots.Load())
 	}
 	row := got.Recipes[0]
-	if row.Recipe != set.Name || row.Title != set.Title || row.NeedBytes != set.PeakBytes || !row.Complete || row.DownloadBytes != 0 ||
+	if row.Recipe != set.Model || row.Title != set.Title || row.NeedBytes != peak || !row.Complete || row.DownloadBytes != 0 ||
 		row.EstimateSeconds == nil || *row.EstimateSeconds != 903 {
 		t.Fatalf("recipe with complete Storage evidence: %+v", row)
 	}
@@ -121,7 +122,7 @@ func TestRuntimeFitRecipesReadsReviewedRecipeAndStorage(t *testing.T) {
 		t.Fatalf("FitRecipes after incomplete transfer = %+v, Storage reads = %d", got, snapshots.Load())
 	}
 	row = got.Recipes[0]
-	if row.Complete || row.DownloadBytes != set.Size() || row.EstimateSeconds != nil {
+	if row.Complete || row.DownloadBytes != product.OfferSize(set) || row.EstimateSeconds != nil {
 		t.Fatalf("recipe without all evidence and with unmeasured shape: %+v", row)
 	}
 }

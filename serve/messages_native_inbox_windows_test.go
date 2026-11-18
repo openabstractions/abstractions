@@ -3,11 +3,7 @@
 package main
 
 import (
-	"context"
 	"errors"
-	"io"
-	"os"
-	"os/exec"
 	"testing"
 	"time"
 
@@ -15,181 +11,9 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/listen"
 	policyrights "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
-
-func TestMessagesNativeChild(t *testing.T) {
-	endpoint := os.Getenv("OA_MESSAGES1608_CHILD")
-	if endpoint == "" {
-		return
-	}
-	c, err := listen.Dial(endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	if err = listen.WriteFrameTo(c, []byte("{}"), 4096); err != nil {
-		t.Fatal(err)
-	}
-	_, err = io.Copy(io.Discard, os.Stdin)
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func messages1608Call(t *testing.T) (*listen.FramedCall, func()) {
-	return messages1608CallImage(t, "")
-}
-
-func messages1608CallImage(t *testing.T, selected string) (*listen.FramedCall, func()) {
-	t.Helper()
-	id, err := applicationToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint := mustProviderEndpoint(t, "oa-test-messages1608-"+id[:16])
-	l, err := listen.ListenFramed(endpoint, listen.Program)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	// The retained call is reused by bounded native/race controls after setup.
-	// Its fixture deadline must cover that work; cleanup still joins by EOF.
-	ctx, cancel := runtimeTestContext(t, t.Context())
-	t.Cleanup(cancel)
-	accepted := make(chan *listen.FramedCall, 1)
-	failed := make(chan error, 1)
-	go func() {
-		c, e := l.Accept()
-		if e != nil {
-			failed <- e
-			return
-		}
-		k, e := listen.ReceiveFramed(ctx, c, listen.Program, 4096)
-		if e != nil {
-			c.Close()
-			failed <- e
-			return
-		}
-		accepted <- k
-	}()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if selected != "" {
-		exe = selected
-	}
-	cmd := exec.Command(exe, "-test.run=^TestMessagesNativeChild$", "-test.count=1")
-	cmd.Env = append(os.Environ(), "OA_MESSAGES1608_CHILD="+endpoint)
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := &lockedBuffer{}
-	cmd.Stdout, cmd.Stderr = output, output
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	var exitErr error
-	go func() {
-		exitErr = cmd.Wait()
-		close(exited)
-	}()
-	stopped := false
-	stop := func() {
-		if !stopped {
-			stopped = true
-			in.Close()
-			<-exited
-			if exitErr != nil {
-				t.Errorf("child: %v\n%s", exitErr, output.String())
-			}
-		}
-	}
-	t.Cleanup(stop)
-	select {
-	case call := <-accepted:
-		t.Cleanup(func() { call.Close() })
-		return call, stop
-	case err := <-failed:
-		t.Fatalf("%v\nchild output:\n%s", err, output.String())
-	case <-exited:
-		stopped = true
-		t.Fatalf("the child ended before its call was accepted: %v\n%s", exitErr, output.String())
-	case <-ctx.Done():
-		t.Fatalf("%v\nchild output so far:\n%s", ctx.Err(), output.String())
-	}
-	return nil, nil
-}
-
-func messages1608Presence(t *testing.T, run *selfRegisteredRun, call *listen.FramedCall, instance, contextName string) string {
-	t.Helper()
-	p, err := call.Peer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pin, err := call.RetainProcess()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pin.Close()
-	_, s, session, _, err := nativeInboxPeer(pin, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Program == "" || p == nil {
-		t.Fatal("native caller missing")
-	}
-	r := run.d.announceInSession(run.ctx, s, session, wire.ApplicationPresence{Application: "native-agent", Instance: instance, LeaseMs: 60000, Interfaces: []wire.ApplicationInterface{}, Contexts: []wire.ApplicationContext{{Name: contextName}}})
-	if r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	return r.Instance
-}
-
-func messages1608Fixture(t *testing.T) (*selfRegisteredRun, string) {
-	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return messages1608FixtureImage(t, exe)
-}
-
-// messages1608FixtureImage enrolls program, which the child must run from.
-func messages1608FixtureImage(t *testing.T, program string) (*selfRegisteredRun, string) {
-	t.Helper()
-	run := agent1478Fixture(t)
-	original := run.d.decide
-	run.d.decide = func(ctx context.Context, s rights.Subject, a, r string) (bool, error) {
-		if a == ActionApplicationAnnounce {
-			return true, nil
-		}
-		return original(ctx, s, a, r)
-	}
-	agent1478Register(t, run, "native-agent", identity.NormalizeSubjectProgram(program))
-	run.d.agentImage = nil
-	pending := agent1478Set(t, run, "native-agent", "", true)
-	q := agent1478Question(t, run, "native-agent")
-	answer(t, run.f, q.ID, "keep")
-	agent1478Wait(t, run, "native-agent", "enrolled")
-	t.Cleanup(run.d.closeNativeInboxes)
-	return run, pending.Revision
-}
-
-func messages1608Row(t *testing.T, d *applicationDirectory) *nativeInbox {
-	t.Helper()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.nativeInboxes == nil {
-		return nil
-	}
-	return d.nativeInboxes.rows["native-agent\x00ctx"]
-}
 
 // The app ran while its settings were written: its row asks for a restart
 // until a helper started after that opens a chat's inbox.
@@ -198,7 +22,7 @@ func TestAChatsNewHelperEndsTheRestartSentence(t *testing.T) {
 	call, _ := messages1608Call(t)
 	state := func() applications.ConnectionState {
 		records, _ := run.d.connections.read()
-		return connectionRow("native-agent", "Native", "r1", "", records["native-agent"], true, true).State
+		return connectionRow("native-agent", "Native", "r1", "", records["native-agent"], true, true, false).State
 	}
 	written := func(at time.Time) {
 		run.d.connections.update("native-agent", func(r *appConnection) {
@@ -677,10 +501,7 @@ func TestMessagesPinnedSenderProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	policy := run.f.a.rights
 	subject := rights.Subject{Account: policy.owner, Program: identity.NormalizeSubjectProgram(exe)}
 	const target = "app:native-agent"

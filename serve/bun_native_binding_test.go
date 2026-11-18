@@ -94,10 +94,7 @@ func TestBunBindingCallsAnIsolatedRuntimeThroughTheSharedLibrary(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		kind = "1"
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	executable := testProgram(t)
 	program := filepath.Clean(executable)
 	wrong := filepath.Join(filepath.Dir(program), "not-the-isolated-runtime"+filepath.Ext(program))
 

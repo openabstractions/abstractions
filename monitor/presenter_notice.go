@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +12,7 @@ import (
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
+
 	facade "github.com/openabstractions/abstraction-facade/go"
 )
 
@@ -25,7 +27,7 @@ type presenterNotice struct {
 	ExpiresMs int64
 }
 
-// noticeOpenSetup is the "Set up engines" action of a Setup that didn't finish.
+// noticeOpenSetup is the "Open Catalog" action of a Setup that didn't finish.
 const noticeOpenSetup = "open-setup"
 const noticeReviewQuestions = "review-questions"
 
@@ -36,20 +38,20 @@ const presenterNoticePrefix = "oa-presenter-"
 var presenterNoticeSerial atomic.Uint64
 
 // presenterNoticeRequest is the notification a presenter notice posts.
-func presenterNoticeRequest(n presenterNotice, now time.Time) askclient.NotificationRequest {
+func presenterNoticeRequest(n presenterNotice, now time.Time) asksapi.NotificationRequest {
 	until := now.Add(24 * time.Hour).UnixMilli()
 	key := presenterNoticePrefix + strconv.FormatInt(now.UnixNano(), 36) + "-" + strconv.FormatUint(presenterNoticeSerial.Add(1), 36)
 	if n.Key != "" {
 		key, until = n.Key, n.ExpiresMs
 	}
-	q := askclient.NotificationRequest{RequestRef: askclient.RequestRef{Key: key, ReplayUntilMs: until}, Title: n.Title, Body: n.Body,
-		Tag: presenterNoticePrefix + "report", Delivery: askclient.NotificationDeliveryNow, ExpiresMs: until, Actions: []askclient.NotificationAction{}}
+	q := asksapi.NotificationRequest{RequestRef: asksapi.RequestRef{Key: key, ReplayUntilMs: until}, Title: n.Title, Body: n.Body,
+		Tag: presenterNoticePrefix + "report", Delivery: asksapi.NotificationDeliveryNow, ExpiresMs: until, Actions: []asksapi.NotificationAction{}}
 	switch n.Action {
 	case noticeReviewQuestions:
-		q.Actions = append(q.Actions, askclient.NotificationAction{ID: noticeReviewQuestions, Title: "Review", Activation: askclient.NotificationActivationApp})
+		q.Actions = append(q.Actions, asksapi.NotificationAction{ID: noticeReviewQuestions, Title: "Review", Activation: asksapi.NotificationActivationApp})
 		q.Tag = ""
 	case noticeOpenSetup:
-		q.Actions = append(q.Actions, askclient.NotificationAction{ID: noticeOpenSetup, Title: "Set up engines", Activation: askclient.NotificationActivationApp})
+		q.Actions = append(q.Actions, asksapi.NotificationAction{ID: noticeOpenSetup, Title: "Open Catalog", Activation: asksapi.NotificationActivationApp})
 	}
 	return q
 }
@@ -65,12 +67,12 @@ var postPresenterNotice = func(ctx context.Context, n presenterNotice) error {
 	if err != nil {
 		return err
 	}
-	posted, err := notifications.PostContext(ctx, q)
+	posted, err := notifications.WithContext(ctx).Post(q)
 	if err != nil {
 		return err
 	}
 	switch posted.Outcome {
-	case askclient.NotificationOutcomePosted, askclient.NotificationOutcomeScheduled:
+	case asksapi.NotificationOutcomePosted, asksapi.NotificationOutcomeScheduled:
 		return nil
 	}
 	return fmt.Errorf("the notice was not posted: %s", posted.Outcome)
@@ -81,7 +83,7 @@ var launchSetupPanel = launchProgramRepairPanel
 
 // activatePresenterNotice runs a presenter notice's action. ok is false for a
 // notice another owner posted.
-func activatePresenterNotice(record askclient.NotificationRecord, action string) (handled bool, err error) {
+func activatePresenterNotice(record asksapi.NotificationRecord, action string) (handled bool, err error) {
 	if !strings.HasPrefix(record.Request.RequestRef.Key, presenterNoticePrefix) {
 		return false, nil
 	}

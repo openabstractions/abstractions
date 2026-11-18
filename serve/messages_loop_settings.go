@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ type messageLoopSettings struct {
 }
 
 func messageLoopPairIDValid(pair string) bool {
-	return len(pair) == 64 && agentHex(pair, 32)
+	return len(pair) == 64 && oasetup.AgentHex(pair, 32)
 }
 
 func messageLoopSettingsFromBytes(raw []byte) (messageLoopSettings, error) {

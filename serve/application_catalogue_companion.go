@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 
@@ -36,7 +37,7 @@ type catalogueCompanionSlots struct {
 }
 
 func (c catalogueEnrollmentCompanion) valid() bool {
-	return c.Version == 1 && c.App == catalogueAgentApplication && agentHex(c.Revision, 24) &&
+	return c.Version == 1 && c.App == catalogueAgentApplication && oasetup.AgentHex(c.Revision, 24) &&
 		len(c.Question) <= 128 && c.Image != "" && len(c.Image) <= 1024 &&
 		validCatalogueHosts(map[string]catalogueHostRecord{catalogueHostParty: c.Host})
 }

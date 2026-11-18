@@ -3,13 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	job "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
@@ -55,7 +57,7 @@ func libraryPreferredOffer(offers []libraryOffer, provider string) *libraryOffer
 	var preferred *libraryOffer
 	for i := range offers {
 		offer := &offers[i]
-		if offer.Host != provider && (provider != product.Diffusers || offer.Host != product.DiffusersModelsHost) {
+		if host := product.SetupModelsHost(provider); offer.Host != provider && (host == "" || offer.Host != host) {
 			continue
 		}
 		if preferred != nil {
@@ -87,7 +89,7 @@ const (
 func readLibraryOffers(ctx context.Context) []applications.ModelOfferRow {
 	door, err := offerDownloadDoor(ctx)
 	if err != nil {
-		log.Printf("models: the Download rows could not be read: %v", err)
+		slog.Warn("the Download rows could not be read: {cause}", "component", "models", "cause", err)
 		return nil
 	}
 	var rows []applications.ModelOfferRow
@@ -95,7 +97,7 @@ func readLibraryOffers(ctx context.Context) []applications.ModelOfferRow {
 	for restarts, pages := 0, 0; ; {
 		page, err := door.ListModelOffers(cursor)
 		if err != nil {
-			log.Printf("models: the Download rows could not be read: %v", err)
+			slog.Warn("the Download rows could not be read: {cause}", "component", "models", "cause", err)
 			return nil
 		}
 		if page.Outcome == applications.OutcomeStale && restarts < offerListRestarts {
@@ -104,7 +106,7 @@ func readLibraryOffers(ctx context.Context) []applications.ModelOfferRow {
 			continue
 		}
 		if page.Outcome != applications.OutcomePage {
-			log.Printf("models: the runtime listed no Download rows: %s %s", page.Outcome, page.Reason)
+			slog.Info("the runtime listed no Download rows: {outcome} {reason}", "component", "models", "outcome", page.Outcome, "reason", page.Reason)
 			return nil
 		}
 		rows = append(rows, page.Rows...)
@@ -113,7 +115,7 @@ func readLibraryOffers(ctx context.Context) []applications.ModelOfferRow {
 			return rows
 		}
 		if page.Cursor == cursor || len(page.Rows) == 0 || pages >= offerListPages {
-			log.Printf("models: the runtime's Download list did not end after %d pages", pages)
+			slog.Warn("the runtime's Download list did not end after {pages} pages", "component", "models", "pages", pages)
 			return nil
 		}
 		cursor = page.Cursor
@@ -156,7 +158,7 @@ func (p *servicePanel) inferenceOfferDownload(w http.ResponseWriter, r *http.Req
 		panelError(w, err)
 		return
 	}
-	reply := reserveOfferDownload(door, offer)
+	reply := reserveOfferDownload(door, offer, func() map[string]bool { return inFlightDigests(ctx, p.downloadWork()) })
 	if reply.Outcome == "started" {
 		// The install outlives the click's reply and keeps the caller's
 		// deadline, when it has one.
@@ -183,27 +185,30 @@ var offerEngineInstalls sync.Map
 func (p *servicePanel) installOfferEngine(ctx context.Context, engineID string) {
 	name, _, err := product.CatalogEngineForID(engineID)
 	if err != nil {
-		log.Printf("models: no engine package to install for %s: %v", engineID, err)
+		slog.Warn("no engine package to install for {engine_i_d}: {cause}", "component", "models", "engine_i_d", engineID, "cause", err)
 		return
 	}
 	if _, running := offerEngineInstalls.LoadOrStore(name, true); running {
-		log.Printf("models: the engine package %s for %s is already installing", name, engineID)
+		slog.Info("the engine package {app} for {engine_i_d} is already installing", "component", "models", "app", name, "engine_i_d", engineID)
 		return
 	}
 	defer offerEngineInstalls.Delete(name)
 	if _, err := p.modelHostOpenAbstractions(ctx, "engine", "install", name); err != nil {
-		log.Printf("models: the engine package %s for %s did not install: %v", name, engineID, err)
+		slog.Warn("the engine package {app} for {engine_i_d} did not install: {cause}", "component", "models", "app", name, "engine_i_d", engineID, "cause", err)
 		return
 	}
-	log.Printf("models: the engine package %s for %s is installed", name, engineID)
+	slog.Info("the engine package {app} for {engine_i_d} is installed", "component", "models", "app", name, "engine_i_d", engineID)
 }
 
 // reserveOfferDownload runs the person's one click: the exact read, then
-// the reservation with a fresh key for this click.
-func reserveOfferDownload(door offerDownloadOperator, offer libraryOffer) offerDownloadReply {
+// the reservation with a fresh key for this click. An offer one of whose
+// files a download already fetches, started by Setup, the command line or
+// another window, is that download: the click answers started and reserves
+// nothing.
+func reserveOfferDownload(door offerDownloadOperator, offer libraryOffer, fetching func() map[string]bool) offerDownloadReply {
 	plan, err := door.ReadModelOffer(offer.Host, offer.Model, offer.Engine)
 	if err != nil {
-		log.Printf("models: the %s offer of %s could not be read: %v", offer.Engine, offer.Model, err)
+		slog.Warn("the {engine} offer of {model} could not be read: {cause}", "component", "models", "engine", offer.Engine, "model", offer.Model, "cause", err)
 		return offerDownloadReply{Outcome: "unavailable", Reason: err.Error()}
 	}
 	switch plan.Outcome {
@@ -222,6 +227,11 @@ func reserveOfferDownload(door offerDownloadOperator, offer libraryOffer) offerD
 	if plan.Offer != nil {
 		reply.Files = len(plan.Offer.Files)
 	}
+	if plan.Offer != nil && offerFetching(*plan.Offer, fetching()) {
+		slog.Info("the {engine} offer of {model} is downloading already; the click joins that download", "component", "models", "engine", offer.Engine, "model", offer.Model)
+		reply.Outcome = "started"
+		return reply
+	}
 	key, err := applications.NewIdempotencyKey()
 	if err != nil {
 		reply.Reason = err.Error()
@@ -229,7 +239,7 @@ func reserveOfferDownload(door offerDownloadOperator, offer libraryOffer) offerD
 	}
 	accepted, err := door.ReserveOfferDownload(plan.Token, key)
 	if err != nil {
-		log.Printf("models: the %s download of %s could not be reserved: %v", offer.Engine, offer.Model, err)
+		slog.Warn("the {engine} download of {model} could not be reserved: {cause}", "component", "models", "engine", offer.Engine, "model", offer.Model, "cause", err)
 		reply.Reason = err.Error()
 		return reply
 	}
@@ -243,4 +253,86 @@ func reserveOfferDownload(door offerDownloadOperator, offer libraryOffer) offerD
 		reply.Outcome = "refused"
 	}
 	return reply
+}
+
+// downloadWork is the panel's download service.
+func (p *servicePanel) downloadWork() downloadWork {
+	if p.downloads != nil {
+		return p.downloads
+	}
+	return machineDownloads{}
+}
+
+// inFlightDownloadPages bounds one reading of the download list.
+const inFlightDownloadPages = 16
+
+// inFlightDigests are the digests of the downloads that are still
+// fetching, whoever started them. A list that cannot be read gives none,
+// with one log line.
+func inFlightDigests(ctx context.Context, work downloadWork) map[string]bool {
+	out := map[string]bool{}
+	cursor := ""
+	for pages := 0; pages < inFlightDownloadPages; pages++ {
+		page, err := work.ListDownloads(ctx, cursor, 200)
+		if err == nil && page.Outcome != job.InventoryOutcomePage {
+			err = errors.New(page.Outcome.String())
+		}
+		if err != nil {
+			slog.Warn("the running downloads could not be read: {cause}", "component", "models", "cause", err)
+			return out
+		}
+		var heads []string
+		for _, row := range page.Rows {
+			state, _ := row.State.WireName()
+			if !row.Complete && !row.CancellationRequested && state != "complete" && state != "failed" && state != "cancelled" {
+				heads = append(heads, row.Head)
+			}
+		}
+		for _, d := range readDownloadDetails(ctx, work, heads) {
+			if d.Digest != "" {
+				out[d.Digest] = true
+			}
+		}
+		if page.Complete || page.Next == "" || page.Next == cursor {
+			return out
+		}
+		cursor = page.Next
+	}
+	return out
+}
+
+// offerFetching reports an offer one of whose files a running download
+// fetches.
+func offerFetching(offer registration.ModelOffer, fetching map[string]bool) bool {
+	for _, file := range offer.Files {
+		if fetching[file.Artifact.Digest] {
+			return true
+		}
+	}
+	return false
+}
+
+// markLibraryDownloads marks each model that is not ready and one of whose
+// offers a running download fetches, so its row shows the download as the
+// person's own click leaves it.
+func markLibraryDownloads(ctx context.Context, door offerDownloadOperator, fetching map[string]bool, models []libraryModel) {
+	if len(fetching) == 0 || door == nil {
+		return
+	}
+	for i := range models {
+		m := &models[i]
+		if m.Ready {
+			continue
+		}
+		for _, offer := range m.Offers {
+			if ctx.Err() != nil {
+				return
+			}
+			plan, err := door.ReadModelOffer(offer.Host, offer.Model, offer.Engine)
+			if err == nil && plan.Outcome == applications.OutcomePage && plan.Offer != nil && offerFetching(*plan.Offer, fetching) {
+				m.Downloading = true
+				break
+			}
+		}
+	}
 }

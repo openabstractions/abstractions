@@ -8,7 +8,6 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -26,14 +25,12 @@ func (o *declaredHostOperator) ReadPanel(app string) (applications.PanelReading,
 	return applications.PanelReading{Outcome: applications.OutcomePage, Application: app, Manifest: o.manifest, Reason: "page"}, nil
 }
 
-// Setup's desktop integration follows the app's declaration: the overview
-// reads the official program from the agent_host of a kept Panel manifest
-// (testdata holds the fields OpenCode's connector declares), carried over
-// operator@1 ReadPanel's wire, and finds it in this account's local
-// application data. Without that declaration, or with a
-// host and no agent section, Setup shows no desktop app.
+// Setup reads the official program of an app it keeps an integration
+// release for from the agent_host of the app's kept Panel manifest
+// (testdata holds the fields an agent integration declares), carried over
+// operator@1 ReadPanel's wire, with no Setup choice for the app. Without
+// that declaration, or with a host and no agent section, the app has none.
 func TestSetupDesktopAppFollowsTheAppsDeclaration(t *testing.T) {
-	stubOverviewMachine(t)
 	raw, err := os.ReadFile(filepath.Join("testdata", "declared-host-panel-manifest.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -45,41 +42,31 @@ func TestSetupDesktopAppFollowsTheAppsDeclaration(t *testing.T) {
 	operator := &declaredHostOperator{app: manifest.Name, manifest: manifest}
 	savedDoor, savedHosts := appPanelDoor, setupDeclaredHosts
 	t.Cleanup(func() { appPanelDoor, setupDeclaredHosts = savedDoor, savedHosts })
+	setupDeclaredHosts = readSetupDeclaredHosts
 	appPanelDoor = func(context.Context) (appPanelOperator, error) {
 		return applications.NewApplicationsOperatorClient(&applications.ApplicationsOperatorDispatcher{Handler: operator}), nil
 	}
-	setupDeclaredHosts, desktopProgramPresent = readSetupDeclaredHosts, officialProgramPresent
-	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	p := &servicePanel{setupJournal: &journal}
-
-	facts := readOverview(t, p).DesktopIntegration
-	if string(facts.App) != manifest.Name || !facts.Coding || facts.Installed {
-		t.Fatalf("the declared app before its program is installed: %+v", facts)
+	catalog := setup.NewCatalog()
+	catalog.IntegrationReleases = []setup.IntegrationRelease{{App: setup.AppID(manifest.Name)}}
+	for _, choice := range catalog.Choices {
+		if choice.Application {
+			t.Fatalf("the catalog has an app choice: %+v", choice)
+		}
 	}
-	local, err := layout.LocalAppData()
-	if err != nil {
-		t.Fatal(err)
-	}
-	program := filepath.Join(local, filepath.FromSlash(manifest.AgentHost.Program))
-	if err := os.MkdirAll(filepath.Dir(program), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(program)) })
-	if err := os.WriteFile(program, []byte("declared program fixture"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if facts = readOverview(t, p).DesktopIntegration; string(facts.App) != manifest.Name || !facts.Installed {
-		t.Fatalf("the declared program on this computer: %+v", facts)
+	declared := setupDeclaredCatalog(t.Context(), catalog)
+	host, ok := declared.OfficialProgram(setup.AppID(manifest.Name))
+	if !ok || host.LocalAppData != manifest.AgentHost.Program || host.Signer != manifest.AgentHost.Signer {
+		t.Fatalf("the declared program: %+v %v", host, ok)
 	}
 
 	undeclared := *manifest
 	undeclared.Panel = &registrationwire.PanelDeclaration{}
 	operator.manifest = &undeclared
-	if facts = readOverview(t, p).DesktopIntegration; facts.App != "" || facts.Installed {
-		t.Fatalf("a host without an agent section: %+v", facts)
+	if _, ok := setupDeclaredCatalog(t.Context(), catalog).OfficialProgram(setup.AppID(manifest.Name)); ok {
+		t.Fatal("a host without an agent section is an official program")
 	}
 	operator.app = "another-app"
-	if facts = readOverview(t, p).DesktopIntegration; facts.App != "" {
-		t.Fatalf("an app that declares nothing: %+v", facts)
+	if _, ok := setupDeclaredCatalog(t.Context(), catalog).OfficialProgram(setup.AppID(manifest.Name)); ok {
+		t.Fatal("an app that declares nothing has an official program")
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,7 +124,7 @@ func TestFirstChatExamples(t *testing.T) {
 			var question string
 			eventually(t, runtimeWait, example.name+"'s first-use question", func() bool {
 				for _, q := range pendingFirstUse(t, options) {
-					if samePrograms(q.About, program) {
+					if oasetup.SamePrograms(q.About, program) {
 						question = q.ID
 					}
 				}

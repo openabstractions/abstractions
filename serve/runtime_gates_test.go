@@ -1,16 +1,20 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,11 +55,11 @@ func TestRetiredProjectAskIsAskedByNobody(t *testing.T) {
 	}
 	folder := privatetest.Dir(t)
 	for _, c := range []struct {
-		question askclient.ApplicationQuestion
+		question asksapi.ApplicationQuestion
 		want     string
 	}{
-		{askclient.ApplicationQuestion{RequestKey: "generic-ask", Key: "download.reach", Slots: map[string]string{"host": "example.com"}}, "pending"},
-		{askclient.ApplicationQuestion{RequestKey: "retired-project-ask", Key: "opencode.project.edit",
+		{asksapi.ApplicationQuestion{RequestKey: "generic-ask", Key: "download.reach", Slots: map[string]string{"host": "example.com"}}, "pending"},
+		{asksapi.ApplicationQuestion{RequestKey: "retired-project-ask", Key: "opencode.project.edit",
 			Slots: map[string]string{"folder": folder, "code": "fixture-session-file-identity", "until": "this fixture exits"}}, "invalid"},
 	} {
 		observation, err := app.AskContext(ctx, c.question)
@@ -63,7 +67,7 @@ func TestRetiredProjectAskIsAskedByNobody(t *testing.T) {
 			t.Fatalf("%s: %+v %v, want %s", c.question.Key, observation, err, c.want)
 		}
 	}
-	runtimeKey := askclient.ApplicationQuestion{RequestKey: "no-runtime-key", Key: asks.FirstUseKey,
+	runtimeKey := asksapi.ApplicationQuestion{RequestKey: "no-runtime-key", Key: asks.FirstUseKey,
 		Slots: map[string]string{"program": probeSelf().Program, "action": host.JobSubmitAction, "resource": host.JobResource}}
 	if observation, err := app.AskContext(ctx, runtimeKey); err != nil || observation.Outcome.String() == "pending" {
 		t.Fatalf("an app asked the first-use key: %+v %v", observation, err)
@@ -88,6 +92,35 @@ func gatedRuntimeWith(t *testing.T, adjust func(*runtimeFlags)) runtimeFlags {
 // gatedRuntimeIn lets a restart fixture keep its private state after the
 // current runtime has joined and its isolated endpoint has been released.
 func gatedRuntimeIn(t *testing.T, state string, adjust func(*runtimeFlags)) runtimeFlags {
+	t.Helper()
+	return startGatedRun(t, state, adjust).options
+}
+
+// gatedRun is one run of the gated runtime. ended closes when the run
+// returns, with its error in err.
+type gatedRun struct {
+	options runtimeFlags
+	ended   chan struct{}
+	err     error
+	cancel  context.CancelFunc
+}
+
+// stop cancels the run and waits for it to return.
+func (r *gatedRun) stop(t *testing.T) error {
+	t.Helper()
+	r.cancel()
+	select {
+	case <-r.ended:
+		return r.err
+	case <-testWait(t):
+		t.Errorf("runtime did not return after cancellation by the test's deadline")
+		return nil
+	}
+}
+
+// startGatedRun is gatedRuntimeIn with the run, which the test may stop or
+// see end before its cleanup stops it.
+func startGatedRun(t *testing.T, state string, adjust func(*runtimeFlags)) *gatedRun {
 	t.Helper()
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on this transport")
@@ -125,25 +158,28 @@ func gatedRuntimeIn(t *testing.T, state string, adjust func(*runtimeFlags)) runt
 		adjust(&options)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	ready, done := make(chan struct{}), make(chan error, 1)
-	go func() { done <- runRuntimeReady(ctx, options, func() error { close(ready); return nil }) }()
+	run := &gatedRun{options: options, ended: make(chan struct{}), cancel: cancel}
+	ready := make(chan struct{})
+	go func() {
+		defer close(run.ended)
+		run.err = runRuntimeReady(ctx, options, func() error { close(ready); return nil })
+	}()
 	select {
 	case <-ready:
-	case err := <-done:
+	case <-run.ended:
 		cancel()
-		t.Fatalf("startup: %v", err)
+		t.Fatalf("startup: %v", run.err)
 	case <-testWait(t):
 		dumpGoroutines()
 		cancel()
 		t.Fatal("runtime not ready by the test's deadline")
 	}
 	t.Cleanup(func() {
-		cancel()
-		if err := awaitStopped(t, done, "runtime"); err != nil {
+		if err := run.stop(t); err != nil && !errors.Is(err, errStartAgain) {
 			t.Error(err)
 		}
 	})
-	return options
+	return run
 }
 
 // Keep one build per test process, but give each fixture its own file and
@@ -172,6 +208,9 @@ func stagedProbeBinary(t *testing.T) string {
 		built = true
 		if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
 			probeImage.err = fmt.Errorf("build %s: %w\n%s", probeClientName, err, out)
+			return
+		}
+		if probeImage.err = xpcSignProgram(bin); probeImage.err != nil {
 			return
 		}
 		probeImage.body, probeImage.err = os.ReadFile(bin)
@@ -211,10 +250,8 @@ func probeAs(t *testing.T, bin string, options runtimeFlags, args ...string) (pr
 // outage itself.
 func probeOnce(t *testing.T, bin string, options runtimeFlags, args ...string) (probeResult, int) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
+	var err error
 	command := exec.Command(bin, append(args, "--endpoint", options.endpoint, "--runtime-program", filepath.Clean(exe), "--json")...)
 	var out, diagnostics bytes.Buffer
 	command.Stdout, command.Stderr = &out, &diagnostics
@@ -285,7 +322,7 @@ func TestShippedRuntimeGatesEachActionByItsRule(t *testing.T) {
 	for _, c := range shippedGates(server.URL + "/payload.bin") {
 		name := strings.Join(c.args[:2], " ")
 		refused, code := probeAs(t, bin, options, c.args...)
-		if refused.Outcome != "forbidden" || code != exitRefusedCall || refused.Rule == nil || refused.Rule.Action != c.action || refused.Rule.Resource != c.resource || refused.Subject.Program != bin {
+		if refused.Outcome != "forbidden" || code != oasetup.ExitRefusedCall || refused.Rule == nil || refused.Rule.Action != c.action || refused.Rule.Resource != c.resource || refused.Subject.Program != bin {
 			t.Fatalf("%s with no rule: exit %d %+v", name, code, refused)
 		}
 		if d := decide(c); d != "not_granted" {
@@ -303,7 +340,7 @@ func TestShippedRuntimeGatesEachActionByItsRule(t *testing.T) {
 			t.Fatalf("%s decision after a grant: %s", name, d)
 		}
 		edit("revoke", c)
-		if again, code := probeAs(t, bin, options, c.args...); again.Outcome != "forbidden" || code != exitRefusedCall {
+		if again, code := probeAs(t, bin, options, c.args...); again.Outcome != "forbidden" || code != oasetup.ExitRefusedCall {
 			t.Fatalf("%s after a revoke: exit %d %+v", name, code, again)
 		}
 		if d := decide(c); d != "not_granted" {
@@ -376,14 +413,14 @@ func TestProbeCancelsTheCommandLinesJobOnlyUnderTheCancelRule(t *testing.T) {
 	if own, code := probeAs(t, bin, options, "jobs", "inventory"); own.Outcome != "page" || code != 0 || strings.Contains(fmt.Sprint(own.Summary), "command line") {
 		t.Fatalf("the probe's own inventory: exit %d %+v", code, own)
 	}
-	if all, code := probeAs(t, bin, options, "jobs", "all"); all.Outcome != "forbidden" || code != exitRefusedCall {
+	if all, code := probeAs(t, bin, options, "jobs", "all"); all.Outcome != "forbidden" || code != oasetup.ExitRefusedCall {
 		t.Fatalf("account inventory with no rule: exit %d %+v", code, all)
 	}
 	grant(host.JobInventoryAction)
 	if all, code := probeAs(t, bin, options, "jobs", "all"); all.Outcome != "page" || code != 0 || !strings.Contains(fmt.Sprint(all.Summary), operation) {
 		t.Fatalf("account inventory under its rule: exit %d %+v", code, all)
 	}
-	if cancel, code := probeAs(t, bin, options, "jobs", "cancel", operation); cancel.Outcome != "forbidden" || code != exitRefusedCall {
+	if cancel, code := probeAs(t, bin, options, "jobs", "cancel", operation); cancel.Outcome != "forbidden" || code != oasetup.ExitRefusedCall {
 		t.Fatalf("cancellation with no rule: exit %d %+v", code, cancel)
 	}
 	shown := runJSON(t, "jobs show", func(out, diagnostics io.Writer) error {
@@ -453,9 +490,9 @@ func TestRightsGrantForBundlesWritesEachExactRule(t *testing.T) {
 		{"--for", "everything"}, {"--for", "inference"}, {"--for", "downloads", "--host", "a"},
 		{"--for", "downloads", "--action", host.JobSubmitAction}, {"--for", "downloads", "--deny"}, {"--registry", "hf"},
 	} {
-		bundle(exitUsage, usage...)
+		bundle(oasetup.ExitUsage, usage...)
 	}
-	if stale := bundle(exitRefusedCall, "--for", "downloads", "--registry", "hf", "--revision", "sha256:stale"); stale.Outcome != "conflict" || len(stale.Landed) != 0 {
+	if stale := bundle(oasetup.ExitRefusedCall, "--for", "downloads", "--registry", "hf", "--revision", "sha256:stale"); stale.Outcome != "conflict" || len(stale.Landed) != 0 {
 		t.Fatalf("stale revision %+v", stale)
 	}
 	if refused, _ := probeAs(t, bin, options, "jobs", "submit", server.URL+"/bundle.bin"); refused.Outcome != "forbidden" {
@@ -540,10 +577,7 @@ func runtimeExpectation(t *testing.T) listen.ServerExpectation {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	return listen.ServerExpectation{Principal: who, Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
 }
 
@@ -661,7 +695,7 @@ func TestFirstUseBookReplaysThePendingQuestionAndTheAnswerWritesTheRule(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	question := askclient.ApplicationQuestion{RequestKey: "reach-example", Key: "download.reach", Slots: map[string]string{"host": "example.com"}}
+	question := asksapi.ApplicationQuestion{RequestKey: "reach-example", Key: "download.reach", Slots: map[string]string{"host": "example.com"}}
 	if o, err := app.AskContext(ctx, question); err != nil || o.Outcome.String() != "forbidden" {
 		t.Fatalf("ask with no rule %+v %v", o, err)
 	}
@@ -671,13 +705,13 @@ func TestFirstUseBookReplaysThePendingQuestionAndTheAnswerWritesTheRule(t *testi
 	if o, err := app.AskContext(ctx, question); err != nil || o.Outcome.String() != "pending" {
 		t.Fatalf("ask under its rule %+v %v", o, err)
 	}
-	forged := askclient.ApplicationQuestion{RequestKey: "forged", Key: asks.FirstUseKey, Slots: map[string]string{"program": bin, "action": host.JobSubmitAction, "resource": host.JobResource}}
+	forged := asksapi.ApplicationQuestion{RequestKey: "forged", Key: asks.FirstUseKey, Slots: map[string]string{"program": bin, "action": host.JobSubmitAction, "resource": host.JobResource}}
 	if o, err := app.AskContext(ctx, forged); err != nil || o.Outcome.String() != "forbidden" {
 		t.Fatalf("an application admitted the runtime's key %+v %v", o, err)
 	}
 	// ASK-S1: an application cannot admit the system-access question, which
 	// would put OA's name on an administrator prompt it chose.
-	system := askclient.ApplicationQuestion{RequestKey: "forged-system", Key: asks.SystemSecurityLogKey, Slots: map[string]string{"code": "a1b2c3d4", "until": "later"}}
+	system := asksapi.ApplicationQuestion{RequestKey: "forged-system", Key: asks.SystemSecurityLogKey, Slots: map[string]string{"code": "a1b2c3d4", "until": "later"}}
 	if o, err := app.AskContext(ctx, system); err != nil || o.Outcome.String() != "forbidden" {
 		t.Fatalf("an application admitted the system-access question %+v %v", o, err)
 	}
@@ -756,10 +790,7 @@ func TestIsolatedRuntimeExecutesOnlyGrantedDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	program = trustedpathtest.PlaceFile(t, program)
-	runtimeProgram, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtimeProgram := testProgram(t)
 	payload := []byte("DATA")
 	digest := fmt.Sprintf("%x", sha256.Sum256(payload))
 	var requests atomic.Int64

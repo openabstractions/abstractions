@@ -22,7 +22,7 @@ func (c *engineCheck) embedCall(ctx context.Context) {
 		c.set(contract, engineIncomplete, "the runtime's embed@1: %v", err)
 		return
 	}
-	reply, err := embedder.Embed(ctx, iwire.EmbedRequest{Model: c.manifest.Name, Inputs: []string{"Hello from engine check."},
+	reply, err := embedder.WithContext(ctx).Embed(iwire.EmbedRequest{Model: c.manifest.Name, Inputs: []string{"Hello from engine check."},
 		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}})
 	c.lastCall = time.Now()
 	switch {
@@ -89,7 +89,7 @@ func (c *engineCheck) videoCall() {
 		return
 	}
 	call, done := c.w.call()
-	window, err := jobs.GetHistoryWindow(call)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(call).GetHistoryWindow()
 	done()
 	if err != nil {
 		c.set(contract, engineIncomplete, "the runtime's job history: %v", err)
@@ -100,7 +100,7 @@ func (c *engineCheck) videoCall() {
 		c.set(contract, engineFail, "video job: %v", err)
 		return
 	}
-	snapshot, err := follow(c.w, command, jobs, submission.Identity, nil)
+	snapshot, err := follow(c.w, command, operationsFollower{jobs}, submission.Identity, nil)
 	c.lastCall = time.Now()
 	if err == nil {
 		err = terminalExit(command, snapshot)

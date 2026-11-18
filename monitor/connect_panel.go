@@ -75,14 +75,14 @@ type connectResult struct {
 // presetHolder and presetOperator are the parts of credentials holder@1 and
 // inference operator@1 a connect uses.
 type presetHolder interface {
-	Store(ctx context.Context, expected string, reg cwire.Registration) (cwire.StoreResult, error)
-	Rotate(ctx context.Context, expected string, rotation cwire.Rotation) (cwire.RotateResult, error)
+	Store(expected string, reg cwire.Registration) (cwire.StoreResult, error)
+	Rotate(expected string, rotation cwire.Rotation) (cwire.RotateResult, error)
 }
 
 type presetOperator interface {
-	Hosts(ctx context.Context) (iclient.HostList, error)
-	AddHost(ctx context.Context, expected string, host iclient.HostEntry) (iclient.HostChange, error)
-	RemoveHost(ctx context.Context, expected, name string) (iclient.HostChange, error)
+	Hosts() (iclient.HostList, error)
+	AddHost(expected string, host iclient.HostEntry) (iclient.HostChange, error)
+	RemoveHost(expected, name string) (iclient.HostChange, error)
 }
 
 // presetCeiling is kept with its unit's daily budget set to amount (0: none).
@@ -184,13 +184,13 @@ func connectPresetEntry(ctx context.Context, holder presetHolder, operator prese
 			return connectResult{Outcome: "invalid", Part: "credential", Reason: "name"}, nil
 		}
 	}
-	stored, err := holder.Store(ctx, "", cwire.Registration{Name: name, Kind: "bearer",
+	stored, err := holder.Store("", cwire.Registration{Name: name, Kind: "bearer",
 		Scope: cwire.Scope{Targets: []string{target}, Consumers: consumersForPreset(preset)}, Secret: secret})
 	if err != nil {
 		return connectResult{}, errors.New("Saved credentials could not be reached")
 	}
 	if chosen == nil && stored.Outcome == cwire.StoreOutcomeConflict && sameScope(stored.Current, target, consumersForPreset(preset)) {
-		rotated, err := holder.Rotate(ctx, stored.Revision, cwire.Rotation{Name: name, Secret: secret})
+		rotated, err := holder.Rotate(stored.Revision, cwire.Rotation{Name: name, Secret: secret})
 		if err != nil {
 			return connectResult{}, errors.New("Saved credentials could not be reached")
 		}
@@ -212,11 +212,11 @@ func connectPresetEntry(ctx context.Context, holder presetHolder, operator prese
 	// A server list that changed between the read and the edit is read
 	// again once.
 	for attempt := 0; attempt < 2; attempt++ {
-		list, err := operator.Hosts(ctx)
+		list, err := operator.Hosts()
 		if err != nil {
 			return connectResult{}, err
 		}
-		if change, err = operator.AddHost(ctx, list.Revision, entry); err != nil {
+		if change, err = operator.AddHost(list.Revision, entry); err != nil {
 			return connectResult{}, err
 		}
 		if change.Outcome.String() != "conflict" {
@@ -234,7 +234,7 @@ func connectPresetEntry(ctx context.Context, holder presetHolder, operator prese
 // declaration is removed and added again with the new budget, and restored
 // as it was when the new one is refused. Its spend today is kept (INF-C2).
 func budgetPreset(ctx context.Context, operator presetOperator, presets []hostedPreset, name string, amount int64) (connectResult, error) {
-	list, err := operator.Hosts(ctx)
+	list, err := operator.Hosts()
 	if err != nil {
 		return connectResult{}, err
 	}
@@ -247,7 +247,7 @@ func budgetPreset(ctx context.Context, operator presetOperator, presets []hosted
 	if current == nil {
 		return connectResult{Outcome: "unknown", Name: name, Part: "server"}, nil
 	}
-	removed, err := operator.RemoveHost(ctx, list.Revision, name)
+	removed, err := operator.RemoveHost(list.Revision, name)
 	if err != nil {
 		return connectResult{}, err
 	}
@@ -257,11 +257,11 @@ func budgetPreset(ctx context.Context, operator presetOperator, presets []hosted
 	replaced := *current
 	unit := presetUnit(presets, *current)
 	replaced.Ceiling = presetCeiling(unit, amount, current.Ceiling)
-	change, err := operator.AddHost(ctx, removed.Revision, replaced)
+	change, err := operator.AddHost(removed.Revision, replaced)
 	if err == nil && change.Outcome.String() == "applied" {
 		return connectResult{Outcome: "applied", Name: name}, nil
 	}
-	restored, restoreErr := operator.AddHost(ctx, removed.Revision, *current)
+	restored, restoreErr := operator.AddHost(removed.Revision, *current)
 	if restoreErr != nil || restored.Outcome.String() != "applied" {
 		return connectResult{}, fmt.Errorf("the model server %s was removed and could not be added again: %v %v", name, errors.Join(err, restoreErr), restored.Outcome)
 	}
@@ -328,11 +328,12 @@ func (p *servicePanel) connectService(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var operator presetOperator
 	if preset.Kind != downloadPreset {
-		operator, err = panelMachine().ResolveInferenceOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+		resolved, err := panelMachine().ResolveInferenceOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		if err != nil {
 			panelError(w, err)
 			return
 		}
+		operator = resolved.WithContext(ctx)
 	}
 	var result connectResult
 	if edit.Edit == "budget" {
@@ -345,7 +346,7 @@ func (p *servicePanel) connectService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.logAction(ctx, "credentials.connect", map[string]string{"credentials.preset": preset.ID})
-		result, err = connectPresetEntry(ctx, holder, operator, preset, edit.Base, secret, edit.Budget, edit.CredentialName)
+		result, err = connectPresetEntry(ctx, holder.WithContext(ctx), operator, preset, edit.Base, secret, edit.Budget, edit.CredentialName)
 	}
 	if err != nil {
 		panelError(w, err)

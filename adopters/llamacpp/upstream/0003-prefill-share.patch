@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 3/7] server : add --prefill-share to keep replies flowing
+ beside a long prompt
+
+With several slots busy, one long prompt fills each batch with up to
+--batch-size prompt tokens, and the replies of the other slots wait a full
+prompt step per token.
+
+--prefill-share N caps the prompt tokens a step reads at N while another
+slot is processing. After a step that read a prompt and also decoded a
+reply, the following steps decode only, until the replies have had as much
+time as that step took. A decision's question and its options stay in one
+batch. 0, the default, keeps the current behaviour.
+---
+ common/arg.cpp                  | 12 +++++++++
+ common/common.h                 |  1 +
+ tools/server/server-context.cpp | 43 +++++++++++++++++++++++++++++++--
+ 3 files changed, 54 insertions(+), 2 deletions(-)
+
+diff --git a/common/arg.cpp b/common/arg.cpp
+index dce7cf8ae66f74b9931e06f9414b7a2ecb2d97e2..13c876ba0d5a1e123cfd3ae631ffa666432971cd 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -1703,6 +1703,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.checkpoint_min_step = value;
+         }
+     ).set_env("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT").set_examples({LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--prefill-share"}, "N",
++        string_format("share the engine between slots: while another slot is busy, a prompt reads at most N "
++            "tokens per step, and after a step that also decoded a reply the replies get decode-only steps "
++            "for as long as that step took (default: %d, 0 = off)", params.n_prefill_share),
++        [](common_params & params, int value) {
++            if (value < 0) {
++                throw std::invalid_argument("prefill-share must be non-negative");
++            }
++            params.n_prefill_share = value;
++        }
++    ).set_env("LLAMA_ARG_PREFILL_SHARE").set_examples({LLAMA_EXAMPLE_SERVER}));
+     add_opt(common_arg(
+         {"-cram", "--cache-ram"}, "N",
+         string_format("set the maximum cache size in MiB (default: %d, 0 for decision models, -1 - no limit, 0 - disable)"
+diff --git a/common/common.h b/common/common.h
+index 44dd4aaaa8022ec7e2722fe0f68b3bf6d04a5c01..f065cad056530f3d603d6f6a4fe93d18a6942bab 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -668,6 +668,7 @@ struct common_params {
+     int32_t n_ctx_checkpoints   = 32;    // max number of context checkpoints per slot
+     int32_t kv_unified_per_slot = 0;     // max context per parallel slot; 0 = unset
+     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
++    int32_t n_prefill_share     = 0;     // prompt tokens per step while another slot is busy; 0 = off
+     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
+     bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise
+ 
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 65a1077ad64e4e2d937e196d2b5c245de29a8cb5..3ac12fe68c4f2ef913a926cea66531eef7eaadad 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3453,6 +3453,13 @@ private:
+         }
+     }
+ 
++    // --prefill-share: share_step is a step that carries a generating slot, share_prompt
++    // one that also reads a prompt, and t_share_owed_us the decode-only time the
++    // generating slots are still owed for the last prompt step.
++    bool    share_step      = false;
++    bool    share_prompt    = false;
++    int64_t t_share_owed_us = 0;
++
+     // @ngxson : for debugging only
+     int64_t t_pre_decode  = 0;
+     int64_t t_decode      = 0;
+@@ -3587,6 +3594,8 @@ private:
+             }
+         }
+ 
++        const int64_t t_step_start_us = ggml_time_us();
++
+         try {
+             scoped_timer t(t_pre_decode, n_pre_decode);
+             pre_decode();
+@@ -3674,6 +3683,13 @@ private:
+                 break; // stop any further processing
+             }
+         }
++
++        if (share_step) {
++            const int64_t t_step_us = ggml_time_us() - t_step_start_us;
++            t_share_owed_us = share_prompt ? t_step_us : t_share_owed_us - t_step_us;
++        } else {
++            t_share_owed_us = 0;
++        }
+     }
+ 
+     // realtime conversations (SERVER_TASK_TYPE_REALTIME) drive their own decode loop, see server_realtime_slot
+@@ -3983,8 +3999,24 @@ private:
+         auto & alora_scale       = batch.alora_scale;
+         auto & alora_disabled_id = batch.alora_disabled_id;
+ 
++        // with --prefill-share, a prompt reads at most n_prefill_share tokens in a step
++        // while another slot is busy. After a step that also decoded a generating slot,
++        // the following steps decode only, until the replies had as much time as it.
++        int32_t n_prompt_cap = n_batch;
++        if (params_base.n_prefill_share > 0) {
++            int32_t n_busy = 0;
++            for (const auto & other : slots) {
++                n_busy += other.is_processing() ? 1 : 0;
++            }
++            if (n_busy > 1) {
++                n_prompt_cap = params_base.n_prefill_share;
++            }
++        }
++        share_step   = params_base.n_prefill_share > 0 && batch.size() > 0;
++        share_prompt = false;
++
+         // next, batch any pending prompts without exceeding n_batch
+-        if (params_base.cont_batching || batch.size() == 0) {
++        if ((params_base.cont_batching || batch.size() == 0) && !(share_step && t_share_owed_us > 0)) {
+             bool add_ok = true; // false means the batch is full, skip remaining slots
+ 
+             iterate(slots, [&](server_slot & slot) {
+@@ -4446,8 +4478,14 @@ private:
+ 
+                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
+ 
++                    // --prefill-share caps a prompt that can be split, and a decision's question
++                    // and options stay in one batch
++                    const int32_t n_slot_cap = slot.can_split() ? n_prompt_cap : n_batch;
++
+                     // add prompt tokens for processing in the current batch
+-                    while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
++                    while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch &&
++                           (batch.size() - n_tokens_prev < n_slot_cap ||
++                            (n_decision_first >= 0 && slot.prompt.n_tokens() > n_decision_first))) {
+                         // get next token to process
+                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
+                         if (cur_tok == LLAMA_TOKEN_NULL) {
+@@ -4517,6 +4555,7 @@ private:
+ 
+                     // the number of tokens added to the batch for the current slot
+                     const auto n_tokens_cur = batch.size() - n_tokens_prev;
++                    share_prompt = share_prompt || (share_step && n_tokens_cur > 0);
+ 
+                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
+ 

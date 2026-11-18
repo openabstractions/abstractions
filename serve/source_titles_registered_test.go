@@ -16,11 +16,11 @@ func TestQuestionNamesTheServersDeclaringApp(t *testing.T) {
 	dir := t.TempDir()
 	connector := filepath.Join(dir, "oa-comfyui-connector.exe")
 	provider := filepath.Join(dir, "oa-comfyui-image-provider.exe")
-	catalog := filepath.Join(dir, "catalog", "apps.json")
+	catalog := filepath.Join(dir, "catalog", "releases.json")
 	if err := os.MkdirAll(filepath.Dir(catalog), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(catalog, []byte(`{"serial":1,"entries":[{"application":"comfyui","title":"ComfyUI"}]}`), 0o600); err != nil {
+	if err := os.WriteFile(catalog, []byte(`{"catalog":{"entries":[{"application":"comfyui","title":"ComfyUI"}]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sources := []product.SourceRegistration{

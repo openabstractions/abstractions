@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -26,10 +25,7 @@ func TestProviderProjectionRenewsRouterHostsForRemoteBindings(t *testing.T) {
 	p.mu.Lock()
 	p.remotesChanged = func() error { renewals++; return nil }
 	p.mu.Unlock()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	trust := t.TempDir()
 	remote := providerFile{Version: providerFileVersion, Generation: "before", Source: declarationSourceProduct,
 		Declaration: providerDeclaration{Name: "projection-remote", Endpoint: "tls://127.0.0.1:1", Transport: transportRemote,

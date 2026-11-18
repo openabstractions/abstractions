@@ -1,0 +1,165 @@
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
+class DispatchError(ValueError)
+  __init__(code)
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
+dataclass MachineAgreement
+  peer_key: str
+  check: str
+  transcript: str
+  semantics: str
+  given: MachineDirection
+  received: MachineDirection
+enum MachineCancelOutcome
+  UPDATED = 'updated'
+  UNKNOWN = 'unknown'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+dataclass MachineCancellation
+  outcome: MachineCancelOutcome | None
+  operation: MachineOperation | None
+class MachineControl
+  start_offer(request: MachineRequestIdentity, invitation_address: str, preparation: MachinePreparation) -> MachineStart
+  enter(request: MachineRequestIdentity, code: str, preparation: MachinePreparation) -> MachineStart
+  observe(operation_id: str, after: str, wait_ms: int) -> MachineObservation
+  cancel(operation_id: str) -> MachineCancellation
+  list(cursor: str, limit: int) -> MachinePage
+  remove(expected_revision: str, peer_key: str) -> MachineRemoval
+class MachineControlClient(MachineControl)
+  __init__(transport)
+  start_offer(request: MachineRequestIdentity, invitation_address: str, preparation: MachinePreparation) -> MachineStart
+  enter(request: MachineRequestIdentity, code: str, preparation: MachinePreparation) -> MachineStart
+  observe(operation_id: str, after: str, wait_ms: int) -> MachineObservation
+  cancel(operation_id: str) -> MachineCancellation
+  list(cursor: str, limit: int) -> MachinePage
+  list_pages(limit: int)
+  list_items(limit: int)
+  list_all(limit: int) -> list[MachineRecord]
+  remove(expected_revision: str, peer_key: str) -> MachineRemoval
+class MachineControlDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+dataclass MachineDirection
+  kind: MachineScopeKind | None
+  host: str
+  service_address: str
+enum MachineListOutcome
+  PAGE = 'page'
+  GAP = 'gap'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+dataclass MachineObservation
+  outcome: MachineObserveOutcome | None
+  cursor: str
+  operation: MachineOperation | None
+enum MachineObserveOutcome
+  CHANGED = 'changed'
+  UNCHANGED = 'unchanged'
+  GAP = 'gap'
+  UNKNOWN = 'unknown'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+  EXHAUSTED = 'exhausted'
+  FAILED = 'failed'
+dataclass MachineOperation
+  id: str
+  phase: MachinePhase | None
+  expires_ms: int
+  reason: str
+  agreement: MachineAgreement | None
+  question_id: str
+  revision: str
+dataclass MachinePage
+  outcome: MachineListOutcome | None
+  epoch: str
+  request_expires_ms: int
+  revision: str
+  next_cursor: str
+  machines: list[MachineRecord]
+  local_service_address: str
+enum MachinePhase
+  OFFERING = 'offering'
+  CONNECTING = 'connecting'
+  CHECKING = 'checking'
+  AWAITING_PERSON = 'awaiting_person'
+  CONSENT_SENT = 'consent_sent'
+  RECONCILING = 'reconciling'
+  PAIRED = 'paired'
+  REFUSED = 'refused'
+  CANCELLED = 'cancelled'
+  EXPIRED = 'expired'
+  UNCERTAIN = 'uncertain'
+dataclass MachinePreparation
+  request: MachineScopeKind | None
+  offer: MachineScopeKind | None
+  offer_host: str
+  normal_service_address: str
+  binding_name: str
+dataclass MachineRecord
+  peer_key: str
+  state: str
+  service_address: str
+  last_call_unix_ms: int
+  binding_name: str
+dataclass MachineRemoval
+  outcome: MachineRemoveOutcome | None
+  revision: str
+enum MachineRemoveOutcome
+  REMOVED = 'removed'
+  CLEANUP_PENDING = 'cleanup_pending'
+  CONFLICT = 'conflict'
+  NOT_FOUND = 'not_found'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+dataclass MachineRequestIdentity
+  epoch: str
+  expires_ms: int
+  nonce: str
+enum MachineScopeKind
+  NONE = 'none'
+  ONE_HOST_INFERENCE = 'one_host_inference'
+dataclass MachineStart
+  outcome: MachineStartOutcome | None
+  operation: MachineOperation | None
+  code: str
+enum MachineStartOutcome
+  STARTED = 'started'
+  EXISTING = 'existing'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+  CONFLICT = 'conflict'
+  EXHAUSTED = 'exhausted'
+  EXPIRED = 'expired'
+class Refusal(ValueError)
+  __init__(word, offset)
+class ServiceError(Exception)
+  __init__(code, message)
+enum ServiceErrorCode
+  HANDLER_ERROR = 'handler_error'
+  INVALID_RESULT = 'invalid_result'
+  UNKNOWN_VERSION = 'unknown_version'
+  UNKNOWN_SERVICE = 'unknown_service'
+  UNKNOWN_METHOD = 'unknown_method'
+  WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
+def call_context()
+def decode(data)
+def encode(v)
+def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
+def to_json(value)

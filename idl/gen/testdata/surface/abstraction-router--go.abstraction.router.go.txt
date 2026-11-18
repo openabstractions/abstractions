@@ -400,6 +400,7 @@ type Offer struct
   Unknown []string
   Title string
   Output int64
+  Reasoning *ReasoningSupport
 type OfferSnapshot struct
   Observation Observation
   Offers []Offer
@@ -492,6 +493,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type Router interface
   Modalities(cursor string, limit int64) (ModalityPage, error)
   Models(fresh bool) (ModelsSnapshot, error)
@@ -510,6 +521,9 @@ type RouterDispatcher struct
 func (RouterClient) WithContext(ctx context.Context) *RouterClient
 func (RouterDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (RouterClient) Modalities(cursor string, limit int64) (result ModalityPage, err error)
+func (RouterClient) ModalitiesPages(limit int64) func(func(ModalityPage, error) bool)
+func (RouterClient) ModalitiesItems(limit int64) func(func(string, error) bool)
+func (RouterClient) ModalitiesAll(limit int64) ([]string, error)
 func (RouterClient) Models(fresh bool) (result ModelsSnapshot, err error)
 func (RouterClient) Hosts(fresh bool) (result HostsSnapshot, err error)
 func (RouterClient) Pick(request PickRequest) (result PickResult, err error)

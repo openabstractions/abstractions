@@ -22,6 +22,20 @@ const (
 	launcherTestOtherBox = "box:opencode/fedcba9876543210"
 )
 
+// openCodeBoxPairing makes OpenCode's connector a roster connector of the
+// box app opencode, as OpenCode's own box registration proves it in a
+// runtime, until the test ends.
+func openCodeBoxPairing(t *testing.T) {
+	saved := catalogueBoxOf
+	catalogueBoxOf = func(helper string) (string, bool) {
+		if helper == messageRosterHelper {
+			return "opencode", true
+		}
+		return saved(helper)
+	}
+	t.Cleanup(func() { catalogueBoxOf = saved })
+}
+
 func TestBoxedLauncherRosterKeepsLegacyReplacementCustody(t *testing.T) {
 	ctx := t.Context()
 	s, err := openMessageStore(t.TempDir(), time.Now)
@@ -323,6 +337,7 @@ func TestBoxedLauncherOpenAddsOnlyAFreshRow(t *testing.T) {
 }
 
 func TestBoxedLauncherRetirementKeepsUnopenedLocatorIsolatedAfterRestart(t *testing.T) {
+	openCodeBoxPairing(t)
 	ctx := t.Context()
 	s, _, origin, request := messagesStoreFixture(t)
 	root, clock := filepath.Dir(s.dir), s.now
@@ -489,6 +504,7 @@ func testBoxedLauncherArchiveFencesUnpublishedAcceptance(t *testing.T, held bool
 }
 
 func TestBoxedLauncherRetirementReportsOnlyAuthorizedArchive(t *testing.T) {
+	openCodeBoxPairing(t)
 	for _, tc := range []struct {
 		name, transition string
 		progress         bool

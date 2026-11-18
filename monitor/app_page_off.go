@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"html"
-	"log"
+	"log/slog"
 	"net/url"
 	"strings"
 
@@ -16,7 +16,7 @@ import (
 func appPageTurnedOff(ctx context.Context, name string) *applications.ApplicationConnection {
 	rows, err := appStates(ctx)
 	if err != nil {
-		log.Printf("app page: %s: the app states are unavailable: %v", name, err)
+		slog.Warn("{app}: the app states are unavailable: {cause}", "component", "app page", "app", name, "cause", err)
 		return nil
 	}
 	for _, r := range rows {

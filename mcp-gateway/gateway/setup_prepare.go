@@ -45,8 +45,12 @@ func (o *OA) SetupPrepare(ctx context.Context, in SetupPrepareInput) (SetupPrepa
 	return SetupPrepareOutput{Outcome: result.Outcome.String(), Reason: result.Reason}, nil
 }
 
+// setupPrepareDescription is the oa_setup_prepare tool's description; it
+// names no model, since the video package decides which model video sets up.
+const setupPrepareDescription = "Ask OpenAbstractions to set up a use (code, image or video) on this computer. OpenAbstractions asks the person in its own question, naming this app; the answer is the person's and is never reported here. Answers asked, already_set_up or cannot_run. Video sets up the first video model the video package offers; it answers already_set_up when OpenAbstractions already makes video here and cannot_run when the memory free for models is below its need. Restart the app after the person sets it up."
+
 func addSetupPrepareTool(s *mcp.Server, backend SetupPrepareBackend, bounded func(context.Context, func(context.Context) error) error, effect *mcp.ToolAnnotations) {
-	mcp.AddTool(s, &mcp.Tool{Name: ToolSetupPrepare, Description: "Ask OpenAbstractions to set up a use (code, image or video) on this computer. OpenAbstractions asks the person in its own question, naming this app; the answer is the person's and is never reported here. Answers asked, already_set_up or cannot_run. Video sets up LTX-2.5, video with sound; it answers already_set_up when OpenAbstractions already makes it here and cannot_run when the memory free for models is below its need. Restart the app after the person sets it up.", Annotations: effect},
+	mcp.AddTool(s, &mcp.Tool{Name: ToolSetupPrepare, Description: setupPrepareDescription, Annotations: effect},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in SetupPrepareInput) (*mcp.CallToolResult, SetupPrepareOutput, error) {
 			var out SetupPrepareOutput
 			err := bounded(ctx, func(ctx context.Context) (err error) { out, err = backend.SetupPrepare(ctx, in); return err })

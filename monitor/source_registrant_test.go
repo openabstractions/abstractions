@@ -49,7 +49,7 @@ func TestQuestionDetailsNameTheRegisteringApp(t *testing.T) {
 	for resource, want := range map[string]string{
 		"comfy":    "Registered by ComfyUI \u00b7 Comfy Org",
 		"stray":    "Registered by an unknown app \u00b7 Unknown publisher",
-		"old":      "Registered by an unknown app \u00b7 Unknown publisher",
+		"old":      "Registered by old (registered app) \u00b7 Unknown publisher",
 		"twice":    "Registered by an unknown app \u00b7 Unknown publisher",
 		"deepseek": "",
 		"nobody":   "",

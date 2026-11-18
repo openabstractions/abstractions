@@ -1,0 +1,42 @@
+{
+  "program": "engine-template-provider.exe",
+  "providers": [
+    {
+      "name": "engine-template",
+      "arguments": [
+        "serve-package",
+        "--endpoint",
+        "{endpoint}"
+      ],
+      "endpoint": "engine-template",
+      "services": [
+        "abstraction.inference/chat@3",
+        "abstraction.inference/speech@1"
+      ],
+      "guarantees": [],
+      "activation": "on_demand",
+      "resources": [],
+      "models": [
+        {
+          "modality": "chat",
+          "model": "engine-template"
+        },
+        {
+          "modality": "speech",
+          "model": "engine-template"
+        }
+      ],
+      "required_extensions": [],
+      "engines": [
+        {
+          "id": "engine-template",
+          "name": "engine-template"
+        }
+      ],
+      "recipes": []
+    }
+  ],
+  "servers": [],
+  "remotes": [],
+  "applications": []
+}

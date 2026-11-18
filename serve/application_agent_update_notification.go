@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"io/fs"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"slices"
 	"strings"
@@ -11,6 +11,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
 )
 
@@ -28,36 +29,11 @@ func (d *applicationDirectory) agentUpdateUndoAvailable(ctx context.Context, u *
 	return available
 }
 
-// agentUpdateUndoOffer reads each copy an Undo would restore once. available
-// reports whether this runtime can serve the Undo; readable reports whether
-// every copy could be read or is gone, so a refused Undo is a definite answer
-// and no passing read failure.
-func (d *applicationDirectory) agentUpdateUndoOffer(ctx context.Context, u *applicationAgentUpdate) (available, readable bool) {
-	producer, ok := d.companionProducer().(agentCompanionBackups)
-	available = d.agentMaintenance && ok && u.Request.UndoOf == "" && len(u.Members) > 0
-	readable = true
-	for _, c := range u.Members {
-		if c.Backup == "" {
-			available = false
-			continue
-		}
-		backup, err := updateImage(ctx, c.Backup)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			readable = false
-		}
-		if !available {
-			continue
-		}
-		if err != nil || c.Maintenance == nil || !c.Maintenance.Kept.Current.provenFor(c.Old) || !sameUpdateImage(c.Old, backup) {
-			available = false
-			continue
-		}
-		// An image-only update changed no recorded companions.
-		if len(c.CompanionsBefore) > 0 && (len(c.CompanionBackup) == 0 || producer.ValidateBackup(c.CompanionBackup) != nil || !companionDeclarationBounded(c.CompanionsBefore) || d.companionProducer().Validate(c.CompanionsBefore) != nil) {
-			available = false
-		}
-	}
-	return available, readable
+// agentUpdateUndoOffer answers that no Undo is offered: a helper changes
+// only through its package's installer, which keeps no way back. readable is
+// true, so every Undo still posted is withdrawn.
+func (d *applicationDirectory) agentUpdateUndoOffer(context.Context, *applicationAgentUpdate) (available, readable bool) {
+	return false, true
 }
 
 func (d *applicationDirectory) postAgentUpdateReady(ctx context.Context, u *applicationAgentUpdate) {
@@ -112,8 +88,7 @@ func (d *applicationDirectory) agentUpdateUndoAction(u *applicationAgentUpdate) 
 }
 
 // withdrawUnservedAgentUndos withdraws the runtime's own "Connections
-// updated" notification of each Ready update whose Undo this runtime can no
-// longer serve, so no Undo button stays that does nothing. It runs at every
+// updated" notification of each Ready update that still offers an Undo. It runs at every
 // start; a withdrawn notification reads as withdrawn again, and a failure
 // logs its cause and is tried again at the next start.
 func (d *applicationDirectory) withdrawUnservedAgentUndos(ctx context.Context, a *runtimeAsks) {
@@ -162,7 +137,7 @@ func (d *applicationDirectory) withdrawUnservedAgentUndos(ctx context.Context, a
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if !samePrograms(poster, program) {
+			if !agentUndoPosterIsRuntime(poster, program) {
 				return errors.New("the notification was posted by another program")
 			}
 			return nil
@@ -175,4 +150,28 @@ func (d *applicationDirectory) withdrawUnservedAgentUndos(ctx context.Context, a
 			log.Printf("applications: connection update %s can no longer be undone; its notification is withdrawn", u.ID)
 		}
 	}
+}
+
+// agentUndoPosterIsRuntime reports whether poster, the program that posted a
+// "Connections updated" notification in the runtime's own book, is this
+// runtime or the runtime program at another path, such as an earlier install
+// in another folder. The book's scope belongs to the runtime and the key is
+// one the runtime's own update record names; withdrawing only removes the
+// notice.
+// Only the withdrawal of a notice may use this test; it admits the poster
+// to no other action.
+func agentUndoPosterIsRuntime(poster, program string) bool {
+	if oasetup.SamePrograms(poster, program) {
+		return true
+	}
+	p, r := programBase(poster), programBase(program)
+	return p != "" && fileid.SamePathName(p, r)
+}
+
+func programBase(path string) string {
+	path = strings.ReplaceAll(path, "\\", "/")
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		path = path[i+1:]
+	}
+	return path
 }

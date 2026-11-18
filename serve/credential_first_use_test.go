@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"github.com/openabstractions/abstraction-asks/go/typedpermission"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -61,10 +62,7 @@ func TestNativeCallerMissingNamedUseAsksThenRetriesOnlyThatCredential(t *testing
 		t.Skip("Program proof unavailable on current shared transport")
 	}
 	options, _ := credentialsRuntime(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	exe = filepath.Clean(exe)
 	var transcript strings.Builder
 	command := func(stdin string, args ...string) error {
@@ -121,7 +119,7 @@ func TestNativeCallerMissingNamedUseAsksThenRetriesOnlyThatCredential(t *testing
 		}
 		target := details.Permission.Targets[0]
 		if target.Action == credentials.ActionApply && target.Resource == resource {
-			if id != "" || len(details.Permission.Targets) != 1 || target.Account != probeSelf().Account || !samePrograms(target.Program, exe) {
+			if id != "" || len(details.Permission.Targets) != 1 || target.Account != probeSelf().Account || !oasetup.SamePrograms(target.Program, exe) {
 				t.Fatal("named Use question does not bind exactly the native caller")
 			}
 			id = record.ID

@@ -1,13 +1,14 @@
 package main
 
 import (
-	"slices"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,9 @@ type integrationWakeDeclaration struct {
 	manifest *registrationwire.Manifest
 	panel    *registrationwire.PanelManifest
 	proven   bool
+	// proofUnknown is set when the proof could not be read now; the start
+	// is decided again later and nobody is asked.
+	proofUnknown error
 	// digest binds a start permit to the kept Panel manifest it was given
 	// under; a changed declaration asks again.
 	digest string
@@ -102,7 +106,69 @@ func (d *applicationDirectory) keptIntegrationWake(ctx context.Context, name str
 		return integrationWakeDeclaration{}, false
 	}
 	_, offersWakeEnd := applicationOffersVerb(raw, integrationWakeEndVerb)
-	return integrationWakeDeclaration{manifest: kept, panel: v, proven: d.currentPanelAdopterProof(ctx, name, snapshot), digest: panelManifestDigest(v), offersWakeEnd: offersWakeEnd}, true
+	declared := integrationWakeDeclaration{manifest: kept, panel: v, digest: panelManifestDigest(v), offersWakeEnd: offersWakeEnd}
+	switch err := d.provePanelAdopter(ctx, name, snapshot); {
+	case err == nil:
+		declared.proven = true
+	case boxOwnUnread(ctx, err):
+		declared.proofUnknown = err
+	default:
+		log.Printf("applications: %s's Panel declarations are not proven: %v", name, err)
+	}
+	return declared, true
+}
+
+// receiverWake is one read of a receiving app's kept wake declaration.
+// declared is set when the app declares wake. none is set when the read
+// found that it declares none: no registration of that name, or an enabled
+// registration whose kept Panel manifest is absent or has no wake. A kept
+// declaration that does not read is neither.
+type receiverWake struct {
+	declared *integrationWakeDeclaration
+	none     bool
+}
+
+// keepsCarriedStart reports whether the start permit an update carried for
+// the kept wake holds for this receiver: one that declares no wake keeps it
+// for its open chat's turn start, and one that declares wake keeps it while
+// its proven declaration says that its turns cannot limit the host's tools.
+// A woken turn at full level runs with the host's tools unlimited.
+func (w receiverWake) keepsCarriedStart() bool {
+	if d := w.declared; d != nil {
+		return d.proven && d.proofUnknown == nil && d.panel != nil && d.panel.Wake != nil && !d.panel.Wake.LimitsHostTools
+	}
+	return w.none
+}
+
+// readReceiverWake reads name's kept wake declaration once.
+func (d *applicationDirectory) readReceiverWake(ctx context.Context, name string) receiverWake {
+	if d == nil || !d.lockRead(ctx) {
+		return receiverWake{}
+	}
+	none, declares := false, false
+	if s := d.v3; s != nil {
+		entry, registered := s.entries[name]
+		f := s.files[name]
+		switch {
+		case !registered:
+			none = true
+		case entry.State != "enabled" || !entry.servesApplication(name):
+		case f.Panel == nil:
+			none = true
+		default:
+			if v, err := parseKeptPanel(f.Panel, name, f.Raw); err == nil {
+				none, declares = v.Wake == nil, v.Wake != nil
+			}
+		}
+	}
+	d.mu.RUnlock()
+	if !declares {
+		return receiverWake{none: none}
+	}
+	if declared, ok := d.keptIntegrationWake(ctx, name); ok {
+		return receiverWake{declared: &declared}
+	}
+	return receiverWake{}
 }
 
 // declaresIntegrationWake reports whether the app's wake verb is the
@@ -136,7 +202,7 @@ func (d *applicationDirectory) keptIntegrationAgent(ctx context.Context, name st
 // applicationOffersVerb decodes a kept application manifest and reports
 // whether it declares the activation verb.
 func applicationOffersVerb(raw []byte, verb string) (*registrationwire.Manifest, bool) {
-	current, _ := applicationV3RetainedManifest(raw)
+	current, _ := oasetup.ApplicationV3RetainedManifest(raw)
 	m, err := registrationwire.DecodeManifest(current)
 	if err != nil {
 		return nil, false
@@ -206,40 +272,47 @@ func (s *integrationWakeStates) last(name, sender string) (integrationWakeState,
 	return v, ok
 }
 
-// decideIntegrationWake decides wake for one sender and records whether the
-// woken turn must limit the host's tools in target.Integration. The person's
-// own rule application.message_full_tools for the receiving program on the
-// sending agent turns wake on for that sender with the tools unlimited; a
-// paired computer's sender has no such rule.
-func (h *applicationsHost) decideIntegrationWake(ctx context.Context, r *messageRecord, name, desktop string, target applicationMessageStartRequest) (bool, error) {
+// holdsReplyOnly reports whether the integration's chats can run a woken
+// turn with the program's own tools held back: its proven declaration says
+// limits_host_tools.
+func (d *integrationWakeDeclaration) holdsReplyOnly() bool {
+	return d != nil && d.proven && d.panel != nil && d.panel.Wake != nil && d.panel.Wake.LimitsHostTools
+}
+
+// decideIntegrationWake decides wake for one start and records whether the
+// woken turn must limit the host's tools in target.Integration. full is the
+// turn's level, which messageToolLevel gives for the earliest waiting
+// message the chat can hold: full turns wake on with the tools unlimited.
+// It reads no rule of its own.
+func (h *applicationsHost) decideIntegrationWake(ctx context.Context, r *messageRecord, name, desktop string, target applicationMessageStartRequest, full bool) (on, askFullTools bool, err error) {
 	declared := target.Integration
 	if h.messageRights != nil && !h.messageRights.fullToolsReady(ctx) {
-		return false, errors.New("the full-tools rules are being checked after a lost record")
+		return false, false, errors.New("the full-tools rules are being checked after a lost record")
 	}
 	if h.integrationInstances() == nil {
-		return false, errors.New("applications@3 unavailable")
+		return false, false, errors.New("applications@3 unavailable")
 	}
-	allTools := r.Actor.Remote == nil && r.Actor.Application != "" && h.messageRights != nil &&
-		h.messageRights.decide(ctx, rights.Subject{Account: h.directory.owner, Program: target.Descriptor.Program}, grants.ApplicationMessageFullToolsAction, "app:"+r.Actor.Application).Outcome == rights.DecisionOutcomePermitted
-	if !allTools && h.chatSettingsWake(ctx, r, target) {
-		allTools = true
-	}
+	// The kept wakes a full-tools answer or a limiting declaration
+	// replaced end here; the turn's level is full's.
+	h.chatSettingsWake(ctx, r, target)
+	allTools := full
 	decision := manifest.DecideWake(manifest.WakeFacts{Panel: declared.panel, Proven: declared.proven, AllTools: allTools})
 	declared.fullHostTools = !decision.LimitHostTools
 	h.directory.integrationWakes.record(name, r.Actor.Application, integrationWakeState{on: decision.On, state: decision.State, limitHostTools: decision.LimitHostTools})
 	log.Printf("messages: wake for %s from %s: %s (full tools rule %t, proven %t, limit host tools %t)", name, r.Actor.Application, decision.State, allTools, declared.proven, decision.LimitHostTools)
-	return decision.On, nil
+	return decision.On, decision.State == manifest.WakeOff && !allTools, nil
 }
 
-// chatSettingsWake reports whether this wake runs with the host's tools
+// chatSettingsWake reports whether a wake would run with the host's tools
 // unlimited because the rule that permits r's sender to start target is the
 // start rule the update carried from a 0.9.0 recipe permit whose woken turns
 // kept each chat's own settings, unchanged since. It needs the receiver's
 // integration to declare that it cannot limit the host's tools, and no
-// full-tools rule of the sender for the receiver. Only this wake decision
-// reads it; the turn's OA tools stay reply-only. While the integration's
-// proven declaration says that it limits the host's tools, its entries are
-// deleted.
+// full-tools rule of the sender for the receiver; a full-tools answer for
+// the sender ends the kept wake, and while the integration's proven
+// declaration says that it limits the host's tools, its entries are deleted.
+// The wake decision calls it for those ends; the turn's level comes from
+// messageToolLevel.
 func (h *applicationsHost) chatSettingsWake(ctx context.Context, r *messageRecord, target applicationMessageStartRequest) bool {
 	if h.messageRights == nil || h.messageRights.policy == nil || h.messageRights.kept() == nil || target.Integration == nil || !target.Integration.proven {
 		return false
@@ -315,6 +388,10 @@ func (g *applicationV3Gateway) integrationSessionWithin(ctx context.Context, acc
 		if err := s.initialize(ctx, "2026-07-28"); err != nil {
 			return nil, nil, nil, err
 		}
+	}
+	if changed := g.directory.messageChatsChanged; changed != nil && s.resourcesChanged.Load() == nil {
+		notice := func() { changed(name) }
+		s.resourcesChanged.CompareAndSwap(nil, &notice)
 	}
 	if err := g.waitOwnedPresence(ctx, k, s); err != nil {
 		return nil, nil, nil, err

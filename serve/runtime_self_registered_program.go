@@ -70,7 +70,7 @@ func (k *selfRegisteredQuestions) selfEntryForReview(ctx context.Context, name s
 			break
 		}
 		if !appservice.ReservedApplicationTitle(facet.Manifest.Title) {
-			title = facet.Manifest.Title
+			title = k.d.displayTitleOf(wire.ApplicationDescriptor{Name: facet.Manifest.Name, Program: source.Program, Title: facet.Manifest.Title})
 		}
 	}
 	return wire.ApplicationDescriptor{Name: source.Program, Program: source.Program, Title: title}, mark, true

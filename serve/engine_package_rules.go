@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -141,7 +142,8 @@ func enginePackageAbove(path string) (bool, error) {
 // stops at "--" or the first argument that is no flag. It is "" when the
 // arguments name no folder, name --package more than once (the parser keeps
 // the last), or hold anything the parser refuses, so the folder admitted
-// here is the folder the model host serves.
+// here is the folder the model host serves. A declaration with no --package
+// names its program's folder, which a package root's own provider serves.
 func (d providerDeclaration) packageFolder() string {
 	if !d.servesPackageByPath() {
 		return ""
@@ -176,6 +178,9 @@ func (d providerDeclaration) packageFolder() string {
 			folder, seen = value, seen+1
 		}
 	}
+	if seen == 0 && d.Program != "" {
+		return filepath.Dir(filepath.Clean(d.Program))
+	}
 	if seen != 1 {
 		return ""
 	}
@@ -207,11 +212,13 @@ const resourceNPU0 = "npu:0"
 // (facade CONTRACT.md FAC-R3, architect ruling 48.1): the package's manifest
 // declares device cpu, and its program holds memory, which a launch leases at
 // the manifest's estimate; it declares npu, and its program holds npu:0. A
-// gpu package names its card in the declaration. A package the engine
-// installer admitted holds on every runtime; any other package by path
-// holds only on a runtime that serves packages by path. A manifest that
-// cannot be read gives none and says why.
+// gpu package names its card in the declaration. A package by path holds
+// only on a runtime that serves packages by path. A manifest that cannot be
+// read gives none and says why.
 func (p *runtimeProviders) enginePackageHolds(d providerDeclaration) []string {
+	if held, own := p.ownPackageHolds(d); own {
+		return held
+	}
 	if !d.servesPackageByPath() || d.Program == "" {
 		return nil
 	}
@@ -219,21 +226,10 @@ func (p *runtimeProviders) enginePackageHolds(d providerDeclaration) []string {
 	if dir == "" {
 		return nil
 	}
-	var m *engine.EngineManifest
-	var err error
-	if _, checked, admitted := admittedEngineManifest(dir); admitted {
-		if !p.packagesByPath && !identity.SamePathName(filepath.Clean(d.Program), filepath.Clean(engineInstallHost())) {
-			if p.report != nil {
-				p.report(fmt.Errorf("provider %s: its engine package holds nothing: %s is not the installed model host", d.Name, d.Program))
-			}
-			return nil
-		}
-		m, err = modelhost.DecodeEnginePackage(checked, filepath.Join(dir, enginePackageManifest))
-	} else if p.packagesByPath {
-		m, err = modelhost.ReadEnginePackage(dir)
-	} else {
+	if !p.packagesByPath {
 		return nil
 	}
+	m, err := modelhost.ReadEnginePackage(dir)
 	if err != nil {
 		if p.report != nil {
 			p.report(fmt.Errorf("provider %s: its engine package holds nothing: %w", d.Name, err))
@@ -245,6 +241,103 @@ func (p *runtimeProviders) enginePackageHolds(d providerDeclaration) []string {
 		return nil
 	}
 	return []string{resource}
+}
+
+// ownPackageHolds is the resource an installed package root's own program
+// holds, by the device its root's oa-engine.json declares, as the installed
+// model host holds for a package it serves. own is false unless d's program
+// lies directly in an installed package root, that root's declaration.json
+// names it and d, and its image has standing (packageStanding); a line
+// holds only when it carries the words the root's declaration gives
+// (ownRootLine).
+func (p *runtimeProviders) ownPackageHolds(d providerDeclaration) (held []string, own bool) {
+	if d.Program == "" || d.remote() || d.host() || !p.packageStanding(d.Program, d.Name) {
+		return nil, false
+	}
+	pkg, ok := p.installedPackageOf(d.Program)
+	if !ok || !identity.SamePathName(filepath.Clean(pkg.PackageRoot), filepath.Dir(filepath.Clean(d.Program))) {
+		return nil, false
+	}
+	if !p.ownRootLine(d) {
+		return nil, true
+	}
+	m, err := modelhost.ReadEnginePackage(pkg.PackageRoot)
+	if err != nil {
+		if p.report != nil {
+			p.report(fmt.Errorf("provider %s: its engine package holds nothing: %w", d.Name, err))
+		}
+		return nil, true
+	}
+	if resource := enginePackageResource(m); resource != modelhost.DefaultResource {
+		return []string{resource}, true
+	}
+	return nil, true
+}
+
+// ownRootLine reports a declaration whose line is its installed package
+// root's own: its program lies directly in that root, the root's
+// declaration.json names it for d's provider, the arguments name no
+// --package in any spelling, and the program has standing
+// (installedPackageProvider, image check included). A serve-package line
+// carries exactly the root's words. Any other line carries the root's words
+// beside the serve flags hosting writes (sameServeWords).
+func (p *runtimeProviders) ownRootLine(d providerDeclaration) bool {
+	for _, a := range d.Arguments {
+		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if strings.HasPrefix(a, "-") && name == "package" {
+			return false
+		}
+	}
+	if !p.installedPackageProvider(d) {
+		return false
+	}
+	for _, f := range p.installedDeclarations(nil) {
+		if f.PackageRoot == "" || f.Declaration.Name != d.Name || !product.SameProgram(f.Declaration.Program, d.Program) ||
+			!identity.SamePathName(filepath.Clean(f.PackageRoot), filepath.Dir(filepath.Clean(d.Program))) {
+			continue
+		}
+		if slices.Equal(f.Declaration.Arguments, d.Arguments) || !d.servesPackageByPath() && sameServeWords(f.Declaration.Arguments, d.Arguments, d.Endpoint) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostingWrites are the serve flags the runtime and the person's hosting
+// write on a package's own line: the runtime program, the key wrap, idle,
+// embeddings, the engine's own words such as its context size, settings and
+// the hosted models. Every other flag names a program, a source folder, an
+// endpoint, a state folder or a device, and equals the declaration's.
+var hostingWrites = map[string]bool{
+	argRuntimeProgram: true, argKeyWrap: true, argIdle: true, argEmbed: true, argEngineArg: true,
+	argConfig: true, argModel: true, argModelContent: true,
+}
+
+// sameServeWords reports a line that starts with the declaration's word and
+// gives its words, beside the flags hostingWrites names. --endpoint equals
+// the declaration's value, or d's endpoint where the declaration gives
+// {endpoint}.
+func sameServeWords(declared, line []string, endpoint string) bool {
+	if len(declared) == 0 || len(line) == 0 || declared[0] != line[0] {
+		return false
+	}
+	fixed := func(args []string) ([]string, []string) {
+		var flags []string
+		rest := walkServeLine(args, serveFlags, argEmbed, func(name, value string, _ bool) {
+			if hostingWrites[name] {
+				return
+			}
+			if name == argEndpoint && value == providerEndpointToken {
+				value = endpoint
+			}
+			flags = append(flags, name+"="+value)
+		})
+		slices.Sort(flags)
+		return flags, rest
+	}
+	declaredFlags, declaredRest := fixed(declared)
+	lineFlags, lineRest := fixed(line)
+	return slices.Equal(declaredFlags, lineFlags) && slices.Equal(declaredRest, lineRest)
 }
 
 // declaredEnginePackages is each declared program that serves an engine

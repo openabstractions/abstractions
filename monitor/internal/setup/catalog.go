@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -23,14 +24,6 @@ import (
 
 type AppID string
 
-// The Get started row uses the application's existing Setup bundle route.
-// Its app-owned installer combines the official desktop application and the OA plugin
-// integration MSI, then supplies the manifest the Panel registers.
-// The release producer pins that package chain. This Panel component remains
-// Pending because the ordinary installation journal does not run the bundle;
-// its plan is reviewable and not preparable.
-const OpenCodeOfficialComponent = "opencode-official"
-
 // testChoices and testPackageKinds hold the neutral fixture choice and
 // package kind this package's tests add (setup_test.go). The release catalog
 // has neither: Validate accepts a choice past the fixed ones only from
@@ -39,12 +32,6 @@ const OpenCodeOfficialComponent = "opencode-official"
 var (
 	testChoices      = map[AppID]bool{}
 	testPackageKinds = map[string]func(Artifact, string) error{}
-)
-
-const (
-	OpenCode AppID = "opencode"
-	TheNoise AppID = "thenoise"
-	PyTorch  AppID = "pytorch"
 )
 
 // SelectionEngine is the Setup choice of the engine whose provider holds its
@@ -133,7 +120,7 @@ type Artifact struct {
 	SourceArchiveURL    string `json:"source_archive_url,omitempty"`
 	SourceArchiveSHA256 string `json:"source_archive_sha256,omitempty"`
 	SourceArchiveBytes  int64  `json:"source_archive_bytes,omitempty"`
-	// RecordsSHA256 is a ComfyUI package's private-Python RECORD-set digest,
+	// RecordsSHA256 is an app package's private-Python RECORD-set digest,
 	// private_python_records_sha256 in its OA-PROVENANCE.json. The activation
 	// recipe passes it to the launcher as --records.
 	RecordsSHA256 string `json:"records_sha256,omitempty"`
@@ -153,10 +140,6 @@ type Component struct {
 	DependencyVersions map[string]string `json:"dependency_versions,omitempty"`
 	Artifact           *Artifact         `json:"artifact,omitempty"`
 	Pending            string            `json:"pending,omitempty"`
-	// Fixup is the adopter fix-up the component's installed app carries,
-	// when it has one (CheckFixups). Not part of the catalog digest a plan
-	// binds.
-	Fixup *Fixup `json:"-"`
 }
 
 type Choice struct {
@@ -177,15 +160,25 @@ type Choice struct {
 	// app's rules name. Neither is part of the catalog digest a plan binds.
 	Graphics string `json:"-"`
 	Host     string `json:"-"`
-	// Official is the official program the app declares in its kept Panel
-	// manifest's agent_host (WithDeclaredHosts), nil when it declares none.
-	// Not part of the catalog digest a plan binds.
-	Official *OfficialProgram `json:"-"`
-	// Display is the name a person reads, when it is not Title. Title is
-	// part of the catalog digest every plan ID hashes, so a choice's title
-	// stays byte for byte while its display name changes (a display string
-	// never feeds an identity, architect ruling 2026-11-09).
+	// Display is the name a person reads, when it is not Title. Neither
+	// feeds the catalog digest a plan ID hashes.
 	Display string `json:"-"`
+}
+
+// digest is the catalog's identity every plan ID hashes: the catalog's JSON
+// with every choice and component title left empty, so a changed word keeps
+// each plan's identity. Validate guarantees a serializable catalog.
+func (c Catalog) digest() string {
+	bare := Catalog{Choices: slices.Clone(c.Choices), Components: slices.Clone(c.Components)}
+	for i := range bare.Choices {
+		bare.Choices[i].Title = ""
+	}
+	for i := range bare.Components {
+		bare.Components[i].Title = ""
+	}
+	encoded, _ := json.Marshal(bare)
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 // Name is the choice's name for a person: Display, else Title.
@@ -197,7 +190,7 @@ func (c Choice) Name() string {
 }
 
 // PictureEngine is the engine this choice's pictures run in when engine is
-// the one that fits this computer: engine when the choice lists it, its
+// the one that fits this PC: engine when the choice lists it, its
 // fallback (the last) otherwise, and "" for a choice without pictures.
 func (c Choice) PictureEngine(engine AppID) AppID {
 	if len(c.Engines) == 0 {
@@ -222,35 +215,28 @@ type OfficialProgram struct {
 }
 
 // WithDeclaredHosts is the catalog with each app's official program as the
-// app declares it in hosts. An app that declares none has none, and Setup
-// then offers it no desktop integration.
+// app declares it in hosts. An app that declares none has none.
 func (c Catalog) WithDeclaredHosts(hosts map[AppID]OfficialProgram) Catalog {
-	c.Choices = slices.Clone(c.Choices)
-	for i := range c.Choices {
-		c.Choices[i].Official = nil
-		if host, ok := hosts[c.Choices[i].ID]; ok && c.Choices[i].Application {
-			c.Choices[i].Official = &host
-		}
-	}
-	if c.DesktopIntegration != nil {
-		pin := *c.DesktopIntegration
-		pin.Host = nil
-		if host, ok := c.OfficialProgram(pin.App); ok {
-			pin.Host = &host
-		}
-		c.DesktopIntegration = &pin
-	}
+	c.officials = maps.Clone(hosts)
 	return c
 }
 
 // OfficialProgram is the official program app declares, if any.
 func (c Catalog) OfficialProgram(app AppID) (OfficialProgram, bool) {
-	for _, choice := range c.Choices {
-		if choice.ID == app && choice.Application && choice.Official != nil {
-			return *choice.Official, true
+	host, ok := c.officials[app]
+	return host, ok
+}
+
+// DeclaringApps are the apps whose declared official program Setup reads:
+// the apps of the released integrations it keeps working.
+func (c Catalog) DeclaringApps() []AppID {
+	var apps []AppID
+	for _, r := range c.IntegrationReleases {
+		if r.App != "" && !slices.Contains(apps, r.App) {
+			apps = append(apps, r.App)
 		}
 	}
-	return OfficialProgram{}, false
+	return apps
 }
 
 // ModelRequirement is the plan configuration an engine choice's picture
@@ -261,21 +247,20 @@ func ModelRequirement(engine AppID) string {
 
 type Catalog struct {
 	archiveCacheRoot string
-	localAssets      error       // the refusal of a preview build's linked pin document
-	Choices          []Choice    `json:"choices"`
-	Components       []Component `json:"components"`
+	// officials are the official programs the apps declare (WithDeclaredHosts).
+	officials   map[AppID]OfficialProgram
+	localAssets error       // the refusal of a preview build's linked pin document
+	Choices     []Choice    `json:"choices"`
+	Components  []Component `json:"components"`
 	// PreviousInstallPins are exact artifacts carried forward by a release so
 	// already installed app trees remain recognizable. They are never included
 	// in a new plan or accepted as authority for a download or installation.
 	PreviousInstallPins []KnownInstallPin `json:"-"`
-	// DesktopIntegration pins the per-user package the Catalog can apply to
-	// the existing official desktop app, independently of the core bundle.
-	DesktopIntegration *DesktopIntegration `json:"-"`
 	// IntegrationReleases are the released app integrations Setup keeps
 	// working across a core upgrade (MaintainIntegrations).
 	IntegrationReleases []IntegrationRelease `json:"-"`
 	// PictureEngines are the picture engine choices the setup step ranks
-	// for this computer, strongest first: it takes the first that fits the
+	// for this PC, strongest first: it takes the first that fits the
 	// graphics card and the last everywhere else (Runner.StepPictureEngine).
 	// They change no package plan, so they are no part of the catalog
 	// digest a plan binds.
@@ -305,13 +290,12 @@ func ApplicationName(id AppID) string {
 
 var (
 	firstPortableEngine = product.SetupEngine(selectionProviderID)
-	legacyCPUEngine     = product.SetupEngine(theNoiseProviderID)
-	optimizedEngine     = product.SetupEngine(product.Diffusers)
+	optimizedEngine     = product.SetupEngine(product.SetupPictureProvider())
 )
 
 func setupEngineChoice(app AppID, provider, graphics string) Choice {
 	engine := product.SetupEngine(provider)
-	display, _ := product.EngineTitle(provider)
+	display, _ := product.EngineName(provider)
 	return Choice{ID: app, Title: engine.ChoiceTitle, Display: display, Components: []string{engine.Component}, Host: provider, Graphics: graphics}
 }
 
@@ -331,12 +315,10 @@ func compiledCatalog() Catalog {
 		// 2026-10-30, fast engines ship) and in the last one elsewhere.
 		PictureEngines: []AppID{PyTorch, SelectionEngine},
 		Choices: []Choice{
-			{ID: OpenCode, Title: product.AgentConnectionTitle(string(OpenCode)), Application: true, Components: []string{OpenCodeOfficialComponent}},
 			// Titles are identity (the catalog digest); Display is shown.
 			setupEngineChoice(SelectionEngine, selectionProviderID, ""),
-			setupEngineChoice(TheNoise, theNoiseProviderID, ""),
 			// The PyTorch package's declared target family.
-			setupEngineChoice(PyTorch, product.Diffusers, catalogTarget(pyTorchPackage)),
+			setupEngineChoice(PyTorch, product.SetupPictureProvider(), catalogTarget(pyTorchPackage)),
 		},
 		Components: []Component{
 			// The OA build earlier releases installed: no release pins it,
@@ -344,9 +326,6 @@ func compiledCatalog() Catalog {
 			// an earlier copy.
 			{ID: retiredBuildComponent, Title: "ComfyUI with OpenAbstractions image tools", Pending: "OpenAbstractions no longer builds ComfyUI"},
 			{ID: firstPortableEngine.Component, Title: firstPortableEngine.ComponentTitle, Pending: "Not available in this release yet"},
-			// The CPU-only choice stays so a saved plan keeps its blocker.
-			{ID: legacyCPUEngine.Component, Title: legacyCPUEngine.ComponentTitle, Pending: "Not shipped in this release"},
-			{ID: OpenCodeOfficialComponent, Title: "OpenCode from its official installer", Pending: "Install OpenCode through OpenAbstractions Setup", Fixup: installerFixup(OpenCodeOfficialComponent)},
 			{ID: optimizedEngine.Component, Title: optimizedEngine.ComponentTitle, Pending: "Not available in this release yet"},
 		},
 	}
@@ -440,11 +419,11 @@ func (c Catalog) Plan(selected []AppID) (Plan, error) {
 	}
 	// A picture app's engine is its required companion (architect ruling
 	// 2026-11-08): with no engine chosen, the plan includes the one that
-	// fits this computer, as a person's own choice would.
-	families := machineFamilies()
+	// fits this PC, as a person's own choice would.
+	families, memory := machineFamilies(), machineMemory()
 	for _, choice := range c.Choices {
 		if wanted[choice.ID] && len(choice.Engines) > 0 && !c.engineChosen(wanted) {
-			wanted[c.pictureEngineFor(choice, families)] = true
+			wanted[c.pictureEngineFor(choice, families, memory)] = true
 		}
 	}
 	ids := make([]AppID, 0, len(wanted))
@@ -472,9 +451,7 @@ func (c Catalog) Plan(selected []AppID) (Plan, error) {
 			include(component)
 		}
 	}
-	encoded, _ := json.Marshal(c) // Validate guarantees a serializable catalog.
-	checksum := sha256.Sum256(encoded)
-	plan := Plan{CatalogSHA256: hex.EncodeToString(checksum[:]), Selected: ids, Licenses: []string{}, Blockers: []string{}}
+	plan := Plan{CatalogSHA256: c.digest(), Selected: ids, Licenses: []string{}, Blockers: []string{}}
 	licenseSet := map[string]bool{}
 	for _, component := range c.Components { // catalog order is dependency order
 		if !needed[component.ID] {
@@ -511,7 +488,6 @@ func (c Catalog) Plan(selected []AppID) (Plan, error) {
 		component, caption string
 	}{
 		{SelectionEngine, firstPortableEngine.Component, firstPortableEngine.ModelRequirement},
-		{TheNoise, legacyCPUEngine.Component, legacyCPUEngine.ModelRequirement},
 		{PyTorch, optimizedEngine.Component, optimizedEngine.ModelRequirement},
 	} {
 		if needed[option.component] {
@@ -534,7 +510,7 @@ func (c Catalog) componentSizes(a Artifact) (download, peak int64, err error) {
 	return a.Bytes, a.PeakBytes, nil
 }
 
-// AddedComponent is one package a plan still installs on this computer: its
+// AddedComponent is one package a plan still installs on this PC: its
 // download and the space it takes while it is installed. Update marks a
 // package whose earlier version is installed.
 type AddedComponent struct {
@@ -568,7 +544,7 @@ func (c Catalog) AddedComponents(plan Plan, installed map[string]Artifact) ([]Ad
 }
 
 // AddedSizes is what plan still downloads and the space it still takes on
-// this computer: the sum of AddedComponents.
+// this PC: the sum of AddedComponents.
 func (c Catalog) AddedSizes(plan Plan, installed map[string]Artifact) (download, peak int64, err error) {
 	added, err := c.AddedComponents(plan, installed)
 	if err != nil {
@@ -581,7 +557,7 @@ func (c Catalog) AddedSizes(plan Plan, installed map[string]Artifact) (download,
 	return download, peak, nil
 }
 
-// Available is whether choice id is offered on this computer: every one of
+// Available is whether choice id is offered on this PC: every one of
 // its packages is pinned in this release and built for graphics this
 // computer has. The Setup page shows no row for another choice.
 func (c Catalog) Available(id AppID) bool {
@@ -625,33 +601,34 @@ func (c Catalog) engineChosen(wanted map[AppID]bool) bool {
 	return false
 }
 
-// pictureEngineFor is a picture app's engine on a computer with families:
-// the first of its engines whose packages fit the graphics card, the last
-// (the fallback) otherwise.
-func (c Catalog) pictureEngineFor(choice Choice, families []string) AppID {
+// pictureEngineFor is a picture app's engine on a computer with families
+// and memory bytes: the first of its engines whose packages fit the graphics
+// card and whose recommended model fits the memory, the last (the fallback)
+// otherwise.
+func (c Catalog) pictureEngineFor(choice Choice, families []string, memory int64) AppID {
 	for _, engine := range choice.Engines[:len(choice.Engines)-1] {
-		if c.engineFits(engine, families) {
+		if c.pictureEngineFitsMachine(engine, families, memory) {
 			return engine
 		}
 	}
 	return choice.Engines[len(choice.Engines)-1]
 }
 
-// RankedPictureEngine is the engine pictures run in on this computer, from
+// RankedPictureEngine is the engine pictures run in on this PC, from
 // Setup's ranked picture engines (PictureEngines); "" when it names none.
 func (c Catalog) RankedPictureEngine() AppID {
 	if len(c.PictureEngines) == 0 {
 		return ""
 	}
-	return c.pictureEngineFor(Choice{Engines: c.PictureEngines}, machineFamilies())
+	return c.pictureEngineFor(Choice{Engines: c.PictureEngines}, machineFamilies(), machineMemory())
 }
 
 // PictureEngine is the engine a plan for app includes when the person
-// chooses none, on this computer; "" for an app without pictures.
+// chooses none, on this PC; "" for an app without pictures.
 func (c Catalog) PictureEngine(app AppID) AppID {
 	for _, choice := range c.Choices {
 		if choice.ID == app && len(choice.Engines) > 0 {
-			return c.pictureEngineFor(choice, machineFamilies())
+			return c.pictureEngineFor(choice, machineFamilies(), machineMemory())
 		}
 	}
 	return ""
@@ -661,13 +638,13 @@ func (c Catalog) Validate() error {
 	if c.localAssets != nil {
 		return fmt.Errorf("this preview build's package folder is refused: %w", c.localAssets)
 	}
-	fixed := []AppID{OpenCode, SelectionEngine, TheNoise, PyTorch}
+	fixed := []AppID{SelectionEngine, PyTorch}
 	if len(c.Choices) < len(fixed) {
-		return errors.New("setup catalog must contain the fixed app and engine choices")
+		return errors.New("setup catalog must contain the fixed engine choices")
 	}
 	for i, choice := range c.Choices {
 		if i < len(fixed) && choice.ID != fixed[i] || i >= len(fixed) && !testChoices[choice.ID] {
-			return errors.New("setup catalog must contain the fixed app and engine choices")
+			return errors.New("setup catalog must contain the fixed engine choices")
 		}
 	}
 	seen := map[string]bool{}
@@ -678,11 +655,6 @@ func (c Catalog) Validate() error {
 		seen[component.ID] = true
 		if (component.Artifact == nil) == (component.Pending == "") {
 			return fmt.Errorf("component %q needs exactly one artifact or pending reason", component.ID)
-		}
-		if component.Fixup != nil {
-			if err := validateFixup(component.Fixup); err != nil {
-				return fmt.Errorf("component %q: %w", component.ID, err)
-			}
 		}
 		if component.Artifact != nil {
 			if err := component.Artifact.validate(); err != nil {
@@ -749,7 +721,9 @@ func (c Catalog) Validate() error {
 		}
 	}
 	for _, pin := range c.PreviousInstallPins {
-		if !seen[pin.ComponentID] || pin.Artifact.Action != "archive_per_user" {
+		// The record is append-only: a pin of a component the catalogue no
+		// longer carries stays as history and authorizes nothing.
+		if seen[pin.ComponentID] && pin.Artifact.Action != "archive_per_user" {
 			return fmt.Errorf("unknown historical app pin %q", pin.ComponentID)
 		}
 		if err := pin.Artifact.validate(); err != nil {
@@ -863,21 +837,13 @@ func packageRequirements(componentID string, a Artifact) error {
 			return fmt.Errorf("the upstream %s archive carries no OA source or RECORD pin", portableProviderTitle)
 		}
 		return selectionProviderPairing(a)
-	case legacyCPUEngine.Component:
-		if a != checkedEngineArtifact() {
-			return errors.New("TheNoise requires the release's exact reviewed upstream archive")
-		}
 	case optimizedEngine.Component:
-		if !paired || a.InstallIdentity != "pt" || a.Platform != "windows/amd64" || a.RecordsSHA256 != "" || a.TestedBackendSHA256 != "" {
-			return errors.New("PyTorch requires a reviewed Windows x64 input package paired with its corresponding source")
+		if !paired || a.InstallIdentity != optimizedEngine.Install.Identity || a.Platform != "windows/amd64" || a.RecordsSHA256 != "" || a.TestedBackendSHA256 != "" {
+			return errors.New("the picture engine requires a reviewed Windows x64 input package paired with its corresponding source")
 		}
 	}
 	return nil
 }
-
-var legacyCPUArchive = reviewedEngineArchive(legacyCPUEngine.Package)
-
-func checkedEngineArtifact() Artifact { return legacyCPUArchive }
 
 func reviewedEngineArchive(declaration string) Artifact {
 	var pin Artifact

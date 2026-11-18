@@ -120,10 +120,10 @@ type CompleteInput struct {
 	MaxOutput        int64  `json:"max_output,omitempty" jsonschema:"1 to 4096 tokens."`
 	ReasoningEffort  string `json:"reasoning_effort,omitempty" jsonschema:"Omit: model's own."`
 	ReasoningBudget  int64  `json:"reasoning_budget,omitempty" jsonschema:"Thinking tokens."`
-	Image            string `json:"image,omitempty" jsonschema:"OA image digest."`
+	Image            string `json:"image,omitempty" jsonschema:"OpenAbstractions image digest."`
 	ImagePath        string `json:"image_path,omitempty" jsonschema:"Image file to show."`
 	Hosting          string `json:"hosting,omitempty" jsonschema:"local or hosted."`
-	Credential       string `json:"credential,omitempty" jsonschema:"OA credential name for hosted; never a secret."`
+	Credential       string `json:"credential,omitempty" jsonschema:"OpenAbstractions credential name for hosted; never a secret."`
 	Conversation     string `json:"conversation,omitempty" jsonschema:"Prompt-cache label; default this chat."`
 	OperationID      string `json:"operation_id,omitempty" jsonschema:"Resume handle."`
 	Cursor           *int64 `json:"cursor,omitempty" jsonschema:"Resume cursor."`
@@ -183,7 +183,7 @@ type JobSubmitInput struct {
 	Model      string `json:"model" jsonschema:"model family or alias"`
 	Prompt     string `json:"prompt" jsonschema:"At most 65536 bytes."`
 	Hosting    string `json:"hosting" jsonschema:"local or hosted."`
-	Credential string `json:"credential,omitempty" jsonschema:"OA credential name for hosted; never a secret."`
+	Credential string `json:"credential,omitempty" jsonschema:"OpenAbstractions credential name for hosted; never a secret."`
 	Size       string `json:"size,omitempty" jsonschema:"auto (default): the model's own size; or WIDTHxHEIGHT such as 512x512"`
 	Count      int64  `json:"count,omitempty" jsonschema:"image count, 1 to 10"`
 	DurationMS int64  `json:"duration_ms,omitempty" jsonschema:"1 to 600000 milliseconds."`

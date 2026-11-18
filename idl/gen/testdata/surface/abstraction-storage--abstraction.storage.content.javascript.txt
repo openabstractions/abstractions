@@ -52,6 +52,9 @@ enum CommitOutcome
 class ContentChangesClient
   observe(cursor, maxChanges, waitMs)
   list(continuation, limit)
+  listPages(limit)
+  listItems(limit)
+  listAll(limit)
 object ContentChangesService {wireName, Client}
 class ContentReaderClient
   open(digest)
@@ -70,6 +73,12 @@ class ContentWriterClient
   abort(handle)
   usage()
 object ContentWriterService {wireName, Client}
+enum DamageReportOutcome
+  Accepted
+  NotFound
+  Invalid
+  Forbidden
+  Unavailable
 enum DescribeOutcome
   Described
   Unknown
@@ -97,10 +106,14 @@ class HoldsClient
 object HoldsService {wireName, Client}
 class InventoryClient
   list(continuation, limit)
+  listPages(limit)
   listStore(store, continuation, limit)
+  listStorePages(store, limit)
   holders(target)
   unheld(continuation, limit)
+  unheldPages(limit)
   find(digest)
+  reportDamage(digest, target)
 enum InventoryOutcome
   Page
   Gap
@@ -113,12 +126,15 @@ class InventorySourceClient
   snapshot(continuation, limit)
   observe(cursor, maxChanges, waitMs)
   verify(target)
+  recheck(digest, target)
   remove(target)
 object InventorySourceService {wireName, Client}
 enum Lifetime
   UntilReleased
   Lease
   WhilePresent
+class ListRefusal
+class ListRestart
 enum ListingOutcome
   Page
   Gap
@@ -212,6 +228,15 @@ enum SourcePageOutcome
   Forbidden
   Invalid
   Unavailable
+class StorageOperatorClient
+  list(continuation, limit)
+  listPages(limit)
+  listStore(store, continuation, limit)
+  listStorePages(store, limit)
+  holders(target)
+  unheld(continuation, limit)
+  find(digest)
+object StorageOperatorService {wireName, Client}
 enum StoreErrorKind
   Other
   MalformedIndex
@@ -241,6 +266,7 @@ function decodeChangePage(data)
 function decodeChunk(data)
 function decodeCloseResult(data)
 function decodeCommitResult(data)
+function decodeDamageReport(data)
 function decodeDangling(data)
 function decodeDescribeResult(data)
 function decodeEntry(data)
@@ -285,6 +311,7 @@ function encodeChangePage(v)
 function encodeChunk(v)
 function encodeCloseResult(v)
 function encodeCommitResult(v)
+function encodeDamageReport(v)
 function encodeDangling(v)
 function encodeDescribeResult(v)
 function encodeEntry(v)
@@ -360,6 +387,8 @@ function newCommitResult()
   outcome
   stored
   received
+function newDamageReport()
+  outcome
 function newDangling()
   holder
   basis
@@ -537,6 +566,7 @@ function resolveStorageChanges(machine, options)
 function resolveStorageHolds(machine, options)
 function resolveStorageInventory(machine, options)
 function resolveStorageManifests(machine, options)
+function resolveStorageOperator(machine, options)
 function resolveStorageRemovalInventory(machine, options)
 function resolveStorageRemover(machine, options)
 function resolveStorageWriter(machine, options)
@@ -545,6 +575,7 @@ string storageContract
 string storageHoldsContract
 string storageInventoryContract
 string storageManifestsContract
+string storageOperatorContract
 string storageRemovalInventoryContract
 string storageRemoverContract
 string storageWriterContract

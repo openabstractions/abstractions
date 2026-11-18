@@ -14,6 +14,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 func openCodePairFixture(t *testing.T, kept bool) (*installedAgentConnectionOwner, *int, *int, *applications.AgentEnrollment, func(context.Context, fwire.ApplicationDescriptor, string) error) {
@@ -113,8 +114,7 @@ func TestOpenCodeCompositeConnectKeepsOneHelperAndRegistersOnlyStockMetadata(t *
 func TestOpenCodeFirstUseRegistersStockEntryOnce(t *testing.T) {
 	o, sets, _, _, _ := openCodePairFixture(t, true)
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
-	reads := &applicationReadFake{}
-	panel := &servicePanel{setupApps: apps, appReadRules: reads, appRequests: applicationRequestsFor(t, nil)}
+	panel := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t)}
 	o.readHost = func(ctx context.Context) (*fwire.ApplicationDescriptor, error) {
 		entry, readable := registeredApplication(ctx, apps, o.descriptor.Name)
 		if !readable {
@@ -130,8 +130,8 @@ func TestOpenCodeFirstUseRegistersStockEntryOnce(t *testing.T) {
 		if got := apps.entries[o.descriptor.Name]; applicationDigest(&got) != applicationDigest(&o.descriptor) {
 			t.Fatalf("%s: stock registration %+v", step, got)
 		}
-		if apps.registers != 1 || apps.removes != 0 || *sets != 0 || len(reads.allowed) != 0 {
-			t.Fatalf("%s: registrations %d, removals %d, enrollment writes %d, permission targets %v", step, apps.registers, apps.removes, *sets, reads.allowed)
+		if apps.registers != 1 || apps.removes != 0 || *sets != 0 {
+			t.Fatalf("%s: registrations %d, removals %d, enrollment writes %d", step, apps.registers, apps.removes, *sets)
 		}
 	}
 }
@@ -154,7 +154,7 @@ func TestOpenCodeFirstUseKeepsSavedPanelReadBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	apps := &readFilteredDirectory{applicationDirectoryFake: &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}, policy: policy, reader: reader}
-	panel := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t, nil)}
+	panel := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t)}
 	o.readHost = func(ctx context.Context) (*fwire.ApplicationDescriptor, error) {
 		entry, readable := registeredApplication(ctx, apps, o.descriptor.Name)
 		if !readable {
@@ -182,8 +182,7 @@ func TestOpenCodeFirstUseReadsBackOneStockRegistrationAfterLostReply(t *testing.
 		applicationDirectoryFake: &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}},
 		mode:                     "register-new", next: o.descriptor,
 	}
-	reads := &applicationReadFake{}
-	panel := &servicePanel{setupApps: apps, appReadRules: reads, appRequests: applicationRequestsFor(t, nil)}
+	panel := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t)}
 	o.readHost = func(ctx context.Context) (*fwire.ApplicationDescriptor, error) {
 		entry, readable := registeredApplication(ctx, apps, o.descriptor.Name)
 		if !readable {
@@ -192,8 +191,8 @@ func TestOpenCodeFirstUseReadsBackOneStockRegistrationAfterLostReply(t *testing.
 		return entry, nil
 	}
 	view, err := o.connectFirstUse(t.Context(), panel)
-	if err != nil || !installedAgentConnectionReady(view) || *sets != 0 || apps.registers != 1 || apps.removes != 0 || len(reads.allowed) != 0 {
-		t.Fatalf("first-use readback: %+v, registration writes %d, removals %d, permission targets %v, %v", view, apps.registers, apps.removes, reads.allowed, err)
+	if err != nil || !installedAgentConnectionReady(view) || *sets != 0 || apps.registers != 1 || apps.removes != 0 {
+		t.Fatalf("first-use readback: %+v, registration writes %d, removals %d, %v", view, apps.registers, apps.removes, err)
 	}
 }
 
@@ -239,7 +238,7 @@ func TestOpenCodeFirstUseLostReplyWithSavedReadBlockIsUnknown(t *testing.T) {
 		policy:                   policy,
 		reader:                   reader,
 	}}
-	panel := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t, nil)}
+	panel := &servicePanel{setupApps: apps, appRequests: applicationRequestsFor(t)}
 	o.readHost = func(ctx context.Context) (*fwire.ApplicationDescriptor, error) {
 		entry, readable := registeredApplication(ctx, apps, o.descriptor.Name)
 		if !readable {
@@ -286,7 +285,6 @@ func TestOpenCodeExplicitConnectionReplacesOnlyTheReviewedEntryAfterKeep(t *test
 			o, sets, _, _, _ := openCodePairFixture(t, false)
 			old := fwire.ApplicationDescriptor{Name: "opencode", Program: "person-owned", Title: "Person's OpenCode"}
 			apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{"opencode": old}}
-			p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{}, appRequests: applicationRequestsFor(t, nil)}
 			o.readHost = func(context.Context) (*fwire.ApplicationDescriptor, error) {
 				copy := apps.entries["opencode"]
 				return &copy, nil
@@ -300,7 +298,10 @@ func TestOpenCodeExplicitConnectionReplacesOnlyTheReviewedEntryAfterKeep(t *test
 				if mode == "unknown" {
 					return applicationUnknown("read failed")
 				}
-				_, err := p.registerApplication(ctx, d, shown)
+				if _, err := apps.Remove(ctx, d.Name); err != nil {
+					return err
+				}
+				_, err := apps.Register(ctx, d)
 				return err
 			}
 			before, err := o.read(t.Context())
@@ -462,4 +463,124 @@ func TestOpenCodeReadsAnEarlierHelpersEnrollmentAsReconnect(t *testing.T) {
 	if err != nil || !view.Reconnect || view.ReconnectReason != reconnectOlderConnector || view.HelperEnrollment != "none" || view.Owned {
 		t.Fatalf("%+v %v", view, err)
 	}
+}
+
+// The runtime holds OpenCode as the installed integration's declared host,
+// and the helper is enrolled: the connection answers connected with no entry
+// of the host's own. An entry an earlier package wrote for the same program
+// stays as it is and asks nothing, and the runtime is sent no registration,
+// which refuses that program the integration's protected name. An entry
+// another program holds stays untouched and the answer is not connected.
+func TestOpenCodeDeclaredHostConnectsOverAFormerEntry(t *testing.T) {
+	for _, held := range []string{"none", "former", "other"} {
+		t.Run(held, func(t *testing.T) {
+			o, sets, _, _, _ := openCodePairFixture(t, true)
+			o.hostDeclared = declaredOpenCodeHost(t, o, openCodeHostSigner)
+			if !o.hostDeclared {
+				t.Fatal("the declared host with its declared signer is not held")
+			}
+			var entry *fwire.ApplicationDescriptor
+			switch held {
+			case "former":
+				entry = &fwire.ApplicationDescriptor{Name: "opencode", Title: "OpenCode with OA", Program: o.host.Program(),
+					StartGuidance: "Open OpenCode from its normal shortcut after this installer completes."}
+				o.descriptor.Title = "OpenCode"
+			case "other":
+				entry = &fwire.ApplicationDescriptor{Name: "opencode", Title: "Person's OpenCode", Program: "person-owned"}
+			}
+			o.readHost = func(context.Context) (*fwire.ApplicationDescriptor, error) { return entry, nil }
+			registrations := 0
+			registerHost := func(context.Context, fwire.ApplicationDescriptor, string) error {
+				registrations++
+				return applicationConflict("the application was not registered (unavailable)")
+			}
+			got, err := o.connect(t.Context(), "", registerHost)
+			var output bytes.Buffer
+			if werr := writeInstalledAgentConnectionResult(&output, got); werr != nil {
+				t.Fatal(werr)
+			}
+			var result map[string]any
+			if jerr := json.Unmarshal(output.Bytes(), &result); jerr != nil {
+				t.Fatal(jerr)
+			}
+			if held == "other" {
+				if err == nil || got.HostRegistration != "conflict" || result["outcome"] != "not_connected" || registrations != 0 {
+					t.Fatalf("another program's entry: %+v %v %v, %d registrations", got, err, result, registrations)
+				}
+				return
+			}
+			if err != nil || got.Registration != "saved" || got.HostRegistration != "registered" || result["outcome"] != "connected" ||
+				result["hostRegistered"] != true || result["helperEnrolled"] != true {
+				t.Fatalf("%+v %v %v", got, err, result)
+			}
+			if registrations != 0 || *sets != 0 {
+				t.Fatalf("the connection registered %d entries and wrote %d enrollments", registrations, *sets)
+			}
+		})
+	}
+}
+
+// openCodeHostSigner is the P-06 key the declared OpenCode host carries in
+// these tests.
+const openCodeHostSigner = "authenticode-dn-sha256:" + "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+
+// declaredOpenCodeHost answers whether o's host is held through the
+// runtime's kept declaration, read through the declaredHostOf stand-in that
+// names o's host with openCodeHostSigner, and the officialSigner stand-in
+// that reads signer, "" for an unsigned file, from the host's file.
+func declaredOpenCodeHost(t *testing.T, o *installedAgentConnectionOwner, signer string) bool {
+	t.Helper()
+	program := o.host.Program()
+	local := filepath.Dir(program)
+	declared, readSigner := declaredHostOf, officialSigner
+	t.Cleanup(func() { declaredHostOf, officialSigner = declared, readSigner })
+	declaredHostOf = func(_ context.Context, app setup.AppID) (setup.OfficialProgram, bool) {
+		return setup.OfficialProgram{LocalAppData: filepath.Base(program), Signer: openCodeHostSigner}, app == "opencode"
+	}
+	officialSigner = func(path string) (string, bool) { return signer, path == program && signer != "" }
+	official, found := declaredHostOf(t.Context(), setup.AppID(o.connection.party))
+	if why := installedHostRefusal(fwire.ApplicationDescriptor{Name: "opencode", Program: program}, "opencode", official, found, local); why != "" {
+		t.Fatalf("the installed manifest is refused: %s", why)
+	}
+	return declaredHostSigned(official, found, program)
+}
+
+// The declared host is held only when its file carries the signer the
+// runtime's kept declaration names: another signer, an unsigned file and a
+// missing declaration hold nothing, and the connection answers not connected.
+func TestOpenCodeDeclaredHostNeedsItsDeclaredSigner(t *testing.T) {
+	for _, c := range []struct {
+		name, signer string
+		declared     bool
+	}{
+		{"declared signer", openCodeHostSigner, true},
+		{"another signer", "authenticode-dn-sha256:" + "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34", false},
+		{"unsigned", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o, _, _, _, _ := openCodePairFixture(t, true)
+			o.hostDeclared = declaredOpenCodeHost(t, o, c.signer)
+			got, err := o.read(t.Context())
+			if err != nil || o.hostDeclared != c.declared || installedAgentConnectionReady(got) != c.declared {
+				t.Fatalf("held %v, ready %v: %+v %v", o.hostDeclared, installedAgentConnectionReady(got), got, err)
+			}
+		})
+	}
+	t.Run("no declaration", func(t *testing.T) {
+		o, _, _, _, _ := openCodePairFixture(t, true)
+		readSigner := officialSigner
+		t.Cleanup(func() { officialSigner = readSigner })
+		officialSigner = func(string) (string, bool) { return openCodeHostSigner, true }
+		program := o.host.Program()
+		if declaredHostSigned(setup.OfficialProgram{}, false, program) {
+			t.Fatal("a host without a declaration is held")
+		}
+		if why := installedHostRefusal(fwire.ApplicationDescriptor{Name: "opencode", Program: program}, "opencode", setup.OfficialProgram{}, false, filepath.Dir(program)); why == "" {
+			t.Fatal("a manifest without a declared host is accepted")
+		}
+		got, err := o.read(t.Context())
+		if err != nil || installedAgentConnectionReady(got) {
+			t.Fatalf("%+v %v", got, err)
+		}
+	})
 }

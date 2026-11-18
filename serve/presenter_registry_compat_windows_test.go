@@ -4,7 +4,7 @@ package main
 
 import (
 	"context"
-	"os"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,7 +47,7 @@ func testPresenterPictureRegistryCompatibility(t *testing.T) {
 	}
 	operators, roster := operatorSiblings(installRuntime, "")
 	defer roster.close()
-	if !slices.ContainsFunc(operators, func(path string) bool { return samePrograms(path, installPresenter) }) {
+	if !slices.ContainsFunc(operators, func(path string) bool { return oasetup.SamePrograms(path, installPresenter) }) {
 		t.Fatal("the installed Presenter is absent from the installation's operator programs")
 	}
 
@@ -58,10 +58,7 @@ func testPresenterPictureRegistryCompatibility(t *testing.T) {
 	t.Cleanup(func() { standingInstallFolders = saved })
 	changes, rights := changeGateUnit(t, true)
 	rights.peerElevated = func(*identity.Peer) bool { return false }
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	held, err := openPanelImage(t.Context(), fileid.Self, program, fileid.FollowLocalLinks)
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +138,7 @@ func testPresenterPictureRegistryCompatibility(t *testing.T) {
 	}}
 	change, err := client.Declare(read().Revision, store)
 	assertApplied("picture store Declare", change, err)
-	if row := observe(store.Declaration.Name); row == nil || !samePrograms(row.DeclaredBy, program) {
+	if row := observe(store.Declaration.Name); row == nil || !oasetup.SamePrograms(row.DeclaredBy, program) {
 		t.Fatalf("picture store was not persisted as declared by the Presenter peer: %+v", row)
 	}
 	change, err = client.Withdraw(read().Revision, store.Declaration.Name)

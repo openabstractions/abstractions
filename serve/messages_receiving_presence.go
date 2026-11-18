@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 )
 
 // Canonical chat routing is a typed correlation attached to a live native
@@ -19,7 +20,7 @@ func (d *applicationDirectory) currentChatRouteLocked(actor messageActor) bool {
 		return false
 	}
 	row := d.nativeInboxes.rows[actor.Application+"\x00"+actor.Chat.ReturnContext]
-	if row == nil || row.subject.Account != actor.Account || row.admission == nil || !samePrograms(row.admission.Image.Program, actor.Program) || row.sourceOnly || row.chatID == "" || row.sourceInstance != actor.Chat.SourceInstance || row.sourceContext != actor.Context {
+	if row == nil || row.subject.Account != actor.Account || row.admission == nil || !oasetup.SamePrograms(row.admission.Image.Program, actor.Program) || row.sourceOnly || row.chatID == "" || row.sourceInstance != actor.Chat.SourceInstance || row.sourceContext != actor.Context {
 		return false
 	}
 	source := d.nativeInboxes.rows[row.application+"\x00"+row.sourceContext]
@@ -31,7 +32,7 @@ func (d *applicationDirectory) currentChatRouteLocked(actor messageActor) bool {
 // ApplicationPresence.Interfaces supplies no chat binding or suppression.
 func (d *applicationDirectory) receivingNativeInboxLocked(row nativeInbox) bool {
 	lease, ok := d.instances[row.instance]
-	if !ok || lease.expiredAt(d.now()) || lease.application != row.application || lease.session != row.session || lease.owner.Account != row.subject.Account || !samePrograms(lease.owner.Program, row.subject.Program) {
+	if !ok || lease.expiredAt(d.now()) || lease.application != row.application || lease.session != row.session || lease.owner.Account != row.subject.Account || !oasetup.SamePrograms(lease.owner.Program, row.subject.Program) {
 		return false
 	}
 	if row.chatID != "" && !row.sourceOnly {

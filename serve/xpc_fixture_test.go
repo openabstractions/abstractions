@@ -22,7 +22,17 @@ var (
 	xpcMain        = func(run func() int) int { return run() }
 	xpcEndpointFor = func(string) (string, bool) { return "", false }
 	xpcNamespaces  = func() []string { return nil }
+	xpcSignProgram = func(string) error { return nil }
 )
+
+// signBuilt signs a program the test built, as program proof over XPC
+// requires on macOS (xpctest.SignProgram in the oa_xpctest build).
+func signBuilt(t testing.TB, program string) {
+	t.Helper()
+	if err := xpcSignProgram(program); err != nil {
+		t.Fatal(err)
+	}
+}
 
 var xpcNextNamespace atomic.Uint32
 
@@ -64,6 +74,11 @@ func xpcRuntime(t *testing.T, extra ...string) (runtimeFlags, []string, bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The runtime's own program is its operator; a refusal's log line names
+	// the caller's proved program beside it.
+	if program, err := testProgramPath(); err == nil {
+		t.Logf("isolated runtime %s: operator program %s", namespace, program)
+	}
 	return options, append([]string{"serve", "runtime", "--supervised"}, args...), true
 }
 
@@ -89,7 +104,7 @@ func fixtureServer(endpoint string) *listen.ServerExpectation {
 	if !strings.HasPrefix(endpoint, "xpc:") {
 		return nil
 	}
-	program, err := os.Executable()
+	program, err := testProgramPath()
 	if err != nil {
 		return nil
 	}
@@ -115,10 +130,7 @@ func runtimeProgramArgs(t *testing.T) []string {
 	if !overXPC() {
 		return nil
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	return []string{"--runtime-program", program}
 }
 
@@ -151,15 +163,23 @@ func withRuntimeProgram(t *testing.T, args []string) []string {
 	}
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == "--endpoint" && strings.HasPrefix(args[i+1], "xpc:") {
-			program, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			program := testProgram(t)
 			out := append(append([]string(nil), args[:i+2]...), "--runtime-program", program)
 			return append(out, args[i+2:]...)
 		}
 	}
 	return args
+}
+
+// skipWithoutScreenSession skips a test that composes the runtime's rights,
+// applications or credentials on macOS outside the oa_xpctest launchd job.
+// Program proof on macOS needs XPC, and the job and the login
+// keychain need a signed-in screen session of this account.
+func skipWithoutScreenSession(t testing.TB) {
+	t.Helper()
+	if runtime.GOOS == "darwin" && !overXPC() {
+		t.Skip("needs a signed-in screen session: program proof on macOS needs XPC (ruling 11)")
+	}
 }
 
 // skipWithoutProgramProof skips a test whose own listener at endpoint can

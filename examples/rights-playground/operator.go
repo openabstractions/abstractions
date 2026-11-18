@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Operator commands run the explicitly selected runtime's own legitimate CLI.
@@ -19,14 +21,30 @@ func operatorCall(ctx context.Context, c connection, stdin []byte, args ...strin
 	if base != "openabstractions" && base != "openabstractions.exe" {
 		return nil, errors.New("setup/reset requires this pack's openabstractions operator executable")
 	}
-	cmd := exec.CommandContext(ctx, c.RuntimeProgram, append(args, "--endpoint", c.Endpoint, "--runtime-program", c.RuntimeProgram, "--json", "--timeout", "30s")...)
-	cmd.Stdin = bytes.NewReader(stdin)
-	var output limitedOutput
-	cmd.Stdout, cmd.Stderr = &output, io.Discard
-	err := cmd.Run()
+	var output, diagnostic limitedOutput
+	var err error
+	for {
+		cmd := exec.CommandContext(ctx, c.RuntimeProgram, append(args, "--endpoint", c.Endpoint, "--runtime-program", c.RuntimeProgram, "--json", "--timeout", "30s")...)
+		cmd.Stdin = bytes.NewReader(stdin)
+		output, diagnostic = limitedOutput{}, limitedOutput{}
+		cmd.Stdout, cmd.Stderr = &output, &diagnostic
+		err = cmd.Run()
+		// A change the person must allow is refused with its question; after
+		// the person's Allow the same command applies once.
+		if err == nil || !strings.Contains(diagnostic.data.String(), "then run the same command again") {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 	if err != nil {
-		// Underlying storage/transport output is not forwarded. It can be
+		// The answer carries no underlying storage/transport output: it can be
 		// uncertain, and reset must preserve the connection/state for retry.
+		// The developer's log gets the operator's own words.
+		log.Printf("operator %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(diagnostic.data.String()))
 		return nil, errors.New("operator call did not complete; keep this run for reconciliation")
 	}
 	if output.overflow {

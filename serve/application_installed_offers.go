@@ -41,7 +41,7 @@ func readInstalledPackageOffers(ctx context.Context) []installedPackageOffers {
 			log.Printf("applications: the offers of the installed %s package show no rows: %v", file.Engine, err)
 			continue
 		}
-		list, err := registration.DecodeModelOffers(raw)
+		list, err := product.DecodePackageModels(raw)
 		if err != nil {
 			log.Printf("applications: the offers of the installed %s package are unreadable and show no rows: %v", file.Engine, err)
 			continue
@@ -76,19 +76,20 @@ func readInstalledOffersFile(path string) ([]byte, error) {
 	return raw, nil
 }
 
-// installedOfferSubmissions repeats the installed-file proof and returns the
+// installedOfferSubmissions repeats the installed-file proof, or reads the
+// package roots' offers anew, and returns the
 // planned offer's files when the same product still records the same bytes
 // at the same path and the offer encodes byte for byte as planned. Nil means
 // the offer changed.
-func installedOfferSubmissions(ctx context.Context, plan modelOfferPlan) ([]job.Submission, error) {
-	for _, pkg := range readInstalledPackageOffers(ctx) {
+func installedOfferSubmissions(ctx context.Context, plan modelOfferPlan, roots []installedPackageOffers, credentialFor func(locator string) string) ([]job.Submission, error) {
+	for _, pkg := range append(readInstalledPackageOffers(ctx), roots...) {
 		if pkg.file.Product != plan.product || pkg.file.Path != plan.path || pkg.sha != plan.revision {
 			continue
 		}
 		if plan.position < 0 || plan.position >= len(pkg.offers) {
 			return nil, nil
 		}
-		return plannedOfferSubmissions(plan, &pkg.offers[plan.position])
+		return plannedOfferSubmissions(plan, &pkg.offers[plan.position], credentialFor)
 	}
 	return nil, nil
 }

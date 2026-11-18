@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log/slog"
+	"os"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -85,6 +88,16 @@ func (d *applicationDirectory) movedHelperSubjectLock(ctx context.Context, peer 
 	if d == nil || peer == nil || application == "" || subject.Program == "" || subject.Account != d.owner {
 		return subject, false, nil
 	}
+	// The app's own registered program is no moved helper. The comparison
+	// reads the directory's held view when no writer holds it, and never
+	// waits; otherwise the full check below answers.
+	if d.mu.TryRLock() {
+		v, registered := d.descriptors[application]
+		d.mu.RUnlock()
+		if registered && oasetup.SamePrograms(v.Program, subject.Program) {
+			return subject, false, nil
+		}
+	}
 	proc, err := peer.Process.AtLeast(identity.ProofKernel)
 	if err != nil || proc.PID <= 0 || proc.Recycled {
 		d.movedHelperRefused(identity.Process{}, "the caller's process is not proven", "app", application, "program", subject.Program, "error", err)
@@ -127,7 +140,7 @@ func (d *applicationDirectory) movedHelperSubjectLock(ctx context.Context, peer 
 	if err != nil {
 		return refuse("the app's enrollment was not read", "error", err)
 	}
-	if !found || samePrograms(registered, subject.Program) {
+	if !found || oasetup.SamePrograms(registered, subject.Program) {
 		// Another program, or the app's own registered program: no moved
 		// helper of a known app.
 		return subject, false, nil
@@ -140,23 +153,37 @@ func (d *applicationDirectory) movedHelperSubjectLock(ctx context.Context, peer 
 	case mark.Agent.Account != subject.Account:
 		return refuse("the app is enrolled for another account")
 	}
-	imageKey, ok := peer.ImageFileKey()
-	if !ok {
-		return refuse("the helper has no recorded image")
-	}
 	if keptFound && (kept.ended || kept.application != application) {
 		return refuse("the moved helper's admission ended")
 	}
-	if imageKey != mark.Agent.MovedKey && !(keptFound && kept.key == imageKey) {
-		return refuse("the helper runs another image than the app's previous one", "image", imageKey, "previous", mark.Agent.MovedKey)
-	}
-	if err := movedHelperImageMachineOwned(ctx, subject.Program, imageKey); err != nil {
-		return refuse("the helper's file is not in a folder only administrators can change", "error", err)
+	imageKey, keyed := peer.ImageFileKey()
+	var placedCheck func(*os.File) error
+	if keyed {
+		if imageKey != mark.Agent.MovedKey && !(keptFound && kept.key == imageKey) {
+			return refuse("the helper runs another image than the app's previous one", "image", imageKey, "previous", mark.Agent.MovedKey)
+		}
+		if err := movedHelperImageMachineOwned(ctx, subject.Program, imageKey); err != nil {
+			if !movedHelperRunsRecordedImage(peer, mark.Agent.MovedHash) {
+				return refuse("the helper's file is not in a folder only administrators can change, and its running image is not the recorded one", "error", err)
+			}
+			slog.Info("presence: a moved helper runs the image its app recorded", "app", application, "pid", proc.PID)
+		}
+	} else {
+		code, err := peer.Code.AtLeast(identity.ProofBound)
+		keptKey := ""
+		if keptFound {
+			keptKey = kept.key
+		}
+		key, check, cause, attrs := movedHelperBySigner(ctx, code, err, subject.Program, mark.Agent, keptKey)
+		if cause != "" {
+			return refuse(cause, attrs...)
+		}
+		imageKey, placedCheck = key, check
 	}
 	if evidence, err := d.agentEvidence(mark); err != nil || !evidence {
 		return refuse("the app has no standing Connect", "error", err)
 	}
-	place, changed, err := movedHelperPlace(ctx, registered)
+	place, changed, err := d.movedHelperPlace(ctx, registered, placedCheck)
 	if err != nil || place.Key != mark.ProgramKey || applicationAgentBytesChecked && place.Hash != mark.Agent.ImageHash {
 		return refuse("the file at the app's place is not the image its app continues with", "place", registered, "error", err)
 	}
@@ -233,7 +260,38 @@ func (d *applicationDirectory) presenceRefusalOnce(proc identity.Process, line s
 		d.movedHelperRefusals = map[string]bool{}
 	}
 	d.movedHelperRefusals[id] = true
-	slog.Info(line, append(attrs, "pid", proc.PID)...)
+	slog.Warn(line, append(attrs, "pid", proc.PID)...)
+}
+
+// refusedResources bounds the resources whose refusal one program's action
+// logs in a run.
+const refusedResources = 16
+
+// refusalLogged writes one Warn line for each program, action and resource a
+// permission refuses: a program that repeats a refused call, or tries many
+// names, cannot fill the runtime log. A caller of another account is named
+// without its program path.
+func (d *applicationDirectory) refusalLogged(s rights.Subject, action, resource, cause string) {
+	program := s.Program
+	if s.Account != d.owner {
+		program = ""
+	}
+	d.movedHelperLogMu.Lock()
+	defer d.movedHelperLogMu.Unlock()
+	id := program + "\x00" + action
+	seen := d.refusedCalls[id]
+	if seen[resource] || len(seen) >= refusedResources {
+		return
+	}
+	if d.refusedCalls == nil || seen == nil && len(d.refusedCalls) >= movedHelperRecords {
+		d.refusedCalls = map[string]map[string]bool{}
+	}
+	if seen == nil {
+		seen = map[string]bool{}
+		d.refusedCalls[id] = seen
+	}
+	seen[resource] = true
+	slog.Warn("applications: refused", "action", action, "resource", resource, "program", program, "cause", cause)
 }
 
 // movedHelperLocked is the live kept admission of process, or nil.
@@ -337,10 +395,46 @@ func movedHelperImageMachineOwned(ctx context.Context, program, imageKey string)
 	if h.FileID().Key() != imageKey {
 		return errors.New("moved helper: the file is not the running image")
 	}
-	return heldImageMachineOwned(h.File(), h.FileID().Path())
+	return oasetup.HeldImageMachineOwned(h.File(), h.FileID().Path())
 }
 
-func movedHelperPlace(ctx context.Context, program string) (pin agentUpdateImage, changed time.Time, err error) {
+// movedPlaceProof names one state of a placed file: a write to the file
+// moves its change time on, so the same key, change time and size carry the
+// same bytes.
+type movedPlaceProof struct {
+	key     string
+	changed int64
+	bytes   int64
+}
+
+// movedPlaceHash is the kept hash of the placed file in state p.
+func (d *applicationDirectory) movedPlaceHash(p movedPlaceProof) (string, bool) {
+	d.movedPlaceHashMu.Lock()
+	defer d.movedPlaceHashMu.Unlock()
+	hash, ok := d.movedPlaceHashes[p]
+	return hash, ok
+}
+
+// keepMovedPlaceHash keeps hash for state p, one state per file key.
+func (d *applicationDirectory) keepMovedPlaceHash(p movedPlaceProof, hash string) {
+	d.movedPlaceHashMu.Lock()
+	defer d.movedPlaceHashMu.Unlock()
+	if d.movedPlaceHashes == nil {
+		d.movedPlaceHashes = map[movedPlaceProof]string{}
+	}
+	for old := range d.movedPlaceHashes {
+		if old.key == p.key {
+			delete(d.movedPlaceHashes, old)
+		}
+	}
+	if len(d.movedPlaceHashes) >= movedHelperRecords {
+		return
+	}
+	d.movedPlaceHashes[p] = hash
+}
+
+// check, when set, is run on the held placed file.
+func (d *applicationDirectory) movedHelperPlace(ctx context.Context, program string, check func(*os.File) error) (pin agentUpdateImage, changed time.Time, err error) {
 	h, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks, Read: true})
 	if err != nil {
 		return pin, changed, err
@@ -356,8 +450,16 @@ func movedHelperPlace(ctx context.Context, program string) (pin agentUpdateImage
 	if changed, err = fileChangeTime(h.File()); err != nil {
 		return pin, changed, err
 	}
+	if check != nil {
+		if err = check(h.File()); err != nil {
+			return pin, changed, err
+		}
+	}
 	pin = agentUpdateImage{Program: h.FileID().Path(), Key: h.FileID().Key(), Bytes: info.Size()}
-	if applicationAgentBytesChecked {
+	proof := movedPlaceProof{key: pin.Key, changed: changed.UnixNano(), bytes: pin.Bytes}
+	if hash, ok := d.movedPlaceHash(proof); applicationAgentBytesChecked && ok {
+		pin.Hash = hash
+	} else if applicationAgentBytesChecked {
 		hash := sha256.New()
 		n, err := io.Copy(hash, io.LimitReader(h.File(), info.Size()+1))
 		if err != nil {
@@ -367,6 +469,9 @@ func movedHelperPlace(ctx context.Context, program string) (pin agentUpdateImage
 			return pin, changed, errors.New("moved helper: image changed")
 		}
 		pin.Hash = hex.EncodeToString(hash.Sum(nil))
+		if after, err := fileChangeTime(h.File()); err == nil && after.Equal(changed) {
+			d.keepMovedPlaceHash(proof, pin.Hash)
+		}
 	}
 	named, err := fileid.Resolve(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})
 	if err != nil {
@@ -376,6 +481,19 @@ func movedHelperPlace(ctx context.Context, program string) (pin agentUpdateImage
 		return pin, changed, errors.New("moved helper: image replaced")
 	}
 	return pin, changed, ctx.Err()
+}
+
+// movedHelperRunsRecordedImage reports whether the process peer runs the
+// image whose hash the enrollment recorded for its previous file. The
+// digest is read from the running process's own image while its pid stays
+// pinned, so a replaced file with no name left is proven by its content.
+// Only Linux reads that digest; elsewhere it reports false.
+func movedHelperRunsRecordedImage(peer *identity.Peer, recorded string) bool {
+	if runtime.GOOS != "linux" || recorded == "" {
+		return false
+	}
+	digest, _, ok := peer.ImageDigest()
+	return ok && digest == recorded
 }
 
 // movedHelperPresenceKey marks a context whose call is one of a moved

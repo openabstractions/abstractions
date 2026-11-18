@@ -21,17 +21,17 @@ import (
 	"github.com/openabstractions/abstraction-inference/go/service"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
 // startRemoteRuntime serves chat@1 and router@1 over the mutual-TLS remote
-// transport on a loopback port, with one hosted host named openrouter, and
+// transport on a loopback port, with one model server of its own named models, and
 // returns its address and the trust files a local runtime reaches it with.
 func startRemoteRuntime(t *testing.T) (string, inferenceRemoteTrust) {
 	t.Helper()
 	serverTLS, clientDigest, trust := remoteTrustFiles(t, t.TempDir())
-	remoteRouter := router.New(router.NewHosted("openrouter", "https://openrouter.invalid/api/v1", router.WireOpenAICompatible, ""))
+	remoteRouter := router.New(ownServerHost("models", "http://127.0.0.1:1"))
 	// The remote runtime's own survey; its host reads down, and is still listed.
 	remoteRouter.Survey()
 	remoteProvider, err := inference.New(inference.Config{Router: remoteRouter,
@@ -349,18 +349,18 @@ func testRegistrationBuildMigration(t *testing.T, pinned bool) {
 		for after := ""; ; {
 			if after == "" {
 				// Arm the change notice before the read it follows.
-				observed, err := routes.ObserveHostsContext(call, "", 0)
+				observed, err := routes.WithContext(call).ObserveHosts("", 0)
 				if err != nil || observed.Outcome != routerclient.HostsObservationOutcomeChanged {
 					t.Fatalf("%s: hosts cursor: %+v %v", round, observed, err)
 				}
 				after = observed.Next
 			}
-			snapshot, err := routes.HostsContext(call, true)
+			snapshot, err := routes.WithContext(call).Hosts(true)
 			if err != nil {
 				t.Fatalf("%s: %v", round, err)
 			}
 			hosts = snapshot.Hosts
-			if slices.ContainsFunc(hosts, func(h routerwire.HostState) bool { return h.Host == "lab/openrouter" && h.Domain == "lab" }) {
+			if slices.ContainsFunc(hosts, func(h routerwire.HostState) bool { return h.Host == "lab/models" && h.Domain == "lab" }) {
 				return listing
 			}
 			for changed := false; !changed; {
@@ -368,7 +368,7 @@ func testRegistrationBuildMigration(t *testing.T, pinned bool) {
 				if wait <= 0 {
 					t.Fatalf("%s: router@1 hosts lack the remote's host: %+v", round, hosts)
 				}
-				observed, err := routes.ObserveHostsContext(call, after, wait.Milliseconds())
+				observed, err := routes.WithContext(call).ObserveHosts(after, wait.Milliseconds())
 				if err != nil {
 					t.Fatalf("%s: router@1 hosts lack the remote's host: %+v (%v)", round, hosts, err)
 				}

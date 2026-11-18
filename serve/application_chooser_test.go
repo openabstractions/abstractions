@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -77,7 +78,7 @@ func TestDeclaredChooserReadsTheKeptDeclaration(t *testing.T) {
 
 // chooserManifestDecoder admits a registration's manifest bytes with the
 // public codec; the fixture supplies no signed program.
-func chooserManifestDecoder(raw []byte, program string, _ *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+func chooserManifestDecoder(raw []byte, program string, _ *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
 	m, err := registration.DecodeManifest(raw)
 	if err != nil {
 		return wire.ApplicationDescriptor{}, "", err

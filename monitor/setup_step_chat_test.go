@@ -197,7 +197,7 @@ func TestActivityListsSetupPermissionsWithUndo(t *testing.T) {
 	body := got.Body.String()
 	if got.Code != http.StatusOK || strings.Count(body, `"undo"`) != 2 || !strings.Contains(body, `coder.exe`) || !strings.Contains(body, `requester.exe`) ||
 		strings.Contains(body, "other.exe") || strings.Contains(body, "copy.exe") ||
-		!strings.Contains(body, "Setup let it use the coding model on this computer") {
+		!strings.Contains(body, "Setup let it use the coding model on this PC") {
 		t.Fatalf("list: %d %s", got.Code, body)
 	}
 	for _, other := range []rightsclient.PolicyRule{personRule, lookalike} {

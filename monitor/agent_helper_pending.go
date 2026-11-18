@@ -32,7 +32,7 @@ func agentHelperPending(currency string, retained applications.AgentUpdateResult
 		reading.Failure = stopped
 		return reading
 	}
-	for _, party := range agentHelperParties {
+	for _, party := range agentHelperParties() {
 		for _, image := range retained.StagedImages {
 			if image.Application == "oa-"+string(party.party)+"-integration" {
 				reading.Restart = append(reading.Restart, party.name)
@@ -55,7 +55,11 @@ func panelAgentHelperReading(ctx context.Context, party setup.AgentParty, progra
 		return agentHelperReading{State: currency}
 	}
 	retained := findRetainedAgentUpdate(ctx, party)
+	if retained.Reason == "update_ready" && agentStagedCopiesSettled(retained) {
+		return agentHelperReading{State: currency}
+	}
 	stopped := ""
+
 	if retained.Reason == "update_ready" {
 		stopped, _ = setup.ReadAgentUpdateRetry(retained.Intent)
 	}

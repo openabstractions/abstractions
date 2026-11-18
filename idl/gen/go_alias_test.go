@@ -104,10 +104,17 @@ func TestGoClientAliasesNominalCollision(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "client.go"), []byte(source), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := goClientAliases(root, dir, "", "", nil); err == nil || !strings.Contains(err.Error(), left+".Record") || !strings.Contains(err.Error(), right+".Record") {
-		t.Fatalf("nominal collision: %v", err)
+	// A bare name that reaches two generated types keeps the first and gives
+	// the other no alias; a published root keeps its own name.
+	body, err := goClientAliases(root, dir, "", "", nil)
+	if err != nil || !strings.Contains(body, "type Record = left.Record") || strings.Contains(body, "right.Record") {
+		t.Fatalf("nominal collision: %v\n%s", err, body)
 	}
-	body, err := goClientAliases(root, dir, "", "", map[string]clientType{"OtherRecord": {right, "Record"}})
+	body, err = goClientAliases(root, dir, "", "", map[string]clientType{"Record": {right, "Record"}})
+	if err != nil || !strings.Contains(body, "type Record = right.Record") || strings.Contains(body, "left.Record") {
+		t.Fatalf("published bare name: %v\n%s", err, body)
+	}
+	body, err = goClientAliases(root, dir, "", "", map[string]clientType{"OtherRecord": {right, "Record"}})
 	if err != nil || !strings.Contains(body, "type Record = left.Record") || !strings.Contains(body, "type OtherRecord = right.Record") {
 		t.Fatalf("qualified aliases: %v\n%s", err, body)
 	}

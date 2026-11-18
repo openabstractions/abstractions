@@ -136,6 +136,9 @@ type sectionsGateway struct {
 	off      bool
 	asking   int
 	followed bool
+	// moved, when set, changes the app as it answers a press at a revision
+	// it moved on from.
+	moved func(g *sectionsGateway)
 }
 
 func (g *sectionsGateway) commands() []appmodel.CommandSpec {
@@ -225,6 +228,12 @@ func (g *sectionsGateway) Call(key string, call appmodel.GatewayCall) (applicati
 	g.calls, g.keys = append(g.calls, call), append(g.keys, key)
 	if g.refuse {
 		return applications.CallResult{Outcome: applications.OutcomeForbidden, Reason: "not_permitted"}, nil
+	}
+	if call.ExpectedRevision != "" && call.ExpectedRevision != "r1" {
+		if g.moved != nil {
+			g.moved(g)
+		}
+		return applied(appmodel.Envelope{Result: &appmodel.CommandResult{Outcome: appmodel.CommandOutcomeConflict, Reason: "expected_revision", Revision: "r1", IdempotencyKey: key}})
 	}
 	return applied(appmodel.Envelope{Result: &appmodel.CommandResult{Outcome: appmodel.CommandOutcomeApplied, Revision: "r2", Effects: `{}`, IdempotencyKey: key}})
 }
@@ -380,8 +389,8 @@ func TestAppPageRendersDeclaredSections(t *testing.T) {
 		t.Error("the sections are out of order")
 	}
 	logged := rig.log.String()
-	for _, want := range []string{"Panel section extra is a pane", "Panel section future has a kind this Panel does not know", "command job.pick has no button",
-		"command job.suggest has no button", "command job.stop has no button"} {
+	for _, want := range []string{"Panel section {id} is a pane", "id=extra", "Panel section {id} has a kind this Panel does not know", "id=future",
+		"command {command} has no button", "command=job.pick", "command=job.suggest", "command=job.stop"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("no log line %q in %s", want, logged)
 		}
@@ -715,7 +724,7 @@ func TestAppSectionEntityInputSendsTheEntity(t *testing.T) {
 	if strings.Contains(doc, `data-oa-entity="queue"`) || strings.Contains(doc, `data-oa-command="host.count"`) {
 		t.Error("the page offers an entity outside the targets or a command it cannot fill")
 	}
-	if !strings.Contains(rig.log.String(), "command host.count has no button: its input schema lacks host as a required string") {
+	if !strings.Contains(rig.log.String(), "command=host.count why=\"its input schema lacks host as a required string") {
 		t.Errorf("no log line for host.count: %s", rig.log)
 	}
 	if found := lintPanelPage(doc, loadRawValueShapes(t)); len(found) != 0 {
@@ -744,6 +753,112 @@ func TestAppSectionEntityInputSendsTheEntity(t *testing.T) {
 	}
 	if len(rig.gateway.calls) != 1 {
 		t.Fatalf("a refused press was called: %+v", rig.gateway.calls)
+	}
+}
+
+// A press sends the revision the page drew: at that revision the command
+// runs, and after the app moved on the page says it no longer shows this.
+func TestAppSectionCommandSendsTheRevisionItShows(t *testing.T) {
+	rig, _ := useInputSections(t)
+	doc := appPageArrived(t, rig.p)
+	if !strings.Contains(doc, `data-oa-context="main" data-oa-epoch="e1" data-oa-revision="r1"`) {
+		t.Fatal("the commands block does not carry the revision it shows")
+	}
+	press := `{"confirm":true,"section":"hosts","instance":"inst-a","command":"host.use","entity":"port","revision":"r1","context":"main","epoch":"e1"}`
+	if reply := sectionsReply(t, appPagePost(t, rig.p, "/app/example/command", press).Body.Bytes()); reply.Outcome != "applied" {
+		t.Fatalf("press at the shown revision: %+v", reply)
+	}
+	if c := rig.gateway.calls[0]; c.ExpectedRevision != "r1" {
+		t.Fatalf("the call did not carry the shown revision: %+v", c)
+	}
+	// The app moved on and still shows the same control: the press runs
+	// once more at the revision it shows now.
+	reply := sectionsReply(t, appPagePost(t, rig.p, "/app/example/command", strings.Replace(press, `"r1"`, `"r0"`, 1)).Body.Bytes())
+	if reply.Outcome != "applied" || len(rig.gateway.calls) != 3 || rig.gateway.calls[2].ExpectedRevision != "r1" {
+		t.Fatalf("press after the app moved on with the control unchanged: %+v, %d calls", reply, len(rig.gateway.calls))
+	}
+}
+
+// After the app moved on, a press from a page that drew another context, an
+// earlier epoch of it or no context at all runs nothing, also in a section
+// that names no context.
+func TestAppSectionCommandFromAnotherContextOrEpochRunsNothing(t *testing.T) {
+	for _, c := range []struct{ name, section, drawn string }{
+		{"an earlier epoch", "hosts", `,"context":"main","epoch":"e0"`},
+		{"no drawn context", "hosts", ``},
+		{"another context in a section without one", "actions", `,"context":"side","epoch":"e1"`},
+		{"an earlier epoch in a section without a context", "actions", `,"context":"main","epoch":"e0"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig, _ := useInputSections(t)
+			if c.section == "actions" {
+				declared := registrationwire.PanelManifest{Name: sectionsApp, Panel: &registrationwire.PanelDeclaration{Sections: []registrationwire.PanelSection{
+					{ID: "actions", Title: "Actions", Kind: registrationwire.PanelSectionKindCommands}}}}
+				decoded, err := registrationwire.DecodePanelManifest(registrationwire.EncodePanelManifest(&declared))
+				if err != nil {
+					t.Fatal(err)
+				}
+				rig.operator.manifest = decoded
+			}
+			command, entity := "host.use", `,"entity":"port"`
+			if c.section == "actions" {
+				command, entity = "job.refresh", ""
+			}
+			press := `{"confirm":true,"section":"` + c.section + `","instance":"inst-a","command":"` + command + `"` + entity + `,"revision":"r0"` + c.drawn + `}`
+			reply := sectionsReply(t, appPagePost(t, rig.p, "/app/example/command", press).Body.Bytes())
+			if reply.Outcome != "stale" || len(rig.gateway.calls) != 1 {
+				t.Fatalf("press drawn from %s: %+v, %d calls", c.name, reply, len(rig.gateway.calls))
+			}
+		})
+	}
+}
+
+// After the app moved on, a control whose label, or whose target under the
+// same label, changed runs nothing, and the page says so.
+func TestAppSectionCommandChangedAfterTheAppMovedOnRunsNothing(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		entity string
+		moved  func(g *sectionsGateway)
+	}{
+		{"another label", "port", func(g *sectionsGateway) { g.more[0].Title = "Use now" }},
+		{"another target under the same label", "desk", func(g *sectionsGateway) {
+			g.entities[0] = appmodel.Entity{ID: "desk-2", Kind: "host", Label: "Desktop <copy>", Properties: `{}`}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig, _ := useInputSections(t)
+			rig.gateway.moved = c.moved
+			press := `{"confirm":true,"section":"hosts","instance":"inst-a","command":"host.use","entity":"` + c.entity + `","revision":"r0","context":"main","epoch":"e1"}`
+			reply := sectionsReply(t, appPagePost(t, rig.p, "/app/example/command", press).Body.Bytes())
+			if reply.Outcome != "stale" || reply.Message != "It no longer shows this; nothing was run." || len(rig.gateway.calls) != 1 {
+				t.Fatalf("press after the control changed: %+v, %d calls", reply, len(rig.gateway.calls))
+			}
+		})
+	}
+}
+
+// A section that names no context shows the revision of the context a call
+// without one runs in, and a press sends it.
+func TestAppSectionWithoutAContextSendsTheRevisionItShows(t *testing.T) {
+	rig := useSections(t)
+	declared := registrationwire.PanelManifest{Name: sectionsApp, Panel: &registrationwire.PanelDeclaration{Sections: []registrationwire.PanelSection{
+		{ID: "actions", Title: "Actions", Kind: registrationwire.PanelSectionKindCommands}}}}
+	decoded, err := registrationwire.DecodePanelManifest(registrationwire.EncodePanelManifest(&declared))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.operator.manifest = decoded
+	doc := appPageArrived(t, rig.p)
+	if !strings.Contains(doc, `data-oa-context="main" data-oa-epoch="e1" data-oa-revision="r1"`) {
+		t.Fatal("the commands block does not carry the revision it shows")
+	}
+	press := `{"confirm":true,"section":"actions","instance":"inst-a","command":"job.refresh","revision":"r1"}`
+	if reply := sectionsReply(t, appPagePost(t, rig.p, "/app/example/command", press).Body.Bytes()); reply.Outcome != "applied" {
+		t.Fatalf("press at the shown revision: %+v", reply)
+	}
+	if c := rig.gateway.calls[0]; c.ExpectedRevision != "r1" || c.Context != "" {
+		t.Fatalf("the call did not carry the shown revision: %+v", c)
 	}
 }
 

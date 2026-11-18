@@ -78,10 +78,7 @@ func TestRegistryV3NativeRawSpecBoundBeforePublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	calls, endCalls := testWaitContext(t, ctx)
 	t.Cleanup(endCalls)
 	transport := (listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: program}}).WithContext(calls)

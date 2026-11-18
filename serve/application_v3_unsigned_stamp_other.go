@@ -2,5 +2,7 @@
 
 package main
 
+import "github.com/openabstractions/abstractions/serve/internal/oasetup"
+
 // Only Windows pins unsigned images; elsewhere no image is refused by stamp.
-func applicationHeldStamp(*heldApplicationManifest) string { return "" }
+func applicationHeldStamp(*oasetup.HeldApplicationManifest) string { return "" }

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -44,6 +45,7 @@ func retriedAllowRemoved(t *testing.T, action, resource string, remove func(a *r
 	start := func() *runtimeAsks {
 		t.Helper()
 		policy, err := composeRights(options)
+		closeRightsAtCleanup(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,7 +67,9 @@ func retriedAllowRemoved(t *testing.T, action, resource string, remove func(a *r
 	a := start()
 	target := rwire.Subject{Account: a.rights.owner, Program: filepath.Join(t.TempDir(), "requester.exe")}
 	panel := rwire.Subject{Account: a.rights.owner, Program: filepath.Join(t.TempDir(), "Panel.exe")}
-	a.admit(target, nil, action, resource)
+	// The requester is a program on disk, and its admission keeps its image.
+	asked := writeImage(t, target.Account, target.Program, []byte("the requester that asked"), time.Now())
+	a.admit(t.Context(), target, func() asks.Publisher { return asks.Publisher{Image: asked} }, action, resource)
 	records, _, err := a.book.ApplicationHistory()
 	if err != nil || len(records) != 1 {
 		t.Fatalf("question: %+v %v", records, err)
@@ -96,7 +100,7 @@ func retriedAllowRemoved(t *testing.T, action, resource string, remove func(a *r
 	if epoch == nil {
 		t.Fatal("the Book records no epoch")
 	}
-	previous := strings.Replace(importedField.ReplaceAllString(string(own), ""), `"profile":"asks-application@14"`, `"profile":"asks-application@13"`, 1)
+	previous := strings.Replace(importedField.ReplaceAllString(string(own), ""), `"profile":"asks-application@15"`, `"profile":"asks-application@13"`, 1)
 	resetWrite(t, filepath.Join(dir, asks.PreviousBookFileName), previous)
 	// .18 refused the import and started empty, recording the file without
 	// saying whether it was read.
@@ -114,7 +118,7 @@ func retriedAllowRemoved(t *testing.T, action, resource string, remove func(a *r
 	if r, found, err := a.book.ApplicationRecord(id); err != nil || !found || r.Option != "allow" {
 		t.Fatalf("the previous Allow after the start: %+v %v %v", r, found, err)
 	}
-	a.admit(target, nil, action, resource)
+	a.admit(t.Context(), target, nil, action, resource)
 	if a.rights.decide(t.Context(), target, action, resource).Outcome == rwire.DecisionOutcomePermitted {
 		t.Fatal("the removed permission permits again after the start")
 	}

@@ -5,6 +5,7 @@ package plug
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 )
 
@@ -22,3 +23,19 @@ func heldPublisher(*os.File) (string, error) { return "", nil }
 func heldPath(_ context.Context, file *os.File) (string, error) {
 	return filepath.EvalSymlinks(file.Name())
 }
+
+// endProgram ends p.
+func endProgram(p *os.Process) error { return p.Kill() }
+
+// startedFromHeld is nil outside Windows, where the start executes the
+// held file's resolved path and the hold keeps no name.
+func startedFromHeld(context.Context, *os.Process, *os.File) error { return nil }
+
+// checkStartedFromHeld is startedFromHeld; tests replace it.
+var checkStartedFromHeld = startedFromHeld
+
+// startSuspended leaves cmd as it is outside Windows.
+func startSuspended(*exec.Cmd) {}
+
+// resumeStarted is nil outside Windows, where the program was not suspended.
+func resumeStarted(*os.Process) error { return nil }

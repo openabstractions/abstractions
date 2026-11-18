@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
-	identity "github.com/openabstractions/abstraction-identity"
+	modelidentity "github.com/openabstractions/abstraction-model/identity"
 	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginebuild"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
@@ -37,6 +37,33 @@ type engineCatalogEntry struct {
 		SHA256 string `json:"sha256"`
 	} `json:"archive"`
 	Signature string `json:"signature"`
+	// Root marks a package that carries its own provider: its root archive's
+	// address, size and SHA-256 come from the release table, and Archive
+	// names the engine bundle its pack step takes.
+	Root bool `json:"root,omitempty"`
+	// EarlierManifestSHA256 are the manifest hashes earlier releases pinned
+	// for this package name; an account package root of one still stands.
+	EarlierManifestSHA256 []string `json:"earlier_manifest_sha256,omitempty"`
+	// Offers are the package's own models.json offers; each file's digest
+	// pins its download.
+	Offers []struct {
+		Model string `json:"model"`
+		Title string `json:"title"`
+		Files []struct {
+			Name     string `json:"name"`
+			Artifact struct {
+				Digest string `json:"digest"`
+			} `json:"artifact"`
+		} `json:"files"`
+	} `json:"offers,omitempty"`
+}
+
+// title is the name a person reads for the entry: its title, else its name.
+func (e engineCatalogEntry) title() string {
+	if e.Title != "" {
+		return e.Title
+	}
+	return e.Name
 }
 
 // engineCatalog is the decoded Catalog.
@@ -49,6 +76,36 @@ var engineCatalog = func() []engineCatalogEntry {
 	}
 	return c.Packages
 }()
+
+// engineFamilyTitles names each model family the Catalog's offers hold
+// by the offer's title. The family is the one the router gives each offered
+// file. An offer whose model name is the family's own name gives the
+// family's title; otherwise the family's offers must agree on one title,
+// and a family whose offers disagree has none.
+func engineFamilyTitles() func(string) string {
+	own, shared := map[string]string{}, map[string]string{}
+	for _, entry := range engineCatalog {
+		for _, offer := range entry.Offers {
+			title := strings.TrimSpace(offer.Title)
+			for _, file := range offer.Files {
+				family := modelidentity.Family(file.Name)
+				if strings.EqualFold(offer.Model, family) {
+					own[family] = title
+				}
+				if previous, found := shared[family]; found && previous != title {
+					title = ""
+				}
+				shared[family] = title
+			}
+		}
+	}
+	return func(family string) string {
+		if title, ok := own[family]; ok {
+			return title
+		}
+		return shared[family]
+	}
+}
 
 // catalogEntry is the Catalog's package name at version, or its only
 // version when version is empty.
@@ -73,81 +130,6 @@ var enginePackagesRoot = func() (string, error) {
 		return "", err
 	}
 	return filepath.Dir(roots.Engines("packages", "x")), nil
-}
-
-// admittedEnginePackage reports whether dir is an admitted engine package:
-// the folder <name>/<version> under enginePackagesRoot whose oa-engine.json
-// has the SHA-256 the Catalog pins for that name and version. Modelhost
-// proves every file of the build against that manifest before it runs it,
-// so the Catalog's manifest pin decides which programs may run. Anything else
-// is a package served by path.
-func admittedEnginePackage(dir string) bool {
-	_, ok := admittedEngineEntry(dir)
-	return ok
-}
-
-// admittedEngineEntry is admittedEnginePackage with the Catalog entry it
-// admitted.
-func admittedEngineEntry(dir string) (engineCatalogEntry, bool) {
-	entry, _, ok := admittedEngineManifest(dir)
-	return entry, ok
-}
-
-// engineCatalogPublisher is the publisher of OA's own engine packages. A
-// Catalog package of any other publisher asks the person before it is
-// declared (engine.install, ruling 46.4).
-const engineCatalogPublisher = "OpenAbstractions"
-
-// thirdPartyEngineInstall is the Catalog entry of d's admitted engine
-// package when its publisher is not OpenAbstractions.
-func thirdPartyEngineInstall(d providerDeclaration) (engineCatalogEntry, bool) {
-	if !d.servesPackageByPath() {
-		return engineCatalogEntry{}, false
-	}
-	entry, ok := admittedEngineEntry(d.packageFolder())
-	return entry, ok && entry.Publisher != engineCatalogPublisher
-}
-
-// admittedEngineManifest is admittedEngineEntry with the manifest bytes
-// whose digest matched the entry.
-func admittedEngineManifest(dir string) (engineCatalogEntry, []byte, bool) {
-	none := engineCatalogEntry{}
-	root, err := enginePackagesRoot()
-	if err != nil || dir == "" || !filepath.IsAbs(dir) {
-		return none, nil, false
-	}
-	dir = filepath.Clean(dir)
-	rel, err := filepath.Rel(root, dir)
-	if err != nil {
-		return none, nil, false
-	}
-	name, version, ok := strings.Cut(filepath.ToSlash(rel), "/")
-	if !ok || strings.Contains(version, "/") || name == ".." {
-		return none, nil, false
-	}
-	entry, ok := catalogEntry(name, version)
-	if !ok {
-		return none, nil, false
-	}
-	// A link or junction on the way leads elsewhere: the folder the file
-	// system resolves must be the one under the resolved root.
-	realDir, err := resolvePath(dir)
-	if err != nil {
-		return none, nil, false
-	}
-	realRoot, err := resolvePath(root)
-	if err != nil || !identity.SamePathName(filepath.Clean(realDir), filepath.Join(filepath.Clean(realRoot), name, version)) {
-		return none, nil, false
-	}
-	data, err := os.ReadFile(filepath.Join(dir, enginePackageManifest))
-	if err != nil {
-		return none, nil, false
-	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != entry.ManifestSHA256 {
-		return none, nil, false
-	}
-	return entry, data, true
 }
 
 // engineFiles installs and proves engine package build folders. Tests give
@@ -204,23 +186,9 @@ func installEnginePackageFrom(ctx context.Context, entry engineCatalogEntry, arc
 		archive = abs
 	}
 	pkgArchive := programfiles.PinnedArchive{Path: archive, Size: entry.Archive.Size, SHA256: entry.Archive.SHA256, Name: entry.Archive.Name}
-	head, err := programfiles.ReadArchiveFiles(ctx, pkgArchive, []string{enginePackageManifest}, maxPackageFile)
+	data, m, err := readArchiveManifest(ctx, entry, pkgArchive)
 	if err != nil {
 		return "", nil, err
-	}
-	data, ok := head[enginePackageManifest]
-	if !ok {
-		return "", nil, fmt.Errorf("the archive %s holds no %s", entry.Archive.Name, enginePackageManifest)
-	}
-	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != entry.ManifestSHA256 {
-		return "", nil, fmt.Errorf("the archive's %s is not the one the Catalog names", enginePackageManifest)
-	}
-	m, err := modelhost.DecodeEnginePackage(data, entry.Archive.Name+"/"+enginePackageManifest)
-	if err != nil {
-		return "", nil, err
-	}
-	if m.Name != entry.Name || m.Version != entry.Version || m.Publisher != entry.Publisher {
-		return "", nil, fmt.Errorf("the archive's package is %s %s by %s, not the Catalog's", m.Name, m.Version, m.Publisher)
 	}
 	system, arch := runtime.GOOS, runtime.GOARCH
 	if system == "darwin" {
@@ -250,6 +218,38 @@ func installEnginePackageFrom(ctx context.Context, entry engineCatalogEntry, arc
 		}
 	}
 	return final, m, writePackageManifest(final, data)
+}
+
+// archiveManifest is the oa-engine.json of entry's pinned archive, read
+// without writing anything.
+func archiveManifest(ctx context.Context, entry engineCatalogEntry, archive string) (*engine.EngineManifest, error) {
+	_, m, err := readArchiveManifest(ctx, entry, programfiles.PinnedArchive{Path: archive, Size: entry.Archive.Size, SHA256: entry.Archive.SHA256, Name: entry.Archive.Name})
+	return m, err
+}
+
+// readArchiveManifest reads and checks the archive's oa-engine.json: its
+// SHA-256 is the catalogue's pin, and its name, version and publisher are
+// the entry's.
+func readArchiveManifest(ctx context.Context, entry engineCatalogEntry, pkgArchive programfiles.PinnedArchive) ([]byte, *engine.EngineManifest, error) {
+	head, err := programfiles.ReadArchiveFiles(ctx, pkgArchive, []string{enginePackageManifest}, maxPackageFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, ok := head[enginePackageManifest]
+	if !ok {
+		return nil, nil, fmt.Errorf("the archive %s holds no %s", entry.Archive.Name, enginePackageManifest)
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != entry.ManifestSHA256 {
+		return nil, nil, fmt.Errorf("the archive's %s is not the one the Catalog names", enginePackageManifest)
+	}
+	m, err := modelhost.DecodeEnginePackage(data, entry.Archive.Name+"/"+enginePackageManifest)
+	if err != nil {
+		return nil, nil, err
+	}
+	if m.Name != entry.Name || m.Version != entry.Version || m.Publisher != entry.Publisher {
+		return nil, nil, fmt.Errorf("the archive's package is %s %s by %s, not the Catalog's", m.Name, m.Version, m.Publisher)
+	}
+	return data, m, nil
 }
 
 // enginebuildFolder is a build's folder in its package, os-arch-backend.

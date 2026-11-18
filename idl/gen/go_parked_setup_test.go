@@ -14,7 +14,7 @@ struct SetupRequestRead {
   2:optional string request(omit="absent")
 }(document="true",unknown_fields="refuse")
 service Applications {
-  SetupRequestRead ReceiveSetupRequest(1:string after(length="0..64",pattern="no_control"))(idempotent="true")
+  SetupRequestRead ReceiveSetupRequest(1:string after(length="0..64",pattern="no_control"))(idempotent="true",parked="preflight receive",parked_answer="outcome=page")
   SetupRequestRead Activate(1:string key)(idempotent="true")
 }(wire_name="abstraction.facade/applications@3")
 `)

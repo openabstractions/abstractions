@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	"github.com/openabstractions/abstraction-facade/go/client"
 )
 
 type cancelRetryTransfer struct {
@@ -24,7 +22,7 @@ func (f *cancelRetryTransfer) key(work WorkIdentity) string {
 }
 
 func (f *cancelRetryTransfer) Reserve(_ context.Context, _ PinnedDownload, key string) (WorkIdentity, error) {
-	binding := client.JobsBinding{Endpoint: "fixture", LogicalOwner: "fixture"}
+	binding := JobBinding{Endpoint: "fixture", LogicalOwner: "fixture"}
 	return WorkIdentity{Key: key, HistoryEpoch: "epoch", Binding: binding, OperationsBinding: binding}, nil
 }
 

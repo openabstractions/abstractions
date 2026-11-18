@@ -1,0 +1,44 @@
+using Reader = std::function<std::size_t(std::uint8_t* data, std::size_t n)>
+using Writer = std::function<void(const std::uint8_t* data, std::size_t n)>
+struct StepError : std::runtime_error
+  static constexpr std::string_view kNeedsNewer
+  std::string workflow, step, operation, cause
+  std::exception_ptr error
+struct SubmitInput
+  std::vector<std::string> guarantees
+  std::string owner
+  ::abstraction::job::acceptance::Submission submission
+struct SubmitOutput
+  std::string owner
+  std::optional<::abstraction::job::acceptance::Receipt> receipt
+SubmitOutput submit(Transport& recoverable_acceptance, const SubmitInput& in)
+struct ReconcileInput
+  ::abstraction::job::acceptance::RequestIdentity identity
+  std::string owner
+struct ReconcileOutput
+  ::abstraction::job::acceptance::AcceptanceResult result
+ReconcileOutput reconcile(Transport& recoverable_acceptance, const ReconcileInput& in)
+struct FollowInput
+  ::abstraction::job::acceptance::RequestIdentity identity
+  std::string owner
+template<class Transport>class FollowStream
+  std::optional<::abstraction::job::acceptance::OperationSnapshot> next()
+  FollowStream* stream
+  std::optional<::abstraction::job::acceptance::OperationSnapshot> value
+  Iterator begin()
+  End end()
+FollowStream<Transport> follow(Transport& operation_control, const FollowInput& in)
+struct CancelInput
+  ::abstraction::job::acceptance::RequestIdentity identity
+  std::string owner
+struct CancelOutput
+  ::abstraction::job::acceptance::CancellationOutcome outcome
+CancelOutput cancel(Transport& recoverable_acceptance, const CancelInput& in)
+struct CopyResultInput
+  Writer destination
+  ::abstraction::job::acceptance::RequestIdentity identity
+  std::string owner
+  std::int64_t parallel
+struct CopyResultOutput
+  std::int64_t written
+CopyResultOutput copy_result(Transport& operation_control, const CopyResultInput& in)

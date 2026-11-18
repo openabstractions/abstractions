@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -57,10 +56,7 @@ func TestFirstReadingStartIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	dir := t.TempDir()
 	reports := make(chan error, 16)
 	p := &runtimeProviders{principal: principal, report: func(err error) { reports <- err }, supervisors: map[string]*providerSupervisor{},
@@ -194,10 +190,7 @@ func TestRequestTakesOverTheReadingStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	dir := t.TempDir()
 	reports := make(chan error, 16)
 	p := &runtimeProviders{principal: principal, report: func(err error) { reports <- err }, supervisors: map[string]*providerSupervisor{},

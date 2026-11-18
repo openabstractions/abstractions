@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"log"
@@ -28,6 +29,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -102,10 +104,10 @@ func (r olderChatRelease) run(t *testing.T, test string, env ...string) []byte {
 // in chat-1.
 type olderChats struct{ Plan, Notes, Sent string }
 
-func (r olderChatRelease) write(t *testing.T, dir, account, program, enrollment, sender string) olderChats {
+func (r olderChatRelease) write(t *testing.T, dir, account, program, enrollment, sender string, env ...string) olderChats {
 	t.Helper()
-	raw := r.run(t, "TestOlderChatStoreWrite", "OA_OC_MODE=write", "OA_OC_DIR="+dir, "OA_OC_ACCOUNT="+account, "OA_OC_PROGRAM="+program,
-		"OA_OC_IDENTITY="+enrollment, "OA_OC_KEPT_MS=1", "OA_OC_SENDER="+sender)
+	raw := r.run(t, "TestOlderChatStoreWrite", append([]string{"OA_OC_MODE=write", "OA_OC_DIR=" + dir, "OA_OC_ACCOUNT=" + account, "OA_OC_PROGRAM=" + program,
+		"OA_OC_IDENTITY=" + enrollment, "OA_OC_KEPT_MS=1", "OA_OC_SENDER=" + sender}, env...)...)
 	var out olderChats
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
@@ -124,6 +126,10 @@ func (r olderChatRelease) read(t *testing.T, dir, account string, programs ...st
 	}
 	return rows
 }
+
+// movedChatsSenderEnv, when set, gives the older release's writer the
+// environment of a paired PC's question to app, whose image has key.
+var movedChatsSenderEnv func(app, key string) []string
 
 // movedChatsKeep is the Keep identity the person gave the per-account helper
 // in the running test; the older release's receipts name it.
@@ -163,7 +169,7 @@ func movedClaudeChats(t *testing.T, release olderChatRelease, stopAt string, bef
 		}
 		wireTakeoverRun(t, run)
 		old = perAccountHelper(t, helper)
-		if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+		if err := privatedir.Ensure(filepath.Dir(old)); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(old, []byte("per-account helper"), 0o600); err != nil {
@@ -192,7 +198,11 @@ func movedClaudeChats(t *testing.T, release olderChatRelease, stopAt string, bef
 		}
 		run.d.chatKeepCarry = keepCarry
 		movedChatsKeep = image.enrollmentIdentity
-		chats = release.write(t, run.state, run.d.owner, old, movedChatsKeep, sender)
+		var env []string
+		if movedChatsSenderEnv != nil {
+			env = movedChatsSenderEnv(helper, image.Key)
+		}
+		chats = release.write(t, run.state, run.d.owner, old, movedChatsKeep, sender, env...)
 		for _, f := range beforeMove {
 			f(run, old, chats)
 		}
@@ -260,7 +270,7 @@ func chatFileTimes(t *testing.T, state string) map[string]time.Time {
 func TestMovedChatCarryRepeatsAfterAStop(t *testing.T) {
 	release := olderChatReleases(t)[0]
 	run, old, installed, chats := movedClaudeChats(t, release, "moved")
-	if _, f, ok := agentEntryAndFile(run, "oa-claude-integration"); ok && samePrograms(f.Source.Program, installed) {
+	if _, f, ok := agentEntryAndFile(run, "oa-claude-integration"); ok && oasetup.SamePrograms(f.Source.Program, installed) {
 		t.Fatal("the stopped takeover registered the installed image")
 	}
 	if got := chatRowsUnder(t, run, installed); len(got) != 0 {
@@ -268,7 +278,7 @@ func TestMovedChatCarryRepeatsAfterAStop(t *testing.T) {
 	}
 	reopenTakeoverRun(t, run)
 	run.d.discoverIntegrations(run.ctx)
-	if _, f, ok := agentEntryAndFile(run, "oa-claude-integration"); !ok || !samePrograms(f.Source.Program, installed) {
+	if _, f, ok := agentEntryAndFile(run, "oa-claude-integration"); !ok || !oasetup.SamePrograms(f.Source.Program, installed) {
 		t.Fatalf("the next pass did not register the installed image: %v %+v", ok, f.Source)
 	}
 	want := map[string]string{chats.Plan: "Plan", chats.Notes: "Notes"}
@@ -577,7 +587,7 @@ func TestInboxProgramsAnswerEveryPlace(t *testing.T) {
 		t.Run("stop="+stopAt, func(t *testing.T) {
 			e := movedInboxPlaces(t, stopAt)
 			_, f, ok := agentEntryAndFile(e.run, "oa-claude-integration")
-			registered := ok && samePrograms(f.Source.Program, e.installed)
+			registered := ok && oasetup.SamePrograms(f.Source.Program, e.installed)
 			e.expect(t, "after the stop", registered)
 			if stopAt != "" {
 				reopenTakeoverRun(t, e.run)
@@ -658,7 +668,7 @@ func TestChatCarriesByKeepAfterAnEarlierMove(t *testing.T) {
 	}
 	run.d.chatKeepCarry = keepCarry
 	var image applicationAgentImage
-	if view := run.d.currentAgentEnrollmentImage(run.ctx, "oa-claude-integration", &image); view.Enrollment == nil || !samePrograms(image.Program, installed) {
+	if view := run.d.currentAgentEnrollmentImage(run.ctx, "oa-claude-integration", &image); view.Enrollment == nil || !oasetup.SamePrograms(image.Program, installed) {
 		t.Fatalf("the app's chat read: %+v %+v", view, image)
 	}
 	got := chatRowsUnder(t, run, installed)

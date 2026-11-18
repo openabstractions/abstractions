@@ -44,6 +44,15 @@ func serveStartHostAs(t *testing.T, host HostChat, application string) (*chaosRu
 
 // serveStartHostOn is serveStartHostAs whose server first gets the tools
 // prepare adds, when prepare is set.
+// provenTurnHost serves application as a host that states how each turn
+// starts, as a host piece that may latch its key from a call.
+func provenTurnHost(t *testing.T, application string) {
+	t.Helper()
+	previous := hosted.Load()
+	hosted.Store(&hostedAgent{application: application, agent: agentValue{personTurn: true, statesTurnStart: true}})
+	t.Cleanup(func() { hosted.Store(previous) })
+}
+
 func serveStartHostOn(t *testing.T, host HostChat, application string, prepare func(*mcp.Server)) (*chaosRuntime, chan wire.ChatBinding, *mcp.ClientSession, context.Context, func()) {
 	t.Helper()
 	shortenAgentTiming(t)

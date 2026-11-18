@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"path/filepath"
 	"testing"
@@ -17,9 +19,9 @@ func TestListedQuestionContentReadsAnsweredOnce(t *testing.T) {
 	saved := questionContentRead
 	t.Cleanup(func() { questionContentRead = saved })
 	reads := map[string]int{}
-	questionContentRead = func(_ context.Context, _ typedpermission.DetailsReader, _ string, id string) (askclient.QuestionContent, error) {
+	questionContentRead = func(_ context.Context, _ typedpermission.DetailsReader, _ string, id string) (asksapi.QuestionContent, error) {
 		reads[id]++
-		return askclient.QuestionContent{}, nil
+		return asksapi.QuestionContent{}, nil
 	}
 	waiting := askclient.RecordMetadata{ID: "waiting-" + t.Name()}
 	answered := askclient.RecordMetadata{ID: "answered-" + t.Name(), Option: "allow", Answered: "2026-11-09T10:00:00Z"}
@@ -55,7 +57,7 @@ func TestAgentUpdateLineDropsTheRequestCode(t *testing.T) {
 func TestSelfRegisteredPathTitleReadsByStem(t *testing.T) {
 	program := filepath.Join(t.TempDir(), "modelhostd.exe")
 	record := selfRegisteredRecord(t, program, program)
-	content := &askclient.CatalogueContent{Slots: map[string]string{"program": program, "title": program}}
+	content := &asksapi.CatalogueContent{Slots: map[string]string{"program": program, "title": program}}
 	if _, sentence, ok := selfRegisteredWords(record, "", content); !ok || sentence != "Let modelhostd work with OpenAbstractions?" {
 		t.Fatalf("sentence %q ok %v", sentence, ok)
 	}

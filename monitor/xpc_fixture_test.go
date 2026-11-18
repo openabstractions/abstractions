@@ -18,7 +18,17 @@ var (
 	xpcMain              = func(run func() int) int { return run() }
 	xpcEndpointFor       = func(string) (string, bool) { return "", false }
 	xpcSecondEndpointFor = func(string) (string, bool) { return "", false }
+	xpcSignProgram       = func(string) error { return nil }
 )
+
+// signBuilt signs a program the test built, as program proof over XPC
+// requires on macOS (xpctest.SignProgram in the oa_xpctest build).
+func signBuilt(t testing.TB, program string) {
+	t.Helper()
+	if err := xpcSignProgram(program); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // overXPC reports whether the fixtures run in the job's XPC namespace.
 func overXPC() bool {

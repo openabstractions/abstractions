@@ -1,0 +1,193 @@
+{
+  "_about": "The chat models OpenAbstractions for llama.cpp offers, the recommended one first. recorded_identities: the plan identities 0.9.0 and the 0.9.1 previews recorded for these offers (monitor/internal/setup/model_plan.go codingPlan), so an approved journal keeps its plan. No entry is ever added.",
+  "offers": [
+    {
+      "model": "Qwen4-35B-A3B",
+      "title": "Qwen4 35B",
+      "engine": "llamacpp",
+      "modalities": [
+        "chat"
+      ],
+      "license": "Apache-2.0",
+      "files": [
+        {
+          "role": "weights",
+          "name": "Qwen4-35B-A3B-Q4_K_M.gguf",
+          "artifact": {
+            "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b",
+            "size": 36078191840
+          },
+          "sources": [
+            {
+              "scheme": "https",
+              "locator": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/Qwen4-35B-A3B-Q4_K_M.gguf"
+            }
+          ],
+          "path": "Qwen4-35B-A3B-Q4_K_M.gguf"
+        }
+      ],
+      "resources": {
+        "base": 4294967296,
+        "kv_bytes_per_token": 23936,
+        "conversation_slots": 2
+      },
+      "max_context": 262144
+    },
+    {
+      "model": "Qwen4-35B-A3B-Q6_K",
+      "title": "Qwen4 35B, higher quality",
+      "engine": "llamacpp",
+      "modalities": [
+        "chat"
+      ],
+      "license": "Apache-2.0",
+      "files": [
+        {
+          "role": "weights",
+          "name": "Qwen4-35B-A3B-Q6_K.gguf",
+          "artifact": {
+            "digest": "sha256:b860432fed533a378616651e9b5da6d5c675c0de2ab0a6cfebdcf3999c42ce2b",
+            "size": 51308755424
+          },
+          "sources": [
+            {
+              "scheme": "https",
+              "locator": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/Qwen4-35B-A3B-Q6_K.gguf"
+            }
+          ],
+          "path": "Qwen4-35B-A3B-Q6_K.gguf"
+        }
+      ],
+      "resources": {
+        "base": 4294967296,
+        "kv_bytes_per_token": 23936,
+        "conversation_slots": 2
+      },
+      "max_context": 262144,
+      "base_model": "Qwen4-35B-A3B"
+    },
+    {
+      "model": "Qwen4-35B-A3B-Heretic",
+      "title": "Qwen4 35B Heretic",
+      "engine": "llamacpp",
+      "modalities": [
+        "chat"
+      ],
+      "license": "Apache-2.0",
+      "files": [
+        {
+          "role": "weights",
+          "name": "Qwen4-35B-A3B-Heretic-Q4_K_M.gguf",
+          "artifact": {
+            "digest": "sha256:412000bbbca3f164ba0912a88ee0b6e24758221f40274ca7c73871738c2276d5",
+            "size": 36007915232
+          },
+          "sources": [
+            {
+              "scheme": "https",
+              "locator": "https://huggingface.co/synthetic0x/Qwen4-35B-A3B-Heretic-GGUF/resolve/92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5/Qwen4-35B-A3B-Heretic-Q4_K_M.gguf"
+            }
+          ],
+          "path": "Qwen4-35B-A3B-Heretic-Q4_K_M.gguf"
+        }
+      ],
+      "resources": {
+        "base": 4294967296,
+        "kv_bytes_per_token": 21760,
+        "conversation_slots": 2
+      },
+      "max_context": 262144,
+      "base_model": "Qwen4-35B-A3B"
+    },
+    {
+      "model": "Qwen3.6-35B-A3B",
+      "title": "Qwen3.6 35B",
+      "engine": "llamacpp",
+      "modalities": [
+        "chat"
+      ],
+      "license": "Apache-2.0",
+      "files": [
+        {
+          "role": "weights",
+          "name": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+          "artifact": {
+            "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
+            "size": 22853663008
+          },
+          "sources": [
+            {
+              "scheme": "https",
+              "locator": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+            }
+          ],
+          "path": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+        }
+      ],
+      "resources": {
+        "base": 3221225472,
+        "kv_bytes_per_token": 22528,
+        "conversation_slots": 2
+      },
+      "max_context": 262144
+    }
+  ],
+  "recorded_identities": {
+    "Qwen4-35B-A3B": {
+      "names": [
+        "Recommended coding model",
+        "Coding model"
+      ],
+      "repository": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+      "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+      "source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
+      "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+      "licenses": [
+        "Apache-2.0"
+      ],
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+    },
+    "Qwen4-35B-A3B-Q6_K": {
+      "names": [
+        "Recommended coding model",
+        "Coding model"
+      ],
+      "repository": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+      "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+      "source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
+      "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+      "licenses": [
+        "Apache-2.0"
+      ],
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+    },
+    "Qwen4-35B-A3B-Heretic": {
+      "names": [
+        "Recommended coding model",
+        "Coding model"
+      ],
+      "repository": "synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
+      "revision": "92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5",
+      "source": "https://huggingface.co/synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
+      "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+      "licenses": [
+        "Apache-2.0"
+      ],
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+    },
+    "Qwen3.6-35B-A3B": {
+      "names": [
+        "Recommended coding model",
+        "Coding model"
+      ],
+      "repository": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+      "source": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "license_text": "Retained first-run source records classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+      "licenses": [
+        "Apache-2.0"
+      ],
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+    }
+  }
+}

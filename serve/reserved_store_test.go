@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,8 +51,8 @@ func TestPictureInventoryDeclarationReadRechecksPermission(t *testing.T) {
 	ctx := t.Context()
 	providers, directory, _ := registry3LegacyFixture(t)
 	tools := t.TempDir()
-	providers.installation = filepath.Join(tools, installationDeclarationsDir)
-	program := filepath.Join(tools, oaProgramFiles([]string{"inventoryd"})[0])
+	providers.installation = filepath.Join(tools, oasetup.InstallationDeclarationsDir)
+	program := filepath.Join(tools, oasetup.OaProgramFiles([]string{"inventoryd"})[0])
 	if err := os.WriteFile(program, []byte("inert picture inventory fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestPictureInventoryDeclarationReadRechecksPermission(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		digest, err := registryHeldImageSHA256(ctx, held)
+		digest, err := oasetup.RegistryHeldImageSHA256(ctx, held)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +107,7 @@ func TestPictureInventoryDeclarationReadRechecksPermission(t *testing.T) {
 
 func TestPictureInventoryRefusalBlocksCompletionAndRemoval(t *testing.T) {
 	tools := t.TempDir()
-	program := filepath.Join(tools, oaProgramFiles([]string{"inventoryd"})[0])
+	program := filepath.Join(tools, oasetup.OaProgramFiles([]string{"inventoryd"})[0])
 	if err := os.WriteFile(program, []byte("inert inventory fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestPictureInventoryRefusalBlocksCompletionAndRemoval(t *testing.T) {
 			reserved := ResourceStore(setupPictureStore)
 			otherStore := ResourceStore("another-store")
 			otherProgram := filepath.Join(tools, "other")
-			p := &runtimeProviders{installation: filepath.Join(tools, installationDeclarationsDir),
+			p := &runtimeProviders{installation: filepath.Join(tools, oasetup.InstallationDeclarationsDir),
 				decide: func(_ context.Context, _, action, resource string) bool {
 					return action == ActionInventoryProvide && resource != reserved
 				}}
@@ -152,7 +153,7 @@ func TestPictureInventoryOnlyAcceptsTheInstalledOperatorSource(t *testing.T) {
 	ctx := t.Context()
 	const picture, unrelated = "oa-picture", "personal-library"
 	tools := t.TempDir()
-	program := filepath.Join(tools, oaProgramFiles([]string{"inventoryd"})[0])
+	program := filepath.Join(tools, oasetup.OaProgramFiles([]string{"inventoryd"})[0])
 	copyPath := filepath.Join(t.TempDir(), filepath.Base(program))
 	for _, path := range []string{program, copyPath} {
 		if err := os.WriteFile(path, []byte("inert inventory fixture"), 0o600); err != nil {
@@ -189,7 +190,7 @@ func TestPictureInventoryOnlyAcceptsTheInstalledOperatorSource(t *testing.T) {
 			var reports []string
 			reservedStoreReported.Delete(test.program + "\x00" + picture)
 			supervisor := &providerSupervisor{file: file, p: &runtimeProviders{
-				installation: filepath.Join(tools, installationDeclarationsDir),
+				installation: filepath.Join(tools, oasetup.InstallationDeclarationsDir),
 				decide:       func(context.Context, string, string, string) bool { return !test.deny },
 				report:       func(err error) { reports = append(reports, err.Error()) },
 			}}
@@ -227,7 +228,7 @@ func TestChatInventoryOnlyAcceptsSetupsOwnSource(t *testing.T) {
 	const id = "0123456789abcdef01234567"
 	chat := "oa-chat-" + id
 	tools := t.TempDir()
-	program := filepath.Join(tools, oaProgramFiles([]string{"inventoryd"})[0])
+	program := filepath.Join(tools, oasetup.OaProgramFiles([]string{"inventoryd"})[0])
 	foreign := filepath.Join(t.TempDir(), "foreign.exe")
 	for _, path := range []string{program, foreign} {
 		if err := os.WriteFile(path, []byte("inert inventory fixture"), 0o600); err != nil {
@@ -251,7 +252,7 @@ func TestChatInventoryOnlyAcceptsSetupsOwnSource(t *testing.T) {
 			var reports []string
 			reservedStoreReported.Delete(test.program + "\x00" + chat)
 			supervisor := &providerSupervisor{file: files[0], p: &runtimeProviders{
-				installation: filepath.Join(tools, installationDeclarationsDir),
+				installation: filepath.Join(tools, oasetup.InstallationDeclarationsDir),
 				decide:       func(context.Context, string, string, string) bool { return true },
 				report:       func(err error) { reports = append(reports, err.Error()) },
 			}}

@@ -317,6 +317,12 @@ func (h *wakingHost) count() int {
 // the chat's state folder, a delivery and a wait for the receiver to finish it.
 func openHostChat(t *testing.T, host *wakingHost) (*chaosRuntime, string, func(), func()) {
 	t.Helper()
+	return openHostChatWith(t, host)
+}
+
+// openHostChatWith is openHostChat for any open-turn host.
+func openHostChatWith(t *testing.T, host HostChat) (*chaosRuntime, string, func(), func()) {
+	t.Helper()
 	runtime := newChaosRuntime()
 	const application, source = "example-integration", "source-1"
 	_, diagnosticContext, stateDir := mainDiagnosticFixture(t)
@@ -508,6 +514,7 @@ func TestChatStartHeadersWatchFollowsTheAdapterKey(t *testing.T) {
 	shortenAgentTiming(t)
 	runtime := newChaosRuntime()
 	const application, source = "example-integration", "source-1"
+	provenTurnHost(t, application)
 	_, diagnosticContext, _ := mainDiagnosticFixture(t)
 	ctx, cancel := context.WithCancel(diagnosticContext)
 	defer cancel()
@@ -580,3 +587,28 @@ func (metaHost) ChatLifecycle() bool { return true }
 func (launchHost) ChatLifecycle() bool { return true }
 
 func (*wakingHost) ChatLifecycle() bool { return true }
+
+// openToolsHost is a wakingHost whose program keeps its own tools in a
+// woken turn, as Codex declares.
+type openToolsHost struct{ *wakingHost }
+
+func (openToolsHost) LimitsHostTools() bool { return false }
+
+// TestCodexOpenChatStartsTheTurnTheRuntimeOffers: the runtime decides which
+// messages may start a turn in an open chat whose program keeps its own
+// tools, and offers a wake only for those. The chat starts a turn for the
+// wake it is offered and asks the person nothing of its own.
+func TestCodexOpenChatStartsTheTurnTheRuntimeOffers(t *testing.T) {
+	shortenAgentTiming(t)
+	host := &wakingHost{}
+	rt, _, deliver, waitObserved := openHostChatWith(t, openToolsHost{host})
+	rt.set(func(r *chaosRuntime) { r.peerFrom, r.peerTo = "peer-app", "example-integration" })
+	deliver()
+	waitObserved()
+	rt.mu.Lock()
+	asks, blocked := rt.fullToolsAsks, slices.Clone(rt.wakeBlocked)
+	rt.mu.Unlock()
+	if host.count() != 1 || asks != 0 || len(blocked) != 0 {
+		t.Fatalf("offered wake: turns %d, asks %d, blocked %v", host.count(), asks, blocked)
+	}
+}

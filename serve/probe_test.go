@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -85,7 +86,7 @@ func TestProbeWithNoRuntimeIsRuntimeUnavailable(t *testing.T) {
 			args = append(args, "hf:org/model")
 		}
 		results, err := runProbeCommand(t, append(args, "--endpoint", endpoint, "--timeout", "2s")...)
-		assertExit(t, err, exitNotResolved, strings.Join(args, " "))
+		assertExit(t, err, oasetup.ExitNotResolved, strings.Join(args, " "))
 		if len(results) != 1 || results[0].Outcome != "runtime_unavailable" || results[0].Resolution != "runtime_unavailable" || results[0].Contract != spec.Contract {
 			t.Fatalf("%v with no runtime: %+v", args, results)
 		}
@@ -96,7 +97,7 @@ func TestProbeWithNoRuntimeIsRuntimeUnavailable(t *testing.T) {
 	// probe all on a dead runtime exits not-resolved with the plain
 	// no-runtime message, after printing every result (backlog O-2).
 	results, err := runProbeCommand(t, "all", "--endpoint", endpoint, "--timeout", "2s")
-	exit := assertExit(t, err, exitNotResolved, "probe all")
+	exit := assertExit(t, err, oasetup.ExitNotResolved, "probe all")
 	if msg := exit.Error(); !strings.Contains(msg, "probe all: no runtime listens at "+endpoint) {
 		t.Fatalf("probe all with no runtime says %q", msg)
 	}
@@ -117,7 +118,7 @@ func TestProbeWithNoRuntimeIsRuntimeUnavailable(t *testing.T) {
 		{"config", "--endpoint", endpoint, "--runtime-program", "relative"}, {"config", "--timeout", "0s", "--endpoint", endpoint},
 	} {
 		_, err := runProbeCommand(t, bad...)
-		assertExit(t, err, exitUsage, strings.Join(bad, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(bad, " "))
 	}
 	// Help lists every probe of the shared list, and says which one writes.
 	var help, diagnostics bytes.Buffer
@@ -137,7 +138,7 @@ func TestProbeWithNoRuntimeIsRuntimeUnavailable(t *testing.T) {
 		}
 	}
 	defaulted, err := runProbeCommand(t, "config", "--endpoint", endpoint, "--timeout", "2s")
-	assertExit(t, err, exitNotResolved, "config default")
+	assertExit(t, err, oasetup.ExitNotResolved, "config default")
 	if len(defaulted) != 1 || defaulted[0].Operation != "read" {
 		t.Fatalf("probe config ran %+v", defaulted)
 	}

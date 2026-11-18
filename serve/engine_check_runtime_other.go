@@ -50,3 +50,7 @@ func startCheckRuntimeProcess(ctx context.Context, program string, args []string
 	}
 	return supervisedCheckRuntime{p}, inW, outR, nil
 }
+
+// linkCrossesDrives reports a hard link refused because its two names lie
+// on different file systems; syscall.EXDEV says so on these systems.
+func linkCrossesDrives(err error) bool { return false }

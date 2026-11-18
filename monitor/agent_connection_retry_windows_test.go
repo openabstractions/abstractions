@@ -30,7 +30,6 @@ func TestAgentConnectionRetryRecordsOnlyNonBusyStops(t *testing.T) {
 		{"apps still running", busy, "", ""},
 		{"busy publication error", fmt.Errorf("previous image retained: %w", setup.ErrAgentUpdateRestartRequired), "", ""},
 		{"another program holds a connector", fmt.Errorf("previous image retained at ; staged image x: current image admission: %w", windows.STATUS_SHARING_VIOLATION), "batch", agentStopInUse},
-		{"resume proof", setup.ErrAgentUpdateResumeProofRequired, "batch", agentStopReview},
 		{"connection changed", setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Claude connection changed; preserved")), "batch", agentStopChanged},
 		{"staged copy differs", fmt.Errorf("batch: %w", setup.AgentStop(setup.ErrAgentStopCheck, errors.New("staged connection differs from installed component"))), "batch", agentStopCheck},
 		{"service refused", setup.AgentStop(setup.ErrAgentStopSave, errors.New("native connection update refused: members")), "batch", agentStopSave},
@@ -87,31 +86,6 @@ func TestAgentHelperRetryShortensWhileRestartPending(t *testing.T) {
 	}
 	if got := agentHelperRetryPause(busy, time.Millisecond); got != time.Millisecond {
 		t.Fatal(got)
-	}
-}
-
-// The 10 s retries log "restart required" once per update and again only when
-// the stop changes or after a publication.
-func TestAgentPublicationStopLogsOncePerUpdate(t *testing.T) {
-	agentPublicationStopChanged("")
-	t.Cleanup(func() { agentPublicationStopChanged("") })
-	stages := []*agentConnectionBatchStage{{program: "oa-claude-integration.exe.aaa.tmp"}}
-	busy := map[string]string{"connection.hosts": "claude", "reason": "restart_required"}
-	key := agentPublicationStopKey(stages, busy)
-	if !agentPublicationStopChanged(key) || agentPublicationStopChanged(key) || agentPublicationStopChanged(key) {
-		t.Fatal("restart required logged more than once for one update")
-	}
-	other := agentPublicationStopKey(stages, map[string]string{"connection.hosts": "claude", "reason": "other"})
-	if !agentPublicationStopChanged(other) || !agentPublicationStopChanged(key) {
-		t.Fatal("a changed stop was not logged")
-	}
-	next := agentPublicationStopKey([]*agentConnectionBatchStage{{program: "oa-claude-integration.exe.bbb.tmp"}}, busy)
-	if !agentPublicationStopChanged(next) {
-		t.Fatal("a new update was not logged")
-	}
-	agentPublicationStopChanged("")
-	if !agentPublicationStopChanged(next) {
-		t.Fatal("a stop after a publication was not logged")
 	}
 }
 

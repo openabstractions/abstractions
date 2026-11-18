@@ -11,6 +11,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
@@ -49,8 +50,12 @@ func TestProviderEngineGuideProjectsAcceptedFacts(t *testing.T) {
 // router Engine at the next supervision reading, and a stated binding for an
 // engine the registration does not declare is left out.
 func TestEngineBindingFollowsTheProvidersDescription(t *testing.T) {
-	program := copyTestBinary(t, "oa-engine-binding-provider")
 	name := fmt.Sprintf("engine-%d", time.Now().UnixNano()%1_000_000_000)
+	// The runtime trusts the provider it reaches by its program, which a
+	// stream endpoint on macOS never proves (backlog
+	// macos-socket-identity-proven-only-at-pid).
+	skipWithoutProgramProof(t, listen.Endpoint(name))
+	program := copyTestBinary(t, "oa-engine-binding-provider")
 	dir := t.TempDir()
 	state := func(engines ...router.Engine) {
 		raw, err := json.Marshal(engines)

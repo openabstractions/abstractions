@@ -56,7 +56,7 @@ func (r *refetchBed) notices() []askwire.NotificationRequest {
 
 // proveHere binds the object's span record to the file at path in the
 // records the lender opens for the runtime's model store, as residencyd's
-// fill that hashed it on this computer does.
+// fill that hashed it on this PC does.
 func (r *refetchBed) proveHere(t *testing.T, digest string, size int64, path string) {
 	t.Helper()
 	f, err := os.Open(path)

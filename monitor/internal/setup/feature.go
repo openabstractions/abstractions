@@ -16,7 +16,7 @@ type FeatureStatus struct {
 	Available bool   `json:"available"`
 	Installed bool   `json:"installed"`
 	Reason    string `json:"reason,omitempty"`
-	// Unsupported marks a refusal by this computer's platform. Any other
+	// Unsupported marks a refusal by this PC's platform. Any other
 	// unavailable feature waits for the installed OpenAbstractions.
 	Unsupported bool `json:"unsupported,omitempty"`
 	// Download is the release page of the engine's own installer while its
@@ -100,7 +100,7 @@ func engineFeatureTitle(engine AppID) string {
 	if installer, ok := EngineInstallerOf(engine); ok {
 		return installer.Title
 	}
-	return "TheNoise Image"
+	return string(engine)
 }
 
 // engineProgram is the provider program an engine's adapter places beside
@@ -109,7 +109,7 @@ func engineProgram(engine AppID) string {
 	if installer, ok := EngineInstallerOf(engine); ok {
 		return installer.Program
 	}
-	return "thenoise-provider.exe"
+	return string(engine) + "-provider.exe"
 }
 
 // adapterRestoreSentence names the installer that adds an engine's adapter,
@@ -127,6 +127,33 @@ func adapterRestoreSentence(title string) string {
 func InstalledTools(program string) (tools string, ok bool) {
 	tools = filepath.Dir(program)
 	return tools, filepath.IsAbs(program) && identity.SamePathName(filepath.Base(tools), "tools")
+}
+
+// installedEngineProgram is the engine's provider program: in its package
+// root, tools\engines\<engine>, when the package placed it there, and
+// otherwise beside the Panel, where a core that carried it left it.
+func installedEngineProgram(tools string, engine AppID, binary string) string {
+	if engine != "" {
+		packaged := filepath.Join(tools, "engines", string(engine), binary)
+		if info, err := os.Lstat(packaged); err == nil && info.Mode().IsRegular() {
+			return packaged
+		}
+	}
+	return filepath.Join(tools, binary)
+}
+
+// engineAdapterPresence is adapterPresence for an engine whose package may
+// place its program in its own root.
+func engineAdapterPresence(program string, engine AppID, providerBinary, title string) FeatureStatus {
+	tools, ok := InstalledTools(program)
+	if !ok {
+		return adapterPresence(program, providerBinary, title)
+	}
+	relative, err := filepath.Rel(tools, installedEngineProgram(tools, engine, providerBinary))
+	if err != nil {
+		relative = providerBinary
+	}
+	return adapterPresence(program, relative, title)
 }
 
 // adapterPresence reads an engine's adapter beside the OA program that asks:
@@ -147,13 +174,6 @@ func adapterPresence(program, providerBinary, title string) FeatureStatus {
 	return FeatureStatus{Reason: "Couldn't check the installed " + title + " program."}
 }
 
-// ModelHostFeatureStatus inspects the core MSI's ModelHost feature. It never
-// changes Windows Installer state or starts a provider.
-func ModelHostFeatureStatus() (FeatureStatus, error) {
-	status, _, err := queryModelHostFeature()
-	return status, err
-}
-
 // CoreProduct reads the OA core product Windows Installer installed at root
 // and the install state of one of its features. An empty product is none.
 type CoreProduct func(root, feature string) (product string, state FeatureState, err error)
@@ -170,46 +190,8 @@ const (
 	FeatureElsewhere
 )
 
-// ModelHostFeatureAt inspects the ModelHost feature of the installation
-// program runs from: the Panel, the Presenter or another OA program in its
-// tools folder. core reads Windows Installer; nil reads this computer's.
-func ModelHostFeatureAt(program string, core CoreProduct) (FeatureStatus, error) {
-	status, _, err := modelHostFeatureAt(program, core)
-	return status, err
-}
-
-// AddModelHostFeature requests the fixed OA-owned model-host feature through
-// normal Windows Installer maintenance. It is available only from an approved
-// setup plan; engine and model choices remain separate approvals.
-func (r Runner) AddModelHostFeature(ctx context.Context) (FeatureStatus, error) {
-	if err := ctx.Err(); err != nil {
-		return FeatureStatus{}, err
-	}
-	homeAllowed := r.modelHostHomeAllowed
-	if homeAllowed == nil {
-		homeAllowed = providerHomeAllowed
-	}
-	if err := homeAllowed(); err != nil {
-		return FeatureStatus{}, err
-	}
-	state, err := r.Journal.Load(ctx)
-	if err != nil {
-		return FeatureStatus{}, err
-	}
-	if state.ApprovedPlanID == "" || state.ApprovedPlanID != state.Plan.ID {
-		return FeatureStatus{}, errors.New("setup plan has not been approved")
-	}
-	if err := r.Journal.Authorize(state.Plan); err != nil {
-		return FeatureStatus{}, err
-	}
-	if r.modelHostFeatureAdd != nil {
-		return r.modelHostFeatureAdd(ctx)
-	}
-	return addModelHostFeature(ctx)
-}
-
 // requireEngineFeature refuses a package whose install declaration names an
-// OA engine feature this computer lacks (engineInstall). A package without
+// OA engine feature this PC lacks (engineInstall). A package without
 // a declared feature needs none.
 func (r Runner) requireEngineFeature(a Artifact) error {
 	declared, ok := engineInstall(a)

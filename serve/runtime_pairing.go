@@ -102,6 +102,9 @@ func validPairingHex(text string, size int) bool {
 	return err == nil && len(b) == size && hex.EncodeToString(b) == text
 }
 
+// pairingComposed sees each runtime pairing owner as it is made.
+var pairingComposed = func(*runtimePairing) {}
+
 func composeRuntimePairing(ctx context.Context, options runtimeFlags, a *runtimeAsks, services *runtimeInference, sink logstore.Sink, report func(error), messageHosts ...*applicationsHost) (*runtimePairing, error) {
 	if a == nil || a.rights == nil || services == nil || services.providers == nil || services.registry == nil || sink == nil {
 		return nil, errors.New("pairing: required local owners unavailable")
@@ -127,6 +130,7 @@ func composeRuntimePairing(ctx context.Context, options runtimeFlags, a *runtime
 	owned, cancel := context.WithCancel(ctx)
 	p := &runtimePairing{ctx: owned, cancel: cancel, state: state, asks: a, rights: a.rights, services: services, sink: sink, report: report, options: options, epoch: epoch, started: time.Now(), ops: map[string]*pairingOperation{}, gate: watch.NewGate(watch.DefaultWaiters)}
 	p.audit = &remoteAudit{sink: sink, slot: make(chan struct{}, 1), report: report}
+	pairingComposed(p)
 	if len(messageHosts) == 1 && messageHosts[0] != nil {
 		p.messageHost = messageHosts[0]
 		p.messageHost.messagePairing = state
@@ -248,7 +252,14 @@ func (p *runtimePairing) bindingAvailable(ctx context.Context, name, key string,
 	}
 	return nil
 }
-func (p *runtimePairing) bindingNameAdmission(name string) error {
+
+// bindingNameAdmission refuses a local name an active operation or a paired
+// PC holds. wait reads the state within ctx; without it a busy state answers
+// errPairingBusy.
+func (p *runtimePairing) bindingNameAdmission(ctx context.Context, name string, wait bool) error {
+	if p.ctx != nil && p.ctx.Err() != nil {
+		return p.ctx.Err()
+	}
 	p.mu.Lock()
 	active := p.ops[p.active]
 	inFlight := active != nil && active.preparation.BindingName == name
@@ -256,7 +267,15 @@ func (p *runtimePairing) bindingNameAdmission(name string) error {
 	if inFlight {
 		return errors.Join(errPairingConflict, errors.New("pairing: binding name reserved by active operation"))
 	}
-	_, peers, err := p.state.snapshot(p.ctx)
+	var peers map[string]pairingPeerRecord
+	var err error
+	if wait {
+		var d pairingDocument
+		d, err = p.state.snapshotWaiting(ctx)
+		peers = d.Peers
+	} else {
+		_, peers, err = p.state.snapshot(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -583,7 +602,7 @@ func pairingQuestionSlots(preview mwire.MachineAgreement, binding, until string)
 		if direction.Kind != mwire.MachineScopeKindNone {
 			slots[name] = "Completion and embedding requests through selected model server " + direction.Host + "."
 			if name == "received" {
-				slots[name] = "Run models for this computer. " + slots[name]
+				slots[name] = "Run models for this PC. " + slots[name]
 			}
 			slots[name+"more"] = "Names/details of ALL model servers registered for that user account; OA connections needed for those operations."
 			slots[name+"replacement"] = "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again."
@@ -1051,22 +1070,14 @@ func (p *runtimePairing) Remove(ctx context.Context, expected, key string, autho
 	if err != nil || !validPairingHex(key, 32) {
 		return mwire.MachineRemoval{Outcome: mwire.MachineRemoveOutcomeInvalid}
 	}
-	current, peers, err := p.state.snapshot(ctx)
+	doc, err := p.state.snapshotWaiting(ctx)
 	if err != nil {
 		return mwire.MachineRemoval{Outcome: mwire.MachineRemoveOutcomeUnavailable}
 	}
-	if current != revision {
+	if current := doc.Revision; current != revision {
 		return mwire.MachineRemoval{Outcome: mwire.MachineRemoveOutcomeConflict, Revision: strconv.FormatUint(current, 10)}
 	}
-	if _, ok := peers[key]; !ok {
-		if !p.state.mu.TryLock() {
-			return mwire.MachineRemoval{Outcome: mwire.MachineRemoveOutcomeUnavailable}
-		}
-		doc, _, readErr := p.state.read(ctx)
-		p.state.mu.Unlock()
-		if readErr != nil {
-			return mwire.MachineRemoval{Outcome: mwire.MachineRemoveOutcomeUnavailable}
-		}
+	if _, ok := doc.Peers[key]; !ok {
 		if doc.Revision != revision {
 			return mwire.MachineRemoval{Outcome: mwire.MachineRemoveOutcomeConflict, Revision: strconv.FormatUint(doc.Revision, 10)}
 		}
@@ -1210,11 +1221,16 @@ func (p *runtimePairing) pairedHostsView(ctx context.Context, read func() ([]pro
 			}
 			return p.state.admitContext(ctx, evidence)
 		}
-		host, err := router.NewRemoteWithDialer(peer.BindingName, address, "", remote.Dialer{TLS: config, KeyPinned: true, AdmitContext: admit})
+		// A peer whose listener is coming back refuses the connection: the
+		// call connects again within its own time, and the peer's own call
+		// here ends the pause between attempts.
+		host, err := router.NewRemoteWithDialer(peer.BindingName, address, "", remote.Dialer{TLS: config, KeyPinned: true, AdmitContext: admit,
+			RetryRefused: true, Alive: func() <-chan struct{} { return p.state.peerAlive(selected) }})
 		if err != nil {
 			return nil, err
 		}
 		host.BindingID = "paired:" + key + ":" + hex.EncodeToString(peer.Transcript[:])
+		host.Paired = true
 		host.DeclaredBy = p.rights.self().Program
 		host.Profiles = []string{router.ProfileChat, router.ProfileEmbed}
 		hosts = append(hosts, host)

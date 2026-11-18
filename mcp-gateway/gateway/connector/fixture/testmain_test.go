@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain keeps this fixture package's reachable per-user state temporary.

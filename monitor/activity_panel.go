@@ -1,8 +1,11 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -11,6 +14,7 @@ import (
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/probe"
 )
 
 // The Activity timeline's answers and app starts (research/panel-redesign/
@@ -59,7 +63,7 @@ const activityPageSize = 64
 
 // answerAuditReader is the asks operator surface the timeline reads.
 type answerAuditReader interface {
-	ListAnswerContentsContext(ctx context.Context, cursor string, limit int64) (askclient.AnswerContentPage, error)
+	ListAnswerContentsContext(ctx context.Context, cursor string, limit int64) (asksapi.AnswerContentPage, error)
 }
 
 // answerAuditOperator resolves the asks operator per request. Tests replace it.
@@ -127,10 +131,31 @@ func (p *servicePanel) activityAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := activityPage{Outcome: page.Outcome.String(), Events: []activityEvent{}, Next: page.Next, Complete: page.Complete, CompleteSince: page.CompleteSinceMs}
 	names := p.programTitler(ctx)
+	rules, account := assistantRuleOperator(), probe.Self().Account
 	for _, a := range page.Answers {
-		out.Events = append(out.Events, answerEvent(a, names))
+		e := answerEvent(a, names)
+		if program, action, resource, ok := undoableAnswerTarget(a); ok {
+			if state, _, err := answeredState(ctx, rules, account, a.Answer.Answerer, program, action, resource); err != nil {
+				slog.Warn("activity: whether an answer was undone could not be read", "question.id", a.Answer.ID, "error", err)
+			} else if state == "undone" {
+				e.Result += ", undone"
+			}
+		}
+		out.Events = append(out.Events, e)
 	}
 	panelJSON(w, out)
+}
+
+// undoableAnswerTarget is the target of an agent's lasting first-use
+// Allow, the answer an Undo takes back.
+func undoableAnswerTarget(content asksapi.AnswerContent) (program, action, resource string, ok bool) {
+	a := content.Answer
+	if a.AnsweredBy != askclient.AnswererResponder || a.Option != "allow" || a.Key != asks.FirstUseKey || a.Answerer == "" ||
+		content.Content == nil || content.Content.Permission == nil || len(content.Content.Permission.Targets) == 0 {
+		return "", "", "", false
+	}
+	target := content.Content.Permission.Targets[0]
+	return target.Program, target.Action, target.Resource, true
 }
 
 // answerOptionWords word a catalogue question's options.
@@ -140,7 +165,7 @@ var answerOptionWords = map[string]string{"allow": "Allowed", "once": "Allowed o
 // the app it concerns, what was asked,
 // and the answer. Only the retained responder program supplies an actor name;
 // the operator route alone supplies no person or automatic-actor provenance.
-func answerEvent(content askclient.AnswerContent, names *programTitler) activityEvent {
+func answerEvent(content asksapi.AnswerContent, names *programTitler) activityEvent {
 	a := content.Answer
 	by := ""
 	if a.AnsweredBy == askclient.AnswererResponder && a.Answerer != "" {
@@ -152,7 +177,7 @@ func answerEvent(content askclient.AnswerContent, names *programTitler) activity
 	case askclient.AnswererOperator, askclient.AnswererResponder:
 		e.AnsweredBy = a.AnsweredBy.String()
 	}
-	if a.Kind == askclient.AnswerKindChoice {
+	if a.Kind == asksapi.AnswerKindChoice {
 		e.What = "Asked: “" + a.Title + "”"
 		e.Result = a.Label + ", chosen"
 		if by != "" {
@@ -229,7 +254,7 @@ func answerEvent(content askclient.AnswerContent, names *programTitler) activity
 	} else {
 		e.App = programStem(a.Asker)
 	}
-	// A question about a box shows the box as the runtime pinned it: "OpenCode
+	// A question about a box shows the box as the runtime pinned it: "<app>
 	// in site" (ASK-B1).
 	if content.Content != nil {
 		if box, ok := asks.BoxDisplayOf(content.Content.Slots); ok {
@@ -285,6 +310,7 @@ func (p *servicePanel) activityStarts(w http.ResponseWriter, r *http.Request) {
 func (p *servicePanel) activityRoutes(mux *http.ServeMux, key string) {
 	p.messageActivityRoutes(mux, key)
 	mux.HandleFunc("/activity/agent-exits", guard(key, p.activityAgentExits))
+	mux.HandleFunc("/activity/agent-exit-agents", guard(key, p.activityAgentExitAgents))
 	mux.HandleFunc("/activity/answers", guard(key, p.activityAnswers))
 	mux.HandleFunc("/activity/storage", guard(key, p.activityStorage))
 	mux.HandleFunc("/activity/starts", guard(key, p.activityStarts))

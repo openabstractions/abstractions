@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	cas "github.com/openabstractions/abstraction-cas/go"
 )
 
@@ -37,7 +38,7 @@ func TestNotificationShowFailureReportsOnceAndStillRetries(t *testing.T) {
 			p.showActivity.path = path
 			record := postedRecord(t, "SECRET_RECORD_ID", "SECRET_PRESENTATION_TOKEN", now)
 			record.Request.Title, record.Request.Body = "SECRET_TITLE", "SECRET_BODY"
-			page := askclient.NotificationChangePage{Records: []askclient.NotificationRecord{record}}
+			page := asksapi.NotificationChangePage{Records: []asksapi.NotificationRecord{record}}
 			p.apply(page, true, false, nil)
 			if len(p.showActivity.lines()) != 0 || logged.Len() != 0 {
 				t.Fatal("a locked session did not attempt to show the notice")
@@ -90,7 +91,7 @@ func TestNotificationActivityRetriesAfterNativeShowRecovers(t *testing.T) {
 	p.now = func() time.Time { return now }
 	p.showActivity.path = filepath.Join(blocker, "activity.json")
 	record := postedRecord(t, "a1", "t1", now)
-	page := askclient.NotificationChangePage{Records: []askclient.NotificationRecord{record}}
+	page := asksapi.NotificationChangePage{Records: []asksapi.NotificationRecord{record}}
 	p.apply(page, true, true, nil)
 	p.resync(true, nil)
 	if strings.Count(logged.String(), "could not be shown") != 1 || !strings.Contains(logged.String(), "Activity entry is pending") {

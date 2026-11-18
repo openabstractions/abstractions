@@ -15,6 +15,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-provider-kit/go/engineproc"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
@@ -138,8 +139,9 @@ func TestAnInstalledRuntimesChildDoesNotInheritARuntimeEndpoint(t *testing.T) {
 }
 
 // A runtime on Mach services (--xpc) names no endpoint, and its child gets
-// none of the four endpoint variables its parent carried. Other variables
-// remain available to the child (FAC-R8).
+// none of the endpoint variables its parent carried. The rights server
+// program it gets is the runtime's own. Other variables remain available to
+// the child (FAC-R8).
 func TestAnXPCRuntimesChildGetsNoEndpointVariables(t *testing.T) {
 	for _, name := range runtimeEndpointNames {
 		t.Setenv(name, "inherited")
@@ -150,8 +152,15 @@ func TestAnXPCRuntimesChildGetsNoEndpointVariables(t *testing.T) {
 	p.setChildEnvironment(providerEnvironment(runtimeFlags{xpc: true, endpoint: "explicit"},
 		host.Options{LogEndpoint: "log", ConfigEndpoint: "config", Endpoint: "runtime"}))
 	env := p.providerChildEnvironment()
+	// The runtime names its image as it was started; the child compares it
+	// with the server's observed image through SameSubjectProgram, which
+	// reads an 8.3 spelling and the long one as one program.
+	executable := testObservedProgram(t)
 	for _, entry := range env {
 		for _, name := range runtimeEndpointNames {
+			if name == rightsclient.ServerProgramVariable && entry == name+"="+executable {
+				continue
+			}
 			if strings.HasPrefix(strings.ToUpper(entry), name+"=") {
 				t.Fatalf("an XPC runtime's child got endpoint %q", entry)
 			}
@@ -181,11 +190,10 @@ func TestIsolatedXPCChildUsesOnlyItsRuntimeServices(t *testing.T) {
 		Router: &router.Router{}, RouterEndpoint: endpoint("router-v1"),
 		ResourceTable: &resourceservice.Table{}, ResourceTableEndpoint: endpoint("resource-table-v1"),
 		RightsPolicy: &rights.DecisionPolicy{}, RightsEndpoint: endpoint("rights-authorization-v1"),
-		Credentials: isolatedCredentialsHost{}, CredentialsEndpoint: endpoint("credentials-v1")}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+		Credentials: isolatedCredentialsHost{}, CredentialsEndpoint: endpoint("credentials-v1"),
+		StorageEndpoint: endpoint("storage-content-v1")}
+	// The runtime's image as it was started (see the test above).
+	executable := testObservedProgram(t)
 	p := &runtimeProviders{}
 	p.setChildEnvironment(providerEnvironment(options, h))
 	env := p.providerChildEnvironment()
@@ -205,8 +213,15 @@ func TestIsolatedXPCChildUsesOnlyItsRuntimeServices(t *testing.T) {
 				}
 			}
 		}
-		if entries != 1 {
-			t.Errorf("isolated child has %d values for %s", entries, name)
+		// The engine check output and model residency are set per launch, while
+		// an engine check runs or a residency is supervised; the parent's value
+		// of another runtime is removed.
+		want := 1
+		if name == engineproc.CheckOutputVariable || name == residencyEndpointVar || name == residencyServerProgramVar {
+			want = 0
+		}
+		if entries != want {
+			t.Errorf("isolated child has %d values for %s, want %d", entries, name, want)
 		}
 	}
 }

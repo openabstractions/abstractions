@@ -55,7 +55,7 @@ func (d *applicationDirectory) questionGrantsPage(ctx context.Context, id, curso
 	}
 	var list []questionGrant
 	digest := ""
-	if record.Key == asks.SelfRegisteredKey {
+	if questionListsRequests(record) {
 		entry, ok := d.readQuestionGrants(id)
 		if !ok {
 			log.Printf("applications: question %s has no recorded list, so its Details show only its own lines", id)

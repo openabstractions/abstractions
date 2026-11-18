@@ -21,9 +21,9 @@ type modelTitle struct {
 // presentation only.
 func ModelTitles() (engines, resources map[string]string) {
 	engines = EngineTitles()
-	for name, title := range enginePresentation {
+	for name, title := range EngineTitles() {
 		if alias, ok := strings.CutSuffix(name, "-image"); ok && engines[alias] == "" {
-			engines[alias] = title.title
+			engines[alias] = title
 		}
 	}
 	var names []modelTitle
@@ -35,7 +35,7 @@ func ModelTitles() (engines, resources map[string]string) {
 		title := name.Title
 		if name.Provider != "" {
 			var ok bool
-			title, ok = EngineTitle(name.Provider)
+			title, ok = EngineName(name.Provider)
 			if !ok {
 				panic("unknown model title provider: " + name.Provider)
 			}

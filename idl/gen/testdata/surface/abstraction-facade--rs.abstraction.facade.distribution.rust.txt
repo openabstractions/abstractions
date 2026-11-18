@@ -1,0 +1,67 @@
+pub type Raw
+pub struct CorePin
+  schema: i32
+  version: ::std::string::String
+  release: ::std::string::String
+  setup: PinnedSetup
+  modules: ::std::vec::Vec<PinnedModule>
+  assets: ::std::vec::Vec<PinnedAsset>
+pub struct PinnedSetup
+  name: ::std::string::String
+  url: ::std::string::String
+  sha256: ::std::string::String
+  bytes: i64
+  signer: SetupSigner
+pub struct SetupSigner
+  subject: ::std::string::String
+  sha1: ::std::string::String
+  sha256: ::std::string::String
+  issuer: ::std::string::String
+pub struct PinnedModule
+  module: ::std::string::String
+  version: ::std::string::String
+  sum: ::std::string::String
+  gomodsum: ::std::string::String
+pub struct PinnedAsset
+  name: ::std::string::String
+  kind: ::std::string::String
+  url: ::std::string::String
+  sha256: ::std::string::String
+  bytes: i64
+  package: ::std::string::String
+  version: ::std::string::String
+  surface: ::std::string::String
+pub fn encode(v: &CorePin) -> ::std::vec::Vec<u8>
+pub struct Refusal
+  word: &'static str
+  offset: usize
+pub fn decode(data: &[u8]) -> ::std::result::Result<CorePin, Refusal>
+pub trait JsonRecord: ::std::marker::Sized
+  fn to_json(&self) -> ::std::vec::Vec<u8>
+  fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal>
+pub fn encode_core_pin_document(v: &CorePin) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_core_pin_document(data: &[u8]) -> ::std::result::Result<CorePin, Refusal>
+pub fn encode_pinned_setup_document(v: &PinnedSetup) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_pinned_setup_document(data: &[u8]) -> ::std::result::Result<PinnedSetup, Refusal>
+pub fn encode_setup_signer_document(v: &SetupSigner) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_setup_signer_document(data: &[u8]) -> ::std::result::Result<SetupSigner, Refusal>
+pub fn encode_pinned_module_document(v: &PinnedModule) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_pinned_module_document(data: &[u8]) -> ::std::result::Result<PinnedModule, Refusal>
+pub fn encode_pinned_asset_document(v: &PinnedAsset) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_pinned_asset_document(data: &[u8]) -> ::std::result::Result<PinnedAsset, Refusal>
+pub mod internal
+  pub fn decode_core_pin_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::CorePin, usize), super::Refusal>
+  pub fn check_core_pin(v: &super::CorePin, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_core_pin_at(v: &super::CorePin, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_pinned_setup_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PinnedSetup, usize), super::Refusal>
+  pub fn check_pinned_setup(v: &super::PinnedSetup, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_pinned_setup_at(v: &super::PinnedSetup, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_setup_signer_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SetupSigner, usize), super::Refusal>
+  pub fn check_setup_signer(v: &super::SetupSigner, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_setup_signer_at(v: &super::SetupSigner, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_pinned_module_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PinnedModule, usize), super::Refusal>
+  pub fn check_pinned_module(v: &super::PinnedModule, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_pinned_module_at(v: &super::PinnedModule, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_pinned_asset_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PinnedAsset, usize), super::Refusal>
+  pub fn check_pinned_asset(v: &super::PinnedAsset, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_pinned_asset_at(v: &super::PinnedAsset, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

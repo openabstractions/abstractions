@@ -117,7 +117,7 @@ func TestEngineCheckWritersStopAtABlockBetweenReadAndEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	action, resource := inference.ActionComplete, inference.ResourceHost(engineCheckProvider("block"))
+	action, resource := inference.ActionComplete, inference.ResourceHost("engine-check-block")
 	legacy := &blockAfterRead{Operator: operator, block: func() {
 		retryBlock(t, func() (rightswire.PolicyEditOutcome, error) {
 			read, err := operator.ReadRuleContext(ctx, subject, action, resource)

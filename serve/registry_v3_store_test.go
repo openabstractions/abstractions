@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,7 +39,7 @@ func TestRegistryV3RetainedDraftPreservesEarlierSpecByteBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prior, _, err := retainedDraftMembers(seed, retainedProgramMembers(), false, nil)
+	prior, _, err := oasetup.RetainedDraftMembers(seed, retainedProgramMembers(), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +71,7 @@ func TestRegistryV3RetainedDraftPreservesEarlierSpecByteBoundary(t *testing.T) {
 	}
 	// Both installed and operator declarations use this reader. A producer's
 	// unchanged old-boundary content gains exactly two bytes from servers.
-	currentSpec, _, err := retainedDraftMembers(readSpec(prior), []retainedDraftMember{{"", "", "hosts", "servers"}}, true, nil)
+	currentSpec, _, err := oasetup.RetainedDraftMembers(readSpec(prior), []oasetup.RetainedDraftMember{{OldPath: "", Path: "", Old: "hosts", Current: "servers"}}, true, nil)
 	if err != nil || len(currentSpec) != 262146 {
 		t.Fatal("renamed declaration boundary", len(currentSpec), err)
 	}
@@ -118,7 +119,7 @@ func TestRegistryV3RetainedDraftRestorePreservesOriginalPayloadAndEpoch(t *testi
 	}
 	// Construct the exact earlier private writer spelling, preserving every
 	// value. This is an inert accepted-state fixture, never a live owner store.
-	prior, used, err := retainedDraftMembers(current, retainedProgramMembers(), false, nil)
+	prior, used, err := oasetup.RetainedDraftMembers(current, retainedProgramMembers(), false, nil)
 	if err != nil || len(used) != 2 {
 		t.Fatal("prior fixture", len(used), err)
 	}

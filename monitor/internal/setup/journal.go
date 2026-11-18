@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,7 +17,6 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/client"
 )
 
 const maxJournalBytes = 1 << 20
@@ -40,11 +39,11 @@ const (
 )
 
 type WorkIdentity struct {
-	Key               string             `json:"key"`
-	HistoryEpoch      string             `json:"history_epoch"`
-	Attempt           int64              `json:"attempt"`
-	Binding           client.JobsBinding `json:"binding"`
-	OperationsBinding client.JobsBinding `json:"operations_binding"`
+	Key               string     `json:"key"`
+	HistoryEpoch      string     `json:"history_epoch"`
+	Attempt           int64      `json:"attempt"`
+	Binding           JobBinding `json:"binding"`
+	OperationsBinding JobBinding `json:"operations_binding"`
 	// Archive is the download archive entry an earlier build served these
 	// bytes from. The download service checks the archive itself now; work
 	// naming an entry is submitted under its reserved identity like any
@@ -169,7 +168,7 @@ func (j Journal) Load(ctx context.Context) (State, error) {
 	state, err := decodeState(raw)
 	if err == nil && state.RetainedArchive != nil {
 		retainedArchiveLogged.Do(func() {
-			log.Printf("setup: the journal keeps an earlier release's OA app build record; Setup leaves it to the app's own installer")
+			slog.Info("the journal keeps an earlier release's OA app build record; Setup leaves it to the app's own installer", "component", "setup")
 		})
 	}
 	return state, err
@@ -184,10 +183,6 @@ var retainedArchiveLogged sync.Once
 // It retains completed effects for unchanged exact artifacts. An installing or
 // uncertain effect blocks plan replacement until reconciled.
 func (j Journal) SavePlan(ctx context.Context, plan Plan) (State, error) {
-	return j.savePlan(ctx, plan, nil)
-}
-
-func (j Journal) savePlan(ctx context.Context, plan Plan, carriedChecked *State) (State, error) {
 	if err := j.Authorize(plan); err != nil {
 		return State{}, err
 	}
@@ -202,23 +197,6 @@ func (j Journal) savePlan(ctx context.Context, plan Plan, carriedChecked *State)
 		previous, err := decodeState(raw)
 		if err != nil {
 			return nil, err
-		}
-		if carriedChecked != nil {
-			id := checkedEngineComponent
-			old, had := planComponent(previous.Plan, id)
-			next, has := planComponent(plan, id)
-			effect := previous.Effects[id]
-			declaration, declared := previous.EngineDeclarations[checkedEngineApp]
-			expectedDeclaration, expectedDeclared := carriedChecked.EngineDeclarations[checkedEngineApp]
-			if previous.Plan.ID == "" || previous.ApprovedPlanID != previous.Plan.ID ||
-				previous.ApprovedPlanID != carriedChecked.ApprovedPlanID ||
-				!reflect.DeepEqual(previous.Plan, carriedChecked.Plan) ||
-				!slices.Contains(previous.Plan.Selected, checkedEngineApp) || !slices.Contains(plan.Selected, checkedEngineApp) ||
-				!had || !has || old.Artifact == nil || *old.Artifact != checkedEngineArtifact() || !reflect.DeepEqual(old, next) ||
-				effect.Phase != Failed || effect.Removing || !reflect.DeepEqual(effect, carriedChecked.Effects[id]) ||
-				declared != expectedDeclared || !reflect.DeepEqual(declaration, expectedDeclaration) {
-				return nil, errCheckedEngineOff
-			}
 		}
 		if title := ownedComponentChanged(previous, plan); title != "" {
 			return nil, fmt.Errorf("remove the journal-owned component %s explicitly before changing or dropping its package", title)
@@ -596,9 +574,6 @@ func activeArtifact(state State, componentID string) (Artifact, error) {
 	if effect.Removing || effect.Phase == Removed {
 		return Artifact{}, errors.New("component is being removed or was removed")
 	}
-	if isCheckedEngine(componentID) && needsReadinessCheck(effect) {
-		return Artifact{}, errors.New(checkedSettledReason)
-	}
 	switch {
 	case ok && component.Artifact != nil && effect.Phase == Installed:
 		return *component.Artifact, nil
@@ -650,9 +625,7 @@ func (j Journal) recognizePriorIdentity(plan Plan) error {
 	for _, choice := range catalog.Choices {
 		choices[choice.ID] = true
 	}
-	encoded, _ := json.Marshal(catalog) // Validate guarantees a serializable catalog.
-	current := sha256.Sum256(encoded)
-	otherVersion := plan.CatalogSHA256 != hex.EncodeToString(current[:])
+	otherVersion := plan.CatalogSHA256 != catalog.digest()
 	for i, id := range selected {
 		if i > 0 && selected[i-1] == id {
 			return errors.New("prior setup plan has a duplicate choice")
@@ -666,7 +639,7 @@ func (j Journal) recognizePriorIdentity(plan Plan) error {
 			return errors.New("prior setup plan has an unknown choice")
 		}
 		if _, logged := leftOutChoices.LoadOrStore(id, true); !logged {
-			log.Printf("setup: an earlier plan's choice %q is not offered by this version; it is left out", id)
+			slog.Warn("an earlier plan's choice {id} is not offered by this version; it is left out", "component", "setup", "id", id)
 		}
 	}
 	key, _ := json.Marshal(struct {
@@ -683,10 +656,17 @@ func (j Journal) recognizePriorIdentity(plan Plan) error {
 	}
 	seen := map[string]bool{}
 	for _, component := range plan.Components {
-		if !componentIDs[component.ID] || seen[component.ID] {
+		if seen[component.ID] || !componentIDs[component.ID] && !otherVersion {
 			return errors.New("prior setup plan has unknown or duplicate component")
 		}
 		seen[component.ID] = true
+		// A plan another version saved may name a component this version
+		// retired, such as an app's own installer row; it reads as history.
+		if !componentIDs[component.ID] {
+			if _, logged := leftOutChoices.LoadOrStore("component "+component.ID, true); !logged {
+				slog.Warn("an earlier plan's component {id} is not part of this version; it reads as history", "component", "setup", "id", component.ID)
+			}
+		}
 	}
 	return nil
 }
@@ -696,7 +676,7 @@ func (s State) Ready() bool {
 		return false
 	}
 	for _, component := range s.Plan.Components {
-		if effect := s.Effects[component.ID]; effect.Phase != Installed || effect.Removing || (isCheckedEngine(component.ID) && needsReadinessCheck(effect)) {
+		if effect := s.Effects[component.ID]; effect.Phase != Installed || effect.Removing {
 			return false
 		}
 	}

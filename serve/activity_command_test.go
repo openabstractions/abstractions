@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"os"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"slices"
 	"testing"
 
@@ -90,18 +90,15 @@ func TestActivityRefusedOrIncompleteStreamHasNoEndMarker(t *testing.T) {
 }
 
 func TestActivityRequiresProofForNamedEndpoint(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	endpoint := unreachableEndpoint(t)
 	t.Setenv(runtimeEndpointVar, endpoint)
 	for _, testFlags := range [][]string{nil, {"--endpoint", endpoint}} {
 		var out, diagnostics bytes.Buffer
 		args := append([]string{"--app", program, "--json"}, testFlags...)
 		err := activityCommand(withRuntimeProgram(t, args), &out, &diagnostics)
-		var usage *exitError
-		if !errors.As(err, &usage) || usage.code != exitUsage || out.Len() != 0 ||
+		var usage *oasetup.ExitError
+		if !errors.As(err, &usage) || usage.Code != oasetup.ExitUsage || out.Len() != 0 ||
 			!bytes.Contains(diagnostics.Bytes(), []byte("requires --runtime-program")) {
 			t.Fatalf("named endpoint without proof: %v, %s, %s", err, diagnostics.Bytes(), out.Bytes())
 		}

@@ -84,8 +84,8 @@ func TestNativePanelRegistrationKeepsPersonRulesAndRemovalReceipts(t *testing.T)
 	// This test binary is the Panel, and a Panel image needs a persistent file
 	// identity. A binary that go test built on tmpfs, such as a tmpfs /tmp,
 	// has none.
-	if exe, err := os.Executable(); err == nil {
-		if held, err := fileid.Open(t.Context(), fileid.Self, identity.NormalizeSubjectProgram(exe), fileid.Options{Links: fileid.RefuseLinks}); err == nil {
+	if exe, err := testProgramPath(); err == nil {
+		if held, err := fileid.Open(t.Context(), fileid.Self, exe, fileid.Options{Links: fileid.RefuseLinks}); err == nil {
 			durable := held.FileID().Durability() == fileid.Persistent
 			held.Close()
 			if !durable {
@@ -99,10 +99,7 @@ func TestNativePanelRegistrationKeepsPersonRulesAndRemovalReceipts(t *testing.T)
 			defer cancel()
 			r := testRights(t, t.TempDir())
 			t.Cleanup(r.close)
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			exe := testProgram(t)
 			panel := rwire.Subject{Account: r.owner, Program: identity.NormalizeSubjectProgram(exe)}
 			r.panels.close()
 			if mode != "operator without Panel proof" {

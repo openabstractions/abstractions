@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 2/7] httplib : block in accept() when no idle interval is set
+ on Windows
+
+On Windows the accept loop always polled with select() and a 1 ms idle
+interval, so an idle server woke a thousand times a second. With no idle
+interval the loop now blocks in accept() on every platform, as it already
+did elsewhere. stop() closes the listening socket, which ends a blocked
+accept() (WSAEINTR on Windows), and the loop sees that the socket is gone.
+
+An application that wants on_idle() callbacks still sets an interval.
+---
+ vendor/cpp-httplib/httplib.cpp | 8 ++++----
+ vendor/cpp-httplib/httplib.h   | 4 ----
+ 2 files changed, 4 insertions(+), 8 deletions(-)
+
+diff --git a/vendor/cpp-httplib/httplib.cpp b/vendor/cpp-httplib/httplib.cpp
+index 75bde09aba08f0475829d52580be5e0c5aca3ce8..487fbb9c1842564bdfa17c5ce6644cc06ddceaee 100644
+--- a/vendor/cpp-httplib/httplib.cpp
++++ b/vendor/cpp-httplib/httplib.cpp
+@@ -10555,18 +10555,18 @@ bool Server::admit_accepted_socket(socket_t sock) const {
+ bool Server::accept_loop(TaskQueue &task_queue) {
+   auto ret = true;
+   while (svr_sock_ != INVALID_SOCKET) {
+-#ifndef _WIN32
++    // OA: with no idle interval the loop blocks in accept() until a
++    // connection arrives. stop() closes the listening socket, which ends a
++    // blocked accept() (WSAEINTR on Windows), and the loop sees svr_sock_ is
++    // gone.
+     if (idle_interval_sec_ > 0 || idle_interval_usec_ > 0) {
+-#endif
+       auto val = detail::select_read(svr_sock_, idle_interval_sec_,
+                                      idle_interval_usec_);
+       if (val == 0) { // Timeout
+         task_queue.on_idle();
+         continue;
+       }
+-#ifndef _WIN32
+     }
+-#endif
+ 
+     auto sock = detail::accept_socket(svr_sock_);
+ 
+diff --git a/vendor/cpp-httplib/httplib.h b/vendor/cpp-httplib/httplib.h
+index 29051584115c5b906886127e0120b111317f70e3..2fafb461900e32f38f2c066372279a7704b0fd95 100644
+--- a/vendor/cpp-httplib/httplib.h
++++ b/vendor/cpp-httplib/httplib.h
+@@ -112,12 +112,8 @@
+ #endif
+ 
+ #ifndef CPPHTTPLIB_IDLE_INTERVAL_USECOND
+-#ifdef _WIN32
+-#define CPPHTTPLIB_IDLE_INTERVAL_USECOND 1000
+-#else
+ #define CPPHTTPLIB_IDLE_INTERVAL_USECOND 0
+ #endif
+-#endif
+ 
+ #ifndef CPPHTTPLIB_REQUEST_URI_MAX_LENGTH
+ #define CPPHTTPLIB_REQUEST_URI_MAX_LENGTH 8192

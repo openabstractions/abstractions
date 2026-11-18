@@ -84,7 +84,7 @@ func (k *selfRegisteredQuestions) grantAllowed(record asks.Record, entry questio
 	}
 	authorize := func() error {
 		current, found, err := k.a.book.ApplicationRecord(record.ID)
-		if err != nil || !found || current.Pending() || current.Option != "keep" || current.AnsweredBy != asks.AnsweredByOperator || current.Key != asks.SelfRegisteredKey {
+		if err != nil || !found || current.Pending() || current.Option != "keep" || current.AnsweredBy != asks.AnsweredByOperator || !questionListsRequests(current) {
 			return errors.New("applications: the Allow answer is no longer recorded")
 		}
 		return k.ctx.Err()
@@ -118,7 +118,7 @@ func (k *selfRegisteredQuestions) finishAllowedAtStart() {
 		if err != nil || found && record.Pending() {
 			continue
 		}
-		if !found || record.Option != "keep" || record.Key != asks.SelfRegisteredKey {
+		if !found || record.Option != "keep" || !questionListsRequests(record) {
 			k.finishQuestionGrants(id)
 			continue
 		}

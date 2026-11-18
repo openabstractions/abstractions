@@ -94,10 +94,16 @@ func TestOfferReservationPreparesOnlyOneExactKeptSet(t *testing.T) {
 	initial := read()
 	complete := p.hostBindings.current.Load()
 	p.hostBindings.current.Store(&hostBindingPublication{adopted: true, held: true, view: hostBindingView{}})
-	if page := d.listModelOffers(ctx, caller, ""); page.Outcome != applications.OutcomeUnavailable {
+	// The list waits while the bindings are held; a caller whose time has
+	// ended reads unavailable.
+	ended, end := context.WithCancel(ctx)
+	end()
+	if page := d.listModelOffers(ended, caller, ""); page.Outcome != applications.OutcomeUnavailable {
 		t.Fatalf("held list: %+v", page)
 	}
-	if plan := d.readModelOfferPlan(ctx, caller, "kept-model-provider", "offered-model", "fixture-engine", ctx.Err); plan.Outcome != applications.OutcomeUnavailable {
+	listed := make(chan applications.ModelOfferPage, 1)
+	go func() { listed <- d.listModelOffers(ctx, caller, "") }()
+	if plan := d.readModelOfferPlan(ended, caller, "kept-model-provider", "offered-model", "fixture-engine", ctx.Err); plan.Outcome != applications.OutcomeUnavailable {
 		t.Fatalf("held plan: %+v", plan)
 	}
 	if got := d.reserveModelOffer(ctx, caller, initial.Token, "click", ctx.Err, func([]job.Submission) job.SetAcceptance {
@@ -106,7 +112,10 @@ func TestOfferReservationPreparesOnlyOneExactKeptSet(t *testing.T) {
 	}); got.Outcome != job.AcceptanceOutcomeUnavailable {
 		t.Fatalf("held reservation: %+v", got)
 	}
-	p.hostBindings.current.Store(complete)
+	p.hostBindings.swapCurrent(p.hostBindings.current.Load(), complete)
+	if page := <-listed; page.Outcome != applications.OutcomePage || len(page.Rows) != 1 {
+		t.Fatalf("the list a held binding kept waiting: %+v", page)
+	}
 	receipt := job.SetAcceptance{Outcome: job.AcceptanceOutcomeAccepted, Receipts: []job.Receipt{{OperationID: "existing-native-owner-work"}}}
 	entered, finish := make(chan []job.Submission, 1), make(chan struct{})
 	reserved := make(chan job.SetAcceptance, 1)

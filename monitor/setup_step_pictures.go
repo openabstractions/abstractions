@@ -4,18 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"slices"
 	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 // The setup step's picture part (research/first-run/DECISION.md §4, slice
 // 2): the reviewed picture model, made the account's default picture model.
-// An app's RequestSetup("image") brings the picture engine this computer
+// An app's RequestSetup("image") brings the picture engine this PC
 // fits (Runner.StepPictureEngine); the person's own run uses an engine
 // already installed. It names no app and writes no app's rules; an app's
 // first use raises the first-use question (ruling 2026-11-28
@@ -113,7 +113,7 @@ func (p *servicePanel) stepPictureCheck(ctx context.Context, engine setup.AppID)
 }
 
 // stepPictureRouted asks the runtime's router to route model for pictures
-// on this computer, as an app's picture request is routed.
+// on this PC, as an app's picture request is routed.
 func stepPictureRouted(ctx context.Context, model string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -121,11 +121,11 @@ func stepPictureRouted(ctx context.Context, model string) error {
 	if err != nil {
 		return fmt.Errorf("the model router cannot be reached: %w", err)
 	}
-	pick, err := router.PickContext(ctx, routerclient.PickRequest{Model: model, Profile: "image", Fresh: true})
+	pick, err := router.WithContext(ctx).Pick(routerclient.PickRequest{Model: model, Profile: "image", Fresh: true})
 	if err != nil {
 		return fmt.Errorf("the model router cannot be reached: %w", err)
 	}
-	// The router's wire verdicts for a host on this computer that holds the
+	// The router's wire verdicts for a host on this PC that holds the
 	// model or has it installed; hosted and every refusal are not this
 	// computer's pictures.
 	if !slices.Contains([]string{"resident", "would-load"}, pick.Decision.Verdict) {
@@ -135,7 +135,7 @@ func stepPictureRouted(ctx context.Context, model string) error {
 }
 
 // stepRequestedPictures is the picture part of an app's RequestSetup("image"):
-// the engine this computer fits, its package plan and feature through
+// the engine this PC fits, its package plan and feature through
 // Setup's runner, then the reviewed model in it.
 func (p *servicePanel) stepRequestedPictures(ctx context.Context) (*setup.StepPictures, error) {
 	runner, journal, err := p.setupRunnerForPanel()
@@ -225,16 +225,12 @@ func installedPictureChoice(defaults []string, served string, routed func(string
 func (p *servicePanel) stepPictureDefault(model setup.StepModel) *setup.StepPictures {
 	return &setup.StepPictures{
 		Model: model,
+		// A served picture model is the one apps get; Setup writes no
+		// default.
 		Selected: func(ctx context.Context, model string) (bool, error) {
-			_, read, err := stepAccountDefault(ctx, imagePolicy)
-			return stepSelects(read, model), err
+			return stepPictureRouted(ctx, model) == nil, nil
 		},
-		Select: func(ctx context.Context, model string) error {
-			if err := stepPictureRouted(ctx, model); err != nil {
-				return err
-			}
-			return setupImageDefault(ctx, model)
-		},
+		Select: stepPictureRouted,
 	}
 }
 
@@ -329,7 +325,7 @@ func (o stepPictureOwners) offerModelInTime(ctx context.Context, offer setup.Ste
 	defer cancel()
 	read, err := stepOfferModel(o, limited, offer)
 	if err != nil && ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
-		log.Printf("setup step: pictures are not offered: %v: %v", errProviderLate, err)
+		slog.Warn("pictures are not offered: {err_provider_late}: {cause}", "component", "setup step", "err_provider_late", errProviderLate, "cause", err)
 		return setup.StepPictureOffer{Reason: errProviderLate.Error()}, nil
 	}
 	return read, err

@@ -31,10 +31,10 @@ func TestStepStoppedBeforeTheAnswerSaysWhyAndKeepsIt(t *testing.T) {
 				pick.Digest = "sha256:another"
 				return StepFit{Pick: &pick, PoolBytes: 1 << 40}, nil
 			}
-		}, "Couldn't finish setup", "No download is available for the model that fits this computer. Open Models and choose Set up.", stagePlan},
+		}, "Couldn't finish setup", "No download is available for the model that fits this PC. Open Models and choose Set up.", stagePlan},
 		{"fit unreadable", func(_ *stepWorld, s *SetupStep) {
 			s.Owners.Fit = func(context.Context, string) (StepFit, error) { return StepFit{}, errors.New("catalog@1: forbidden") }
-		}, "Couldn't finish setup", "OpenAbstractions cannot tell now which model fits this computer. Open Models and choose Set up.", stageFit},
+		}, "Couldn't finish setup", "OpenAbstractions cannot tell now which model fits this PC. Open Models and choose Set up.", stageFit},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

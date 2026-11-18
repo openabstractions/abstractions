@@ -9,15 +9,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
-	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
 // A model the person adds the way they already do, in another app that keeps
-// a model folder on this computer, becomes available the way the shipped
+// a model folder on this PC, becomes available the way the shipped
 // model is (owner, 2026-11-01): the model host loads it where it lies, under the card lease,
 // named by its family. The runtime owns the model host's declaration, and
 // this reconciler keeps its allowlist (MODELHOST-L2, exhaustive) in step with
@@ -47,6 +46,8 @@ type discoveredModel struct {
 	Store  string
 	Object string
 	Digest string
+	// Format is the weights' file format, as the descriptor records it.
+	Format string
 	// catalogueDigest is present only for this listing's singleton weights
 	// whose hashed digest and size match the curated catalogue exactly.
 	catalogueDigest string
@@ -64,10 +65,10 @@ var nonChatArchitectures = map[string]bool{
 }
 
 // discoveredModels reads the composed inventory: the stores it read
-// completely, and the chat-capable GGUFs they hold. A store with errors, one
+// completely, and the chat models they hold, in any format. A store with errors, one
 // that is absent or one on another machine is not read completely, and
 // nothing it holds is discovered or dropped.
-func discoveredModels(composed storageservice.ComposedInventory) (map[string]bool, []discoveredModel) {
+func discoveredModels(composed storageservice.ComposedInventory, p *runtimeProviders) (map[string]bool, []discoveredModel) {
 	complete := map[string]bool{}
 	for _, s := range composed.Stores {
 		if s.Placement == content.PlacementLocal && s.Present && len(s.Errors) == 0 && s.Domain == "" {
@@ -75,17 +76,17 @@ func discoveredModels(composed storageservice.ComposedInventory) (map[string]boo
 		}
 	}
 	rank := storeRanks(composed.Stores)
-	catalogue := codeCatalogue(context.Background())
+	catalogue := codeCatalogue(context.Background(), p)
 	var found []discoveredModel
 	for _, mh := range composed.Manifests {
 		m := mh.Manifest
-		if !complete[m.Store] || m.Kind != modelDescriptor || !chatGGUF(m.Descriptor) {
+		if !complete[m.Store] || m.Kind != modelDescriptor || !chatModel(m.Descriptor) {
 			continue
 		}
 		// A family read from a file named by its digest names no model to a
 		// person; the descriptor's architecture and size label do, the
 		// way `models host` names such an object (plainHostedName).
-		d := discoveredModel{Family: plainHostedName(m.Descriptor["family"], m.Descriptor), Store: m.Store, Object: m.ID, Rank: rank[m.Store]}
+		d := discoveredModel{Family: plainHostedName(m.Descriptor["family"], m.Descriptor), Store: m.Store, Object: m.ID, Format: m.Descriptor["format"], Rank: rank[m.Store]}
 		if entry, ok := catalogueModel(m, catalogue); ok {
 			d.catalogueDigest = entry.Digest
 		}
@@ -100,10 +101,11 @@ func discoveredModels(composed storageservice.ComposedInventory) (map[string]boo
 	return complete, found
 }
 
-// chatGGUF reports whether a descriptor names GGUF weights of a chat model:
-// a family, an architecture its header named, no component role.
-func chatGGUF(d map[string]string) bool {
-	if d["format"] != "gguf" || d["family"] == "" || d["architecture"] == "" || nonChatArchitectures[d["architecture"]] {
+// chatModel reports whether a descriptor names the weights of a chat model:
+// a format, a family, an architecture the file itself named, no component
+// role.
+func chatModel(d map[string]string) bool {
+	if d["format"] == "" || d["family"] == "" || d["architecture"] == "" || nonChatArchitectures[d["architecture"]] {
 		return false
 	}
 	role := d["role"]
@@ -399,81 +401,24 @@ func hostedIn(d providerDeclaration) []hostedModel {
 	return models
 }
 
-// reconcileModelHost brings the model host's declaration in step with what
-// the inventory holds. It writes only to a model host already declared with
-// an engine, never withdraws it, and waits while busy reports the model host
-// holding its card. It answers what it wrote, for the report.
+// reconcileModelHost brings the hosted models of the installed engine
+// package that takes added chat models in step with what the inventory
+// holds (reconcilePackageModels), after each held offer became its package's
+// hosted model (reconcileHeldOffers). It answers what it wrote, for the report.
 func (p *runtimeProviders) reconcileModelHost(ctx context.Context, composed storageservice.ComposedInventory, busy func(program, resource string) bool) (string, error) {
-	p.mu.Lock()
-	files, revision, err := p.read()
-	p.mu.Unlock()
+	return p.reconcileModelHostHolding(ctx, composed, nil, busy)
+}
+
+// reconcileModelHostHolding is reconcileModelHost with also, what the
+// runtime's own stores hold beside the composition (alsoHeld), counted for
+// held offers as the router counts it.
+func (p *runtimeProviders) reconcileModelHostHolding(ctx context.Context, composed storageservice.ComposedInventory, also []router.HeldObject, busy func(program, resource string) bool) (string, error) {
+	offered, err := p.reconcileHeldOffers(ctx, composed, also, busy)
 	if err != nil {
 		return "", err
 	}
-	i := slices.IndexFunc(files, func(f providerFile) bool { return f.Declaration.Name == modelHostName })
-	if i < 0 {
-		return p.declareStandingModelHost(ctx, files, revision, composed)
-	}
-	if files[i].Disabled || files[i].Source != declarationSourceOperator {
-		return "", nil
-	}
-	existing := files[i]
-	list := wire.DeclarationList{Outcome: wire.DeclarationListOutcomePage, Revision: revision}
-	for _, f := range files {
-		if !f.Disabled {
-			list.Declarations = append(list.Declarations, wire.DeclarationState{Declaration: f.Declaration.wire()})
-		}
-	}
-	settings, current := readHostDeclaration(list)
-	if settings.engine == "" || settings.program == "" {
-		return "", nil
-	}
-	removed, _, err := p.modelHostRemovals()
-	if err != nil {
-		return "", fmt.Errorf("model host removals: %w", err)
-	}
-	complete, found := discoveredModels(composed)
-	next := reconcileHosted(hostedByID(current, composed), complete, found, removed, listedObjects(composed))
-	if len(next) == 0 || sameHosted(current, next) {
-		return "", nil
-	}
-	if busy != nil && busy(settings.program, ResourceCard(settings.cardNumber())) {
-		return "", nil
-	}
-	programs, err := modelHostRuntimePrograms()
-	if err != nil {
-		return "", err
-	}
-	p.ensureStandingEngine(ctx, settings.program, settings.engine, settings.state)
-	settings.configs = hostStoreConfigs(list, settings.configs, next)
-	d := declarationOf(modelHostDeclaration(settings, next, programs))
-	d.SupportedExtensions = existing.Declaration.SupportedExtensions
-	if field := validProviderDeclaration(d); field != "" {
-		return "", fmt.Errorf("model host declaration: invalid %s", field)
-	}
-	file := providerFile{Version: providerFileVersion, Declaration: d, DeclaredBy: existing.DeclaredBy, DeclaredAt: time.Now().UnixMilli()}
-	if existing.ProviderFacet != nil {
-		// The runtime changes only the allowlist of the registered facet and
-		// keeps the rest, config_keys, engines and recipes included; the
-		// registry then carries the person's Keep (facade REG-CFG2).
-		_, part, err := legacyRegistrationSpec(file)
-		if err != nil || len(part.Providers) != 1 {
-			return "", fmt.Errorf("model host declaration: allowlist: %w", err)
-		}
-		facet := allowlistFacet(*existing.ProviderFacet, part.Providers[0], settings.engine, next)
-		file = providerFacetCompatibility(d.Program, facet)
-		file.Declaration.SupportedExtensions = existing.Declaration.SupportedExtensions
-		file.DeclaredBy, file.DeclaredAt = existing.DeclaredBy, time.Now().UnixMilli()
-		file.runtimeAllowlist = true
-		if field := validProviderDeclaration(file.Declaration); field != "" {
-			return "", fmt.Errorf("model host declaration: invalid %s", field)
-		}
-	}
-	change := p.replace(revision, file)
-	if change.Outcome.String() != "applied" {
-		return "", fmt.Errorf("model host declaration: %s %s", change.Outcome, change.Reason)
-	}
-	return hostedChange(current, next), nil
+	wrote, _, err := p.reconcilePackageModels(ctx, composed, busy)
+	return strings.TrimSpace(offered + " " + wrote), err
 }
 
 // hostedChange reports one reconcile for the log: the names added, the names

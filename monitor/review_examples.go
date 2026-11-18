@@ -66,7 +66,7 @@ func populateReviewExamples(ctx context.Context, v reviewExamples) (string, erro
 	if err != nil {
 		return "", err
 	}
-	list, err := operator.Hosts(ctx)
+	list, err := operator.WithContext(ctx).Hosts()
 	if err != nil {
 		return "", err
 	}
@@ -83,7 +83,7 @@ func populateReviewExamples(ctx context.Context, v reviewExamples) (string, erro
 		}
 		return registerReviewExample(ctx, v)
 	}
-	change, err := operator.AddHost(ctx, list.Revision, entry)
+	change, err := operator.WithContext(ctx).AddHost(list.Revision, entry)
 	if err != nil {
 		return "", err
 	}

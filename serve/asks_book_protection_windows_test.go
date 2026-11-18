@@ -18,6 +18,7 @@ import (
 func TestAsksBookHasTheDecisionFilesProtection(t *testing.T) {
 	options, _ := isolatedRuntime(t)
 	policy, err := composeRights(options)
+	closeRightsAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

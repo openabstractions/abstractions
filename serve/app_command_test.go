@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -52,20 +53,33 @@ func TestAppCheckPrintsEveryDeclarationDefect(t *testing.T) {
 	}
 	var out bytes.Buffer
 	err := appCommand(withRuntimeProgram(t, []string{"check", path, "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}), &out, io.Discard)
-	assertExit(t, err, exitRefusedCall, "app check of a manifest without a name")
+	assertExit(t, err, oasetup.ExitRefusedCall, "app check of a manifest without a name")
 	if out.String() != "manifest: workflow.delete: class missing\n" {
 		t.Fatalf("report: %q", out.String())
+	}
+}
+
+// app check names a title that begins with OpenAbstractions as a defect, as
+// the runtime refuses it at registration; the app's own title passes.
+func TestAppCheckRefusesATitleThatReadsAsOpenAbstractions(t *testing.T) {
+	for title, refused := range map[string]bool{"OpenAbstractions for Fixture": true, "Fixture integration": false} {
+		raw := registrationwire.EncodeManifest(&registrationwire.Manifest{Version: "applications@3", Name: "fixture", Title: title,
+			Host: registrationwire.HostRecipe{ReadinessDeadlineMs: 1000}, Offers: appmodel.CommandDeclaration{Version: "appmodel@1"}})
+		_, _, defects := manifestDeclarationDefects(raw)
+		if got := len(defects) == 1 && strings.HasPrefix(defects[0], "title "); got != refused || !refused && len(defects) != 0 {
+			t.Fatalf("title %q: defects %q", title, defects)
+		}
 	}
 }
 
 func TestAppCheckUsage(t *testing.T) {
 	for _, args := range [][]string{{"check"}, {"check", "a.json", "b.json"}, {"check", "a.json", "--timeout", "-1s"}, {"check", filepath.Join(t.TempDir(), "absent.json")}} {
 		err := appCommand(withRuntimeProgram(t, args), io.Discard, io.Discard)
-		assertExit(t, err, exitUsage, strings.Join(args, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(args, " "))
 	}
 	for _, args := range [][]string{{}, {"preview"}} {
 		err := appCommand(withRuntimeProgram(t, args), io.Discard, io.Discard)
-		assertExit(t, err, exitUsage, strings.Join(args, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(args, " "))
 	}
 	var help bytes.Buffer
 	if err := appCommand([]string{"--help"}, &help, io.Discard); err != nil || !strings.Contains(help.String(), "check <manifest>") || !strings.Contains(help.String(), "Exit codes:") {
@@ -86,14 +100,14 @@ func TestApplicationsCommandsAndCallUsage(t *testing.T) {
 		{"commands", "fixture", "--propose"}, {"call", "fixture", "note.read", "--timeout", "-1s"},
 	} {
 		err := applicationsCommand(withRuntimeProgram(t, args), io.Discard, io.Discard)
-		assertExit(t, err, exitUsage, strings.Join(args, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(args, " "))
 	}
 	var help bytes.Buffer
 	if err := applicationsCommand([]string{"call", "--help"}, &help, io.Discard); err != nil || !strings.Contains(help.String(), "--expected-revision") || !strings.Contains(help.String(), "commands <name>") {
 		t.Fatalf("help: %v %s", err, help.String())
 	}
 	err := applicationsCommand(withRuntimeProgram(t, []string{"commands", "fixture", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}), io.Discard, io.Discard)
-	assertExit(t, err, exitNotResolved, "applications commands without runtime")
+	assertExit(t, err, oasetup.ExitNotResolved, "applications commands without runtime")
 }
 
 // app check prints the runtime's WARN records for a served, undeclared
@@ -150,7 +164,7 @@ func TestApplicationsCommandsResolveTheRuntimeGateway(t *testing.T) {
 	options := gatedRuntime(t)
 	var diagnostics bytes.Buffer
 	err := applicationsCommand(withRuntimeProgram(t, []string{"commands", "never-registered", "--endpoint", options.endpoint, "--timeout", "20s"}), io.Discard, &diagnostics)
-	exit := assertExit(t, err, exitRefusedCall, "commands of an unregistered application")
+	exit := assertExit(t, err, oasetup.ExitRefusedCall, "commands of an unregistered application")
 	if !strings.Contains(exit.Error(), "not_found") {
 		t.Fatalf("gateway answer: %v", exit)
 	}
@@ -160,7 +174,7 @@ func TestApplicationsCommandsResolveTheRuntimeGateway(t *testing.T) {
 	}
 	var out bytes.Buffer
 	err = appCommand(withRuntimeProgram(t, []string{"check", path, "--endpoint", options.endpoint, "--timeout", "20s"}), &out, io.Discard)
-	exit = assertExit(t, err, exitRefusedCall, "app check of an unregistered application")
+	exit = assertExit(t, err, oasetup.ExitRefusedCall, "app check of an unregistered application")
 	if !strings.Contains(exit.Error(), "not_found") || out.String() != "" {
 		t.Fatalf("check: %v %q", exit, out.String())
 	}

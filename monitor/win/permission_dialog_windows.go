@@ -28,7 +28,6 @@ var (
 	permissionIsEnabled    = user32.NewProc("IsWindowEnabled")
 	permissionGetFocus     = user32.NewProc("GetFocus")
 	permissionDrawText     = user32.NewProc("DrawTextW")
-	permissionDrawFocus    = user32.NewProc("DrawFocusRect")
 	permissionBeginPaint   = user32.NewProc("BeginPaint")
 	permissionEndPaint     = user32.NewProc("EndPaint")
 	permissionMonitor      = user32.NewProc("MonitorFromWindow")
@@ -37,7 +36,6 @@ var (
 	permissionGetSysColor  = user32.NewProc("GetSysColor")
 	permissionThreadDPI    = user32.NewProc("SetThreadDpiAwarenessContext")
 	permissionDPIBehavior  = user32.NewProc("SetDialogDpiChangeBehavior")
-	permissionCreatePen    = gdi32.NewProc("CreatePen")
 	permissionBkMode       = gdi32.NewProc("SetBkMode")
 	permissionDialogProc   = syscall.NewCallback(permissionDialogDispatch)
 	activePermissionDialog atomic.Uintptr
@@ -136,29 +134,38 @@ type permissionBlock struct {
 }
 
 type permissionDialog struct {
-	credential                      *credentialControls
-	prompt                          QuestionPrompt
-	result                          bool
-	answer                          *inWindowResult
-	footer                          string
-	hwnd                            uintptr
-	start                           time.Time
-	dpi                             int
-	err                             error
-	blocks                          []permissionBlock
-	buttons                         []uintptr
-	details, detailToggle           uintptr
-	expanded, overflow              bool
-	card, action                    rect
-	iconBounds                      rect
-	requesterIcon                   uintptr
-	iconOwned, dark, consentPair    bool
-	iconFailed                      bool
-	colors                          permissionColors
-	fonts                           []uintptr
-	background, cardBrush           uintptr
-	contrast                        bool
+	credential                   *credentialControls
+	prompt                       QuestionPrompt
+	result                       bool
+	answer                       *inWindowResult
+	footer                       string
+	hwnd                         uintptr
+	start                        time.Time
+	dpi                          int
+	err                          error
+	blocks                       []permissionBlock
+	buttons                      []uintptr
+	details, detailToggle        uintptr
+	expanded, overflow           bool
+	card, action                 rect
+	iconBounds                   rect
+	requesterIcon                uintptr
+	iconOwned, dark, consentPair bool
+	iconFailed                   bool
+	colors                       permissionColors
+	fonts                        []uintptr
+	background, cardBrush        uintptr
+	contrast                     bool
+	// keyboardCues is set once the person used the keyboard in this window;
+	// until then every control hides its focus mark. cuesOwned marks the
+	// point after which the window's own cue state is in force.
+	keyboardCues                    bool
+	cuesOwned                       atomic.Bool
 	bgColor, cardColor, ink, border uint32
+	// answered is the answered state once it shows; answeredHold runs
+	// its time.
+	answered     *AnsweredPrompt
+	answeredHold answeredClock
 }
 
 // The modal dialog uses EndDialog. It never posts WM_QUIT or borrows the
@@ -209,6 +216,10 @@ func showPermissionDialog(prompt QuestionPrompt, result bool) (string, error) {
 	d.joinCredential()
 	runtime.KeepAlive(template)
 	runtime.KeepAlive(d)
+	// The answered state ends as a close: it answers nothing.
+	if d.answered != nil {
+		return "", nil
+	}
 	if d.err != nil {
 		return "", d.err
 	}
@@ -270,6 +281,38 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 		if (wparam >> 16) != 0 {
 			return 0
 		}
+		if d.answered != nil {
+			switch id {
+			case idcCancel, answeredCloseID:
+				permissionEndDialog.Call(hwnd, idcCancel)
+			case answeredUndoID:
+				if d.answer != nil {
+					return 1
+				}
+				var undoButton uintptr
+				if len(d.buttons) > 0 {
+					undoButton = d.buttons[0]
+				}
+				if r := answeredUndo(d.prompt, d.answered, realInputTargetOn(hwnd, undoButton, false, "Undo")); r != nil {
+					permissionKillTimer.Call(hwnd, permissionAnsweredTimerID)
+					d.answer = r
+					for _, button := range d.buttons {
+						permissionEnableWindow.Call(button, 0)
+					}
+					setFocus.Call(d.hwnd)
+					permissionSetTimer.Call(d.hwnd, permissionResultTimerID, 100, 0)
+				}
+			case permissionDetailsID:
+				d.expanded = !d.expanded
+				label := "Show details"
+				if d.expanded {
+					label = "Hide details"
+				}
+				setWindowText.Call(d.detailToggle, uintptr(unsafe.Pointer(utf16(label))))
+				d.layout(nil)
+			}
+			return 1
+		}
 		switch id {
 		case idcCancel:
 			if d.answer != nil {
@@ -313,7 +356,20 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 			}
 		}
 		return 1
+	case permissionWMOwnCues:
+		d.hideFocusCues()
+		d.cuesOwned.Store(true)
+		return 1
+	case permissionWMUpdateUIState:
+		if d.cuesOwned.Load() && wparam&0xffff == 2 && (wparam>>16)&permissionUISFHideFocus != 0 { // UIS_CLEAR
+			d.keyboardCues = true
+		}
+		return 0
 	case permissionWMClose:
+		if d.answered != nil {
+			permissionEndDialog.Call(hwnd, idcCancel)
+			return 1
+		}
 		if d.answer != nil {
 			d.closeResult()
 			return 1
@@ -329,6 +385,12 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 	case permissionWMTimer:
 		if wparam == permissionResultTimerID && d.answer != nil {
 			d.resultStep()
+			return 1
+		}
+		if wparam == permissionAnsweredTimerID {
+			if d.answeredStep() {
+				permissionEndDialog.Call(hwnd, idcCancel)
+			}
 			return 1
 		}
 		if wparam == permissionTimerID && time.Since(d.start) >= questionArmDelay*time.Millisecond {
@@ -356,6 +418,7 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 	case wmThemeChanged, wmSettingChange:
 		d.palette()
 		d.frameTheme()
+		d.retheme()
 		permissionRedraw.Call(hwnd, 0, 0, 0x0001|0x0004|0x0080) // INVALIDATE | ERASE | ALLCHILDREN
 		return 1
 	case permissionWMPaint:
@@ -396,6 +459,7 @@ func permissionDialogDispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 		d.cancelCredential()
 		permissionKillTimer.Call(hwnd, permissionTimerID)
 		permissionKillTimer.Call(hwnd, permissionResultTimerID)
+		permissionKillTimer.Call(hwnd, permissionAnsweredTimerID)
 		d.freeResources()
 		activePermissionDialog.CompareAndSwap(hwnd, 0)
 		permissionDialogs.Lock()
@@ -520,11 +584,16 @@ func (d *permissionDialog) initialize() error {
 	setFocus.Call(initial)
 	// A disabled safe default ignores Enter before the monotonic arm delay.
 	sendMessage.Call(d.hwnd, permissionDMSetDefID, uintptr(permissionDefaultButton(d.prompt, d.result)), 0)
+	d.hideFocusCues()
+	postMessage.Call(d.hwnd, permissionWMOwnCues, 0, 0)
 	if !d.result {
 		if d.prompt.OnShown != nil {
 			d.prompt.OnShown()
 		}
 		d.prompt.chime.ring() // the question is now shown; a result dialog stays silent
+		if d.prompt.Answered != nil {
+			permissionSetTimer.Call(d.hwnd, permissionAnsweredTimerID, 100, 0)
+		}
 	}
 	return nil
 }
@@ -635,7 +704,67 @@ func (d *permissionDialog) control(class, text string, style uint32, id int) (ui
 		return 0, fmt.Errorf("create permission %s control: %w", class, err)
 	}
 	sendMessage.Call(h, wmSetFont, d.fonts[0], 1)
+	if !d.keyboardCues {
+		sendMessage.Call(h, permissionWMUpdateUIState, permissionHideFocusCues, 0)
+	}
+	d.controlTheme(h, class)
 	return h, nil
+}
+
+const (
+	permissionWMChangeUIState = 0x0127
+	permissionWMUpdateUIState = 0x0128
+	// permissionHideFocusCues is MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS).
+	permissionHideFocusCues = 1 | permissionUISFHideFocus<<16
+	// permissionWMOwnCues runs after the dialog manager set its first cue
+	// state from the session's last input.
+	permissionWMOwnCues = 0x8000 + 0x46
+)
+
+// hideFocusCues hides the focus mark on the window and every control,
+// whatever the session's last input was, until the person uses the keyboard
+// in this window.
+func (d *permissionDialog) hideFocusCues() {
+	if d.keyboardCues {
+		return
+	}
+	sendMessage.Call(d.hwnd, permissionWMChangeUIState, permissionHideFocusCues, 0)
+	// A control keeps the cue state it took at creation when the window's
+	// own state is unchanged; each one is told directly.
+	child, _, _ := permissionGetWindow.Call(d.hwnd, 5) // GW_CHILD
+	for child != 0 {
+		sendMessage.Call(child, permissionWMUpdateUIState, permissionHideFocusCues, 0)
+		child, _, _ = permissionGetWindow.Call(child, 2) // GW_HWNDNEXT
+	}
+}
+
+var permissionGetWindow = user32.NewProc("GetWindow")
+
+var permissionSetWindowTheme = windows.NewLazySystemDLL("uxtheme.dll").NewProc("SetWindowTheme")
+
+// controlTheme gives an Edit's scroll bar and a combo box the system's dark
+// theme in the dark app theme. A failure keeps the light look.
+func (d *permissionDialog) controlTheme(h uintptr, class string) {
+	themes := map[string]string{"EDIT": "DarkMode_Explorer", "COMBOBOX": "DarkMode_CFD"}
+	theme, ok := themes[class]
+	if !ok || h == 0 || permissionSetWindowTheme.Find() != nil {
+		return
+	}
+	var name *uint16 // the default light theme
+	if d.dark && !d.contrast {
+		name = utf16(theme)
+	}
+	permissionSetWindowTheme.Call(h, uintptr(unsafe.Pointer(name)), 0) //unchecked: a theme that fails to load keeps the light look
+}
+
+// retheme applies controlTheme again after the app theme changed.
+func (d *permissionDialog) retheme() {
+	d.controlTheme(d.overflowControl(), "EDIT")
+	d.controlTheme(d.details, "EDIT")
+	if c := d.credential; c != nil {
+		d.controlTheme(c.key, "EDIT")
+		d.controlTheme(c.budget, "COMBOBOX")
+	}
 }
 
 // label creates a hidden STATIC that names the control created right after it.
@@ -794,6 +923,14 @@ func (d *permissionDialog) layout(suggested *rect) {
 	if permissionNeedsDismissButton(d.prompt, d.consentPair, d.result) {
 		buttonWidths = append(buttonWidths, d.px(100))
 	}
+	labels := make([]int, 0, len(buttonWidths))
+	for _, choice := range d.prompt.Choices {
+		labels = append(labels, d.measureWidth(permissionChoiceLabel(choice, d.consentPair)))
+	}
+	if len(labels) < len(buttonWidths) {
+		labels = append(labels, d.measureWidth("Cancel"))
+	}
+	buttonWidths = permissionEqualWidths(buttonWidths, labels, contentWidth, d.px(8), d.px(28))
 	positions, actionHeight := permissionButtonLayout(buttonWidths, contentWidth, d.px(8), d.px(40))
 	actionHeight += pad * 2
 	toggleHeight := 0
@@ -896,7 +1033,7 @@ func (d *permissionDialog) layout(suggested *rect) {
 	y = d.layoutCredentialForm(y, width)
 	if d.detailToggle != 0 {
 		width := max(d.measureWidth("Show details"), d.measureWidth("Hide details")) + d.px(16)
-		moveWindow.Call(d.detailToggle, uintptr(pad), uintptr(y), uintptr(width), uintptr(d.px(28)), 1)
+		d.placeButton(d.detailToggle, pad, y, width, d.px(28))
 		y += toggleHeight
 	}
 	if d.expanded {
@@ -917,9 +1054,15 @@ func (d *permissionDialog) layout(suggested *rect) {
 	if permissionNeedsDismissButton(d.prompt, d.consentPair, d.result) {
 		buttons = append(buttons, d.cancelButton())
 	}
+	if d.answered != nil && len(buttons) == 1 && len(positions) > 0 {
+		// A content dialog's one button stands in the right half of the
+		// row, as WinUI's ContentDialog places a lone Close button.
+		half := (contentWidth - d.px(8)) / 2
+		positions[0].Left, positions[0].Right = int32(contentWidth-half), int32(contentWidth)
+	}
 	for i, h := range buttons {
 		r := positions[i]
-		moveWindow.Call(h, uintptr(pad+int(r.Left)), uintptr(y+pad+int(r.Top)), uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), 1)
+		d.placeButton(h, pad+int(r.Left), y+pad+int(r.Top), int(r.Right-r.Left), int(r.Bottom-r.Top))
 	}
 	height := y + actionHeight
 	x, top := int(work.Left)+(int(work.Right-work.Left)-width-frameW)/2, int(work.Top)+(int(work.Bottom-work.Top)-height-frameH)/2
@@ -966,6 +1109,47 @@ func permissionTextBudget(maxHeight, reserved, pad, gap, detailsHeight, minimumB
 		body -= detailsHeight + gap
 	}
 	return body, body >= minimumBody
+}
+
+// permissionEqualWidths gives every button of a row of two or more the same
+// width, filling width with gap between them, when every label with its
+// padding fits that width. Otherwise it returns widths unchanged. The last
+// button takes the pixels the division leaves.
+func permissionEqualWidths(widths, labels []int, width, gap, padding int) []int {
+	n := len(widths)
+	if n < 2 || len(labels) != n {
+		return widths
+	}
+	each := (width - (n-1)*gap) / n
+	for _, label := range labels {
+		if label+padding > each {
+			return widths
+		}
+	}
+	equal := make([]int, n)
+	for i := range equal {
+		equal[i] = each
+	}
+	equal[n-1] = width - (n-1)*(each+gap)
+	return equal
+}
+
+// permissionFocusMargin is the room around a drawn button that holds its
+// keyboard focus mark: 2 px in the text colour and 1 px in the background's.
+const permissionFocusMargin = 3
+
+// placeButton moves a drawn button so its visible face covers x, y, w, h; the
+// window around it is larger by the focus mark's room. High contrast draws
+// native buttons, which take exactly the face.
+func (d *permissionDialog) placeButton(h uintptr, x, y, w, height int) {
+	if h == 0 {
+		return
+	}
+	m := 0
+	if !d.contrast {
+		m = d.px(permissionFocusMargin)
+	}
+	moveWindow.Call(h, uintptr(x-m), uintptr(y-m), uintptr(w+2*m), uintptr(height+2*m), 1)
 }
 
 // Native buttons keep their HWND, names, tab order, keyboard and default
@@ -1121,26 +1305,27 @@ func (d *permissionDialog) paint(dc uintptr) {
 	if d.card.Bottom > d.card.Top {
 		fillRect.Call(dc, uintptr(unsafe.Pointer(&d.card)), d.cardBrush)
 	}
+	if !d.contrast && d.action.Bottom > d.action.Top {
+		area, line := d.action, d.action
+		area.Bottom = r.Bottom
+		line.Bottom = line.Top + int32(max(1, d.px(1)))
+		d.fill(dc, area, d.colors.area)
+		d.fill(dc, line, d.colors.line)
+	}
 	if !d.overflow && d.requesterIcon != 0 && d.iconBounds.Bottom > d.iconBounds.Top {
 		r := d.iconBounds
 		permissionDrawIcon.Call(dc, uintptr(r.Left), uintptr(r.Top), d.requesterIcon, uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), 0, 0, 3) // DI_NORMAL
 	}
 }
 
-func (d *permissionDialog) rectangle(dc uintptr, r rect, fill, border uint32, thickness int) {
-	brush, _, _ := createSolidBrush.Call(uintptr(fill))
-	pen, _, _ := permissionCreatePen.Call(0, uintptr(max(1, d.px(thickness))), uintptr(border))
-	oldBrush, _, _ := permissionSelectObject.Call(dc, brush)
-	oldPen, _, _ := permissionSelectObject.Call(dc, pen)
-	permissionRectangle.Call(dc, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right), uintptr(r.Bottom))
-	permissionSelectObject.Call(dc, oldBrush)
-	permissionSelectObject.Call(dc, oldPen)
+func (d *permissionDialog) fill(dc uintptr, r rect, color uint32) {
+	brush, _, _ := createSolidBrush.Call(uintptr(color))
+	fillRect.Call(dc, uintptr(unsafe.Pointer(&r)), brush)
 	permissionDeleteObject.Call(brush)
-	permissionDeleteObject.Call(pen)
 }
 
 func (d *permissionDialog) isButton(h uintptr) bool {
-	if h == d.cancelButton() || h == d.detailToggle {
+	if h == d.cancelButton() || h == d.detailToggle || (d.credential != nil && h == d.credential.getKey && h != 0) {
 		return true
 	}
 	for _, b := range d.buttons {
@@ -1151,31 +1336,58 @@ func (d *permissionDialog) isButton(h uintptr) bool {
 	return false
 }
 
+// paintButton draws a button's face inside its focus room: a standard
+// button with a 1 px edge whose top or bottom side is its own colour, the
+// default answer in the accent colour with no edge, and Show details as text.
+// Corners are 4 px and smooth over the colour behind the button. The focus
+// mark shows only while the person uses the keyboard.
 func (d *permissionDialog) paintButton(draw *permissionCustomDraw) {
-	fill, border, ink := d.colors.button, d.colors.border, d.ink
+	c := d.colors
+	fill, ink := c.button, d.ink
+	top, side, bottom := c.edgeTop, c.edge, c.edgeBottom
 	link := draw.Header.From == d.detailToggle
+	behind := d.bgColor
+	var area rect
+	getWindowRect.Call(draw.Header.From, uintptr(unsafe.Pointer(&area)))
+	origin := struct{ X, Y int32 }{area.Left, area.Top}
+	permissionScreenToClient.Call(d.hwnd, uintptr(unsafe.Pointer(&origin)))
+	if d.action.Bottom > d.action.Top && origin.Y >= d.action.Top {
+		behind = c.area
+	}
 	enabled, _, _ := permissionIsEnabled.Call(draw.Header.From)
 	state, _, _ := sendMessage.Call(draw.Header.From, permissionButtonGetState, 0, 0)
-	if draw.State&0x40 != 0 {
-		fill = d.colors.hover
-	}
-	if state&4 != 0 {
-		fill = d.colors.pressed
-	}
-	if enabled == 0 {
-		fill, ink = d.colors.disabled, d.colors.disabledText
+	hot, down := draw.State&0x40 != 0, state&4 != 0
+	switch {
+	case down:
+		fill = c.pressed
+	case hot:
+		fill = c.hover
 	}
 	defaultID, _, _ := sendMessage.Call(d.hwnd, permissionDMGetDefID, 0, 0)
-	thickness := 1
-	if enabled != 0 && (defaultID&0xffff) == draw.Header.ID {
-		fill, border, ink = d.colors.accent, d.colors.accent, d.colors.accentText
-		thickness = 2
+	switch {
+	case enabled == 0:
+		fill, ink = c.disabled, c.disabledText
+		top, bottom = side, side
+	case (defaultID & 0xffff) == draw.Header.ID:
+		fill, ink = c.accent, c.accentText
+		if down {
+			fill = c.accentPressed
+		} else if hot {
+			fill = c.accentHover
+		}
+		top, side, bottom = fill, fill, fill
 	}
+	d.fill(draw.DC, draw.Bounds, behind)
+	m := int32(d.px(permissionFocusMargin))
+	face := draw.Bounds
+	face.Left += m
+	face.Top += m
+	face.Right -= m
+	face.Bottom -= m
 	if link {
-		fillRect.Call(draw.DC, uintptr(unsafe.Pointer(&draw.Bounds)), d.background)
-		ink = d.colors.link
+		ink = c.link
 	} else {
-		d.rectangle(draw.DC, draw.Bounds, fill, border, thickness)
+		d.face(draw.DC, face, fill, top, side, bottom, behind)
 	}
 	old, _, _ := permissionSelectObject.Call(draw.DC, d.fonts[0])
 	defer permissionSelectObject.Call(draw.DC, old)
@@ -1184,7 +1396,7 @@ func (d *permissionDialog) paintButton(draw *permissionCustomDraw) {
 	length, _, _ := getWindowTextLength.Call(draw.Header.From)
 	text := make([]uint16, length+1)
 	getWindowText.Call(draw.Header.From, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)))
-	r := draw.Bounds
+	r := face
 	r.Left += int32(d.px(8))
 	r.Right -= int32(d.px(8))
 	format := uintptr(0x0001 | 0x0004 | 0x0020 | 0x0800)
@@ -1192,15 +1404,90 @@ func (d *permissionDialog) paintButton(draw *permissionCustomDraw) {
 		format &^= 0x0001 // Keep native Button identity; draw its compact label left-aligned.
 	}
 	permissionDrawText.Call(draw.DC, uintptr(unsafe.Pointer(&text[0])), length, uintptr(unsafe.Pointer(&r)), format)
-	if focus, _, _ := permissionGetFocus.Call(); focus == draw.Header.From {
-		r = draw.Bounds
-		inset := int32(d.px(4))
-		r.Left += inset
-		r.Top += inset
-		r.Right -= inset
-		r.Bottom -= inset
-		permissionDrawFocus.Call(draw.DC, uintptr(unsafe.Pointer(&r)))
+	cues, _, _ := sendMessage.Call(draw.Header.From, permissionWMQueryUIState, 0, 0)
+	if focus, _, _ := permissionGetFocus.Call(); focus == draw.Header.From && cues&permissionUISFHideFocus == 0 {
+		outer := int32(max(2, d.px(2)))
+		ring := draw.Bounds
+		d.frame(draw.DC, ring, outer, d.ink)
+		ring.Left += outer
+		ring.Top += outer
+		ring.Right -= outer
+		ring.Bottom -= outer
+		d.frame(draw.DC, ring, int32(max(1, d.px(1))), behind)
 	}
+}
+
+const (
+	permissionWMQueryUIState = 0x0129
+	permissionUISFHideFocus  = 0x1
+)
+
+var permissionScreenToClient = user32.NewProc("ScreenToClient")
+
+// frame draws a rectangle's outline of thickness t.
+func (d *permissionDialog) frame(dc uintptr, r rect, t int32, color uint32) {
+	for _, side := range []rect{
+		{r.Left, r.Top, r.Right, r.Top + t}, {r.Left, r.Bottom - t, r.Right, r.Bottom},
+		{r.Left, r.Top, r.Left + t, r.Bottom}, {r.Right - t, r.Top, r.Right, r.Bottom},
+	} {
+		d.fill(dc, side, color)
+	}
+}
+
+// face draws a button face with 4 px corners. Each corner pixel mixes the
+// colour behind, the edge and the fill by how much of it the rounded outline
+// covers, sampled 8 by 8.
+func (d *permissionDialog) face(dc uintptr, r rect, fill, top, side, bottom, behind uint32) {
+	t := int32(max(1, d.px(1)))
+	d.fill(dc, r, fill)
+	d.fill(dc, rect{r.Left, r.Top, r.Left + t, r.Bottom}, side)
+	d.fill(dc, rect{r.Right - t, r.Top, r.Right, r.Bottom}, side)
+	d.fill(dc, rect{r.Left, r.Top, r.Right, r.Top + t}, top)
+	d.fill(dc, rect{r.Left, r.Bottom - t, r.Right, r.Bottom}, bottom)
+	radius := d.px(4)
+	w, h := int(r.Right-r.Left), int(r.Bottom-r.Top)
+	if w < 2*radius || h < 2*radius {
+		return
+	}
+	outer, inner := float64(radius*radius), float64((radius-int(t))*(radius-int(t)))
+	for y := 0; y < radius; y++ {
+		for x := 0; x < radius; x++ {
+			var out, rim int
+			for i := 0; i < 64; i++ {
+				dx := float64(radius) - float64(x) - (float64(i%8)+0.5)/8
+				dy := float64(radius) - float64(y) - (float64(i/8)+0.5)/8
+				switch q := dx*dx + dy*dy; {
+				case q > outer:
+					out++
+				case q > inner:
+					rim++
+				}
+			}
+			for k := 0; k < 4; k++ {
+				px, py, edge := x, y, top
+				if k&1 != 0 {
+					px = w - 1 - x
+				}
+				if k&2 != 0 {
+					py, edge = h-1-y, bottom
+				}
+				c := permissionMix(behind, edge, fill, out, rim)
+				permissionSetPixel.Call(dc, uintptr(int(r.Left)+px), uintptr(int(r.Top)+py), uintptr(c))
+			}
+		}
+	}
+}
+
+var permissionSetPixel = gdi32.NewProc("SetPixelV")
+
+// permissionMix weighs three colours by out, rim and the rest of 64 samples.
+func permissionMix(behind, edge, fill uint32, out, rim int) uint32 {
+	var c uint32
+	for shift := 0; shift < 24; shift += 8 {
+		ch := func(v uint32) int { return int(v >> shift & 255) }
+		c |= uint32((ch(behind)*out+ch(edge)*rim+ch(fill)*(64-out-rim)+32)/64) << shift
+	}
+	return c
 }
 
 func (d *permissionDialog) freeResources() {

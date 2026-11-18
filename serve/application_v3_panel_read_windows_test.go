@@ -361,6 +361,7 @@ func panelPageKeepsNeverAllow(t *testing.T, members []string) {
 			t.Fatal(err)
 		}
 		policy, err := rights.LoadDecisionPolicy(file, actions)
+		closePolicyAtCleanup(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"runtime"
 	"slices"
@@ -184,7 +185,7 @@ func recaptureProgramKeepImage(ctx context.Context, source applicationV3Source) 
 			return nil, errors.Join(err, held.Close())
 		}
 	} else if source.ImageSHA256 != "" {
-		hash, err := registryHeldImageSHA256(ctx, held)
+		hash, err := oasetup.RegistryHeldImageSHA256(ctx, held)
 		if err != nil {
 			return nil, errors.Join(err, held.Close())
 		}
@@ -614,6 +615,11 @@ func (d *applicationDirectory) removeProgramSelfRegistered(ctx context.Context, 
 		return errors.New("registration: stale Remove answer")
 	}
 	removal := selfProgramRemoval{key: key, question: question, revision: before.Revision, source: source, removing: mark.Removing}
+	if d.allowsRemoved != nil {
+		if err := d.allowsRemoved("", source.Program); err != nil {
+			return fmt.Errorf("registration: the removed app's waiting Allows were not released: %w", err)
+		}
+	}
 	p := d.hostBindingOwner.Load()
 	held, err := d.markProgramRemoving(ctx, p, &removal, admit)
 	owners := make(map[string]*hostRemoval, len(held))

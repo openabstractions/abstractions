@@ -302,6 +302,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait RecoverableAcceptance
   type Error
   fn get_history_window(&self) -> ::std::result::Result<HistoryWindow, Self::Error>
@@ -327,6 +331,9 @@ pub struct OperationControlClient<T>
   pub fn transport(&self) -> &T
   pub fn follow_work_pages(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<WorkObservation,CallError<T::Error>>> + '_
   pub fn follow_job_pages(&self, identity: RequestIdentity, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<WorkObservation,CallError<T::Error>>> + '_
+  pub fn children_pages(&self, parent: RequestIdentity) -> impl ::std::iter::Iterator<Item
+  pub fn children_items(&self, parent: RequestIdentity) -> impl ::std::iter::Iterator<Item
+  pub fn children_all(&self, parent: RequestIdentity) -> ::std::result::Result<::std::vec::Vec<OperationSnapshot>, ListError<CallError<T::Error>, InventoryPage>>
 pub trait JobInventory
   type Error
   fn list_work(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<InventoryPage, Self::Error>
@@ -334,7 +341,10 @@ pub trait JobInventory
 pub struct JobInventoryClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_inventory_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<InventoryObservation,CallError<T::Error>>> + '_
+  pub fn observe_inventory_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<InventoryObservation,ListError<CallError<T::Error>,InventoryObservation>>> + '_
+  pub fn list_work_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_work_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_work_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<OperationSnapshot>, ListError<CallError<T::Error>, InventoryPage>>
 pub trait JobOperator
   type Error
   fn list_account_work(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<InventoryPage, Self::Error>
@@ -347,7 +357,13 @@ pub trait JobOperator
 pub struct JobOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_account_inventory_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<InventoryObservation,CallError<T::Error>>> + '_
+  pub fn observe_account_inventory_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<InventoryObservation,ListError<CallError<T::Error>,InventoryObservation>>> + '_
+  pub fn list_account_work_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_account_work_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_account_work_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<OperationSnapshot>, ListError<CallError<T::Error>, InventoryPage>>
+  pub fn list_account_units_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_account_units_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_account_units_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<WorkUnit>, ListError<CallError<T::Error>, WorkUnitPage>>
 pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_request_identity_document(v: &RequestIdentity) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_request_identity_document(data: &[u8]) -> ::std::result::Result<RequestIdentity, Refusal>

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/openabstractions/abstraction-identity/remote"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,7 @@ func waitingNoticeTag(actor messageActor, to string) string {
 }
 
 // noticePoster names the sender in a waiting notice's tag: the local
-// sender's program, or the paired computer's remote subject.
+// sender's program, or the paired PC's remote subject.
 func noticePoster(actor messageActor) string {
 	if actor.Remote != nil {
 		return remote.SubjectPrefix + actor.Remote.PeerKey
@@ -56,7 +57,7 @@ func noticePoster(actor messageActor) string {
 	return actor.Program
 }
 
-// pairedNoticeName is a name a paired computer reports, as a notice shows
+// pairedNoticeName is a name a paired PC reports, as a notice shows
 // it: no quotes or invisible characters, at most 40 characters.
 func pairedNoticeName(name string) string {
 	clean := []rune(asks.CleanChatTitle(nativeMessageHeader(name)))
@@ -129,7 +130,7 @@ func (h *applicationsHost) progressSenderNotice(ctx context.Context, key string,
 	}
 	// A paired sender has no program here: the runtime posts the notice
 	// under its own right, naming the app and the computer, at most one per
-	// receiving app an hour, so paired computers cannot spend the runtime's
+	// receiving app an hour, so paired PCs cannot spend the runtime's
 	// notification budget.
 	post := h.postSenderNotice
 	if n.SenderProgram == "" {
@@ -193,7 +194,7 @@ func (s *messageStore) reserveReceiverNotice(ctx context.Context, account, progr
 	err := cas.ChangeLimitContext(ctx, filepath.Join(s.dir, "notices", messageDigest(account+"\x00"+program)+".json"), 8192, func(raw []byte) ([]byte, error) {
 		if raw != nil {
 			var old receiverNoticeReservation
-			if err := messageStoredJSON(raw, &old); err != nil || old.Profile != "messages-receiver-notice@1" || old.Account != account || old.Notice.ReceiverProgram != program || !agentHex(old.Key, 32) || !agentHex(old.Token, 24) || old.At <= 0 || old.Until-old.At != int64(time.Hour/time.Millisecond) || !asks.ValidNotificationRequest(old.Notice.Request) {
+			if err := messageStoredJSON(raw, &old); err != nil || old.Profile != "messages-receiver-notice@1" || old.Account != account || old.Notice.ReceiverProgram != program || !oasetup.AgentHex(old.Key, 32) || !oasetup.AgentHex(old.Token, 24) || old.At <= 0 || old.Until-old.At != int64(time.Hour/time.Millisecond) || !asks.ValidNotificationRequest(old.Notice.Request) {
 				return nil, errors.New("messages: invalid receiver notice reservation")
 			}
 			if old.Key == key && old.Token == token {
@@ -257,7 +258,7 @@ func (h *applicationsHost) receiverRunning(ctx context.Context, program string) 
 	// An unexpired native presence conservatively suppresses the notice. The
 	// established presence owner expires/revokes it; this check creates none.
 	for _, lease := range d.instances {
-		if !lease.expiredAt(d.now()) && samePrograms(lease.owner.Program, program) {
+		if !lease.expiredAt(d.now()) && oasetup.SamePrograms(lease.owner.Program, program) {
 			return true, nil
 		}
 	}
@@ -277,7 +278,7 @@ func (h *applicationsHost) receiverNoticeRunning(ctx context.Context, program, c
 	present, watchOnly := false, true
 	if messageCanonicalChatContext(contextName) {
 		for _, lease := range d.instances {
-			if !lease.expiredAt(d.now()) && samePrograms(lease.owner.Program, program) && d.messageContextOpenLocked(lease.application, contextName) {
+			if !lease.expiredAt(d.now()) && oasetup.SamePrograms(lease.owner.Program, program) && d.messageContextOpenLocked(lease.application, contextName) {
 				d.unlock()
 				return true, nil
 			}
@@ -286,7 +287,7 @@ func (h *applicationsHost) receiverNoticeRunning(ctx context.Context, program, c
 		return false, nil
 	}
 	for _, lease := range d.instances {
-		if !lease.expiredAt(d.now()) && samePrograms(lease.owner.Program, program) {
+		if !lease.expiredAt(d.now()) && oasetup.SamePrograms(lease.owner.Program, program) {
 			present = true
 			watchOnly = watchOnly && messageReceivesOnlyWhileWatching(lease.application)
 		}
@@ -301,10 +302,12 @@ func (h *applicationsHost) receiverNoticeRunning(ctx context.Context, program, c
 // messageApplicationTitle is the person-facing name of a registered
 // application: its registered title, or its name when it has none.
 func (d *applicationDirectory) messageApplicationTitle(ctx context.Context, name string) string {
+	d.refreshMarkedPublishers(ctx, func(registered, _ string) bool { return registered == name })
 	if d != nil && d.lock(ctx) {
 		descriptor, ok := d.descriptors[name]
+		title := d.titledDisplayLocked(descriptor)
 		d.unlock()
-		if title := strings.TrimSpace(descriptor.Title); ok && title != "" {
+		if ok && title != "" {
 			return truncateTitle(title)
 		}
 	}
@@ -320,7 +323,7 @@ func (h *applicationsHost) messageNoticeSender(ctx context.Context, actor messag
 			program = "An app"
 		}
 		if peer == "" {
-			peer = "a paired computer"
+			peer = "a paired PC"
 		}
 		return program + " on " + peer
 	}
@@ -544,7 +547,7 @@ func (h *applicationsHost) closeMessageNotice(ctx context.Context, key, token st
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !samePrograms(poster, program) {
+		if !oasetup.SamePrograms(poster, program) {
 			return errors.New("messages: notification owner changed")
 		}
 		return nil

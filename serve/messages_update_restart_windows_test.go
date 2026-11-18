@@ -20,10 +20,7 @@ import (
 
 func TestMessagesForeignReplacementAtSamePathDoesNotReadWaitingMail(t *testing.T) {
 	identity.IdentityTestTrust(t, map[string]identity.Code{})
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -100,10 +97,7 @@ func TestMessagesChatsSurviveIntegrationUpdateAndRuntimeRestart(t *testing.T) {
 }
 
 func testMessagesChatsSurviveUpdate(t *testing.T, signed bool) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +138,6 @@ func testMessagesChatsSurviveUpdate(t *testing.T, signed bool) {
 	if err := os.WriteFile(staged, updateData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run.d.agentCompanionProducer = &agentCompanionFixture{}
 	run.d.agentExcluded = func(_ context.Context, program, key string) (bool, error) {
 		return identity.SameFile(program, source)
 	}
@@ -236,10 +229,7 @@ func testMessagesChatsSurviveUpdate(t *testing.T, signed bool) {
 
 func TestChangedAllowResumesEnrollmentAfterPinRestart(t *testing.T) {
 	identity.IdentityTestTrust(t, map[string]identity.Code{})
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

@@ -9,8 +9,9 @@ import (
 	"os/user"
 
 	config "github.com/openabstractions/abstraction-config/go/service"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
@@ -66,10 +67,10 @@ func main() {
 		if ownerErr != nil {
 			panic(ownerErr)
 		}
-		var candidates []resolution.Candidate
+		var candidates []resolverhost.Candidate
 		for i, capability := range []string{"logging", "config", "router"} {
 			contract := []string{"sink", "reader", "router"}[i]
-			candidates = append(candidates, resolution.Candidate{Ready: true, Reference: wire.ServiceReference{
+			candidates = append(candidates, resolverhost.Candidate{Ready: true, Reference: wire.ServiceReference{
 				Provider: "facade-fixture", Capability: "abstraction." + capability,
 				Contract: "abstraction." + capability + "/" + contract + "@1",
 				Scope:    wire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: os.Args[3+i],
@@ -82,11 +83,11 @@ func main() {
 		history := candidates[0]
 		history.Reference.Contract = "abstraction.logging/reader@1"
 		candidates = append(candidates, history)
-		catalog, catalogErr := resolution.New(candidates)
+		catalog, catalogErr := resolverhost.New(candidates)
 		if catalogErr != nil {
 			panic(catalogErr)
 		}
-		host, err = resolution.Listen(os.Args[2], catalog, func(peer *identity.Peer, _ wire.ServiceReference) bool {
+		host, err = resolverhost.Listen(os.Args[2], catalog, func(peer *identity.Peer, _ wire.ServiceReference) bool {
 			subject, err := identity.SubjectOf(peer, identity.Need{User: listen.Program.User})
 			return err == nil && subject.Account == owner.Uid
 		})

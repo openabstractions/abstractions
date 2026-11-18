@@ -7,8 +7,8 @@ import (
 	"io"
 )
 
-// Other installed platforms own presenter activation through their user units.
-func activateInstalledPresenter(context.Context, io.Writer) error { return nil }
+// startedPresenter starts nothing: the user units keep the presenter.
+func startedPresenter(context.Context, io.Writer, io.Writer) error { return nil }
 
 // desktopShellElevated is false where OA starts no Presenter through a
 // desktop shell.

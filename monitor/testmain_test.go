@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"os"
 	"testing"
 	"time"
@@ -10,8 +11,8 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"github.com/openabstractions/abstractions/monitor/internal/durabletemp"
-	"github.com/openabstractions/abstractions/monitor/internal/personfolders"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -48,6 +49,8 @@ func TestMain(m *testing.M) { os.Exit(xpcMain(func() int { return runTests(m) })
 // runTests is TestMain's body, run inside the XPC job on macOS under the
 // oa_xpctest build.
 func runTests(m *testing.M) int {
+	// No test reads the engine packages installed on this machine.
+	product.ReadNoInstalledPackages()
 	if err := os.Setenv("ABSTRACTION_RUNTIME_ENDPOINT", unservedRuntimeEndpoint); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -57,14 +60,12 @@ func runTests(m *testing.M) int {
 	installedRecords = func() map[string]string { return map[string]string{} }
 	nativeApplicationNamesRead = func(context.Context) (map[string]bool, error) { return map[string]bool{}, nil }
 	// The install drive has room until a test says otherwise; no test reads
-	// this computer's free space.
+	// this PC's free space.
 	setupInstallDisk = func() (string, uint64, error) { return "C:", 400 << 30, nil }
-	// No agent connection is enrolled until a test says so.
-	integrationEnrolledImage = func(context.Context, setup.AgentParty) (agentImage, bool) { return nil, false }
-	// No app declares its official program until a test says so.
-	setupDeclaredHosts = func(context.Context, setup.Catalog) map[setup.AppID]setup.OfficialProgram { return nil }
-	// No registered app declares a model need until a test says so.
-	setupDeclaredNeeds = func(context.Context, string) ([]string, error) { return nil, nil }
+	// The runtime reads below answer from the named stand-ins until a test
+	// sets its own; defaultStandInFiles lists the files that rely on them.
+	setupDeclaredHosts = standInNoDeclaredHosts
+	setupDeclaredNeeds = standInNoDeclaredNeeds
 	temp, err := durabletemp.Enter()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -80,6 +81,29 @@ func runTests(m *testing.M) int {
 	personfolders.Leave(person)
 	durabletemp.Leave(temp)
 	return code
+}
+
+// standInNoDeclaredHosts answers that no app declares its official program,
+// in the runtime's place.
+func standInNoDeclaredHosts(context.Context, setup.Catalog) map[setup.AppID]setup.OfficialProgram {
+	return nil
+}
+
+// standInNoDeclaredNeeds answers that no registered app declares a model
+// need, in the runtime's place.
+func standInNoDeclaredNeeds(context.Context, string) ([]string, error) { return nil, nil }
+
+// defaultStandInFiles are the test files that read a Panel page a person sees
+// through the stand-ins above without setting their own. A test there checks
+// rows against these answers, never against the runtime's.
+// scripts/standin_count.py keeps this list complete, and its length only
+// falls.
+var defaultStandInFiles = []string{
+	"setup_adopter_assets_test.go",
+	"setup_inspection_test.go",
+	"setup_native_archive_no_remove_test.go",
+	"setup_overview_test.go",
+	"setup_page_test.go",
 }
 
 // testPerson holds the per-user folders of a test without its own stand-in.
@@ -99,9 +123,7 @@ func TestATestWithoutAFixtureReachesNoPersonFolder(t *testing.T) {
 	}
 }
 
-// A test without a fixture finds no runtime; with the rule writer left at its
-// production default, a confirmed registration reports that it could not
-// record the Panel's read and writes nowhere.
+// A test without a fixture finds no runtime.
 func TestATestWithoutAFixtureReachesNoRuntime(t *testing.T) {
 	if got := os.Getenv("ABSTRACTION_RUNTIME_ENDPOINT"); got != unservedRuntimeEndpoint {
 		t.Fatalf("ABSTRACTION_RUNTIME_ENDPOINT is %q", got)
@@ -110,8 +132,5 @@ func TestATestWithoutAFixtureReachesNoRuntime(t *testing.T) {
 	defer cancel()
 	if _, err := panelMachine().ObserveCaller(ctx); err == nil {
 		t.Fatal("the default Panel lookup reached a runtime")
-	}
-	if err := (panelApplicationReads{}).allowPanelRead(ctx, "example"); err == nil {
-		t.Fatal("the default rule writer reached a runtime")
 	}
 }

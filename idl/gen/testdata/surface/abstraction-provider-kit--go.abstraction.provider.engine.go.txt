@@ -116,6 +116,7 @@ type EngineBuild struct
   Bundle *PackageArchive
   Excluded []string
   Review string
+  Requires map[string]string
 type ArgumentGroup struct
   Words []string
 type PartShape struct
@@ -147,6 +148,8 @@ type EngineManifest struct
   Folders map[string]string
   EngineIDs []string
   Title string
+  PackageFiles map[string]string
+  Uses []string
 func Encode(v *EngineManifest) []byte
 type Refusal struct
   Word string

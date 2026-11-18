@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // linuxDevStore keeps development keys as files in folder: <key-id>.pem,
@@ -179,18 +181,54 @@ func (linuxDevStore) signingLine(cert string) string {
 }
 
 // devPkexec is the pkexec program elevateSelf uses; tests replace it.
-var devPkexec = func() (string, error) { return exec.LookPath("pkexec") }
+var devPkexec = func() (string, error) {
+	const pkexec = "/usr/bin/pkexec"
+	if _, err := os.Stat(pkexec); err != nil {
+		return "", err
+	}
+	return pkexec, nil
+}
 
-// elevateSelf runs this program with args as root through pkexec and waits
-// for it. Without pkexec it names the two commands that do the same.
+// devSelf is this program's path; tests replace it.
+var devSelf = os.Executable
+
+// writableChain reports the first of program and its folders up to the
+// root that this account can write, or "". A path the account owns counts
+// as writable whatever its mode, since the owner can change the mode.
+func writableChain(program string) string {
+	uid := uint32(os.Getuid())
+	for p := filepath.Clean(program); ; p = filepath.Dir(p) {
+		var st unix.Stat_t
+		if unix.Access(p, unix.W_OK) == nil || (unix.Lstat(p, &st) == nil && st.Uid == uid) {
+			return p
+		}
+		if p == filepath.Dir(p) {
+			return ""
+		}
+	}
+}
+
+// elevateSelf runs this program with args as root through /usr/bin/pkexec
+// and waits for it. Without pkexec, or when this account can write the
+// program or one of its folders, it runs nothing and names an installation
+// owned by root as the way to run the step; without pkexec it prints the
+// sudo line that does the same.
 func elevateSelf(args []string) error {
-	self, err := os.Executable()
+	self, err := devSelf()
 	if err != nil {
 		return err
 	}
+	quoted := make([]string, 0, len(args)+1)
+	for _, a := range append([]string{self}, args...) {
+		quoted = append(quoted, shellQuote(a))
+	}
+	line := "sudo " + strings.Join(quoted, " ")
+	if p := writableChain(self); p != "" {
+		return fmt.Errorf("this account can write %s, so the step does not run as root from this copy of OpenAbstractions; run it from an installation owned by root", p)
+	}
 	pkexec, err := devPkexec()
 	if err != nil {
-		return errors.New("pkexec is not installed: run openabstractions dev trust --publisher <name> --entry-file <path>, then sudo openabstractions dev write-entry <path>")
+		return fmt.Errorf("/usr/bin/pkexec is not installed: run %s", line)
 	}
 	cmd := exec.Command(pkexec, append([]string{self}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr

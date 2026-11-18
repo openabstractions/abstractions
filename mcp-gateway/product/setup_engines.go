@@ -31,79 +31,126 @@ var setupEnginePackages = func() map[string]json.RawMessage {
 	return packages
 }()
 
+// setupEngine is one Setup engine row of setup_engines.json: the package's
+// install declaration, its pin component, the provider name its models are
+// offered under when that differs, and the captions Setup's plan shows.
 type setupEngine struct {
-	Component        string
-	ChoiceTitle      string
-	ComponentTitle   string
-	ModelRequirement string
-	Package          string
+	Component  string `json:"component"`
+	ModelsHost string `json:"models_host"`
+	// Upstream are the publisher facts of the engine the package runs when
+	// the package is the runtime it runs on; Setup shows them in place of
+	// the package's own.
+	Upstream         *SetupUpstream `json:"upstream,omitempty"`
+	ChoiceTitle      string         `json:"choice_title"`
+	ComponentTitle   string         `json:"component_title"`
+	ModelRequirement string         `json:"model_requirement"`
+	Package          string         `json:"-"`
 	// The install declaration Setup reads for this engine's package, by
 	// the package's install identity (SetupEngineInstall).
-	Install EngineInstall
+	Install EngineInstall `json:"install"`
 }
 
 // EngineInstall is how Setup installs one engine package, declared beside
 // its Catalog entry. Setup's code reads these fields and names no engine.
 type EngineInstall struct {
 	// Identity is the package's install_identity.
-	Identity string
+	Identity string `json:"identity"`
 	// Feature is the installed OA engine feature the package needs before
 	// any download or install step, by its Setup choice ID.
-	Feature string
+	Feature string `json:"feature"`
 	// Root is the install folder below the account's data folder, a slash
 	// path in which {version} is the package version; empty is Setup's
 	// default, OpenAbstractions/apps/<identity>/<version>.
-	Root string
+	Root string `json:"root"`
 	// FolderRule is a closed rule name the install folder must meet:
 	// "short-batch-folder" for an engine started through a batch file whose
 	// GPU libraries need a short folder. Empty is none.
-	FolderRule string
+	FolderRule string `json:"folder_rule"`
 	// StagedInstall is a closed handler name for a package whose install
 	// runs through its provider after the download is staged:
 	// "provider-runtime". Empty is the portable archive handler alone.
-	StagedInstall string
+	StagedInstall string `json:"staged_install"`
 	// ReadinessCheck is a closed check name for a package whose receipt
 	// alone does not show it installed: "provider-registration" means
 	// Setup counts it installed once its provider's registration is ready.
 	// Empty is none.
-	ReadinessCheck string
+	ReadinessCheck string `json:"readiness_check"`
 	// Selection is a closed word for who holds the engine's package
 	// selection and picture models: "provider-selection" means the
 	// provider's own setup program (its ProviderComponents program) holds
 	// them, and Setup checks, activates and configures the package and
 	// stages each picture model through that program. Empty is Setup's own
 	// journal alone.
-	Selection string
+	Selection string `json:"selection"`
 	// PictureOffers is a closed word for how Setup presents the engine's
 	// picture sets: "separate-toggles" means each offered set is a toggle
 	// of its own, a ready one stands without the starter, and the account's
 	// picture default follows the set the engine's registration serves.
 	// Empty is one starter set with offers staged beside it.
-	PictureOffers string
+	PictureOffers string `json:"picture_offers"`
 }
 
-var setupEngines = map[string]setupEngine{
-	Lemonade: {
-		Install:          EngineInstall{Identity: "lemonade", Feature: "lemonade", Selection: "provider-selection"},
-		Component:        "lemonade-engine",
-		ChoiceTitle:      "Lemonade (OA build)",
-		ComponentTitle:   "Lemonade (OA build)",
-		ModelRequirement: "Download and verify an image model, then configure Lemonade for local pictures",
-	},
-	TheNoise: {
-		Install:          EngineInstall{Identity: "tn", Feature: "thenoise", Root: "OA/e/tn/{version}", FolderRule: "short-batch-folder", ReadinessCheck: "provider-registration"},
-		Component:        "thenoise-engine",
-		ChoiceTitle:      "Run TheNoise pictures locally (CPU)",
-		ComponentTitle:   "TheNoise local image engine (processor)",
-		ModelRequirement: "Review the separate picture model and configure TheNoise for CPU pictures",
-	},
-	Diffusers: {
-		Install:          EngineInstall{Identity: "pt", Feature: "pytorch", Root: "OA/e/pt/{version}/i", StagedInstall: "provider-runtime", PictureOffers: "separate-toggles"},
-		Component:        "pytorch-engine",
-		ChoiceTitle:      "Run PyTorch pictures locally (Strix Halo)",
-		ComponentTitle:   "PyTorch 2.11.0 with ROCm 7.13.0 and CPython 3.12.10 (Windows x64, gfx1151)",
-		ModelRequirement: "Review the separate picture model and configure PyTorch on Strix Halo",
-	},
+// The Setup engine rows, by provider name, as the engine packages declare
+// them for Setup.
+//
+//go:embed setup_engines.json
+var setupEnginesJSON []byte
+
+var setupEngines = func() map[string]setupEngine {
+	var engines map[string]setupEngine
+	if err := json.Unmarshal(setupEnginesJSON, &engines); err != nil {
+		panic(err)
+	}
+	return engines
+}()
+
+// SetupPictureProvider is the provider of the Setup engine whose package
+// installs through its provider after staging ("provider-runtime"), the
+// picture engine Setup's plan offers first.
+func SetupPictureProvider() string {
+	for provider, engine := range setupEngines {
+		if engine.Install.StagedInstall == "provider-runtime" {
+			return provider
+		}
+	}
+	return ""
+}
+
+// SetupUpstream is an adopted engine's publisher, licence and source.
+type SetupUpstream struct {
+	Publisher string `json:"publisher"`
+	License   string `json:"license"`
+	Source    string `json:"source"`
+}
+
+// SetupUpstreams are the Setup engines' upstream facts by Setup choice ID.
+func SetupUpstreams() map[string]SetupUpstream {
+	upstreams := map[string]SetupUpstream{}
+	for _, engine := range setupEngines {
+		if engine.Upstream != nil && engine.Install.Feature != "" {
+			upstreams[engine.Install.Feature] = *engine.Upstream
+		}
+	}
+	return upstreams
+}
+
+// SetupStagedComponents are the components of the Setup engines whose
+// install runs through their provider after the download is staged.
+func SetupStagedComponents() []string {
+	components := []string{}
+	for _, engine := range setupEngines {
+		if engine.Install.StagedInstall == "provider-runtime" && engine.Component != "" {
+			components = append(components, engine.Component)
+		}
+	}
+	slices.Sort(components)
+	return components
+}
+
+// SetupModelsHost is the provider name provider's models are offered under
+// when its row names one, else empty.
+func SetupModelsHost(provider string) string {
+	return setupEngines[provider].ModelsHost
 }
 
 // SetupEngine returns the compiled captions and release package declaration

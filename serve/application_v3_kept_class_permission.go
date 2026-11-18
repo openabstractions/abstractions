@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"slices"
 	"strings"
 
@@ -95,7 +96,7 @@ func keptClassRequestsOffered(m *registrationwire.Manifest) bool {
 // keptClassDeclaredRaw decodes a stored manifest and reports whether it asks
 // for the kept-class permission for command in class.
 func keptClassDeclaredRaw(raw []byte, command, class string) bool {
-	current, _ := applicationV3RetainedManifest(raw)
+	current, _ := oasetup.ApplicationV3RetainedManifest(raw)
 	m, err := registrationwire.DecodeManifest(current)
 	parsed, known := appmodel.ParseCommandClass(class)
 	return err == nil && known && keptClassCommand(m, command, parsed)
@@ -104,7 +105,7 @@ func keptClassDeclaredRaw(raw []byte, command, class string) bool {
 type keptClassEnrollment struct {
 	agent         applicationAgentAdmission
 	host          catalogueHostRecord
-	image, helper *heldApplicationManifest
+	image, helper *oasetup.HeldApplicationManifest
 	binding       *catalogueBindingHold
 }
 
@@ -173,7 +174,7 @@ func (d *applicationDirectory) holdKeptClassEnrollment(ctx context.Context, agen
 		}
 		scope.image = scope.binding.vendor
 	}
-	scope.helper, err = openHeldApplicationImage(ctx, fileid.Self, agent.Image.Program)
+	scope.helper, err = oasetup.OpenHeldApplicationImage(ctx, fileid.Self, agent.Image.Program)
 	if err != nil {
 		return keptClassEnrollment{}, errors.Join(err, scope.close())
 	}
@@ -258,12 +259,12 @@ func (g *applicationV3Gateway) keptClassAuthorization(ctx context.Context, c app
 		}
 		return ctx.Err()
 	}
-	r := applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: k.manifest.Title, program: k.program, revision: k.revision, instance: call.Instance, tool: call.Tool, key: key, bodyDigest: applicationV3BodyDigest(body), method: "Call", class: v.class, context: v.context, replay: replay, recheck: locked, manifestRestricted: true}
+	r := applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: g.targetTitle(ctx, k), program: k.program, revision: k.revision, instance: call.Instance, tool: call.Tool, key: key, bodyDigest: applicationV3BodyDigest(body), method: "Call", class: v.class, context: v.context, replay: replay, recheck: locked, manifestRestricted: true}
 	if k.keepIdentity == "" || v.class != appmodel.CommandClassEdit {
 		return g.asks.applicationV3OneCall(ctx, r)
 	}
 	agent, ok, err := g.directory.captureApplicationAgent(ctx, c.peer, catalogueAgentApplication)
-	if err != nil || !ok || !samePrograms(agent.Image.Program, c.subject.Program) {
+	if err != nil || !ok || !oasetup.SamePrograms(agent.Image.Program, c.subject.Program) {
 		return g.asks.applicationV3OneCall(ctx, r)
 	}
 	target := grants.KeptApplicationClassTarget{Application: k.manifest.Name, Keep: k.keepIdentity, Command: call.Tool, Class: v.class.String(), Enrollment: agent.Enrollment.Revision}
@@ -284,7 +285,7 @@ func (g *applicationV3Gateway) keptClassAuthorization(ctx context.Context, c app
 	if quiet := result.recheck; quiet != nil {
 		result.recheck = func(ctx context.Context) error {
 			current, ok, err := g.directory.captureApplicationAgent(ctx, c.peer, catalogueAgentApplication)
-			if err != nil || !ok || current.Enrollment != agent.Enrollment || current.Image.Key != agent.Image.Key || !samePrograms(current.Image.Program, c.subject.Program) {
+			if err != nil || !ok || current.Enrollment != agent.Enrollment || current.Image.Key != agent.Image.Key || !oasetup.SamePrograms(current.Image.Program, c.subject.Program) {
 				return errors.Join(err, errors.New("application kept edit: requester enrollment changed"))
 			}
 			return quiet(ctx)
@@ -341,7 +342,7 @@ func (a *runtimeAsks) keptClassConsent(ctx context.Context, r applicationV3Conse
 		if id == "" || check(ctx) != nil {
 			return refuse("refused", "consent")
 		}
-		return applicationV3ConsentResult{recheck: check}
+		return applicationV3ConsentResult{recheck: check, asked: true}
 	}
 	switch permissionDisposition(decision, 1) {
 	case askswire.PermissionOutcomePermitted:
@@ -387,5 +388,16 @@ func (a *runtimeAsks) keptClassConsent(ctx context.Context, r applicationV3Conse
 	if quiet(ctx) != nil {
 		return once(record.ID)
 	}
-	return applicationV3ConsentResult{recheck: quiet}
+	return applicationV3ConsentResult{recheck: quiet, asked: true}
+}
+
+// targetTitle names the app whose command a question is about by the rule of
+// the app's own question title: its manifest title, or its program's file
+// name when that title could be taken for another app.
+func (g *applicationV3Gateway) targetTitle(ctx context.Context, k *applicationV3Kept) string {
+	v := wire.ApplicationDescriptor{Name: k.manifest.Name, Title: k.manifest.Title, Program: k.program}
+	if shown := g.directory.questionTitle(ctx, k.manifest.Name, v, k.program); shown != selfRegisteredTitle(v) {
+		return shown
+	}
+	return k.manifest.Title
 }

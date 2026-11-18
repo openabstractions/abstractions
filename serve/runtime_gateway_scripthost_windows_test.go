@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
@@ -141,7 +141,7 @@ func TestGatewayScriptHostsAreAskedOfThePersonOnly(t *testing.T) {
 		}
 		var asked []asks.Record
 		for _, q := range pendingFirstUse(t, options) {
-			if samePrograms(q.About, c.program) {
+			if oasetup.SamePrograms(q.About, c.program) {
 				asked = append(asked, questionRecord(t, options, q.ID))
 			}
 		}
@@ -201,7 +201,7 @@ func TestAnAssistantCannotAnswerAScriptHostModelQuestion(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, e := range entries {
-			if p, action, _, ok := asks.FirstUse(e.Record.Key, e.Record.About, e.Record.Text); ok && e.Record.Pending() && samePrograms(p, program) && action == inference.ActionComplete {
+			if p, action, _, ok := asks.FirstUse(e.Record.Key, e.Record.About, e.Record.Text); ok && e.Record.Pending() && oasetup.SamePrograms(p, program) && action == inference.ActionComplete {
 				return e.Record
 			}
 		}
@@ -266,7 +266,7 @@ func TestGatewayElevatedScriptHostIsAskedOfThePersonOnly(t *testing.T) {
 	options := startGatewayFixtureWith(t, engine.home, func(o *runtimeFlags) {
 		o.composedRights = func(r *runtimeRights) {
 			r.peerElevated = func(peer *identity.Peer) bool {
-				if path, _ := peer.Path.Get(); samePrograms(path, python) {
+				if path, _ := peer.Path.Get(); oasetup.SamePrograms(path, python) {
 					classified.Add(1)
 				}
 				return true
@@ -296,7 +296,7 @@ func TestGatewayElevatedScriptHostIsAskedOfThePersonOnly(t *testing.T) {
 	}
 	var asked []asks.Record
 	for _, q := range pendingFirstUse(t, options) {
-		if samePrograms(q.About, python) {
+		if oasetup.SamePrograms(q.About, python) {
 			asked = append(asked, questionRecord(t, options, q.ID))
 		}
 	}
@@ -354,16 +354,16 @@ func selfAllowClientMain(endpoint string) int {
 		fmt.Println("resolve", err)
 		return 0
 	}
-	operator := inferenceclient.NewOperatorWithTransport(binding.Transport())
+	operator := iwire.NewOperatorClient(binding.Transport())
 	// The registry's revision moves while the runtime surveys its servers;
 	// a conflict reads it again.
 	for range 10 {
-		hosts, err := operator.Hosts(ctx)
+		hosts, err := operator.WithContext(ctx).Hosts()
 		if err != nil {
 			fmt.Println("hosts", err)
 			return 0
 		}
-		added, err := operator.AddHost(ctx, hosts.Revision, iwire.HostEntry{Name: selfAllowHost, Kind: selfAllowHost, Base: "http://127.0.0.1:9", Profiles: []string{"chat"}})
+		added, err := operator.WithContext(ctx).AddHost(hosts.Revision, iwire.HostEntry{Name: selfAllowHost, Kind: selfAllowHost, Base: "http://127.0.0.1:9", Profiles: []string{"chat"}})
 		if err != nil {
 			fmt.Println("add", err)
 			return 0
@@ -399,7 +399,7 @@ func TestNativeElevatedScriptHostModelUseIsAskedOfThePersonOnly(t *testing.T) {
 		o.composedRights = func(r *runtimeRights) {
 			r.peerElevated = func(peer *identity.Peer) bool {
 				path, _ := peer.Path.Get()
-				if !samePrograms(path, python) {
+				if !oasetup.SamePrograms(path, python) {
 					return false
 				}
 				classified.Add(1)
@@ -409,7 +409,7 @@ func TestNativeElevatedScriptHostModelUseIsAskedOfThePersonOnly(t *testing.T) {
 			// python.exe's never do.
 			r.operatorDirect = func(peer *identity.Peer) bool {
 				path, _ := peer.Path.Get()
-				return !samePrograms(path, python)
+				return !oasetup.SamePrograms(path, python)
 			}
 		}
 	})
@@ -435,7 +435,7 @@ func TestNativeElevatedScriptHostModelUseIsAskedOfThePersonOnly(t *testing.T) {
 	}
 	var asked []asks.Record
 	for _, q := range pendingFirstUse(t, options) {
-		if samePrograms(q.About, python) {
+		if oasetup.SamePrograms(q.About, python) {
 			asked = append(asked, questionRecord(t, options, q.ID))
 		}
 	}
@@ -607,7 +607,7 @@ func TestIssueKeyForAScriptHostAsksThePersonAndWarns(t *testing.T) {
 	}
 	var asked []asks.Record
 	for _, q := range pendingFirstUse(t, options) {
-		if samePrograms(q.About, curl) {
+		if oasetup.SamePrograms(q.About, curl) {
 			asked = append(asked, questionRecord(t, options, q.ID))
 		}
 	}
@@ -637,7 +637,7 @@ func TestIssueKeyForAScriptHostAsksThePersonAndWarns(t *testing.T) {
 	setCompleteRule(t, options.endpoint, curl, "lmstudio", true)
 	panel.Store(false)
 	issued = issueKeyMCP(t, options, curl)
-	if issued.Outcome != iwire.EditOutcomeApplied || issued.Key == "" || issued.Record == nil || !samePrograms(issued.Record.Program, curl) {
+	if issued.Outcome != iwire.EditOutcomeApplied || issued.Key == "" || issued.Record == nil || !oasetup.SamePrograms(issued.Record.Program, curl) {
 		t.Fatalf("IssueKey for curl.exe after the person's Allow: %+v", issued)
 	}
 	if issued.Reason != "This covers every curl script, including ones you run later." {

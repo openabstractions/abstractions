@@ -15,7 +15,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 )
 
@@ -31,29 +30,26 @@ func TestSelectionOperatorV2UnpinnedCASAndBoundScope(t *testing.T) {
 	}
 	call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	operator := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	operator := iwire.NewSelectionOperatorV2Client(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	policy := iwire.SelectionPolicyV2{Name: "offline", Candidates: []iwire.SelectionCandidateV2{
 		{Model: "cloud-model", Placement: iwire.CandidatePlacementHosted, Credential: "cloudcred"},
 		{Model: "local-model", Placement: iwire.CandidatePlacementLocal}}}
-	if change, err := operator.Put(call, "", "", iwire.SelectionPolicyV2{Name: "invalid", Candidates: []iwire.SelectionCandidateV2{
+	if change, err := operator.WithContext(call).Put("", "", iwire.SelectionPolicyV2{Name: "invalid", Candidates: []iwire.SelectionCandidateV2{
 		{Model: "local-model", Placement: iwire.CandidatePlacementLocal, Credential: "cloudcred"}}}); err != nil || change.Outcome != iwire.EditOutcomeInvalid {
 		t.Fatalf("invalid local credential: %+v %v", change, err)
 	}
-	created, err := operator.Put(call, "", "", policy)
+	created, err := operator.WithContext(call).Put("", "", policy)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied || created.Revision == "" {
 		t.Fatalf("create: %+v %v", created, err)
 	}
-	read, err := operator.Read(call, "", policy.Name)
+	read, err := operator.WithContext(call).Read("", policy.Name)
 	if err != nil || read.Outcome != iwire.SelectionReadOutcomeFound || read.Revision != created.Revision || read.Policy == nil || len(read.Policy.Candidates) != 2 {
 		t.Fatalf("read: %+v %v", read, err)
 	}
-	if conflict, err := operator.Put(call, "", "", policy); err != nil || conflict.Outcome != iwire.EditOutcomeConflict || conflict.Revision != created.Revision {
+	if conflict, err := operator.WithContext(call).Put("", "", policy); err != nil || conflict.Outcome != iwire.EditOutcomeConflict || conflict.Revision != created.Revision {
 		t.Fatalf("stale create: %+v %v", conflict, err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -68,13 +64,13 @@ func TestSelectionOperatorV2UnpinnedCASAndBoundScope(t *testing.T) {
 	if _, found, err := store.ResolveSelectionV2(call, inference.Subject{Account: "another-account", Program: filepath.Clean(self)}, policy.Name); err == nil || found {
 		t.Fatalf("different account read policy: found %v, err %v", found, err)
 	}
-	if removed, err := operator.DeletePolicy(call, "", created.Revision, policy.Name); err != nil || removed.Outcome != iwire.EditOutcomeApplied || removed.Revision == "" {
+	if removed, err := operator.WithContext(call).DeletePolicy("", created.Revision, policy.Name); err != nil || removed.Outcome != iwire.EditOutcomeApplied || removed.Revision == "" {
 		t.Fatalf("delete: %+v %v", removed, err)
 	}
-	if unknown, err := operator.Read(call, "", policy.Name); err != nil || unknown.Outcome != iwire.SelectionReadOutcomeUnknown {
+	if unknown, err := operator.WithContext(call).Read("", policy.Name); err != nil || unknown.Outcome != iwire.SelectionReadOutcomeUnknown {
 		t.Fatalf("read deleted: %+v %v", unknown, err)
 	}
-	if restored, err := operator.Put(call, "", "", policy); err != nil || restored.Outcome != iwire.EditOutcomeApplied || restored.Revision == created.Revision {
+	if restored, err := operator.WithContext(call).Put("", "", policy); err != nil || restored.Outcome != iwire.EditOutcomeApplied || restored.Revision == created.Revision {
 		t.Fatalf("recreate after delete: %+v %v", restored, err)
 	}
 
@@ -91,13 +87,13 @@ func TestSelectionOperatorV2UnpinnedCASAndBoundScope(t *testing.T) {
 	if edit, err := rightsOperator.SetRuleContext(call, page.Revision, deny); err != nil || edit.Outcome.String() != "applied" {
 		t.Fatalf("deny selection.manage: %+v %v", edit, err)
 	}
-	if got, err := operator.Read(call, "", policy.Name); err != nil || got.Outcome != iwire.SelectionReadOutcomeFound {
+	if got, err := operator.WithContext(call).Read("", policy.Name); err != nil || got.Outcome != iwire.SelectionReadOutcomeFound {
 		t.Fatalf("own read after edit denial: %+v %v", got, err)
 	}
-	if got, err := operator.Put(call, "", "", policy); err != nil || got.Outcome != iwire.EditOutcomeForbidden {
+	if got, err := operator.WithContext(call).Put("", "", policy); err != nil || got.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("denied put: %+v %v", got, err)
 	}
-	if got, err := operator.DeletePolicy(call, "", "", policy.Name); err != nil || got.Outcome != iwire.EditOutcomeForbidden {
+	if got, err := operator.WithContext(call).DeletePolicy("", "", policy.Name); err != nil || got.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("denied delete: %+v %v", got, err)
 	}
 }
@@ -132,54 +128,51 @@ func TestSelectionOperatorV2PinAndScope(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	v2 := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	v2 := iwire.NewSelectionOperatorV2Client(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	policy := iwire.SelectionPolicyV2{Name: "pinned", Candidates: []iwire.SelectionCandidateV2{{Model: "image-model", Placement: iwire.CandidatePlacementLocal, Provider: "comfyui"}}}
-	created, err := v2.Put(ctx, "", "", policy)
+	created, err := v2.WithContext(ctx).Put("", "", policy)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("v2 put: %+v %v", created, err)
 	}
-	read, err := v2.Read(ctx, "", policy.Name)
+	read, err := v2.WithContext(ctx).Read("", policy.Name)
 	if err != nil || read.Outcome != iwire.SelectionReadOutcomeFound || read.Policy == nil || read.Policy.Candidates[0].Provider != "comfyui" {
 		t.Fatalf("v2 read: %+v %v", read, err)
 	}
 	changedPolicy := iwire.SelectionPolicyV2{Name: policy.Name, Candidates: []iwire.SelectionCandidateV2{{Model: "different-model", Placement: iwire.CandidatePlacementLocal}}}
-	if change, err := v2.Put(ctx, "", "", changedPolicy); err != nil || change.Outcome != iwire.EditOutcomeConflict || change.Revision != created.Revision {
+	if change, err := v2.WithContext(ctx).Put("", "", changedPolicy); err != nil || change.Outcome != iwire.EditOutcomeConflict || change.Revision != created.Revision {
 		t.Fatalf("stale pinned Put: %+v %v", change, err)
 	}
-	if change, err := v2.DeletePolicy(ctx, "", "", policy.Name); err != nil || change.Outcome != iwire.EditOutcomeConflict || change.Revision != created.Revision {
+	if change, err := v2.WithContext(ctx).DeletePolicy("", "", policy.Name); err != nil || change.Outcome != iwire.EditOutcomeConflict || change.Revision != created.Revision {
 		t.Fatalf("stale pinned DeletePolicy: %+v %v", change, err)
 	}
-	stillPinned, err := v2.Read(ctx, "", policy.Name)
+	stillPinned, err := v2.WithContext(ctx).Read("", policy.Name)
 	if err != nil || stillPinned.Outcome != iwire.SelectionReadOutcomeFound || stillPinned.Revision != created.Revision || stillPinned.Policy == nil || len(stillPinned.Policy.Candidates) != 1 || stillPinned.Policy.Candidates[0].Model != "image-model" || stillPinned.Policy.Candidates[0].Provider != "comfyui" {
 		t.Fatalf("stale edits changed pinned policy: %+v %v", stillPinned, err)
 	}
 	otherProgram := filepath.Join(t.TempDir(), "comfyui.exe")
 	otherPolicy := iwire.SelectionPolicyV2{Name: "target-app", Candidates: []iwire.SelectionCandidateV2{{Model: "local-model", Placement: iwire.CandidatePlacementLocal}}}
-	managed, err := v2.Put(ctx, otherProgram, "", otherPolicy)
+	managed, err := v2.WithContext(ctx).Put(otherProgram, "", otherPolicy)
 	if err != nil || managed.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("manage other program: %+v %v", managed, err)
 	}
-	if read, err := v2.Read(ctx, otherProgram, otherPolicy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
+	if read, err := v2.WithContext(ctx).Read(otherProgram, otherPolicy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
 		t.Fatalf("read other program: %+v %v", read, err)
 	}
 	if runtime.GOOS == "windows" {
-		if read, err := v2.Read(ctx, strings.ToUpper(otherProgram), otherPolicy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
+		if read, err := v2.WithContext(ctx).Read(strings.ToUpper(otherProgram), otherPolicy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
 			t.Fatalf("canonical Windows program: %+v %v", read, err)
 		}
 	}
-	if read, err := v2.Read(ctx, "", otherPolicy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeUnknown {
+	if read, err := v2.WithContext(ctx).Read("", otherPolicy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeUnknown {
 		t.Fatalf("self scope leaked other policy: %+v %v", read, err)
 	}
-	if read, err := v2.Read(ctx, "relative.exe", otherPolicy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeInvalid {
+	if read, err := v2.WithContext(ctx).Read("relative.exe", otherPolicy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeInvalid {
 		t.Fatalf("relative program: %+v %v", read, err)
 	}
-	if changed, err := v2.Put(ctx, "relative.exe", "", otherPolicy); err != nil || changed.Outcome != iwire.EditOutcomeInvalid || changed.Reason != "program" {
+	if changed, err := v2.WithContext(ctx).Put("relative.exe", "", otherPolicy); err != nil || changed.Outcome != iwire.EditOutcomeInvalid || changed.Reason != "program" {
 		t.Fatalf("invalid target program: %+v %v", changed, err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -206,13 +199,13 @@ func TestSelectionOperatorV2PinAndScope(t *testing.T) {
 	if changed, err := rightsOperator.SetRuleContext(ctx, page.Revision, deny); err != nil || changed.Outcome.String() != "applied" {
 		t.Fatalf("deny manage_for: %+v %v", changed, err)
 	}
-	if changed, err := v2.Put(ctx, otherProgram, managed.Revision, otherPolicy); err != nil || changed.Outcome != iwire.EditOutcomeForbidden {
+	if changed, err := v2.WithContext(ctx).Put(otherProgram, managed.Revision, otherPolicy); err != nil || changed.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("self grant managed other: %+v %v", changed, err)
 	}
-	if read, err := v2.Read(ctx, "", policy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
+	if read, err := v2.WithContext(ctx).Read("", policy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
 		t.Fatalf("self grant denied: %+v %v", read, err)
 	}
-	if change, err := v2.DeletePolicy(ctx, "", created.Revision, policy.Name); err != nil || change.Outcome != iwire.EditOutcomeApplied {
+	if change, err := v2.WithContext(ctx).DeletePolicy("", created.Revision, policy.Name); err != nil || change.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("v2 pinned delete: %+v %v", change, err)
 	}
 }
@@ -234,20 +227,17 @@ func TestSelectionOperatorV2OwnReadNeedsNoGrant(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	v2 := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	v2 := iwire.NewSelectionOperatorV2Client(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	own := iwire.SelectionPolicyV2{Name: "oa-chat-default", Candidates: []iwire.SelectionCandidateV2{{Model: "local-model", Placement: iwire.CandidatePlacementLocal}}}
-	created, err := v2.Put(ctx, "", "", own)
+	created, err := v2.WithContext(ctx).Put("", "", own)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("own put: %+v %v", created, err)
 	}
 	otherProgram := filepath.Join(t.TempDir(), "other-app.exe")
-	if change, err := v2.Put(ctx, otherProgram, "", own); err != nil || change.Outcome != iwire.EditOutcomeApplied {
+	if change, err := v2.WithContext(ctx).Put(otherProgram, "", own); err != nil || change.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("other put: %+v %v", change, err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	account, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -266,24 +256,24 @@ func TestSelectionOperatorV2OwnReadNeedsNoGrant(t *testing.T) {
 			t.Fatalf("deny %s: %+v %v", action, changed, err)
 		}
 	}
-	if read, err := v2.Read(ctx, "", own.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound || read.Revision != created.Revision || read.Policy == nil {
+	if read, err := v2.WithContext(ctx).Read("", own.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound || read.Revision != created.Revision || read.Policy == nil {
 		t.Fatalf("own read without selection.manage: %+v %v", read, err)
 	}
-	if read, err := v2.Read(ctx, filepath.Clean(self), own.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
+	if read, err := v2.WithContext(ctx).Read(filepath.Clean(self), own.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
 		t.Fatalf("own read naming the bound program: %+v %v", read, err)
 	}
 	if runtime.GOOS == "windows" {
-		if read, err := v2.Read(ctx, strings.ToUpper(filepath.Clean(self)), own.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
+		if read, err := v2.WithContext(ctx).Read(strings.ToUpper(filepath.Clean(self)), own.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeFound {
 			t.Fatalf("own read in another spelling: %+v %v", read, err)
 		}
 	}
-	if read, err := v2.Read(ctx, otherProgram, own.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeForbidden || read.Policy != nil {
+	if read, err := v2.WithContext(ctx).Read(otherProgram, own.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeForbidden || read.Policy != nil {
 		t.Fatalf("other program's read without selection.manage_for: %+v %v", read, err)
 	}
-	if change, err := v2.Put(ctx, "", created.Revision, own); err != nil || change.Outcome != iwire.EditOutcomeForbidden {
+	if change, err := v2.WithContext(ctx).Put("", created.Revision, own); err != nil || change.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("own put without selection.manage: %+v %v", change, err)
 	}
-	if change, err := v2.DeletePolicy(ctx, "", created.Revision, own.Name); err != nil || change.Outcome != iwire.EditOutcomeForbidden {
+	if change, err := v2.WithContext(ctx).DeletePolicy("", created.Revision, own.Name); err != nil || change.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("own delete without selection.manage: %+v %v", change, err)
 	}
 }

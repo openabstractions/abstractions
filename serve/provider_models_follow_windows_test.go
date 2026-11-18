@@ -22,10 +22,7 @@ import (
 // Observe on it: a change the provider signals is read, kept as its reading
 // and announced to the runtime's watchers, with no survey asking for it.
 func TestSupervisorFollowsARunningProvidersModels(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	principal, err := identity.Self()
 	if err != nil {
 		t.Fatal(err)

@@ -3,90 +3,61 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
-	"log/slog"
 	"os"
-	"sync"
 	"syscall"
-
-	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // runtimeTeamID reads the running runtime's own Team ID through
 // SecCodeCopySelf: the Team ID of its valid signature anchored to Apple, or
 // "" when it has none (a preview signed ad hoc, or unsigned). Tests replace
 // it.
-var runtimeTeamID = sync.OnceValues(identity.SelfTeamID)
-
-// heldTeamCheck checks held's image against the code requirement of the
-// runtime's team: anchored to Apple, leaf OU equal to team, strict
-// validation of every architecture. Tests replace it.
-var heldTeamCheck = func(held *heldApplicationManifest, team string) error {
-	f := held.file
-	if f == nil {
-		f = held.image.File()
-	}
-	if f == nil {
-		return errors.Join(errImageUntrusted, errors.New("applications: no image is held"))
-	}
-	err := identity.HeldFileHasTeam(f, team)
-	if errors.Is(err, identity.ErrTeamRequirement) {
-		return errors.Join(errImageUntrusted, err)
-	}
-	return err
+var runtimeTeamID = func() (string, error) {
+	signer, err := runtimeSelfSigner()
+	return signer.team, err
 }
 
-// uncheckedOnce logs once that this runtime leaves protected names
-// unchecked.
-var uncheckedOnce sync.Once
+// heldSameSigner reports held's image carries the running runtime's signer
+// (standingSameSignerHeld): its Developer ID team, or the listed development
+// certificate a development build carries. Tests replace it.
+var heldSameSigner = func(held *oasetup.HeldApplicationManifest) bool {
+	f := held.File
+	if f == nil {
+		f = held.Image.File()
+	}
+	return f != nil && standingSameSignerHeld(f)
+}
 
-// protectedNameTrust reports nil when held's bytes are vouched for: a valid
-// signature anchored to Apple with the runtime's own Team ID, or bytes equal
-// to a program of the runtime's admin-owned install, or bytes a
-// machine-owned catalog lists. A runtime without a Team ID and without an
-// admin-owned install admits as before, with one log line.
-func protectedNameTrust(ctx context.Context, held *heldApplicationManifest) error {
-	team, err := runtimeTeamID()
-	if err != nil {
-		return err
-	}
-	teamErr := error(nil)
-	if team != "" && held != nil {
-		if teamErr = heldTeamCheck(held, team); teamErr == nil {
-			return nil
-		}
-	}
-	tools, _ := runtimeInstallFolders()
-	if team == "" && (tools == "" || machineOwnedFolder(tools) != nil) {
-		uncheckedOnce.Do(func() {
-			slog.Warn("applications: this runtime carries no Developer ID Application signature and has no admin-owned install, so protected names are unchecked; a Mac preview's recorded limit")
-		})
+// protectedNameTrust reports nil when held's bytes are vouched for: the
+// image carries the runtime's own signer, or its bytes equal a program of
+// the runtime's admin-owned install, or bytes a machine-owned catalog lists.
+// An ad hoc or unsigned runtime vouches by its install and catalogs alone.
+func protectedNameTrust(ctx context.Context, held *oasetup.HeldApplicationManifest) error {
+	if held != nil && heldSameSigner(held) {
 		return nil
 	}
-	if held == nil || held.program == "" {
-		return errors.Join(errImageUntrusted, errors.New("applications: no image is held"))
+	if held == nil || held.Program == "" {
+		return errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: no image is held"))
 	}
-	if err := programBytesVouched(ctx, held.program); err == nil || readingOf(err) != trustKnownUntrusted {
+	if err := programBytesVouched(ctx, held.Program); err == nil || readingOf(err) != trustKnownUntrusted {
 		return err
 	}
-	if teamErr != nil && readingOf(teamErr) != trustKnownUntrusted {
-		return teamErr
-	}
-	return errors.Join(errImageUntrusted, errors.New("applications: the image carries neither the runtime's Team ID nor vouched bytes"))
+	return errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: the image carries neither the runtime's signer nor vouched bytes"))
 }
 
 // holdTrustImage holds program's image, without following a final link,
 // for the trust check of an image that need not carry a sealed manifest.
-func holdTrustImage(_ context.Context, program string) (*heldApplicationManifest, error) {
+func holdTrustImage(_ context.Context, program string) (*oasetup.HeldApplicationManifest, error) {
 	f, err := os.OpenFile(program, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, errors.Join(errImageUntrusted, errors.New("applications: the program is not a regular file"), err)
+		return nil, errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: the program is not a regular file"), err)
 	}
-	return &heldApplicationManifest{file: f, program: program}, nil
+	return &oasetup.HeldApplicationManifest{File: f, Program: program}, nil
 }
 
 // programImageTrust is the trust check of program's image, read for the
@@ -94,7 +65,7 @@ func holdTrustImage(_ context.Context, program string) (*heldApplicationManifest
 func programImageTrust(ctx context.Context, program string) error {
 	held, err := holdTrustImage(ctx, program)
 	if errors.Is(err, fs.ErrNotExist) {
-		return errors.Join(errImageUntrusted, err)
+		return errors.Join(oasetup.ErrImageUntrusted, err)
 	}
 	if err != nil {
 		return err

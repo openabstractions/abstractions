@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"runtime"
 	"strings"
@@ -50,8 +51,8 @@ func TestQuestionsPermissionsListsPendingTypedRequests(t *testing.T) {
 	refused := permissionOperatorStub(func(string, int64) (askswire.OperatorPage, error) {
 		return askswire.OperatorPage{Outcome: askswire.OperatorPageOutcomeForbidden}, nil
 	})
-	var exit *exitError
-	if _, err := listPendingPermissions(context.Background(), refused); !errors.As(err, &exit) || exit.code != exitRefusedCall || !strings.Contains(err.Error(), "questions permissions: forbidden") {
+	var exit *oasetup.ExitError
+	if _, err := listPendingPermissions(context.Background(), refused); !errors.As(err, &exit) || exit.Code != oasetup.ExitRefusedCall || !strings.Contains(err.Error(), "questions permissions: forbidden") {
 		t.Fatalf("forbidden %v", err)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,7 +16,7 @@ func TestAnAppPackageInstallRunsADiscoveryPass(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(programs, "integrations"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	integrationAccountRoot = func() string { return filepath.Join(programs, "integrations") }
+	oasetup.IntegrationAccountRoot = func() string { return filepath.Join(programs, "integrations") }
 	passes := make(chan struct{}, 16)
 	run.d.afterDiscovery = func(context.Context) {
 		select {
@@ -73,7 +74,7 @@ func TestAProgramInTheAppsFolderIsNoIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	integrationAccountRoot = func() string { return filepath.Join(programs, "integrations") }
+	oasetup.IntegrationAccountRoot = func() string { return filepath.Join(programs, "integrations") }
 	if folder, ok := underIntegrationRoot(program); ok {
 		t.Fatalf("a program in the apps folder counts as the integration in %s", folder)
 	}

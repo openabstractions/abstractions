@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"image"
 	"image/png"
 	"io"
@@ -189,7 +190,7 @@ func TestUploadHeldForItsInputQuestionThenSucceeds(t *testing.T) {
 					continue
 				}
 				permission, ok := asks.PermissionForRecord(r.owner, q)
-				if !ok || !samePrograms(permission.Targets[0].Program, program) || permission.Targets[0].Resource != inference.InputResource(row.input) {
+				if !ok || !oasetup.SamePrograms(permission.Targets[0].Program, program) || permission.Targets[0].Resource != inference.InputResource(row.input) {
 					t.Fatalf("the first hold was on %+v, want the %s question about %s", permission, inference.InputResource(row.input), program)
 				}
 				return

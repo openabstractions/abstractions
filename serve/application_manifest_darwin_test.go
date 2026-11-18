@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,7 +30,7 @@ func TestDarwinApplicationManifestUnsignedBundleRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h, err := openSignedApplicationManifest(context.Background(), fileid.Self, program)
+	h, err := oasetup.OpenSignedApplicationManifest(context.Background(), fileid.Self, program)
 	if h != nil {
 		_ = h.Close()
 		t.Fatal("unsigned bundle supplied a hold")
@@ -47,11 +48,11 @@ func TestDarwinApplicationManifestRequiresMainBundleLayout(t *testing.T) {
 	if err := os.WriteFile(program, []byte("child"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := openSignedApplicationManifest(context.Background(), fileid.Self, program)
+	h, err := oasetup.OpenSignedApplicationManifest(context.Background(), fileid.Self, program)
 	if h != nil || err == nil {
 		t.Fatal("arbitrary child inherited bundle authority")
 	}
-	var closed *heldApplicationManifest
+	var closed *oasetup.HeldApplicationManifest
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}

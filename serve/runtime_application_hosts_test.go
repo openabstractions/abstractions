@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -47,10 +46,7 @@ func startNativeLocalHostFixture(t *testing.T, parent context.Context, endpoint,
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	program = identity.CanonicalProgramPath(program)
 	if keptProgram == "" {
 		keptProgram = program

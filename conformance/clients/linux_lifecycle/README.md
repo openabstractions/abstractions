@@ -56,7 +56,7 @@ Scenario groups:
 - `go` (account A): the installed-runtime Go job client selects the runtime with
   `bootstrap.SelectInstalled`, sends Submit through the job endpoint and
   installation trust wrapped by `conformance/faults/lostreply/go`, and reconciles
-  through the facade `JobsClient`. It then observes and copies the exact result in
+  through the generated `recipes.Reconcile`. It then observes and copies the exact result in
   a new process. The C++ application must fail to reconcile that receipt.
 - `upgrade` (account B): install the predecessor, accept work, and upgrade to the
   candidate while the transfer is held. With `--predecessor-sums` the predecessor

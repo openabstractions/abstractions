@@ -41,6 +41,7 @@ func (formerEndHost) FormerChatEnd() (FormerChatEnd, bool) {
 // start decides; the lifecycle tools and oa_messages_watch are listed from
 // the start, and either end clears the relay's record of either start.
 func TestFormerChatEndThroughGenericEnd(t *testing.T) {
+	provenTurnHost(t, "fixture-plug")
 	_, _, session, _, stop := serveStartHostOn(t, formerEndHost{}, "fixture-plug", nil)
 	defer stop()
 	tools, err := session.ListTools(t.Context(), nil)
@@ -167,6 +168,7 @@ func TestNoLifecycleToolsWithoutHostPieces(t *testing.T) {
 // before the host piece starts the chat, the read binds the chat and the
 // host piece's later keyed oa_chat_start is accepted.
 func TestModelCallBeforeStartKeepsTheKeyFree(t *testing.T) {
+	provenTurnHost(t, "fixture-plug")
 	_, _, session, _, stop := serveStartHostOn(t, metaHost{}, "fixture-plug", nil)
 	defer stop()
 	if text, failed := callStart(t, session, "oa_messages_inbox_open", map[string]any{}); failed {
@@ -181,6 +183,7 @@ func TestModelCallBeforeStartKeepsTheKeyFree(t *testing.T) {
 // chat without a key and presents one on a later start has that key
 // admitted by the chat receiver's watch.
 func TestKeyAfterPlainStartReachesTheReceiver(t *testing.T) {
+	provenTurnHost(t, "fixture-plug")
 	_, _, session, _, stop := serveStartHostOn(t, metaHost{}, "fixture-plug", nil)
 	defer stop()
 	if text, failed := callStart(t, session, ToolChatStart, map[string]any{}); failed {
@@ -191,5 +194,24 @@ func TestKeyAfterPlainStartReachesTheReceiver(t *testing.T) {
 	}
 	if text, _ := callStart(t, session, "oa_messages_watch", map[string]any{"revision": "", "wait_ms": 0, "adapter_key": startKey}); strings.Contains(text, `"adapter_key"`) {
 		t.Fatalf("the receiver refused the latched key: %s", text)
+	}
+}
+
+// A host that does not state how each turn starts still starts its chat with
+// a key from a call, and its chat lists no action approval tool.
+func TestKeyedStartWithoutTurnStatesAnswersNoApproval(t *testing.T) {
+	_, _, session, _, stop := serveStartHostOn(t, metaHost{}, "fixture-plug", nil)
+	defer stop()
+	if text, failed := callStart(t, session, ToolChatStart, map[string]any{"adapter_key": startKey}); failed || !strings.Contains(text, `"adapter":"accepted"`) {
+		t.Fatalf("the keyed start: %s", text)
+	}
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "oa_asks_list_action_approvals" {
+			t.Fatal("a host that states no turn start lists the approval tools")
+		}
 	}
 }

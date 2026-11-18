@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"strings"
@@ -86,13 +87,13 @@ func TestFactoryResetNamesWhatStillBlocksIt(t *testing.T) {
 			r, paths := resetFixture(t)
 			resetWrite(t, paths[0], "saved")
 			if busy {
-				release, err := resetGuard(t.Context(), r, true)
+				release, err := oasetup.ResetGuard(t.Context(), r, true)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer release()
 			}
-			err := factoryResetCommandWithRoots([]string{"--apply"}, io.Discard, func(bool) (resetRoots, error) { return r, nil })
+			err := factoryResetCommandWithRoots([]string{"--apply"}, io.Discard, func(bool) (oasetup.ResetRoots, error) { return r, nil })
 			if err == nil {
 				t.Fatal("the reset ran over installed products")
 			}
@@ -125,7 +126,7 @@ func TestFactoryResetRunsWithOnlySetupEntriesLeft(t *testing.T) {
 	r, paths := resetFixture(t)
 	resetWrite(t, paths[0], "saved")
 	var out strings.Builder
-	if err := factoryResetCommandWithRoots([]string{"--apply"}, &out, func(bool) (resetRoots, error) { return r, nil }); err != nil {
+	if err := factoryResetCommandWithRoots([]string{"--apply"}, &out, func(bool) (oasetup.ResetRoots, error) { return r, nil }); err != nil {
 		t.Fatalf("the reset refused with only Setup entries left: %v", err)
 	}
 	for _, version := range []string{"0.8.0", "0.9.1"} {

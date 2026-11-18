@@ -3,7 +3,6 @@
 package main
 
 import (
-	"os"
 	"testing"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
@@ -22,10 +21,7 @@ func TestProviderConfigManagedFacetsShareKeyWithExactChildCustody(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	held, err := openRegistryProgramImage(t.Context(), peer, program)
 	if err != nil {
 		t.Fatal(err)

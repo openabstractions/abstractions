@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"path/filepath"
@@ -58,21 +60,28 @@ func TestProviderCompletionUsesRetainedOccurrenceAndIdenticalReplay(t *testing.T
 	}
 }
 
+// providerCompletionBook is notification@1 over a Book; the Panel reaches
+// it through the generated client and dispatcher.
 type providerCompletionBook struct {
+	asksapi.NotificationApplication
 	book     *asks.Book
 	posts    int
-	observed *askclient.NotificationObservation
+	observed *asksapi.NotificationObservation
 }
 
-func (n *providerCompletionBook) ObserveContext(_ context.Context, ref askclient.RequestRef, _ int64) (askclient.NotificationObservation, error) {
+func (n *providerCompletionBook) client() *asksapi.NotificationApplicationClient {
+	return asksapi.NewNotificationApplicationClient(&asksapi.NotificationApplicationDispatcher{Handler: n})
+}
+
+func (n *providerCompletionBook) Observe(ref asksapi.RequestRef, _ int64) (asksapi.NotificationObservation, error) {
 	if n.observed != nil {
 		return *n.observed, nil
 	}
 	return n.book.ObserveNotification("panel-copy-fixture", ref)
 }
-func (n *providerCompletionBook) PostContext(ctx context.Context, request askclient.NotificationRequest) (askclient.NotificationObservation, error) {
+func (n *providerCompletionBook) Post(request asksapi.NotificationRequest) (asksapi.NotificationObservation, error) {
 	n.posts++
-	out, _, err := n.book.PostNotificationFrom("panel-copy-fixture", nativePresenterProgram("Panel.exe"), request, listen.Seen{Why: "inert copy fixture"}, asks.Publisher{}, func() error { return ctx.Err() })
+	out, _, err := n.book.PostNotificationFrom("panel-copy-fixture", nativePresenterProgram("Panel.exe"), request, listen.Seen{Why: "inert copy fixture"}, asks.Publisher{}, func() error { return nil })
 	return out, err
 }
 
@@ -89,15 +98,15 @@ func TestProviderCompletionRetainsLegacyTitleAndPostsOnlyUnknown(t *testing.T) {
 	n := &providerCompletionBook{book: book}
 	legacy := request
 	legacy.Title = "Provider connected"
-	first, err := n.PostContext(t.Context(), legacy)
-	if err != nil || first.Outcome != askclient.NotificationOutcomePosted {
+	first, err := n.client().Post(legacy)
+	if err != nil || first.Outcome != asksapi.NotificationOutcomePosted {
 		t.Fatal(first, err)
 	}
 	n.posts = 0
-	if err := reconcileProviderCompletion(t.Context(), n, request); err != nil || n.posts != 0 {
+	if err := reconcileProviderCompletion(t.Context(), n.client(), request); err != nil || n.posts != 0 {
 		t.Fatal("retained title was reposted", n.posts, err)
 	}
-	replayed, err := n.PostContext(t.Context(), legacy)
+	replayed, err := n.client().Post(legacy)
 	if err != nil || replayed.ID != first.ID {
 		t.Fatal("retained bytes changed", replayed, err)
 	}
@@ -106,7 +115,7 @@ func TestProviderCompletionRetainsLegacyTitleAndPostsOnlyUnknown(t *testing.T) {
 	}
 	for _, mutation := range []string{"body", "action", "key", "replay", "expiry", "tag", "delivery"} {
 		changed := legacy
-		changed.Actions = append([]askclient.NotificationAction{}, legacy.Actions...)
+		changed.Actions = append([]asksapi.NotificationAction{}, legacy.Actions...)
 		switch mutation {
 		case "body":
 			changed.Body = "requester can use another server."
@@ -121,16 +130,16 @@ func TestProviderCompletionRetainsLegacyTitleAndPostsOnlyUnknown(t *testing.T) {
 		case "tag":
 			changed.Tag += "other"
 		case "delivery":
-			changed.Delivery = askclient.NotificationDeliveryOperationEnd
+			changed.Delivery = asksapi.NotificationDeliveryOperationEnd
 		}
 		if sameProviderCompletionRequest(request, changed) {
 			t.Fatal("Undo accepted changed binding", mutation)
 		}
 	}
-	for _, outcome := range []askclient.NotificationOutcome{askclient.NotificationOutcomeUnavailable, askclient.NotificationOutcomeConflict} {
-		n.observed = &askclient.NotificationObservation{Outcome: outcome}
+	for _, outcome := range []asksapi.NotificationOutcome{asksapi.NotificationOutcomeUnavailable, asksapi.NotificationOutcomeConflict} {
+		n.observed = &asksapi.NotificationObservation{Outcome: outcome}
 		n.posts = 0
-		if err := reconcileProviderCompletion(t.Context(), n, request); err == nil || n.posts != 0 {
+		if err := reconcileProviderCompletion(t.Context(), n.client(), request); err == nil || n.posts != 0 {
 			t.Fatal("uncertain observation posted", outcome, n.posts, err)
 		}
 	}
@@ -138,7 +147,7 @@ func TestProviderCompletionRetainsLegacyTitleAndPostsOnlyUnknown(t *testing.T) {
 	request.RequestRef.Key += "new"
 	request.Tag = request.RequestRef.Key
 	n.posts = 0
-	if err := reconcileProviderCompletion(t.Context(), n, request); err != nil || n.posts != 1 {
+	if err := reconcileProviderCompletion(t.Context(), n.client(), request); err != nil || n.posts != 1 {
 		t.Fatal("unknown request did not post once", n.posts, err)
 	}
 }

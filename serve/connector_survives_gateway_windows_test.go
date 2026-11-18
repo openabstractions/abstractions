@@ -85,10 +85,7 @@ func connectorSurvivesPresenceRefusal(t *testing.T, application, helper, method 
 	if err := policy.policy.RegisterAction(ActionApplicationMessage); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	peerProgram := identity.NormalizeSubjectProgram(exe)
 	if err := policy.policy.Set(rights.Subject{Account: policy.owner, Program: peerProgram}, ActionApplicationMessage, "app:"+gateway.Name, true); err != nil {
 		t.Fatal(err)

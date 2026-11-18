@@ -2,7 +2,7 @@ package main
 
 import (
 	"errors"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go-core/protected"
@@ -16,27 +16,27 @@ import (
 func launchSystemAccess(owner uintptr, operation, ticket string) {
 	image, err := protected.OwnImage()
 	if err != nil {
-		log.Printf("system access %s: %v", ticket, err)
+		slog.Warn("system access failed", "component", "system access", "access", ticket, "cause", err)
 		return
 	}
 	helper, err := protected.TrustedHelper(image)
 	if err != nil {
-		log.Printf("system access %s: no administrator prompt raised: %v", ticket, err)
+		slog.Warn("no administrator prompt raised: {cause}", "component", "system access", "access", ticket, "cause", err)
 		return
 	}
 	policy := protected.ReadUACPolicy()
 	wait, err := protected.Launch(owner, helper, operation, ticket)
 	switch {
 	case errors.Is(err, protected.ErrCancelled):
-		log.Printf("system access %s: the administrator prompt was refused; %s", ticket, policy)
+		slog.Warn("the administrator prompt was refused; {policy}", "component", "system access", "access", ticket, "policy", policy)
 		return
 	case err != nil:
-		log.Printf("system access %s: the helper did not start: %v; %s", ticket, err, policy)
+		slog.Warn("the helper did not start: {cause}; {policy}", "component", "system access", "access", ticket, "cause", err, "policy", policy)
 		return
 	}
-	log.Printf("system access %s: the administrator prompt was approved; %s", ticket, policy)
+	slog.Info("the administrator prompt was approved; {policy}", "component", "system access", "access", ticket, "policy", policy)
 	go func() {
 		code, err := wait(protected.HelperDeadline + 15*time.Second)
-		log.Printf("system access %s: helper exit %d %v", ticket, code, err)
+		slog.Warn("helper exit {code} {cause}", "component", "system access", "access", ticket, "code", code, "cause", err)
 	}()
 }

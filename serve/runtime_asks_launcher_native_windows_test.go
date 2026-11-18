@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -57,7 +58,7 @@ func TestNativeAnsweringPermissionRefusesConnector(t *testing.T) {
 	// This test image carries no vendor signature. Keep native process
 	// custody and identify only the launcher used by this fixture.
 	launcherIdentified = func(parent *identity.Peer, program string) bool {
-		return samePrograms(program, launcher.Program) || identified(parent, program)
+		return oasetup.SamePrograms(program, launcher.Program) || identified(parent, program)
 	}
 	t.Cleanup(func() { launcherIdentified = identified })
 	record := f.ask(t, launcher, asks.AnswerAction, rights.MetaScopeApps)
@@ -118,8 +119,8 @@ func TestNativeAnsweringPermissionRefusesConnector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if who, err := f.a.answererOf(ctx, peer); err != nil || !samePrograms(who.connector, program) ||
-		who.subject.Account != launcher.Account || !samePrograms(who.subject.Program, launcher.Program) {
+	if who, err := f.a.answererOf(ctx, peer); err != nil || !oasetup.SamePrograms(who.connector, program) ||
+		who.subject.Account != launcher.Account || !oasetup.SamePrograms(who.subject.Program, launcher.Program) {
 		t.Fatal("fixture did not bind the connector and launcher", who, err)
 	}
 	var options host.Options
@@ -173,10 +174,7 @@ func TestNativeAnsweringPermissionRefusesConnector(t *testing.T) {
 // script host starts an inert connector which reads Wait twice as itself.
 func TestResponderWaitRecordsScriptHostLauncher(t *testing.T) {
 	options := gatedRuntime(t)
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	view, launcherPID := waitAsScriptHostsConnector(t, options)
 	rows := launcherRefusalRows(t, options)
 	if len(rows) != 1 {
@@ -253,10 +251,7 @@ func waitAsScriptHostsConnector(t *testing.T, options runtimeFlags) (responderWa
 	t.Helper()
 	ctx, cancel := runtimeTestContext(t, t.Context())
 	defer cancel()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	args, err := json.Marshal([]string{options.endpoint, filepath.Clean(program), "wait"})
 	if err != nil {
 		t.Fatal(err)

@@ -17,7 +17,7 @@ import (
 // names, with the admission, presence and reply-only rule of every agent.
 func serveChat(ctx context.Context, host Host, panel registration.PanelManifest, state string) error {
 	policy := panelWakePolicy(panel)
-	return serveChatOn(ctx, hostChat{host: host, limitsHostTools: policy.limitsHostTools, signer: policy.signer}, panel.Name, plugruntime.Machine(), plugruntime.Selection, state)
+	return serveChatOn(ctx, hostChat{host: host, limitsHostTools: policy.limitsHostTools, statesTurnStart: policy.statesTurnStart, signer: policy.signer}, panel.Name, plugruntime.Machine(), plugruntime.Selection, state)
 }
 
 // serveChatOn is serveChat against machine, watching the readiness of the
@@ -31,6 +31,7 @@ func serveChatOn(ctx context.Context, chat hostChat, application string, machine
 type hostChat struct {
 	host            Host
 	limitsHostTools bool
+	statesTurnStart bool
 	// signer is the publisher every turn's program must be signed by.
 	signer string
 }
@@ -38,6 +39,10 @@ type hostChat struct {
 // LimitsHostTools reports whether a woken turn limits the program's own
 // tools as well as OpenAbstractions' tools.
 func (h hostChat) LimitsHostTools() bool { return h.limitsHostTools }
+
+// StatesTurnStart reports whether the Panel manifest declares that the
+// program states how each chat turn started.
+func (h hostChat) StatesTurnStart() bool { return h.statesTurnStart }
 
 func (h hostChat) ChatOf(ctx context.Context, meta []byte) (messages.ChatBinding, error) {
 	return hostCall(ctx, "ChatOf", func(ctx context.Context) (messages.ChatBinding, error) {
@@ -95,6 +100,13 @@ func (h hostChat) AdapterKeyAtStart() string {
 		return start.AdapterKeyAtStart()
 	}
 	return ""
+}
+
+// HandsAdapterKeyAtStart reports whether the Host's program hands the plug
+// its key at start.
+func (h hostChat) HandsAdapterKeyAtStart() bool {
+	_, ok := h.host.(HostAdapterKeyAtStart)
+	return ok
 }
 
 // FormerChatStart is the Host's translation of its earlier start tool.

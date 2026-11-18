@@ -64,6 +64,10 @@ type unnamedStaging struct {
 	// ask. roomFor is the size up to which it answered yes.
 	room    func(need int64) bool
 	roomFor int64
+	// fresh and key name the object this staging's Commit added to the
+	// table, for dropFresh.
+	fresh *textObject
+	key   textKey
 }
 
 // unnamedRoomStep is how far ahead a staging asks for disk room.
@@ -180,6 +184,7 @@ func (t *unnamedStaging) Commit(ctx context.Context) (digest string, release fun
 	} else {
 		obj = &textObject{path: t.file.Name(), size: t.size, salt: t.salt, wrapped: wrapped, touched: t.s.clock(), staging: t.id}
 		t.s.objects[key] = obj
+		t.fresh, t.key = obj, key
 		t.s.memory[programOf(key)] += obj.weight(key)
 		t.file = nil
 	}
@@ -213,6 +218,34 @@ func (t *unnamedStaging) publishPicture(ctx context.Context, digest string) erro
 	defer opened.Close()
 	_, err = t.toStore(ctx, digest, t.size, opened)
 	return err
+}
+
+// dropFresh removes the object this staging's Commit added once the request
+// it was written for ended unused: at once, not at the store's cleanup.
+// An object that was there before, or that another request holds or a
+// running request names, stays.
+func (t *unnamedStaging) dropFresh() {
+	if t.fresh == nil {
+		return
+	}
+	s, obj, key := t.s, t.fresh, t.key
+	t.fresh = nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.objects[key] != obj || obj.holds > 0 || obj.waiting {
+		return
+	}
+	if s.named != nil {
+		// The holders read the runtime's operations; the store lock only
+		// guards this map.
+		if named, known := s.named(); !known || named[key.digest] {
+			return
+		}
+	}
+	if err := os.Remove(obj.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	s.forgetLocked(key)
 }
 
 // releaser ends one hold on obj, once.

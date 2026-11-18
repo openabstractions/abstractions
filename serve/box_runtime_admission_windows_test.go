@@ -3,6 +3,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	download "github.com/openabstractions/abstraction-download/go"
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -79,7 +80,7 @@ func boxProbe(mode string) int {
 		fail("resolve asks", err)
 	} else {
 		if mode == "make" {
-			q := askclient.ApplicationQuestion{RequestKey: boxProbeQuestion, Key: "download.reach", Slots: map[string]string{"host": "example.com"}}
+			q := asksapi.ApplicationQuestion{RequestKey: boxProbeQuestion, Key: "download.reach", Slots: map[string]string{"host": "example.com"}}
 			if asked, err := app.AskContext(ctx, q); err != nil {
 				fail("ask", err)
 			} else {
@@ -132,7 +133,7 @@ func boxProbe(mode string) int {
 		fail("resolve jobs", err)
 		return writeBoxProbe(r)
 	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := jobs.WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		fail("history window", err)
 		return writeBoxProbe(r)
@@ -144,7 +145,7 @@ func boxProbe(mode string) int {
 	id := api.RequestIdentity{HistoryEpoch: r.Epoch, Key: boxProbeJob}
 	if mode == "make" {
 		spec := request.Encode(&request.Request{Sources: []request.Source{{Scheme: "http", Locator: os.Getenv(boxProbeOrigin)}}})
-		submitted, err := jobs.Submit(ctx, api.Submission{Identity: id, Kind: download.Kind, Spec: spec, RequiredGuarantees: need.Guarantees})
+		submitted, err := jobs.WithContext(ctx).Submit(api.Submission{Identity: id, Kind: download.Kind, Spec: spec, RequiredGuarantees: need.Guarantees})
 		if err != nil {
 			fail("submit", err)
 		} else {
@@ -153,14 +154,14 @@ func boxProbe(mode string) int {
 	}
 	if operations, err := machine.ResolveJobOperations(ctx, local); err != nil {
 		fail("resolve job operations", err)
-	} else if observed, err := operations.ObserveWork(ctx, id); err != nil {
+	} else if observed, err := operations.WithContext(ctx).ObserveWork(id); err != nil {
 		fail("observe work", err)
 	} else {
 		r.Work = observed.Outcome.String()
 	}
 	if inventory, err := machine.ResolveJobInventory(ctx, local); err != nil {
 		fail("resolve job inventory", err)
-	} else if page, err := inventory.ListWork(ctx, "", 64); err != nil {
+	} else if page, err := inventory.WithContext(ctx).ListWork("", 64); err != nil {
 		fail("list work", err)
 	} else {
 		r.Listing = page.Outcome.String()

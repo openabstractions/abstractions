@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"reflect"
@@ -42,19 +44,19 @@ func providerLabel(permission *askclient.PermissionRequest) string {
 	return preset.Label
 }
 
-func providerCompletionRequest(record askclient.RecordMetadata, permission *askclient.PermissionRequest, publisher trayPublisher) (askclient.NotificationRequest, error) {
+func providerCompletionRequest(record askclient.RecordMetadata, permission *askclient.PermissionRequest, publisher trayPublisher) (asksapi.NotificationRequest, error) {
 	name, ok := providerForPermission(permission)
 	if !ok || !providerOccurrenceID(record.ID) || record.Key != asks.FirstUseKey || record.Option != "allow" || record.About != permission.Targets[0].Program {
-		return askclient.NotificationRequest{}, errProviderConnectionChanged
+		return asksapi.NotificationRequest{}, errProviderConnectionChanged
 	}
 	answered, err := time.Parse(time.RFC3339Nano, record.Answered)
 	if err != nil || answered.UnixMilli() <= 0 || answered.UnixMilli() > int64(^uint64(0)>>1)-asks.MaxChoiceReplayMilliseconds {
-		return askclient.NotificationRequest{}, errProviderConnectionChanged
+		return asksapi.NotificationRequest{}, errProviderConnectionChanged
 	}
 	preset, _ := hostedcatalogue.Lookup(name)
 	until := answered.UnixMilli() + asks.MaxChoiceReplayMilliseconds
 	key := providerConnectedPrefix + record.ID
-	// The app reads as the person knows it ("OpenCode can use DeepSeek."):
+	// The app reads as the person knows it ("<app> can use <provider>."):
 	// its host application's name for a Setup connection image or its
 	// registered title, else its verified signed description, else its file
 	// stem. A replay inside the short replay window reads the same title.
@@ -65,9 +67,9 @@ func providerCompletionRequest(record askclient.RecordMetadata, permission *askc
 	if runes := []rune(app); len(runes) > maxProgramName {
 		app = string(runes[:maxProgramName-1]) + "…"
 	}
-	request := askclient.NotificationRequest{RequestRef: askclient.RequestRef{Key: key, ReplayUntilMs: until}, Title: preset.Label + " connected", Body: app + " can use " + preset.Label + ".", Tag: key, Delivery: askclient.NotificationDeliveryNow, ExpiresMs: until, Actions: []askclient.NotificationAction{{ID: "undo", Title: "Undo", Activation: askclient.NotificationActivationApp}}}
+	request := asksapi.NotificationRequest{RequestRef: asksapi.RequestRef{Key: key, ReplayUntilMs: until}, Title: preset.Label + " connected", Body: app + " can use " + preset.Label + ".", Tag: key, Delivery: asksapi.NotificationDeliveryNow, ExpiresMs: until, Actions: []asksapi.NotificationAction{{ID: "undo", Title: "Undo", Activation: asksapi.NotificationActivationApp}}}
 	if !asks.ValidNotificationRequest(request) {
-		return askclient.NotificationRequest{}, errProviderConnectionChanged
+		return asksapi.NotificationRequest{}, errProviderConnectionChanged
 	}
 	return request, nil
 }
@@ -95,29 +97,24 @@ func completeProviderConnection(ctx context.Context, shown askclient.RecordMetad
 	return reconcileProviderCompletion(ctx, notifications, request)
 }
 
-type providerCompletionNotifications interface {
-	ObserveContext(context.Context, askclient.RequestRef, int64) (askclient.NotificationObservation, error)
-	PostContext(context.Context, askclient.NotificationRequest) (askclient.NotificationObservation, error)
-}
-
-func reconcileProviderCompletion(ctx context.Context, notifications providerCompletionNotifications, request askclient.NotificationRequest) error {
-	observed, err := notifications.ObserveContext(ctx, request.RequestRef, 0)
+func reconcileProviderCompletion(ctx context.Context, notifications *asksapi.NotificationApplicationClient, request asksapi.NotificationRequest) error {
+	observed, err := notifications.WithContext(ctx).Observe(request.RequestRef, 0)
 	if err != nil {
 		return err
 	}
 	switch observed.Outcome {
-	case askclient.NotificationOutcomePosted, askclient.NotificationOutcomeActed, askclient.NotificationOutcomeDismissed, askclient.NotificationOutcomeWithdrawn, askclient.NotificationOutcomeExpired, askclient.NotificationOutcomeGone:
+	case asksapi.NotificationOutcomePosted, asksapi.NotificationOutcomeActed, asksapi.NotificationOutcomeDismissed, asksapi.NotificationOutcomeWithdrawn, asksapi.NotificationOutcomeExpired, asksapi.NotificationOutcomeGone:
 		return nil
-	case askclient.NotificationOutcomeUnknown:
+	case asksapi.NotificationOutcomeUnknown:
 	default:
 		return errProviderConnectionChanged
 	}
-	posted, err := notifications.PostContext(ctx, request)
+	posted, err := notifications.WithContext(ctx).Post(request)
 	if err != nil {
 		return err
 	}
 	switch posted.Outcome {
-	case askclient.NotificationOutcomePosted, askclient.NotificationOutcomeActed, askclient.NotificationOutcomeDismissed, askclient.NotificationOutcomeWithdrawn, askclient.NotificationOutcomeExpired, askclient.NotificationOutcomeGone:
+	case asksapi.NotificationOutcomePosted, asksapi.NotificationOutcomeActed, asksapi.NotificationOutcomeDismissed, asksapi.NotificationOutcomeWithdrawn, asksapi.NotificationOutcomeExpired, asksapi.NotificationOutcomeGone:
 		return nil
 	}
 	return errProviderConnectionChanged
@@ -126,7 +123,7 @@ func reconcileProviderCompletion(ctx context.Context, notifications providerComp
 // The native poster and retained occurrence are checked by the caller. The
 // title is cosmetic; every routing, body, action and expiry field stays exact.
 // This keeps Undo valid for notices retained before a display-copy correction.
-func sameProviderCompletionRequest(expected, actual askclient.NotificationRequest) bool {
+func sameProviderCompletionRequest(expected, actual asksapi.NotificationRequest) bool {
 	expected.Title = actual.Title
 	return reflect.DeepEqual(expected, actual)
 }
@@ -173,7 +170,7 @@ func undoProviderPermits(ctx context.Context, rules providerUndoRules, self righ
 	return nil
 }
 
-func activatePanelApplicationNotification(ctx context.Context, record askclient.NotificationRecord, action string) error {
+func activatePanelApplicationNotification(ctx context.Context, record asksapi.NotificationRecord, action string) error {
 	if handled, err := activatePresenterNotice(record, action); handled {
 		return err
 	}
@@ -181,7 +178,7 @@ func activatePanelApplicationNotification(ctx context.Context, record askclient.
 		return activateAgentUpdateNotification(ctx, record, action)
 	}
 	id := strings.TrimPrefix(record.Request.RequestRef.Key, providerConnectedPrefix)
-	if action != "undo" || !providerOccurrenceID(id) || record.State != askclient.NotificationStateActed || record.Result == nil || record.Result.Action != "undo" {
+	if action != "undo" || !providerOccurrenceID(id) || record.State != asksapi.NotificationStateActed || record.Result == nil || record.Result.Action != "undo" {
 		return errProviderConnectionChanged
 	}
 	_, self, err := (panelApplicationReads{}).resolve(ctx)

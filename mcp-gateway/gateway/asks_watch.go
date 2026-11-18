@@ -28,6 +28,14 @@ type AsksWatchResult struct {
 	Access   string          `json:"access"`
 	Items    []AsksWatchItem `json:"items"`
 }
+
+// AsksQuestionLister lists the questions and shared choices the bound
+// program may see, by ID; the checked responder client implements it.
+type AsksQuestionLister interface {
+	ListAnswerable(cursor string, limit int64) (asks.OperatorPage, error)
+	ListChoices(cursor string, limit int64) (asks.AnswerableChoicePage, error)
+}
+
 type AsksWatchBackend interface {
 	AsksWatch(context.Context, AsksWatchInput) (AsksWatchResult, error)
 }
@@ -35,10 +43,9 @@ type AsksWatchBackend interface {
 // ObserveAsks reads at most two native pages per existing responder operation:
 // Poll's initial snapshot and its read before returning the observation.
 // Poll owns observation. This additive MCP surface currently accepts wait=0.
-// Host adapters wake a chat from the Messages watch's asks_wake (ASK-R14).
 // Only visible records and the caller's own access enter the stamp. Global
 // cursor/revision and protected records never enter this projection.
-func ObserveAsks(ctx context.Context, in AsksWatchInput, responder AsksResponder, access func(context.Context) (string, error)) (AsksWatchResult, error) {
+func ObserveAsks(ctx context.Context, in AsksWatchInput, responder AsksQuestionLister, access func(context.Context) (string, error)) (AsksWatchResult, error) {
 	empty := func(outcome string) AsksWatchResult {
 		return AsksWatchResult{Outcome: outcome, Items: []AsksWatchItem{}}
 	}
@@ -59,14 +66,14 @@ func ObserveAsks(ctx context.Context, in AsksWatchInput, responder AsksResponder
 		if before != "permitted" && before != "not_granted" && before != "denied" {
 			return empty("unavailable"), "outcome:unavailable", nil
 		}
-		questions, err := responder.ListAnswerableContext(ctx, "", 64)
+		questions, err := responder.ListAnswerable("", 64)
 		if err != nil {
 			return empty("unknown"), "", err
 		}
 		if questions.Outcome != asks.OperatorPageOutcomePage {
 			return empty(questions.Outcome.String()), "outcome:" + questions.Outcome.String(), nil
 		}
-		choices, err := responder.ListChoicesContext(ctx, "", 64)
+		choices, err := responder.ListChoices("", 64)
 		if err != nil {
 			return empty("unknown"), "", err
 		}

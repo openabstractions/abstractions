@@ -11,9 +11,11 @@ import (
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	resclient "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	sapi "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"io"
 
@@ -34,7 +36,11 @@ import (
 const contentReadAction = "abstraction.storage/content.read"
 const contentWriteAction = "abstraction.storage/content.write"
 const runtimeContentLimit int64 = 16 << 20
-const runtimeGeneratedContentLimit int64 = 64 << 20
+
+// runtimeGeneratedContentLimit is the largest generated output read back:
+// the caller's whole share of the request table, where an output counts
+// while it is held.
+var runtimeGeneratedContentLimit = listen.NewRequestTable().CallerShareBytes()
 
 // runtimeVideoContentLimit bounds one generated video clip. A clip is held in
 // the content store, and admission also checks the store's free space.
@@ -198,7 +204,7 @@ type runtimeContent struct {
 	mu sync.Mutex
 	// wakeLeases is this runtime's own resource service, which keeps the
 	// machine awake while an archive restore copies.
-	wakeLeases        downloadLeases
+	wakeLeases        *resclient.LeasesClient
 	store             *storage.ContentStore
 	rights            *runtimeRights
 	endpoint, records string
@@ -450,7 +456,7 @@ func composeContent(options runtimeFlags, state string, rights *runtimeRights) (
 		return nil, err
 	}
 	return &runtimeContent{store: store, rights: rights, endpoint: endpoint, records: filepath.Join(root, "writer-requests.json"), provenance: filepath.Join(root, "generated-outputs"),
-		inputs: filepath.Join(root, "request-inputs"), wakeLeases: &runtimeLeases{options: options}}, nil
+		inputs: filepath.Join(root, "request-inputs"), wakeLeases: runtimeLeases(options, nil)}, nil
 }
 
 func (c *runtimeContent) configure(o *host.Options) {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"strings"
 	"testing"
 
@@ -19,7 +21,7 @@ func TestAnExtensionFirstUsePopupNamesTheExtensionInItsBrowser(t *testing.T) {
 	record := firstUseFixture("extension", chrome, "abstraction.inference/complete", "host:lmstudio")
 	record.Asker = display.Name()
 	permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: chrome, Action: "abstraction.inference/complete", Resource: "host:lmstudio"}}}
-	retained := &askclient.CatalogueContent{Slots: display.Slots(), Permission: permission}
+	retained := &asksapi.CatalogueContent{Slots: display.Slots(), Permission: permission}
 	view := trayQuestionViewForContent(record, trayPublisher{Prompt: true}, permission, "", retained)
 	if want := "Allow Page Assist in Chrome to use AI models?"; view.Instruction != want {
 		t.Fatalf("heading %q, want %q", view.Instruction, want)
@@ -36,7 +38,7 @@ func TestAnExtensionFirstUsePopupNamesTheExtensionInItsBrowser(t *testing.T) {
 	// An extension whose record could not be read is "an extension" in its
 	// browser.
 	unnamed := asks.ExtensionDisplay{Origin: display.Origin, Browser: "Chrome"}
-	view = trayQuestionViewForContent(record, trayPublisher{Prompt: true}, permission, "", &askclient.CatalogueContent{Slots: unnamed.Slots(), Permission: permission})
+	view = trayQuestionViewForContent(record, trayPublisher{Prompt: true}, permission, "", &asksapi.CatalogueContent{Slots: unnamed.Slots(), Permission: permission})
 	if !strings.HasPrefix(view.Instruction, "Allow an extension in Chrome to ") || !strings.Contains(view.Content, "Chrome has no readable name for this extension.") {
 		t.Fatalf("unnamed heading %q body %q", view.Instruction, view.Content)
 	}

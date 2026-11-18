@@ -17,12 +17,14 @@ import (
 // stays: the next start finishes the sweep, and so does a registration
 // change in the same run.
 func TestLostRemovalsSweepFinishesOnceEveryRegistrationIsRead(t *testing.T) {
+	skipWithoutScreenSession(t)
 	ctx := t.Context()
 	options, _ := isolatedRuntime(t)
 	unreadable := errors.New("registration unreadable")
 	start := func(failing *bool) (*runtimeRights, *applicationsHost) {
 		t.Helper()
 		policy, err := composeRights(options)
+		closeRightsAtCleanup(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}

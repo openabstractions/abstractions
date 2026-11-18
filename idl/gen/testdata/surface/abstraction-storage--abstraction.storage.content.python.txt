@@ -100,6 +100,9 @@ class ContentChangesClient(ContentChanges)
   __init__(transport)
   observe(cursor: str, max_changes: int, wait_ms: int) -> ChangePage
   list(continuation: str, limit: int) -> ListingPage
+  list_pages(limit: int)
+  list_items(limit: int)
+  list_all(limit: int) -> list[ListedObject]
 class ContentChangesDispatcher
   __init__(handler)
   service_contract()
@@ -159,6 +162,14 @@ class ContentWriterDispatcher
   describe_service_metadata()
   write_frame(frame)
   exchange_frame(frame, closed)
+dataclass DamageReport
+  outcome: DamageReportOutcome | None
+enum DamageReportOutcome
+  ACCEPTED = 'accepted'
+  NOT_FOUND = 'not_found'
+  INVALID = 'invalid'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
 dataclass Dangling
   holder: Holder
   basis: Basis
@@ -241,13 +252,18 @@ class Inventory
   holders(target: str) -> InventoryPage
   unheld(continuation: str, limit: int) -> InventoryPage
   find(digest: str) -> InventoryPage
+  report_damage(digest: str, target: str) -> DamageReport
 class InventoryClient(Inventory)
   __init__(transport)
   list(continuation: str, limit: int) -> InventoryPage
+  list_pages(limit: int)
   list_store(store: str, continuation: str, limit: int) -> InventoryPage
+  list_store_pages(store: str, limit: int)
   holders(target: str) -> InventoryPage
   unheld(continuation: str, limit: int) -> InventoryPage
+  unheld_pages(limit: int)
   find(digest: str) -> InventoryPage
+  report_damage(digest: str, target: str) -> DamageReport
 class InventoryDispatcher
   __init__(handler)
   service_contract()
@@ -277,6 +293,7 @@ class InventorySource
   snapshot(continuation: str, limit: int) -> SourcePage
   observe(cursor: str, max_changes: int, wait_ms: int) -> SourcePage
   verify(target: str) -> SourcePage
+  recheck(digest: str, target: str) -> SourcePage
   remove(target: str) -> RemoveResult
 class InventorySourceClient(InventorySource)
   __init__(transport)
@@ -284,6 +301,7 @@ class InventorySourceClient(InventorySource)
   snapshot(continuation: str, limit: int) -> SourcePage
   observe(cursor: str, max_changes: int, wait_ms: int) -> SourcePage
   verify(target: str) -> SourcePage
+  recheck(digest: str, target: str) -> SourcePage
   remove(target: str) -> RemoveResult
 class InventorySourceDispatcher
   __init__(handler)
@@ -296,6 +314,10 @@ enum Lifetime
   UNTIL_RELEASED = 'until_released'
   LEASE = 'lease'
   WHILE_PRESENT = 'while_present'
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 dataclass ListedObject
   digest: str
   size: int
@@ -485,6 +507,28 @@ enum SourcePageOutcome
   FORBIDDEN = 'forbidden'
   INVALID = 'invalid'
   UNAVAILABLE = 'unavailable'
+class StorageOperator
+  list(continuation: str, limit: int) -> InventoryPage
+  list_store(store: str, continuation: str, limit: int) -> InventoryPage
+  holders(target: str) -> InventoryPage
+  unheld(continuation: str, limit: int) -> InventoryPage
+  find(digest: str) -> InventoryPage
+class StorageOperatorClient(StorageOperator)
+  __init__(transport)
+  list(continuation: str, limit: int) -> InventoryPage
+  list_pages(limit: int)
+  list_store(store: str, continuation: str, limit: int) -> InventoryPage
+  list_store_pages(store: str, limit: int)
+  holders(target: str) -> InventoryPage
+  unheld(continuation: str, limit: int) -> InventoryPage
+  find(digest: str) -> InventoryPage
+class StorageOperatorDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
 dataclass Store
   name: str
   program: str
@@ -554,6 +598,7 @@ def decode_change_page(data)
 def decode_chunk(data)
 def decode_close_result(data)
 def decode_commit_result(data)
+def decode_damage_report(data)
 def decode_dangling(data)
 def decode_describe_result(data)
 def decode_entry(data)
@@ -598,6 +643,7 @@ def encode_change_page(v)
 def encode_chunk(v)
 def encode_close_result(v)
 def encode_commit_result(v)
+def encode_damage_report(v)
 def encode_dangling(v)
 def encode_describe_result(v)
 def encode_entry(v)

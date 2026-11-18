@@ -176,7 +176,7 @@ func (p *servicePanel) activityMessages(w http.ResponseWriter, r *http.Request) 
 					if label == "" {
 						label = "Unnamed chat"
 						if row.LastSeenUnixMs > 0 {
-							label = "Chat last seen " + time.UnixMilli(row.LastSeenUnixMs).Local().Format("2006-01-02 15:04")
+							label = "Chat last seen " + clockDateTimeText(time.UnixMilli(row.LastSeenUnixMs).Local())
 						}
 					}
 					if row.WakeBlocked != nil && (*row.WakeBlocked == msg.WakeBlockedAppClosed || *row.WakeBlocked == msg.WakeBlockedHopLimit) {

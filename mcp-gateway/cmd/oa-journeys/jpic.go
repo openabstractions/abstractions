@@ -16,7 +16,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	iclient "github.com/openabstractions/abstraction-inference/go/client"
 )
 
 const testImageModel = "sample/solid-pixel"
@@ -160,15 +159,15 @@ func writePicturePolicy(ctx context.Context, e *env, model string) error {
 	if err != nil {
 		return err
 	}
-	read, err := operator.ReadAccountDefault(ctx, "oa-image-default")
+	read, err := operator.WithContext(ctx).ReadAccountDefault("oa-image-default")
 	if err != nil {
 		return err
 	}
 	if read.Outcome != iwire.SelectionReadOutcomeFound && read.Outcome != iwire.SelectionReadOutcomeUnknown {
 		return fmt.Errorf("the picture default cannot be read: %s", read.Outcome)
 	}
-	change, err := operator.PutAccountDefault(ctx, read.Revision, iclient.SelectionPolicyV2{Name: "oa-image-default",
-		Candidates: []iclient.SelectionCandidateV2{{Model: model, Placement: iwire.CandidatePlacementLocal}}})
+	change, err := operator.WithContext(ctx).PutAccountDefault(read.Revision, iwire.SelectionPolicyV2{Name: "oa-image-default",
+		Candidates: []iwire.SelectionCandidateV2{{Model: model, Placement: iwire.CandidatePlacementLocal}}})
 	if err != nil {
 		return err
 	}

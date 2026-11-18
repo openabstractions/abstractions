@@ -66,7 +66,7 @@ func TestNinetyOneStateStartsNinetyZero(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd, endpoint, err := plugtest.StartRuntime(t.Context(), plugtest.RuntimeStart{
 		Program: published, Isolated: fmt.Sprintf("ninety-zero-%d-%d", os.Getpid(), ninetyZeroStarts.Add(1)), StateDir: copied,
-		Operator: executableForTest(t), Stderr: &stderr,
+		Operator: testProgram(t), Stderr: &stderr,
 		Prepare: func(c *exec.Cmd) {
 			c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 		},
@@ -111,15 +111,6 @@ func TestNinetyOneStateStartsNinetyZero(t *testing.T) {
 // ninetyZeroStarts numbers this process's starts, so each has an isolated
 // name of its own beside a parallel run of the same test.
 var ninetyZeroStarts atomic.Int64
-
-func executableForTest(t *testing.T) string {
-	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return self
-}
 
 // copyFolder copies the regular files under from to to.
 func copyFolder(t *testing.T, from, to string) {

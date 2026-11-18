@@ -338,6 +338,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait Sink
   type Error
   fn write(&self, record: Record) -> ::std::result::Result<(), Self::Error>
@@ -374,7 +378,7 @@ pub trait ApplicationHistoryReader
 pub struct ApplicationHistoryReaderClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_about_caller_pages(&self, since: ::std::string::String, cursor: ::std::string::String, max_records: i64, max_bytes: i64, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ApplicationLogPage,CallError<T::Error>>> + '_
+  pub fn observe_about_caller_pages(&self, since: ::std::string::String, cursor: ::std::string::String, max_records: i64, max_bytes: i64, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ApplicationLogPage,ListError<CallError<T::Error>,ApplicationLogPage>>> + '_
 pub trait ApplicationHistoryObserver
   type Error
   fn observe(&self, target: ApplicationLogTarget, cursor: ::std::string::String, max_records: i64, max_bytes: i64, wait_ms: i64) -> ::std::result::Result<ApplicationLogPage, Self::Error>
@@ -390,7 +394,7 @@ pub trait SourceReader
 pub struct SourceReaderClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn follow_source_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<SourcePage,CallError<T::Error>>> + '_
+  pub fn follow_source_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<SourcePage,ListError<CallError<T::Error>,SourcePage>>> + '_
 pub trait Packager
   type Error
   fn prepare(&self, request: PackageRequest) -> ::std::result::Result<PackagePreparation, Self::Error>

@@ -31,6 +31,7 @@ func TestRevokingWakeEndsTheProgramsKeepAwakeHold(t *testing.T) {
 	}
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(dir, "decisions.json"),
 		[]string{resourceservice.ActionHold})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

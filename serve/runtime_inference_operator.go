@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"log/slog"
 	"maps"
 	"net/url"
 	"os"
@@ -138,11 +140,6 @@ func (k *keyIndex) byName(name string) (keyRecord, bool) {
 	return keyRecord{}, false
 }
 
-// samePrograms compares subject programs using the shared identity rules.
-func samePrograms(a, b string) bool {
-	return identity.SameSubjectProgram(a, b)
-}
-
 var (
 	inferenceHostName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	ownedWireKind     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9_.-]{0,62}@[1-9][0-9]{0,5}$`)
@@ -207,6 +204,9 @@ type inferenceOperator struct {
 	router      *router.Router
 	ceilings    *inference.Ceilings
 	journal     *inference.Journal
+	// cardPool is the accelerator memory the resource table counts for the
+	// model host's card; nil or zero when unknown.
+	cardPool func() int64
 	// keys is written under mu and keysMu both, and read under either.
 	// verifyKey reads it under keysMu alone: a key revoke holds mu while the
 	// gateway window checks its sessions again, and each check verifies its
@@ -432,6 +432,9 @@ func hostSurveyRegistryContext(ctx context.Context) context.Context {
 }
 
 func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool, reason ...string) error {
+	if o.providers != nil {
+		o.providers.hostRefreshes.Add(1)
+	}
 	why := "provider change"
 	if len(reason) > 0 && reason[0] != "" {
 		why = reason[0]
@@ -704,7 +707,7 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 		return change
 	}
 	if pending {
-		state := changes.requestDeclaration(by, changes.requesterOf(boundPeer(ctx, by), by), request, nil, func(ctx context.Context) bool {
+		state := changes.requestDeclaration(ctx, by, changes.requesterOf(boundPeer(ctx, by), by), request, nil, func(ctx context.Context) bool {
 			_, current, err := o.providers.listPinned()
 			return err == nil && apply(ctx, current, true).Outcome == iwire.EditOutcomeApplied
 		})
@@ -953,7 +956,7 @@ func revokeProgramKeys(keys []keyRecord, records map[string]cwire.Metadata, prog
 	revoked := false
 	for _, k := range keys {
 		held, ok := records[k.Name]
-		if !samePrograms(k.Program, program) || keyState(held, ok) == iwire.KeyStateRevoked {
+		if !oasetup.SamePrograms(k.Program, program) || keyState(held, ok) == iwire.KeyStateRevoked {
 			continue
 		}
 		switch revoke(held.Revision, k.Name) {
@@ -1012,7 +1015,19 @@ func (o *inferenceOperator) IssueKey(ctx context.Context, caller inference.Subje
 	// script host is named by: Python from the Microsoft Store is one by its
 	// python.exe.
 	publisher := asks.Publisher{}
-	if packaged, ok := identity.PackagedProgram(program); ok {
+	var packaged string
+	var ok bool
+	err := whilePackageUnknown(ctx, func() (err error) {
+		packaged, ok, err = identity.PackagedProgram(program)
+		return err
+	})
+	if err != nil {
+		// The program's package is not known now: no key is issued under
+		// another address, and a later request reads again.
+		slog.Warn("inference: a key was not issued: the program's package could not be read now", "program", program, "error", err)
+		return iwire.KeyIssued{Outcome: iwire.EditOutcomeUnavailable}
+	}
+	if ok {
 		publisher = programPublisher(program)()
 		program = packaged
 	}
@@ -1036,7 +1051,7 @@ func (o *inferenceOperator) IssueKey(ctx context.Context, caller inference.Subje
 		return iwire.KeyIssued{Outcome: iwire.EditOutcomeUnavailable}
 	}
 	for _, k := range o.keys.Keys {
-		if held, ok := records[k.Name]; samePrograms(k.Program, program) && keyState(held, ok) == iwire.KeyStateActive {
+		if held, ok := records[k.Name]; oasetup.SamePrograms(k.Program, program) && keyState(held, ok) == iwire.KeyStateActive {
 			return iwire.KeyIssued{Outcome: iwire.EditOutcomeConflict, Reason: "active key"}
 		}
 	}
@@ -1063,7 +1078,7 @@ func (o *inferenceOperator) IssueKey(ctx context.Context, caller inference.Subje
 	o.keysMu.Lock()
 	o.keys.Keys = append(slices.DeleteFunc(o.keys.Keys, func(k keyRecord) bool {
 		held, ok := records[k.Name]
-		return samePrograms(k.Program, program) && keyState(held, ok) != iwire.KeyStateActive
+		return oasetup.SamePrograms(k.Program, program) && keyState(held, ok) != iwire.KeyStateActive
 	}), record)
 	o.keysMu.Unlock()
 	if err := writeAtomically(filepath.Join(o.dir, inferenceKeysFile), o.keys); err != nil {

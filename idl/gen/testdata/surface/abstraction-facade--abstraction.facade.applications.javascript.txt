@@ -89,6 +89,7 @@ enum ConnectionState
   TurnedOff
   NotTurnedOn
   AppMissing
+  WaitingForYou
 class DispatchError
 enum HostActivationOutcome
   Applied
@@ -157,7 +158,6 @@ function decodeConnectExpectation(data)
 function decodeConnectResult(data)
 function decodeDeclareLocalHostResult(data)
 function decodeDescribeResult(data)
-function decodeFormerStartProfile(data)
 function decodeHostActivationResult(data)
 function decodeIntegration(data)
 function decodeIntegrations(data)
@@ -216,7 +216,6 @@ function encodeConnectExpectation(v)
 function encodeConnectResult(v)
 function encodeDeclareLocalHostResult(v)
 function encodeDescribeResult(v)
-function encodeFormerStartProfile(v)
 function encodeHostActivationResult(v)
 function encodeIntegration(v)
 function encodeIntegrations(v)
@@ -322,6 +321,7 @@ function newApplicationConnection()
   connectedBy
   integrationVersion
   appVersion
+  host
 function newApplicationConnectionPage()
   outcome
   cursor
@@ -381,10 +381,6 @@ function newDescribeResult()
   outcome
   answer
   reason
-function newFormerStartProfile()
-  name
-  chatSettingsWake
-  receivesBeforeChatNamed
 function newHostActivationResult()
   outcome
   reason
@@ -394,12 +390,12 @@ function newIntegration()
   title
   signer
   selfRegisters
-  helperImages
   download
   coreMin
   coreBelow
   labels
-  formerStartProfile
+  application
+  replaces
 function newIntegrations()
   integrations
 function newLocalHost()
@@ -449,6 +445,7 @@ function newOwnRegistration()
   revision
   state
   keep
+  providers
 function newOwnRegistrationKeep()
   question
   requestedRevision

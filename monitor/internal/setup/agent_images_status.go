@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"log"
+	"log/slog"
 	"os"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -34,7 +34,7 @@ func AgentImageCurrency(ctx context.Context, machine *client.Machine, party Agen
 	}()
 	source, err := agentHelperSource(ctx, party)
 	if errors.Is(err, ErrNoInstalledAgentImage) {
-		log.Printf("agent connection: %s keeps its helper until its integration is installed: %v", party, err)
+		slog.Warn("{app} keeps its helper until its integration is installed: {cause}", "component", "agent connection", "app", party, "cause", err)
 		return "current"
 	}
 	if err != nil {
@@ -68,7 +68,7 @@ func EnrolledAgentImageUpdate(ctx context.Context, machine *client.Machine, part
 	defer old.Close()
 	source, err := agentHelperSource(ctx, party)
 	if errors.Is(err, ErrNoInstalledAgentImage) {
-		log.Printf("agent connection: %s keeps its helper until its integration is installed: %v", party, err)
+		slog.Warn("{app} keeps its helper until its integration is installed: {cause}", "component", "agent connection", "app", party, "cause", err)
 		return "current", ""
 	}
 	if err != nil {

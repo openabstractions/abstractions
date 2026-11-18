@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"syscall"
 
@@ -15,23 +17,23 @@ import (
 // integrations folder may register: this runtime is a developer machine's, and
 // the image carries OpenAbstractions' release signer or a package catalog lists
 // it.
-func accountPackageAdmitted(ctx context.Context, held *heldApplicationManifest) error {
-	runtime, authority, err := holdRuntimeAuthority(ctx)
+func accountPackageAdmitted(ctx context.Context, held *oasetup.HeldApplicationManifest) error {
+	runtime, authority, err := oasetup.HoldRuntimeAuthority(ctx)
 	if err != nil {
 		return err
 	}
-	runtimeVersion, runtimeVersioned, _ := packageVersion(runtime.file)
+	runtimeVersion, runtimeVersioned, _ := oasetup.PackageVersion(runtime.File)
 	if err := runtime.Close(); err != nil {
 		return err
 	}
-	if !authority.developer {
+	if !authority.Developer {
 		return errors.New("this runtime registers only signed images from the account's integrations folder")
 	}
-	err = accountPackageTrusted(ctx, held)
+	err = oasetup.AccountPackageTrusted(ctx, held)
 	if err == nil {
 		return nil
 	}
-	if version, versioned, _ := packageVersion(held.file); versioned && runtimeVersioned && version.Compare(runtimeVersion) > 0 {
+	if version, versioned, _ := oasetup.PackageVersion(held.File); versioned && runtimeVersioned && version.Compare(runtimeVersion) > 0 {
 		return errors.Join(errNeedsNewerCore, err)
 	}
 	return err
@@ -41,35 +43,36 @@ func accountPackageAdmitted(ctx context.Context, held *heldApplicationManifest) 
 // this runtime's authority: the runtime's own P-06 key on a signed runtime,
 // OpenAbstractions' release pair or a package catalog on a developer machine's.
 // Only such a copy takes part in the version rule against a machine copy.
-func integrationCopyTrusted(ctx context.Context, held *heldApplicationManifest) error {
-	runtime, authority, err := holdRuntimeAuthority(ctx)
+func integrationCopyTrusted(ctx context.Context, held *oasetup.HeldApplicationManifest) error {
+	runtime, authority, err := oasetup.HoldRuntimeAuthority(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errRuntimeAuthorityNotRead, err)
 	}
 	defer func() { _ = runtime.Close() }()
-	return authority.trusts(ctx, held)
+	return authority.Trusts(ctx, held)
+
 }
 
 // integrationCopyVersion is the held image's own version, for choosing
 // between a machine and an account copy of one app. A catalog not read now
 // answers its unread cause: the version is not known.
-func integrationCopyVersion(ctx context.Context, held *heldApplicationManifest) (identity.FileVersion, bool, error) {
+func integrationCopyVersion(ctx context.Context, held *oasetup.HeldApplicationManifest) (identity.FileVersion, bool, error) {
 	if held.ImageSHA256 != "" {
-		catalogs := readPackageCatalogs(ctx)
-		if version, ok := catalogs.versionOf(held.ImageSHA256); ok {
+		catalogs := oasetup.ReadPackageCatalogs(ctx)
+		if version, ok := catalogs.VersionOf(held.ImageSHA256); ok {
 			return version, true, nil
 		}
-		if catalogs.unread != nil {
-			return identity.FileVersion{}, false, catalogs.unread
+		if catalogs.Unread != nil {
+			return identity.FileVersion{}, false, catalogs.Unread
 		}
 	}
-	version, versioned, err := packageVersion(held.file)
+	version, versioned, err := oasetup.PackageVersion(held.File)
 	return version, versioned && err == nil, nil
 }
 
 // protectedNameTrust reports nil when held has this runtime's authority, the
 // trust a protected name needs.
-func protectedNameTrust(ctx context.Context, held *heldApplicationManifest) error {
+func protectedNameTrust(ctx context.Context, held *oasetup.HeldApplicationManifest) error {
 	return integrationCopyTrusted(ctx, held)
 }
 
@@ -113,7 +116,7 @@ func (d *applicationDirectory) protectedLegacyNameAdmits(ctx context.Context, pr
 func programImageTrust(ctx context.Context, program string) error {
 	held, err := holdTrustImage(ctx, program)
 	if errors.Is(err, fs.ErrNotExist) {
-		return errors.Join(errImageUntrusted, err)
+		return errors.Join(oasetup.ErrImageUntrusted, err)
 	}
 	if err != nil {
 		return err
@@ -125,8 +128,8 @@ func programImageTrust(ctx context.Context, program string) error {
 // holdTrustImage holds program's image with its signer read, as
 // openSignedApplicationManifest does, for an image that need not carry an
 // application manifest.
-func holdTrustImage(ctx context.Context, program string) (_ *heldApplicationManifest, err error) {
-	h, err := openHeldApplicationImage(ctx, fileid.Self, program)
+func holdTrustImage(ctx context.Context, program string) (_ *oasetup.HeldApplicationManifest, err error) {
+	h, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		return nil, err
 	}
@@ -135,15 +138,16 @@ func holdTrustImage(ctx context.Context, program string) (_ *heldApplicationMani
 			err = errors.Join(err, h.Close())
 		}
 	}()
-	if h.Code, h.Proof, h.publisherKey, err = applicationImagePublisher(h.file, h.program); err != nil {
+	if h.Code, h.Proof, h.PublisherKey, err = oasetup.ApplicationImagePublisher(h.File, h.Program); err != nil {
 		return nil, err
 	}
-	h.Signed = heldSigned(h)
+	h.Code, h.Proof = oasetup.PublisherVerdict(h.Code, h.Proof)
+	h.Signed = oasetup.HeldSigned(h)
 	if !h.Signed {
-		if h.ImageSHA256, err = registryHeldImageSHA256(ctx, h); err != nil {
+		if h.ImageSHA256, err = oasetup.RegistryHeldImageSHA256(ctx, h); err != nil {
 			return nil, err
 		}
-		h.ImageSize = int64(uint64(h.stamp.FileSizeHigh)<<32 | uint64(h.stamp.FileSizeLow))
+		h.ImageSize = int64(uint64(h.Stamp.FileSizeHigh)<<32 | uint64(h.Stamp.FileSizeLow))
 	}
 	return h, h.Recheck(ctx)
 }
@@ -153,18 +157,18 @@ func holdTrustImage(ctx context.Context, program string) (_ *heldApplicationMani
 // image, equals the registration's pin, and it lies in the machine
 // integrations folder or a current package catalog lists it at or above the
 // newest floor.
-func knownTrustedBefore(ctx context.Context, held *heldApplicationManifest, f applicationV3ManifestFile) bool {
-	if held == nil || held.file == nil || f.Image == "" {
+func knownTrustedBefore(ctx context.Context, held *oasetup.HeldApplicationManifest, f applicationV3ManifestFile) bool {
+	if held == nil || held.File == nil || f.Image == "" {
 		return false
 	}
-	digest, err := registryHeldImageSHA256(ctx, held)
+	digest, err := oasetup.RegistryHeldImageSHA256(ctx, held)
 	if err != nil || digest != f.Image {
 		return false
 	}
-	if inMachineIntegrations(held.program) {
+	if inMachineIntegrations(held.Program) {
 		return true
 	}
-	return readPackageCatalogs(ctx).vouch(digest) == nil
+	return oasetup.ReadPackageCatalogs(ctx).Vouch(digest) == nil
 }
 
 // agentImageVouched is the trust check of a verified agent image, read by
@@ -172,7 +176,7 @@ func knownTrustedBefore(ctx context.Context, held *heldApplicationManifest, f ap
 // An image read without that hold is known untrusted.
 func agentImageVouched(_ context.Context, image applicationAgentImage) error {
 	if !image.trustRead {
-		return errors.Join(errImageUntrusted, errors.New("applications: the agent image's trust was not read through its hold"))
+		return errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: the agent image's trust was not read through its hold"))
 	}
 	return image.heldTrust
 }

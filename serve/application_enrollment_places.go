@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"path/filepath"
 	"slices"
@@ -50,7 +51,7 @@ func enrollmentPlacesPath(dir string) string {
 
 func validEnrollmentPlace(p enrollmentPlace) bool {
 	return providerName.MatchString(p.Name) && p.Account != "" && len(p.Account) <= 4096 &&
-		identity.ValidSubjectProgram(p.Program) && agentHex(p.Identity, 24) && p.KeptMs > 0 &&
+		identity.ValidSubjectProgram(p.Program) && oasetup.AgentHex(p.Identity, 24) && p.KeptMs > 0 &&
 		p.TurnedOffMs >= 0 && len(p.Install) <= 256 && utf8.ValidString(p.Install) && (p.Install == "" || p.held())
 }
 
@@ -84,7 +85,7 @@ func encodeEnrollmentPlaces(places []enrollmentPlace) ([]byte, error) {
 }
 
 func sameEnrollmentPlace(p enrollmentPlace, name, account, program string) bool {
-	return p.Name == name && p.Account == account && samePrograms(p.Program, program)
+	return p.Name == name && p.Account == account && oasetup.SamePrograms(p.Program, program)
 }
 
 // enrollmentPlaceRemovedAt reads the latest RemovedAt of name from the
@@ -167,7 +168,9 @@ func mergeEnrollmentPlaces(existing []enrollmentPlace, marks map[string]selfMark
 		if !identity.ValidSubjectProgram(program) {
 			continue
 		}
-		if slices.ContainsFunc(kept, func(p enrollmentPlace) bool { return p.held() && sameEnrollmentPlace(p, name, m.Agent.Account, program) }) {
+		if slices.ContainsFunc(kept, func(p enrollmentPlace) bool {
+			return p.held() && sameEnrollmentPlace(p, name, m.Agent.Account, program)
+		}) {
 			continue
 		}
 		place := enrollmentPlace{Name: name, Account: m.Agent.Account, Program: program,
@@ -444,7 +447,6 @@ func (d *applicationDirectory) dropHeldEnrollmentPlacesLocked(ctx context.Contex
 
 // removeEnrollmentPlacesLocked drops every row of name for this account,
 
-
 // held rows included. Removal deletes the row in its locked edit, and a
 // surviving older row is void by the removal's RemovedAt.
 func (d *applicationDirectory) removeEnrollmentPlacesLocked(ctx context.Context, name string) error {
@@ -464,7 +466,7 @@ func (d *applicationDirectory) dropPlacesLocked(ctx context.Context, name, progr
 		}
 		kept := make([]enrollmentPlace, 0, len(places))
 		for _, p := range places {
-			if p.Account == d.owner && (name != "" && p.Name == name || program != "" && !p.held() && samePrograms(p.Program, program)) {
+			if p.Account == d.owner && (name != "" && p.Name == name || program != "" && !p.held() && oasetup.SamePrograms(p.Program, program)) {
 				continue
 			}
 			kept = append(kept, p)

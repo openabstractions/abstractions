@@ -3,27 +3,48 @@ package setup
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
-// The reviewed LTX-2.5 set on the reviewed Windows engine, as the step's
-// production owners read them.
+// The stable-diffusion.cpp package's LTX-2.5 offer, from the models.json
+// its installer places.
 func ltxStepVideo(t *testing.T) StepVideo {
 	t.Helper()
-	set, ok := modelhost.ModelSetNamed("ltx-2.5")
-	if !ok {
-		t.Fatal("ltx-2.5 is not a reviewed set")
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "adopters", "sdcpp", "manifest", "models.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	engine, ok := modelhost.PinnedVideoEngine("windows", "amd64")
-	if !ok {
-		t.Fatal("no reviewed engine")
+	models, err := product.DecodePackageModels(raw)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return StepVideo{Set: set, Engine: engine}
+	i := slices.IndexFunc(models.Offers, func(o registration.ModelOffer) bool { return o.Model == "ltx-2.5" })
+	if i < 0 {
+		t.Fatal("the package offers no ltx-2.5")
+	}
+	return StepVideo{Offer: models.Offers[i]}
+}
+
+// Quick is the measured run with the fewest pixels times frames and
+// Quality the one with the most, whatever order the offer lists them in.
+func TestVideoPresetsFollowTheWorkNotTheOrder(t *testing.T) {
+	listed := ltxStepVideo(t)
+	reversed := listed
+	reversed.Offer.Timings = slices.Clone(listed.Offer.Timings)
+	slices.Reverse(reversed.Offer.Timings)
+	want := VideoSetupFact(listed.Offer).Presets
+	got := VideoSetupFact(reversed.Offer).Presets
+	if len(want) != 2 || want[0].Name != "quick" || want[0].Width != 512 || want[1].Name != "quality" || want[1].Width != 1280 || !slices.Equal(got, want) {
+		t.Fatalf("presets in listed order %+v, reversed %+v", want, got)
+	}
 }
 
 // The question for an app's request for video states the ruled heading,
@@ -36,7 +57,7 @@ func TestVideoQuestionWordsLTX25(t *testing.T) {
 	if q.Title != "Set up video with sound for OpenCode?" {
 		t.Fatalf("heading %q", q.Title)
 	}
-	if q.Instruction != "LTX-2.5: about 39 GB to download; 41 GB free needed." {
+	if q.Instruction != "LTX-2.5: about 50 GB to download; 52 GB free needed." {
 		t.Fatalf("body %q", q.Instruction)
 	}
 	want := "Choosing Set up makes LTX-2.5 the default video model on this account. " +
@@ -144,7 +165,7 @@ func TestVideoRequestOutcomes(t *testing.T) {
 	small := &videoRun{pool: 32 << 30, yes: true}
 	outcome, err := small.step(t).RunAndReport(ctx)
 	if err != nil || outcome != stepCannotRun || len(small.asked) != 0 || small.gets != 0 || len(small.notices) != 1 ||
-		small.notices[0].Body != "This computer has 32 GB free for models; LTX-2.5 needs 53 GB." {
+		small.notices[0].Body != "This PC has 32 GB free for models; LTX-2.5 needs 53 GB." {
 		t.Fatal("small pool", outcome, err, small)
 	}
 

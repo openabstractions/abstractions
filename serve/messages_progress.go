@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"strings"
 	"sync"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstraction-identity/go/budget"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -69,6 +71,59 @@ func (h *applicationsHost) reconcileForRead(ctx context.Context, key string, rec
 	return state, allowed, err
 }
 
+// messageSender is what one pass knows about a message's sender: its app's
+// current image, whether the app is enrolled, and whether the sender counts
+// only through the inbox its chat carried to that image.
+type messageSender struct {
+	image    applicationAgentImage
+	enrolled bool
+	moved    bool
+}
+
+// messageSenderOf reads the sender of record for pass.
+func (h *applicationsHost) messageSenderOf(ctx context.Context, pass *messageProgressPass, record *messageRecord) (messageSender, error) {
+	var sender messageSender
+	source := h.agentEnrollment(ctx, pass, record.Actor.Application, &sender.image)
+	if source.Outcome == applications.OutcomeUnavailable {
+		return sender, errors.Join(errMessageAgentUnavailable, ctx.Err())
+	}
+	sender.enrolled = source.Enrollment != nil && source.Enrollment.State == applications.AgentEnrollmentStateEnrolled
+	if sender.enrolled && record.Actor.Remote == nil && !oasetup.SamePrograms(sender.image.Program, record.Actor.Program) {
+		moved, err := h.messages.inboxProgramCounts(ctx, record.Actor.Account, sender.image.Program, record.Actor.returnContext(), record.Actor.Program)
+		if err != nil {
+			return sender, err
+		}
+		sender.moved = moved
+	}
+	return sender, nil
+}
+
+// messageSubject is the subject a message's permission is decided and asked
+// for: the program the sender was seen at, or the app's current image when
+// the sender counts only through the inbox its chat carried to that image,
+// which holds the former program's rules.
+func messageSubject(record *messageRecord, sourceImage applicationAgentImage, sourceMoved bool) rights.Subject {
+	subject := rights.Subject{Account: record.Actor.Account, Program: record.Actor.ObservedProgram}
+	if subject.Program == "" {
+		subject.Program = record.Actor.Program
+	}
+	if sourceMoved {
+		subject.Program = sourceImage.Program
+	}
+	return subject
+}
+
+// messagePublisher is the signer evidence of a message's question: the
+// enrolled image's publisher when subject is that image's program, and none
+// otherwise.
+func messagePublisher(subject rights.Subject, sourceImage applicationAgentImage, sourceEnrolled bool) func() asks.Publisher {
+	if !sourceEnrolled || sourceImage.Program == "" || !oasetup.SamePrograms(subject.Program, sourceImage.Program) {
+		return requesterPublisher(nil)
+	}
+	publisher := sourceImage.Publisher
+	return func() asks.Publisher { return publisher }
+}
+
 // messageRefusalCheck names the check that refused a message.
 func messageRefusalCheck(refused, invalidReply, sourceCurrent, targetCurrent bool) string {
 	switch {
@@ -96,6 +151,11 @@ func messageRefusalCheck(refused, invalidReply, sourceCurrent, targetCurrent boo
 type messageProgressPass struct {
 	mu     sync.Mutex
 	agents map[string]messageProgressAgent
+	// parent and calls are the context the pass's decisions came under and
+	// that context with the pass's record of program files read
+	// (identity.WithCallPrograms): the decisions of one pass read each
+	// program file's identity, image and signature once.
+	parent, calls context.Context
 }
 
 type messageProgressAgent struct {
@@ -105,6 +165,20 @@ type messageProgressAgent struct {
 
 func newMessageProgressPass() *messageProgressPass {
 	return &messageProgressPass{agents: map[string]messageProgressAgent{}}
+}
+
+// programs is ctx carrying the pass's record of program files read. A nil
+// pass, or a pass under another context, reads every time.
+func (p *messageProgressPass) programs(ctx context.Context) context.Context {
+	if p == nil {
+		return ctx
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.calls == nil || p.parent != ctx {
+		p.parent, p.calls = ctx, identity.WithCallPrograms(ctx)
+	}
+	return p.calls
 }
 
 // agentEnrollment is currentAgentEnrollmentImage, read at most once per pass
@@ -136,6 +210,7 @@ func (h *applicationsHost) agentEnrollment(ctx context.Context, pass *messagePro
 var errMessageReceiverFollowing = errors.New("messages: the receiver's enrollment is following its replaced file")
 
 func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key string, record *messageRecord, pass *messageProgressPass) (messageState, bool, error) {
+	ctx = pass.programs(ctx)
 	if record.Actor.Remote != nil {
 		return h.reconcileRemoteMessage(ctx, key, record)
 	}
@@ -161,28 +236,22 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 		state.Refused, state.Held = archived.Refused, false
 		return state, false, nil
 	}
-	var sourceImage, targetImage applicationAgentImage
-	source := h.agentEnrollment(ctx, pass, record.Actor.Application, &sourceImage)
-	target := h.agentEnrollment(ctx, pass, strings.TrimPrefix(request.To, "app:"), &targetImage)
-	if source.Outcome == applications.OutcomeUnavailable {
-		return state, false, errors.Join(errMessageAgentUnavailable, ctx.Err())
+	sender, err := h.messageSenderOf(ctx, pass, record)
+	if err != nil {
+		return state, false, err
 	}
+	var targetImage applicationAgentImage
+	target := h.agentEnrollment(ctx, pass, strings.TrimPrefix(request.To, "app:"), &targetImage)
+	sourceImage, sourceEnrolled, sourceMoved := sender.image, sender.enrolled, sender.moved
 	// A receiver whose enrollment cannot be read is unknown: its message is
 	// neither delivered nor refused for the receiver, and the checks that
 	// depend on the sender and the clock alone still run.
 	targetUnknown := target.Outcome == applications.OutcomeUnavailable
-	sourceEnrolled := source.Enrollment != nil && source.Enrollment.State == applications.AgentEnrollmentStateEnrolled
 	targetEnrolled := target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled
-	sourceCurrent := sourceEnrolled && samePrograms(sourceImage.Program, record.Actor.Program)
 	// A program counts for the app's current image at an inbox the image's
-	// chat row carried from it.
-	sourceMoved := false
-	if sourceEnrolled && !sourceCurrent && record.Actor.Remote == nil {
-		if sourceMoved, err = store.inboxProgramCounts(ctx, record.Actor.Account, sourceImage.Program, record.Actor.returnContext(), record.Actor.Program); err != nil {
-			return state, false, err
-		}
-	}
-	targetCurrent := targetEnrolled && samePrograms(targetImage.Program, record.Receiver)
+	// chat row carried from it (sourceMoved).
+	sourceCurrent := sourceEnrolled && oasetup.SamePrograms(sourceImage.Program, record.Actor.Program)
+	targetCurrent := targetEnrolled && oasetup.SamePrograms(targetImage.Program, record.Receiver)
 	if targetEnrolled && !targetCurrent {
 		if targetCurrent, err = store.inboxProgramCounts(ctx, record.Actor.Account, targetImage.Program, request.Context, record.Receiver); err != nil {
 			return state, false, err
@@ -213,18 +282,10 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 		}
 		sidesWait = waits
 	}
-	subject := rights.Subject{Account: record.Actor.Account, Program: record.Actor.ObservedProgram}
-	if subject.Program == "" {
-		subject.Program = record.Actor.Program
-	}
-	if sourceMoved {
-		// The former program's rules moved to the current image: the
-		// permission is the current image's.
-		subject.Program = sourceImage.Program
-	}
+	subject := messageSubject(record, sourceImage, sourceMoved)
 	var decision rights.Decision
 	if sourceCurrent && subject.Program == sourceImage.Program && sourceImage.Hash != "" {
-		check, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
+		check, cancel := decisionStep(ctx)
 		var waits error
 		decision, waits = h.messageRights.policy.DecideRetainedMessageContext(check, subject, request.To, sourceImage.Hash, sourceImage.imageSize)
 		cancel()
@@ -233,7 +294,7 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 			// pin agree. Reads leave it out; progress tries it again.
 			return state, false, errMessageSenderWaits
 		}
-		check, cancel = budget.Within(ctx, decisionBudget, decisionBudget)
+		check, cancel = decisionStep(ctx)
 		decision = h.messageRights.servingStanding(check, subject, ActionApplicationMessage, request.To, decision)
 		cancel()
 	} else {
@@ -312,7 +373,7 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 		}
 		if operation == "hold" {
 			// The person is asked once, after the message waits again.
-			if h.messageRights.firstUse(ctx, subject, requesterPublisher(nil), ActionApplicationMessage, request.To) == "" {
+			if h.messageRights.firstUse(ctx, subject, messagePublisher(subject, sourceImage, sourceEnrolled), ActionApplicationMessage, request.To) == "" {
 				slog.Warn("messages: a message waits for permission and its question could not be asked", "message", key)
 			}
 		}
@@ -442,7 +503,7 @@ func (h *applicationsHost) progressMessageRecord(ctx context.Context, ref messag
 		row.answerAt = 0
 	}
 	if !record.Control && !state.Refused && !messageTerminal(state.TaskState) &&
-		messageStartKind(request.Kind.String()) && (record.Start == nil || record.Start.State == "" || record.Start.State == "unknown" || record.Start.State == messageStartWaiting && messageCanonicalChatContext(request.Context) || request.Kind == msg.KindQuestion) {
+		messageStartKind(request.Kind.String()) && (record.Start == nil || record.Start.State == "" || record.Start.State == "unknown" || record.Start.State == messageStartWorkNotAllowed || record.Start.State == messageStartWaiting && messageCanonicalChatContext(request.Context) || request.Kind == msg.KindQuestion) {
 		// Held questions may own a waiting notice; the same receiver edge
 		// closes it if a genuine native presence appears.
 		row.waitingReceiver = strings.TrimPrefix(request.To, "app:")

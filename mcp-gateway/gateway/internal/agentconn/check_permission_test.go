@@ -73,7 +73,7 @@ func TestCheckNamesAPendingModelsPermissionAtOnce(t *testing.T) {
 	exit := checkConnection(ctx, &output, func(context.Context) (string, error) { return cfg.RuntimeEndpoint, nil },
 		func(ctx context.Context, _, _ string) (checkSession, error) {
 			serverSide, clientSide := mcp.NewInMemoryTransports()
-			server, err := newGatewayServer(backend, false)
+			server, err := newGatewayServer(ctx, backend, false)
 			if err != nil {
 				return nil, err
 			}

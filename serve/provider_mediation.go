@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -254,9 +254,9 @@ func (m *providerMediation) reconcileContext(ctx context.Context, watcherReport 
 			endpoints[bindingID] = mediatedProvider{Endpoint: endpoint}
 			continue
 		}
-		placement := inference.ExecutionLocal
+		placement := inference.ExecutionThisComputer
 		if strings.HasPrefix(bindingID, "paired:") {
-			placement = inference.ExecutionRemote
+			placement = inference.ExecutionHosted
 		}
 		host, err := inferenceservice.ListenMediated(endpoint, m.provider, placement, binding)
 		if err != nil {

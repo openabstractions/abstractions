@@ -26,7 +26,7 @@ func TestSetupStepsPublishTheirExactActivityResults(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	p.setupActionMu.Lock()
-	stepID := p.startPackageStep("desktop-integration", "repair", "repair panic", time.Minute, false, nil,
+	stepID := p.startPackageStep("desktop-integration", "repair", "repair panic", false, nil,
 		func(context.Context, func(int, int)) error { return nil },
 		func(context.Context, error, *setupOutcome) {})
 	p.setupActionMu.Lock()

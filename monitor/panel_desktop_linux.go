@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -35,9 +38,14 @@ func runLinuxDesktopPanel(page string) error {
 	for _, listener := range listeners {
 		defer listener.Close() //unchecked: also release listeners Serve has not reached
 	}
-	command := exec.Command("xdg-open", access.openingURL())
+	opener, err := panelOpener(systemPanelOpenerFS())
+	if err != nil {
+		slog.Warn("{cause}; the sentence for the person: Can't open OpenAbstractions because this PC has no program to open web pages. Install xdg-utils and try again.", "component", "panel", "cause", err)
+		return err
+	}
+	command := exec.Command(opener[0], append(opener[1:], access.openingURL())...)
 	if err := command.Start(); err != nil {
-		return errors.New("xdg-open could not start the Linux Panel browser")
+		return fmt.Errorf("%s could not start the Linux Panel browser", opener[0])
 	}
 	opened := make(chan error, 1)
 	go func() { opened <- command.Wait() }()
@@ -53,7 +61,7 @@ func runLinuxDesktopPanel(page string) error {
 		case err := <-opened:
 			opened = nil
 			if err != nil && !access.opened() {
-				return errors.New("xdg-open could not open the Linux Panel browser")
+				return fmt.Errorf("%s could not open the Linux Panel browser", opener[0])
 			}
 		case <-expired:
 			expired = nil
@@ -83,7 +91,7 @@ func desktopPanelListeners() ([]net.Listener, int, error) {
 		if desktopIPv6Unavailable(err) {
 			probe, probeErr := net.Listen("tcp6", "[::1]:0")
 			if desktopIPv6Unavailable(probeErr) {
-				log.Printf("Linux Panel serves IPv4 loopback alone because IPv6 loopback is unavailable: %v", probeErr)
+				slog.Warn("Linux Panel serves IPv4 loopback alone because IPv6 loopback is unavailable failed", "component", "Linux Panel serves IPv4 loopback alone because IPv6 loopback is unavailable", "cause", probeErr)
 				return []net.Listener{v4}, port, nil
 			}
 			if probeErr != nil {
@@ -206,4 +214,19 @@ func (c *desktopPanelConn) Close() error {
 		c.binding = nil
 	}
 	return errors.Join(release, c.Conn.Close())
+}
+
+// systemPanelOpenerFS reads the real file system.
+func systemPanelOpenerFS() panelOpenerFS {
+	return panelOpenerFS{resolve: filepath.EvalSymlinks, lstat: func(path string) (fs.FileMode, uint32, error) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return 0, 0, err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return 0, 0, errors.New("no owner for " + path)
+		}
+		return info.Mode(), st.Uid, nil
+	}}
 }

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,7 +27,6 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // Provider declarations and inference host adds under architect ruling (3)
@@ -63,7 +64,7 @@ func (g *changeGate) declared(t *testing.T, name string) bool {
 // pendingID reads the request id a pending command printed.
 func pendingID(t *testing.T, err error) string {
 	t.Helper()
-	if exitCode(err) != exitWaiting || err == nil {
+	if exitCode(err) != oasetup.ExitWaiting || err == nil {
 		t.Fatalf("not pending: %v", err)
 	}
 	_, rest, ok := strings.Cut(err.Error(), "--follow ")
@@ -100,6 +101,36 @@ func TestCommandLineProviderAddWaitsForThePerson(t *testing.T) {
 	}
 	if lines := g.activity(t, 1); len(lines) != 1 || !strings.HasPrefix(lines[0]["change"], "add the provider 'localai'") || lines[0]["undo"] == "" {
 		t.Fatalf("the allowed declaration's Activity line: %+v", lines)
+	}
+}
+
+// A declaration the person allowed applies when another writer saves the
+// list between its read and the write.
+func TestAllowedProviderAddAppliesAfterAnotherWriterSaved(t *testing.T) {
+	shortPendingEditWait(t)
+	g := startChangeGate(t, 0)
+	bin := probeBinary(t)
+	endpoint := []string{"--endpoint", g.options.endpoint}
+	_, err := runProvider(t, append([]string{"add", "localai", "--program", bin, "--provider-endpoint", "localai", "--contract", "abstraction.inference/chat@1"}, endpoint...)...)
+	id := pendingID(t, err)
+	var once sync.Once
+	previous := allowedDeclarationListed
+	allowedDeclarationListed = func() {
+		once.Do(func() {
+			g.elevated.Store(true)
+			defer g.elevated.Store(false)
+			if out, err := runProvider(t, append([]string{"add", "other", "--program", bin, "--provider-endpoint", "other", "--contract", "abstraction.inference/chat@1"}, endpoint...)...); err != nil {
+				t.Errorf("the other writer: %v %s", err, out)
+			}
+		})
+	}
+	t.Cleanup(func() { allowedDeclarationListed = previous })
+	g.asPanel(t, id, "allow")
+	if _, err := g.rights(t, "requests", "--follow", id, "--wait", testWaitFlag(t)); err != nil {
+		t.Fatalf("the allowed declaration: %v", err)
+	}
+	if !g.declared(t, "localai") || !g.declared(t, "other") {
+		t.Fatal("the allowed declaration did not apply after another writer saved")
 	}
 }
 
@@ -187,7 +218,7 @@ func TestProviderDeclarationObservationOutlivesFramingBudget(t *testing.T) {
 	stopInterrupted()
 	select {
 	case err := <-interruptedResult:
-		if exitCode(err) != exitInterrupted || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "--follow "+id) {
+		if exitCode(err) != oasetup.ExitInterrupted || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "--follow "+id) {
 			t.Fatalf("interruption did not leave the same pending request: %v", err)
 		}
 	case <-ctx.Done():
@@ -295,7 +326,7 @@ func newStandingInstallation(t *testing.T) (*changeGate, *applicationDirectory, 
 	t.Helper()
 	shortPendingEditWait(t)
 	tools, dir := newInstallationDir(t)
-	program := filepath.Join(tools, "modelhostd")
+	program := filepath.Join(tools, "example-provider")
 	if runtime.GOOS == "windows" {
 		program += ".exe"
 	}
@@ -345,24 +376,25 @@ func newStandingInstallation(t *testing.T) (*changeGate, *applicationDirectory, 
 // declaration with altered arguments, and a shipped program under a name it
 // does not ship, ask (security review 2026-11-22, F4).
 func TestProductStandingDeclarationIsExempt(t *testing.T) {
+	exampleShippedEngine(t)
 	g, directory, program, dir := newStandingInstallation(t)
 	image := []byte("shipped")
 	// The bundled input arrives after startup. The installation folder's
 	// notice registers it with product standing; the test waits for that pass.
 	bundled := t.TempDir()
-	writeBundledDeclaration(t, bundled, product.ModelHost, filepath.Base(program), "modelhost", []string{"serve"})
+	writeBundledDeclaration(t, bundled, "example-image", filepath.Base(program), "example-image", []string{"serve"})
 	trustedpathtest.PlaceInto(t, dir, bundled)
 	if err := directory.hostBindingOwner.Load().installationDiscovery.Load().RequestAndWait(); err != nil {
 		t.Fatal(err)
 	}
-	offFile := runtimeProviders{disabledPath: filepath.Join(g.options.stateDir, disabledDeclarationsFile)}
+	offFile := runtimeProviders{disabledPath: filepath.Join(g.options.stateDir, oasetup.DisabledDeclarationsFile)}
 	key := identity.NormalizeSubjectProgram(program)
 	checkRow := func(stage, declarer string, disabled bool) {
 		t.Helper()
-		row, found := providerStates(t, []string{"--endpoint", g.options.endpoint})[product.ModelHost]
-		matchesDeclarer := row.DeclaredBy == declarer || declarer != declaredByInstallation && samePrograms(row.DeclaredBy, declarer)
-		if !found || !matchesDeclarer || !samePrograms(row.Declaration.Program, program) ||
-			!slices.Equal(row.Declaration.Arguments, []string{"serve"}) || row.Declaration.Endpoint != "modelhost" ||
+		row, found := providerStates(t, []string{"--endpoint", g.options.endpoint})["example-image"]
+		matchesDeclarer := row.DeclaredBy == declarer || declarer != oasetup.DeclaredByInstallation && oasetup.SamePrograms(row.DeclaredBy, declarer)
+		if !found || !matchesDeclarer || !oasetup.SamePrograms(row.Declaration.Program, program) ||
+			!slices.Equal(row.Declaration.Arguments, []string{"serve"}) || row.Declaration.Endpoint != "example-image" ||
 			row.Declaration.Transport != wire.DeclarationTransportNative || row.Declaration.Activation != wire.ActivationOnDemand ||
 			!slices.Equal(row.Declaration.Contracts, []string{inference.Contract}) || len(row.Declaration.Resources) != 0 ||
 			(row.Readiness == wire.DeclarationReadinessDisabled) != disabled ||
@@ -370,7 +402,7 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 			t.Fatalf("%s: wrong provider state: %+v", stage, row)
 		}
 		off, _, err := offFile.disabledDeclarations()
-		if err != nil || off[product.ModelHost] != disabled || len(off) > 1 || !disabled && len(off) != 0 {
+		if err != nil || off["example-image"] != disabled || len(off) > 1 || !disabled && len(off) != 0 {
 			t.Fatalf("%s: wrong saved off choice: %v, %v", stage, off, err)
 		}
 	}
@@ -383,11 +415,11 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 			t.Fatalf("%s: read saved registrations: %v", stage, err)
 		}
 		for _, removal := range removals {
-			if removal.Facet.Name == product.ModelHost {
+			if removal.Facet.Name == "example-image" {
 				t.Fatalf("%s: installation withdrawal created an operator removal receipt: %+v", stage, removal)
 			}
 		}
-		row := slices.IndexFunc(rows, func(row providerFile) bool { return row.Declaration.Name == product.ModelHost })
+		row := slices.IndexFunc(rows, func(row providerFile) bool { return row.Declaration.Name == "example-image" })
 		if declared != (row >= 0) || declared && (rows[row].Source != source || rows[row].Disabled) {
 			t.Fatalf("%s: wrong saved declaration: %+v", stage, rows)
 		}
@@ -408,28 +440,28 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 	}
 	add := func(name string, args ...string) error {
 		t.Helper()
-		_, err := runProvider(t, append([]string{"add", name, "--program", program, "--provider-endpoint", "modelhost", "--contract", inference.Contract, "--endpoint", g.options.endpoint}, args...)...)
+		_, err := runProvider(t, append([]string{"add", name, "--program", program, "--provider-endpoint", "example-image", "--contract", inference.Contract, "--endpoint", g.options.endpoint}, args...)...)
 		return err
 	}
-	checkRow("bundled input", declaredByInstallation, false)
+	checkRow("bundled input", oasetup.DeclaredByInstallation, false)
 	checkRegistration("bundled input", true, declarationSourceInstallation)
-	pendingID(t, add(product.ModelHost, "--arg", "serve", "--arg", "--debug-port=9222"))
-	checkRow("after the altered declaration asks", declaredByInstallation, false)
+	pendingID(t, add("example-image", "--arg", "serve", "--arg", "--debug-port=9222"))
+	checkRow("after the altered declaration asks", oasetup.DeclaredByInstallation, false)
 	checkRegistration("after the altered declaration asks", true, declarationSourceInstallation)
 	// The person turns OA's declaration off: the off list holds it and its
 	// registration stays. Declaring it again as shipped asks nothing.
 	// The exact repeat records as the installation's own, and the off list
 	// keeps it off until the person turns it on (provider turn-on ruling,
 	// addendum 3).
-	if out, err := runProvider(t, "remove", product.ModelHost, "--endpoint", g.options.endpoint); err != nil {
+	if out, err := runProvider(t, "remove", "example-image", "--endpoint", g.options.endpoint); err != nil {
 		t.Fatalf("remove: %v %s", err, out)
 	}
-	checkRow("after the person removes the bundled declaration", declaredByInstallation, true)
+	checkRow("after the person removes the bundled declaration", oasetup.DeclaredByInstallation, true)
 	checkRegistration("after the person removes the bundled declaration", true, declarationSourceInstallation)
-	if err := add(product.ModelHost, "--arg", "serve"); err != nil {
+	if err := add("example-image", "--arg", "serve"); err != nil {
 		t.Fatalf("OA's shipped declaration was asked about: %v", err)
 	}
-	checkRow("after the exact redeclaration", declaredByInstallation, true)
+	checkRow("after the exact redeclaration", oasetup.DeclaredByInstallation, true)
 	checkRegistration("after the exact redeclaration", true, declarationSourceInstallation)
 	pendingID(t, add("localai", "--arg", "serve"))
 	if g.declared(t, "localai") {

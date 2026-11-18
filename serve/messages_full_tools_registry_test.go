@@ -36,11 +36,13 @@ func TestFullToolsAllowAcceptsARegisteredSenderThroughTheRuntimeStart(t *testing
 // application directory is wired the full-tools rules naming senders that
 // are no longer registered go; the rules of registered senders stay.
 func TestUnreadableRemovalsRecordSweepsRulesOfUnregisteredSenders(t *testing.T) {
+	skipWithoutScreenSession(t)
 	ctx := t.Context()
 	options, _ := isolatedRuntime(t)
 	start := func() (*runtimeRights, *applicationsHost) {
 		t.Helper()
 		policy, err := composeRights(options)
+		closeRightsAtCleanup(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}

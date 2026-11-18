@@ -63,15 +63,15 @@ func TestSameSignerCacheMissesAReplacedFile(t *testing.T) {
 		signerMu.Unlock()
 	})
 	executable = func() (string, error) { return `C:\running.exe`, nil }
-	fileSigner = func(path string) string {
+	fileSigner = func(path string) publisher {
 		if path == program {
 			reads++
 			if reads == 1 {
-				return "oa-signer"
+				return publisher{Key: "oa-signer"}
 			}
-			return ""
+			return publisher{}
 		}
-		return "oa-signer"
+		return publisher{Key: "oa-signer"}
 	}
 	signerMu.Lock()
 	runningSigner = nil
@@ -110,7 +110,7 @@ func TestSameSignerAsUsesTheReferenceFile(t *testing.T) {
 	t.Cleanup(func() { fileSigner = saved })
 	signers := map[string]string{`C:\moved.exe`: "oa-signer", `C:\published.exe`: "oa-signer", `C:\other.exe`: "other-signer"}
 	reads := 0
-	fileSigner = func(path string) string { reads++; return signers[path] }
+	fileSigner = func(path string) publisher { reads++; return publisher{Key: signers[path]} }
 	if !SameSignerAs(`C:\published.exe`, `C:\moved.exe`) || !SameSignerAs(`C:\published.exe`, `C:\moved.exe`) || reads != 4 {
 		t.Fatal("the same signer was refused or an answer was cached", reads)
 	}

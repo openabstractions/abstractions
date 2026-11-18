@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -84,12 +85,12 @@ func boxOpenCommand(args []string, output, diagnostics io.Writer) error {
 			break
 		}
 	}
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, boxOpenUsage)
 		return err
 	}
 	if len(args) == 0 || args[0] == "" || args[0][0] == '-' {
-		return commandMistake(diagnostics, "box open needs an application name", "openabstractions box open --help")
+		return oasetup.CommandMistake(diagnostics, "box open needs an application name", "openabstractions box open --help")
 	}
 	options := boxOpenOptions{app: args[0], args: programArgs}
 	flags := flag.NewFlagSet("box open", flag.ContinueOnError)
@@ -106,10 +107,10 @@ func boxOpenCommand(args []string, output, diagnostics io.Writer) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return commandMistake(diagnostics, "box open takes one application; pass program arguments after --", "openabstractions box open --help")
+		return oasetup.CommandMistake(diagnostics, "box open takes one application; pass program arguments after --", "openabstractions box open --help")
 	}
 	if !identity.ValidBoxApp(options.app) {
-		return commandMistake(diagnostics, fmt.Sprintf("%q is not an application name: lower-case letters, digits and hyphens", options.app), "openabstractions box open --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("%q is not an application name: lower-case letters, digits and hyphens", options.app), "openabstractions box open --help")
 	}
 	if !filepath.IsAbs(options.workspace) || identity.LocalPath(options.workspace) != nil {
 		return errors.New("box open: --workspace requires an existing absolute local folder")

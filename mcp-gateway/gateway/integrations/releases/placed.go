@@ -199,7 +199,7 @@ func placedPath(app string) (path, application string, ok bool) {
 	// Earlier cores placed helper copies on Windows only; elsewhere the
 	// per-user helper is the current connection.
 	entry, found := integrations.Named(app)
-	image := entry.HelperImages[placedPlatform]
+	image := integrations.HelperImage(entry, placedPlatform)
 	if placedPlatform != "windows" || !found || image == "" {
 		return "", "", false
 	}

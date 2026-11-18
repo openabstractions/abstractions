@@ -4,7 +4,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -30,10 +29,7 @@ func TestRuntimeSelfLogWriterKeepsRawRetentionProvider(t *testing.T) {
 	if err != nil || len(scan.Rows) != 1 || scan.Rows[0].Emitter == nil {
 		t.Fatalf("self attribution: %+v %v", scan, err)
 	}
-	image, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	image := testProgram(t)
 	if !identity.SameSubjectProgram(scan.Rows[0].Emitter.Program, image) {
 		t.Fatalf("wrong self program: %+v", scan.Rows[0].Emitter)
 	}

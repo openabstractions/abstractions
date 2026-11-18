@@ -3,6 +3,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"maps"
@@ -29,7 +31,7 @@ func setupOccurrenceFixture(t *testing.T) (map[string]string, askclient.RecordMe
 	record.Text = q.Instruction
 	details := askclient.QuestionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeFound, Record: &record}}}
 	op := &fakeOperator{records: []askclient.RecordMetadata{record},
-		contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}, Content: &askclient.CatalogueContent{Slots: slots}}}}
+		contents: map[string]asksapi.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}, Content: &asksapi.CatalogueContent{Slots: slots}}}}
 	return q.Facts, record, op
 }
 

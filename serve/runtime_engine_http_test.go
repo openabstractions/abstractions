@@ -349,10 +349,7 @@ func TestRuntimeLocalChatAndImageRequireVerifiedEngine(t *testing.T) {
 	if !identity.LoopbackCeiling().Bindable {
 		t.Skip("native engine loopback Program proof required")
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	const hostName, model, prompt = "fixture-local", "fixture-model", "inert request"
 	var imageBytes bytes.Buffer
 	if err := png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {

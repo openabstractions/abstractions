@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/hex"
 	"net"
@@ -12,7 +14,7 @@ import (
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
+
 	fwire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
@@ -305,7 +307,7 @@ func TestMachineControlAdmissionReplayAndCursorRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forged := askclient.ApplicationQuestion{RequestKey: "forged-pair", Key: asks.PairingKey, Slots: map[string]string{"peer": "fixture", "check": "123456", "binding": "peer", "given": "none", "received": "none", "code": "fixture", "until": "later"}}
+	forged := asksapi.ApplicationQuestion{RequestKey: "forged-pair", Key: asks.PairingKey, Slots: map[string]string{"peer": "fixture", "check": "123456", "binding": "peer", "given": "none", "received": "none", "code": "fixture", "until": "later"}}
 	if answer, e := application.AskContext(ctx, forged); e != nil || answer.Outcome.String() != "forbidden" {
 		t.Fatalf("external caller forged runtime pairing occurrence: %v %v", answer.Outcome, e)
 	}
@@ -724,7 +726,7 @@ func TestMachineControlNativePairAndRemove(t *testing.T) {
 					if e != nil {
 						t.Fatal(e)
 					}
-					v, e := routes.HostsContext(ctx, false)
+					v, e := routes.WithContext(ctx).Hosts(false)
 					if e != nil {
 						t.Fatal(e)
 					}

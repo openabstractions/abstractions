@@ -3,7 +3,11 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
+
+	inference "github.com/openabstractions/abstraction-inference/go"
 )
 
 // pictureDefaultModelKey identifies the model read from the person's picture
@@ -29,7 +33,7 @@ func (o *OA) pictureEngineRefusal(ctx context.Context, in JobSubmitInput, reason
 		}
 		return ""
 	}
-	title, engine, ok := pictureSetupEngine(in.Model)
+	title, engine, ok := pictureSetupEngine(ctx, in.Model)
 	if !ok {
 		return ""
 	}
@@ -37,6 +41,33 @@ func (o *OA) pictureEngineRefusal(ctx context.Context, in JobSubmitInput, reason
 	if !ok || !missing(engine) {
 		return ""
 	}
-	return fmt.Sprintf("%s needs %s, which isn't installed on this computer. Install it on the Set up engines page in OpenAbstractions Panel, then try again.",
-		title, installer)
+	return packageNeededSentence(title, installer)
 }
+
+// packageNeededFormat is the one sentence for a model whose engine package
+// is not installed here: the model, then the package.
+const packageNeededFormat = "%s needs %s, which isn't installed on this computer. Install it on the Set up engines page in OpenAbstractions Panel, then try again."
+
+func packageNeededSentence(model, pkg string) string {
+	return fmt.Sprintf(packageNeededFormat, model, pkg)
+}
+
+// programMissingSentence names the package a model waits for when its
+// provider's program is gone (program:missing:<provider>). The package is
+// "OpenAbstractions for <engine title>" for an engine the host's tables
+// title. Any other provider is named by its own name, with one log line per
+// provider.
+func programMissingSentence(word, name string) string {
+	provider := strings.TrimPrefix(word, inference.ProgramMissingPrefix)
+	title, ok := engineFacts().EngineTitle(provider)
+	if !ok || title == "" {
+		if _, logged := untitledEngines.LoadOrStore(provider, true); !logged {
+			log.Printf("gateway: engine %q has no title; the refusal names it by its provider name", provider)
+		}
+		return packageNeededSentence(name, provider)
+	}
+	return packageNeededSentence(name, "OpenAbstractions for "+title)
+}
+
+// untitledEngines are the providers whose missing title was logged.
+var untitledEngines sync.Map

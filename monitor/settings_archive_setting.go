@@ -112,7 +112,7 @@ func (serviceArchiveConfig) write(ctx context.Context, folder string) error {
 		case wire.ReplaceOutcomeConflict:
 			continue
 		case wire.ReplaceOutcomeNotPermitted:
-			return errors.New("your administrator set the download archive for this device")
+			return errors.New("your administrator set the download archive for this PC")
 		}
 		return fmt.Errorf("settings: the download archive was not saved: %s", result.Outcome)
 	}

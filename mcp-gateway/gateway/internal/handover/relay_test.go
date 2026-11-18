@@ -129,9 +129,9 @@ func TestAgentStdioRecordsObservedBindingAndUncertainSends(t *testing.T) {
 	send := map[string]any{"name": gateway.ToolMessagesSend, "arguments": map[string]any{"receiver": "peer", "body": "x"}}
 	s.recordHost(rpcLine(6, "tools/call", send))
 	s.observeLocal(resultLine(6, &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"outcome":"unknown"}`}, &mcp.TextContent{Text: gateway.SendUncertainLead + "; call again."}}}))
-	params, _ := json.Marshal(map[string]any{"name": gateway.ToolMessagesSend, "arguments": map[string]any{"receiver": "Peer", "body": "x"}})
+	params, _ := json.Marshal(map[string]any{"name": gateway.ToolMessagesSend, "arguments": map[string]any{"receiver": "peer", "body": "x"}})
 	if !s.uncertainSend(params) {
-		t.Fatal("an uncertain one-call send was not kept under its receiver name")
+		t.Fatal("an uncertain one-call send was not kept under its receiver word")
 	}
 	s.recordHost(rpcLine(7, "tools/call", send))
 	s.observeLocal(resultLine(7, &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"outcome":"unavailable","next":"Nothing was sent."}`}}}))
@@ -340,8 +340,24 @@ func TestAgentHandoverToolListenAbortKeepsLocalRoute(t *testing.T) {
 				want = context.Canceled
 				writeHost(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":21}}`)
 			case "caller-context":
-				want = context.Canceled
+				// The caller's wait ends; the hand-over goes on until the
+				// successor's exit.
 				cancelCaller()
+				select {
+				case err := <-result:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("the caller's wait ended with %v, want its cancellation", err)
+					}
+				case <-ctx.Done():
+					t.Fatal("the caller's wait did not end at its cancellation")
+				}
+				if stops.Load() != 0 {
+					t.Fatal("the caller's cancellation stopped the successor")
+				}
+				attempt := s.runningAttempt()
+				close(exited)
+				want = errReplayExit
+				go func() { <-attempt.done; result <- attempt.err }()
 			default:
 				close(exited)
 				want = errReplayExit

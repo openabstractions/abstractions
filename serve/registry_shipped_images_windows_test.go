@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -23,10 +24,7 @@ import (
 // These are private disposable images, never installed programs or host state.
 func shippedImageFixture(t *testing.T) (string, string, string) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -48,10 +46,7 @@ func shippedImageFixture(t *testing.T) (string, string, string) {
 // the same isolated owner seam used in registry_core_install_windows_test.go.
 func shippedMachineTestProgram(t *testing.T) string {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -113,10 +108,7 @@ func replaceShippedMachineTestProgram(t *testing.T, program string) string {
 
 func admitShippedMachineTestPrograms(t *testing.T, programs map[string]string, beforeProof func(context.Context)) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	roster := make(map[string]string, len(programs))
 	paths := make(map[string]string, len(programs))
 	for program, pin := range programs {
@@ -126,8 +118,8 @@ func admitShippedMachineTestPrograms(t *testing.T, programs map[string]string, b
 	previousRoster, previousProof := shippedProviderImages, observeMachineCoreImage
 	t.Cleanup(func() { shippedProviderImages, observeMachineCoreImage = previousRoster, previousProof })
 	shippedProviderImages = shippedTestRecord(roster)
-	observeMachineCoreImage = func(ctx context.Context, runtime, image *heldApplicationManifest) error {
-		if !identity.SameSubjectProgram(runtime.program, self) || !identity.SameSubjectProgram(image.program, paths[filepath.Base(image.program)]) {
+	observeMachineCoreImage = func(ctx context.Context, runtime, image *oasetup.HeldApplicationManifest) error {
+		if !identity.SameSubjectProgram(runtime.Program, self) || !identity.SameSubjectProgram(image.Program, paths[filepath.Base(image.Program)]) {
 			return errors.New("outside the disposable machine component roster")
 		}
 		if beforeProof != nil {
@@ -144,7 +136,7 @@ func TestShippedProviderHeldNativeProof(t *testing.T) {
 	prior := &applicationV3Source{Program: program, FileKey: "predecessor"}
 	reported := runtime
 	current := func() (string, error) { return reported, nil }
-	verification, source, recheck, close := observeShippedRegistrationImageAtCause(t.Context(), program, prior, current, record, false, nil)
+	verification, source, recheck, close := observeShippedRegistrationImageAtCause(t.Context(), program, prior, current, record, engineImageStanding{}, nil)
 	if source == nil || verification != registration.VerificationUnverified {
 		t.Fatal(verification, source)
 	}
@@ -172,74 +164,6 @@ func TestShippedProviderHeldNativeProof(t *testing.T) {
 	}
 	if err := recheck(); err == nil {
 		t.Fatal("closed hold passed final check")
-	}
-}
-
-func TestUnsignedPyTorchSetupRecipesRequireEmbeddedImage(t *testing.T) {
-	runtime, provider, _ := shippedImageFixture(t)
-	tools := filepath.Dir(runtime)
-	name := oaProgramFiles([]string{"pytorchd"})[0]
-	installed := filepath.Join(tools, name)
-	if err := os.Rename(provider, installed); err != nil {
-		t.Fatal(err)
-	}
-	savedMachine, savedUser := standingInstallFolders, standingUserInstallFolder
-	t.Cleanup(func() { standingInstallFolders, standingUserInstallFolder = savedMachine, savedUser })
-	standingInstallFolders = func() []string { return nil }
-	standingUserInstallFolder = func() string { return tools }
-	signedByRuntimeSigner(t)
-	data, err := os.ReadFile(installed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(data)
-	record := shippedTestRecord(map[string]string{name: hex.EncodeToString(digest[:])})
-	executable := func() (string, error) { return runtime, nil }
-	p := &runtimeProviders{installation: filepath.Join(tools, installationDeclarationsDir)}
-	file := providerFile{Declaration: providerDeclaration{Name: pytorchName, Program: installed}}
-	if p.shippedProvider(file) || !p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], executable, record) {
-		t.Fatal("the private unsigned Setup image did not use its embedded recipe proof")
-	}
-	observed := 0
-	moved := func() (string, error) {
-		observed++
-		if observed == 1 {
-			return runtime, nil
-		}
-		return installed, nil
-	}
-	if p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], moved, record) || observed != 2 {
-		t.Fatalf("embedded recipe proof accepted a changed runtime image name, observations %d", observed)
-	}
-	if p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], executable, "") {
-		t.Fatal("an unsigned local image acquired recipes without an embedded record")
-	}
-	foreignTools := t.TempDir()
-	foreign := filepath.Join(foreignTools, name)
-	if err := os.WriteFile(foreign, data, 0700); err != nil {
-		t.Fatal(err)
-	}
-	foreignFile := file
-	foreignFile.Declaration.Program = foreign
-	if p.installedPackageProgram(t.Context(), foreignFile, oaProgramFiles([]string{"pytorchd"})[0], executable, record) {
-		t.Fatal("foreign file with the same name and bytes acquired shipped recipes")
-	}
-	foreignInstallation := &runtimeProviders{installation: filepath.Join(foreignTools, installationDeclarationsDir)}
-	if foreignInstallation.installedPackageProgram(t.Context(), foreignFile, oaProgramFiles([]string{"pytorchd"})[0], executable, record) {
-		t.Fatal("a separate tools folder acquired the current runtime's shipped recipes")
-	}
-	key, err := fileid.FileKey(installed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(installed, append(data, 1), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if changedKey, err := fileid.FileKey(installed); err != nil || changedKey != key {
-		t.Fatal("the revision fixture must retain file identity", changedKey, err)
-	}
-	if p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], executable, record) {
-		t.Fatal("a rewrite of the deployed unsigned file kept its old recipe proof")
 	}
 }
 
@@ -565,10 +489,7 @@ func TestShippedProviderUnresolvedSnapshotIsCompleteAndOutsideCAS(t *testing.T) 
 	p.registrationDirectory = func() *applicationDirectory { return d }
 	var files []providerFile
 	for _, name := range []string{"one", "two"} {
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
+		self := testProgram(t)
 		data, err := os.ReadFile(self)
 		if err != nil {
 			t.Fatal(err)
@@ -682,7 +603,7 @@ func TestShippedProviderOpenFailureKeepsIdentityUnavailable(t *testing.T) {
 				}
 				return name, nil
 			}
-			v, source, _, close := observeShippedRegistrationImageAtCause(t.Context(), test.program, &applicationV3Source{FileKey: "old"}, current, record, false, &admission)
+			v, source, _, close := observeShippedRegistrationImageAtCause(t.Context(), test.program, &applicationV3Source{FileKey: "old"}, current, record, engineImageStanding{}, &admission)
 			if close != nil {
 				close()
 			}

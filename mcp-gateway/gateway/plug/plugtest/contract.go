@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -25,12 +26,14 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
+	logging "github.com/openabstractions/abstraction-logging/go"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 
@@ -83,6 +86,11 @@ type ContractCase struct {
 	// FormerStart, when set, names the start tool an earlier release's host
 	// piece calls and adds the stage former_start_is_served.
 	FormerStart *FormerStart
+	// OtherThread, when set, is the _meta of a valid chat of the agent
+	// program other than the second chat, and adds the stage
+	// other_thread_is_refused: a call from it on the second chat's
+	// connection answers not_permitted, and that chat still receives.
+	OtherThread json.RawMessage
 	// AgentPrograms is the folder of the stand-in agent programs the plug
 	// starts turns from; empty is the folder of Plug. Where the Panel
 	// manifest's agent_host names a signer, the run, built with the tag
@@ -247,6 +255,12 @@ func RunContract(t *testing.T, c ContractCase) {
 			run  func(*testing.T)
 		}{{"former_start_is_served", r.formerStartIsServed}}, stages[5:]...)...)
 	}
+	if c.OtherThread != nil {
+		stages = append(stages[:5:5], append([]struct {
+			name string
+			run  func(*testing.T)
+		}{{"other_thread_is_refused", r.otherThreadIsRefused}}, stages[5:]...)...)
+	}
 	if c.HostPieceCalls != nil {
 		stages = append(stages[:5:5], append([]struct {
 			name string
@@ -400,6 +414,9 @@ func (r *contractRun) startRuntime(t *testing.T) {
 	cmd, endpoint, err := StartRuntime(r.t.Context(), RuntimeStart{
 		Program: r.runtime, Isolated: "plug-" + fmt.Sprint(rand.Uint64N(1e10)), StateDir: filepath.Join(r.work, "state"),
 		Operator: self, Env: r.runtimeEnv(), Stdout: r.log("runtime.stdout.log"), Stderr: r.log("runtime.stderr.log"),
+		// A failed stage's log names its cause: the runtime's own lines
+		// about admission, holds and wakes are INFO.
+		LogKeep: "info",
 	})
 	if err != nil {
 		t.Fatalf("start %s: %v (logs in %s)", r.runtime, err, r.work)
@@ -494,10 +511,14 @@ func (r *contractRun) answerQuestions() {
 				if q.Option != "" || answered[q.ID] {
 					continue
 				}
-				if r.holdReview.Load() && (q.Key == "registry.program.review" || q.Key == "application.agent_enrollment") {
+				// application.connect is the one connect question; earlier
+				// runtimes asked application.agent_enrollment.
+				if r.holdReview.Load() && (q.Key == "registry.program.review" || q.Key == connectQuestionKey || q.Key == "application.agent_enrollment") {
 					continue
 				}
-				if r.c.NamePending && strings.Contains(q.Text, grants.ApplicationReceiveAction) && !r.nameAsked.Load() {
+				// The name joins the app's connect question; earlier runtimes
+				// asked a first-use question naming the receiver right.
+				if r.c.NamePending && (q.Key == connectQuestionKey || strings.Contains(q.Text, grants.ApplicationReceiveAction)) && !r.nameAsked.Load() {
 					r.nameAsked.Store(true)
 					r.t.Logf("question %s %q: held open for one listing", q.Key, q.About)
 					continue
@@ -526,6 +547,10 @@ func (r *contractRun) answerQuestions() {
 	})
 }
 
+// connectQuestionKey is the catalogue key of the question an app raises to
+// be connected.
+const connectQuestionKey = "application.connect"
+
 // personsChoice is the answer a person gives to get on with the task.
 func personsChoice(options []string) string {
 	for _, want := range []string{"keep", "allow", "always", "yes", "once"} {
@@ -547,6 +572,9 @@ func (r *contractRun) plugCommand(chat ContractChat, args ...string) *exec.Cmd {
 	cmd.Dir = r.project()
 	cmd.Env = r.plugEnv(append([]string{logsVariable + "="}, chat.Env...))
 	cmd.Stderr = r.log(fmt.Sprintf("plug-%d.stderr.log", time.Now().UnixNano()))
+	if err := endWithThisProcess(cmd); err != nil {
+		r.t.Fatal(err)
+	}
 	return cmd
 }
 
@@ -554,22 +582,41 @@ func (r *contractRun) plugCommand(chat ContractChat, args ...string) *exec.Cmd {
 // chats, the runtime and the instances it starts. RuntimeVariable names the
 // isolated runtime; endpoint, when set, is its endpoint.
 func (r *contractRun) personEnv(endpoint string) []string {
-	person := filepath.Join(r.work, "person")
-	roaming := filepath.Join(person, "AppData", "Roaming")
-	local := filepath.Join(person, "AppData", "Local")
-	config := filepath.Join(person, ".config")
-	for _, dir := range []string{roaming, local, config} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	selected, err := json.Marshal(map[string]string{"runtime_program": r.runtime, "endpoint": endpoint})
+	env, err := fixtureHomeEnv(filepath.Join(r.work, "person"), map[string]string{"runtime_program": r.runtime, "endpoint": endpoint})
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	return append(env, logsVariable+"="+r.work)
+}
+
+// makeFixtureHome makes person's roaming and local application data and
+// XDG configuration folders and returns them.
+func makeFixtureHome(person string) (roaming, local, config string, err error) {
+	roaming = filepath.Join(person, "AppData", "Roaming")
+	local = filepath.Join(person, "AppData", "Local")
+	config = filepath.Join(person, ".config")
+	for _, dir := range []string{roaming, local, config} {
+		if err = os.MkdirAll(dir, 0o700); err != nil {
+			return
+		}
+	}
+	return
+}
+
+// fixtureHomeEnv is the environment that makes person a program's whole
+// home: its profile, roaming and local application data and XDG
+// configuration folders, made here, and the runtime that selected names.
+func fixtureHomeEnv(person string, selected map[string]string) ([]string, error) {
+	roaming, local, config, err := makeFixtureHome(person)
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := json.Marshal(selected)
+	if err != nil {
+		return nil, err
+	}
 	return []string{PersonVariable + "=" + person, "USERPROFILE=" + person, "HOME=" + person,
-		"APPDATA=" + roaming, "LOCALAPPDATA=" + local, "XDG_CONFIG_HOME=" + config, RuntimeVariable + "=" + string(selected),
-		logsVariable + "=" + r.work}
+		"APPDATA=" + roaming, "LOCALAPPDATA=" + local, "XDG_CONFIG_HOME=" + config, RuntimeVariable + "=" + string(runtime)}, nil
 }
 
 // runtimeEnv is the isolated runtime's environment additions: the fixture
@@ -714,14 +761,23 @@ func (r *contractRun) enroll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := client.ReadAgentEnrollment(r.app)
-	if err != nil || read.Enrollment == nil {
-		t.Fatalf("read enrollment %s: %+v %v", r.app, read, err)
-	}
-	set, err := client.SetAgentEnrollment(applications.AgentEnrollmentRequest{Application: r.app, ExpectedRevision: read.Enrollment.Revision, Enabled: true})
-	if err != nil || set.Outcome != applications.OutcomeApplied {
-		t.Fatalf("enroll %s: %+v %v", r.app, set, err)
-	}
+	// The plug registers again after the name question: an enrollment read
+	// before that answers conflict, and the Panel's switch reads again and
+	// presses again, as the Remove below does.
+	waitFor(t, "the Connect", func(ctx context.Context) (bool, string) {
+		read, err := client.ReadAgentEnrollment(r.app)
+		if err != nil || read.Enrollment == nil {
+			t.Fatalf("read enrollment %s: %+v %v", r.app, read, err)
+		}
+		set, err := client.SetAgentEnrollment(applications.AgentEnrollmentRequest{Application: r.app, ExpectedRevision: read.Enrollment.Revision, Enabled: true})
+		if err == nil && set.Outcome == applications.OutcomeConflict {
+			return false, fmt.Sprintf("%+v", set)
+		}
+		if err != nil || set.Outcome != applications.OutcomeApplied {
+			t.Fatalf("enroll %s: %+v %v", r.app, set, err)
+		}
+		return true, ""
+	})
 	waitFor(t, "enrollment", func(ctx context.Context) (bool, string) {
 		client, err := r.applications(ctx)
 		if err != nil {
@@ -1301,6 +1357,9 @@ func (r *contractRun) remove(t *testing.T) {
 // showLogs logs the end of each log file the run wrote, and the message
 // and wake lines of each record file.
 func (r *contractRun) showLogs() {
+	// The runtime writes its records in batches: the copy waits for a
+	// marker logged now, after every line of the failed stage.
+	r.awaitLogMarker()
 	// The runtime's log folder outlives the failed test.
 	if kept, err := r.keptLogFolder(); err == nil {
 		r.keepLogs(kept)
@@ -1357,6 +1416,46 @@ func gunzip(raw []byte) ([]byte, error) {
 	}
 	defer z.Close()
 	return io.ReadAll(z)
+}
+
+// awaitLogMarker logs one marker record through the runtime's logging
+// service and waits, within the test's context, until the runtime's history
+// holds it: every record the runtime wrote before it is then on disk too.
+func (r *contractRun) awaitLogMarker() {
+	if r.endpoint == "" {
+		return
+	}
+	who, err := identity.Self()
+	if err != nil {
+		return
+	}
+	ctx := r.t.Context()
+	marker := "contract log marker " + strconv.FormatUint(rand.Uint64(), 16)
+	handler := logging.NewDefaultHandler(&logging.Options{Program: "contract", Machine: resolution.NewVerified(r.endpoint, listen.ServerExpectation{Principal: who, Program: identity.CanonicalProgramPath(filepath.Clean(r.runtime))}), OnFailure: func(error, logging.AsyncCounts) {}})
+	slog.New(handler).Warn(marker)
+	if _, err := handler.Close(ctx); err != nil {
+		r.t.Logf("runtime log marker not delivered: %v", err)
+		return
+	}
+	history := filepath.Join(r.work, "state", "logging", "records.jsonl.history")
+	for ctx.Err() == nil {
+		segments, _ := filepath.Glob(filepath.Join(history, "*.jsonl.gz"))
+		for _, name := range segments {
+			if raw, err := readShared(name); err == nil {
+				if raw, err = gunzip(raw); err == nil && bytes.Contains(raw, []byte(marker)) {
+					return
+				}
+			}
+		}
+		every := pollEvery(r.t, 0)
+		if every <= 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(every):
+		}
+	}
 }
 
 // keepLogs copies the runtime's log files to dir, skipping files it cannot
@@ -1563,4 +1662,24 @@ func (r *contractRun) heldStartChecksThePublisher(t *testing.T) {
 		t.Fatalf("%d turns started from a program of another publisher", turns)
 	}
 
+}
+
+// otherThreadRefusal is the reason a call from another chat than the one a
+// plug serves answers, with outcome not_permitted.
+const otherThreadRefusal = "This thread isn't the chat connected to OpenAbstractions. Ask the main chat to send it."
+
+// otherThreadIsRefused calls oa_messages_inbox_open on the second chat's
+// connection with the _meta of another chat. The next stage proves the
+// second chat still receives.
+func (r *contractRun) otherThreadIsRefused(t *testing.T) {
+	var meta mcp.Meta
+	if err := json.Unmarshal(r.c.OtherThread, &meta); err != nil {
+		t.Fatalf("other thread meta %s: %v", r.c.OtherThread, err)
+	}
+	other := *r.chats[1]
+	other.meta = meta
+	out, err := other.call(t.Context(), gateway.ToolMessagesInboxOpen, map[string]any{})
+	if err == nil || out["outcome"] != "not_permitted" || out["reason"] != otherThreadRefusal {
+		t.Fatalf("a call from another thread answered %v, %v; want not_permitted with %q", out, err, otherThreadRefusal)
+	}
 }

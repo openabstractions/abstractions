@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"sync"
 	"time"
 
@@ -38,8 +39,8 @@ type ownedMessageStarts struct {
 	turnExitFailures map[messageStartTurn]error
 	pending          int
 	changed          chan struct{}
-	open             func(context.Context, applicationMessageStartRequest) (ownedApplicationImage, error)
-	start            func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
+	open             func(context.Context, applicationMessageStartRequest) (oasetup.OwnedApplicationImage, error)
+	start            func(context.Context, oasetup.OwnedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
 }
 
 func newOwnedMessageStartLauncher(d *applicationDirectory, lifetime context.Context) func(context.Context, applicationMessageStartRequest, func(context.Context) error) error {
@@ -148,7 +149,7 @@ func (b *ownedMessageStarts) run(wait context.Context, request applicationMessag
 	if err != nil {
 		return err
 	}
-	image.env = b.d.ownedApplicationEnvironment()
+	image.Env = b.d.ownedApplicationEnvironment()
 	binding := ownedApplicationBinding{application: request.Application, account: request.Account, desktop: request.Session, runtimeEpoch: b.d.epoch, manifestRevision: request.RegistrationBinding, imageCode: request.ProgramKey}
 	session, err := b.start(lifetime, image, binding, append([]string(nil), request.Descriptor.Activation.Arguments...), func(ctx context.Context, _ ownedApplicationBinding) error { return authority(ctx) })
 	if err != nil {
@@ -218,7 +219,7 @@ func (d *applicationDirectory) confirmMessageStart(ctx context.Context, caller a
 			default:
 			}
 			r := row.request
-			if digest != r.ProfileFingerprint || caller.subject.Account != r.Account || !samePrograms(caller.subject.Program, r.Program) {
+			if digest != r.ProfileFingerprint || caller.subject.Account != r.Account || !oasetup.SamePrograms(caller.subject.Program, r.Program) {
 				continue
 			}
 			peer, err := session.announcementPeer(ctx, caller.peer, caller.matcher)

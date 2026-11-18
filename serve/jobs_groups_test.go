@@ -26,6 +26,7 @@ import (
 // startGroupRuntime starts the isolated runtime and returns its stop.
 func startGroupRuntime(t *testing.T, options runtimeFlags) func() {
 	t.Helper()
+	skipWithoutScreenSession(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	done := make(chan error, 1)
@@ -54,11 +55,11 @@ func startGroupRuntime(t *testing.T, options runtimeFlags) func() {
 	return stop
 }
 
-func groupJobs(t *testing.T, endpoint string) *client.JobsClient {
+func groupJobs(t *testing.T, endpoint string) client.Binding {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeWait)
 	defer cancel()
-	jobs, err := fixtureMachine(t, endpoint).ResolveJobAcceptance(ctx, client.Requirements{Guarantees: api.AdmissionGuarantees})
+	jobs, err := fixtureMachine(t, endpoint).ResolveService(ctx, client.JobAcceptanceContract, client.Requirements{Guarantees: api.AdmissionGuarantees})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +150,7 @@ func TestFourFileModelSetResumesAfterRestartAndCommitsOnce(t *testing.T) {
 	jobs := groupJobs(t, options.endpoint)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*runtimeWait)
 	defer cancel()
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,20 +159,20 @@ func TestFourFileModelSetResumesAfterRestartAndCommitsOnce(t *testing.T) {
 	for _, name := range names {
 		set.Members = append(set.Members, downloadMember(t, window.HistoryEpoch, "model-set/"+name, origin.URL+"/"+name, files[name]))
 	}
-	accepted, err := jobs.SubmitSet(ctx, set)
+	accepted, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).SubmitSet(set)
 	if err != nil || accepted.Outcome != api.AcceptanceOutcomeAccepted || accepted.Group == "" {
 		t.Fatalf("submit set: %+v %v", accepted, err)
 	}
-	observe := func(jobs *client.JobsClient, r api.Receipt) api.OperationSnapshot {
+	observe := func(jobs client.Binding, r api.Receipt) api.OperationSnapshot {
 		t.Helper()
-		v, err := jobs.ObserveWork(ctx, r.Identity)
+		v, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ObserveWork(r.Identity)
 		if err != nil || v.Outcome != api.ObservationOutcomeObserved {
 			t.Fatalf("observe: %+v %v", v, err)
 		}
 		return *v.Snapshot
 	}
 	// No listing shows a member complete while the set is partial.
-	partialView := func(jobs *client.JobsClient) {
+	partialView := func(jobs client.Binding) {
 		t.Helper()
 		for _, r := range accepted.Receipts {
 			if s := observe(jobs, r); s.State == api.WorkStateComplete {
@@ -182,7 +183,7 @@ func TestFourFileModelSetResumesAfterRestartAndCommitsOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		page, err := inventory.ListWork(ctx, "", 64)
+		page, err := inventory.WithContext(ctx).ListWork("", 64)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +192,7 @@ func TestFourFileModelSetResumesAfterRestartAndCommitsOnce(t *testing.T) {
 				t.Fatalf("the job listing shows a partial set: %+v", s)
 			}
 		}
-		read, err := jobs.ReadResult(ctx, accepted.Receipts[0].Identity, 0, 1024)
+		read, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ReadResult(accepted.Receipts[0].Identity, 0, 1024)
 		if err != nil || read.Outcome != api.ResultOutcomeNotReady {
 			t.Fatalf("a staged member's bytes are readable: %+v %v", read, err)
 		}
@@ -225,7 +226,7 @@ func TestFourFileModelSetResumesAfterRestartAndCommitsOnce(t *testing.T) {
 	}
 	stop = startGroupRuntime(t, options)
 	jobs = groupJobs(t, options.endpoint)
-	if again, err := jobs.SubmitSet(ctx, set); err != nil || again.Outcome != api.AcceptanceOutcomeAccepted || again.Receipts[2].OperationID != accepted.Receipts[2].OperationID {
+	if again, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).SubmitSet(set); err != nil || again.Outcome != api.AcceptanceOutcomeAccepted || again.Receipts[2].OperationID != accepted.Receipts[2].OperationID {
 		t.Fatalf("replayed set after restart: %+v %v", again, err)
 	}
 	deadline = time.Now().Add(2 * runtimeWait)
@@ -257,7 +258,7 @@ func TestFourFileModelSetResumesAfterRestartAndCommitsOnce(t *testing.T) {
 	for i, r := range accepted.Receipts {
 		var got []byte
 		for offset := int64(0); ; {
-			read, err := jobs.ReadResult(ctx, r.Identity, offset, 65536)
+			read, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ReadResult(r.Identity, offset, 65536)
 			if err != nil || read.Outcome != api.ResultOutcomeData {
 				t.Fatalf("read %s: %+v %v", names[i], read, err)
 			}
@@ -327,7 +328,7 @@ func TestCancellingParentLeavesNoRunningChild(t *testing.T) {
 	jobs := groupJobs(t, options.endpoint)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*runtimeWait)
 	defer cancel()
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +336,7 @@ func TestCancellingParentLeavesNoRunningChild(t *testing.T) {
 	first := downloadMember(t, window.HistoryEpoch, "child-1", origin.URL+"/child-1", body)
 	second := downloadMember(t, window.HistoryEpoch, "child-2", origin.URL+"/child-2", body)
 	first.Parent, second.Parent = "member:1", "member:1"
-	accepted, err := jobs.SubmitSet(ctx, api.JobSet{Members: []api.SetMember{parent, first, second}})
+	accepted, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).SubmitSet(api.JobSet{Members: []api.SetMember{parent, first, second}})
 	if err != nil || accepted.Outcome != api.AcceptanceOutcomeAccepted {
 		t.Fatalf("submit set: %+v %v", accepted, err)
 	}
@@ -352,22 +353,22 @@ func TestCancellingParentLeavesNoRunningChild(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	tree, err := jobs.Tree(ctx, accepted.Receipts[0].Identity)
+	tree, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).Tree(accepted.Receipts[0].Identity)
 	if err != nil || tree.Outcome != api.ObservationOutcomeObserved || len(tree.Nodes) != 3 || tree.Progress.Total <= 0 {
 		t.Fatalf("tree: %+v %v", tree, err)
 	}
-	page, err := jobs.Children(ctx, accepted.Receipts[0].Identity, "")
+	page, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).Children(accepted.Receipts[0].Identity, "")
 	if err != nil || len(page.Snapshots) != 2 {
 		t.Fatalf("children: %+v %v", page, err)
 	}
-	if c, err := jobs.CancelWork(ctx, accepted.Receipts[0].Identity); err != nil || c.Outcome != api.CancellationOutcomeRequested {
+	if c, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).CancelWork(accepted.Receipts[0].Identity); err != nil || c.Outcome != api.CancellationOutcomeRequested {
 		t.Fatalf("cancel parent: %+v %v", c, err)
 	}
 	deadline = time.Now().Add(runtimeWait)
 	for {
 		ended := 0
 		for _, r := range accepted.Receipts {
-			v, err := jobs.ObserveWork(ctx, r.Identity)
+			v, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ObserveWork(r.Identity)
 			if err == nil && v.Snapshot != nil && v.Snapshot.State == api.WorkStateCancelled {
 				ended++
 			}

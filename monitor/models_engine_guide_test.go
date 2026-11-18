@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	rclient "github.com/openabstractions/abstraction-router/go/client"
+	rclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 func TestModelsEngineGuideProjectsPublicAnswerWithoutDigests(t *testing.T) {

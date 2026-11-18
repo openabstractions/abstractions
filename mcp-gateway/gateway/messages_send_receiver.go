@@ -122,14 +122,21 @@ func receiverWithdraw(names AgentNames, in MessagesSendInput, now time.Time) Mes
 	if expires <= now.UnixMilli() {
 		expires = now.Add(time.Hour).UnixMilli()
 	}
-	return MessagesSendInput{To: ReceiverResource(names, in.Receiver), Context: in.Context, Kind: "note", Subject: in.Subject, Body: in.Body, IdempotencyKey: key, ExpiresUnixMs: expires, Withdraw: in.Withdraw, NotifyDelivered: in.NotifyDelivered}
+	return MessagesSendInput{To: ReceiverResource(names, in.Receiver), Context: in.Context, Kind: "note", Subject: in.Subject, Body: in.Body, IdempotencyKey: key, ExpiresUnixMs: expires, Withdraw: in.Withdraw, NotifyDelivered: in.NotifyDelivered, Urgent: in.Urgent}
 }
 
 // receiverNamesSame reports a to field that names the receiver the
 // one-call form prepared: its receiver name or the prepared app:<name>.
 func receiverNamesSame(names AgentNames, to, receiver, prepared string) bool {
-	name := func(label string) string { return strings.TrimPrefix(ReceiverName(names, label), "app:") }
-	return to == "" || strings.EqualFold(name(to), name(receiver)) || strings.EqualFold(name(to), name(prepared))
+	// A word is compared as the catalogue translates it, and a prepared
+	// receiver also by its title.
+	name := func(label string) string {
+		return strings.TrimPrefix(integrations.ReceiverOf(strings.TrimSpace(label)), "app:")
+	}
+	if to == "" || strings.EqualFold(name(to), name(receiver)) || strings.EqualFold(name(to), name(prepared)) {
+		return true
+	}
+	return prepared != "" && strings.EqualFold(strings.TrimSpace(to), AgentTitle(names, prepared))
 }
 
 // adoptCallerFields keeps the prepared-form fields a model fills in beside
@@ -182,15 +189,19 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 		return receiverFormRefusal("withdraw_reference", receiverFormPaired), nil
 	case in.Withdraw != "" && in.Context == "":
 		return receiverFormRefusal("context", receiverFormWithdraw), nil
-	case in.Withdraw != "" && !receiverNamesSame(names, in.To, in.Receiver, ""):
-		return receiverFormRefusal("to", receiverFormTo), nil
 	case in.Withdraw != "":
+		// The word is resolved once; the withdrawal and the to check use
+		// the resolved name.
+		in.Receiver = "app:" + ResolvedReceiver(ctx, b, in.Receiver)
+		if !receiverNamesSame(names, in.To, in.Receiver, "") {
+			return receiverFormRefusal("to", receiverFormTo), nil
+		}
 		args := receiverWithdraw(names, in, time.Now())
 		out, err := b.MessagesSend(ctx, args)
 		if err != nil {
 			return nil, err
 		}
-		return sendResultContent(names, out, args), nil
+		return sendUrgentContent(ctx, b, names, out, args), nil
 	}
 	now := time.Now()
 	args, reconcile := pending.take(in, now)
@@ -218,7 +229,7 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 				return nil, err
 			}
 			pending.settle(in, held, out)
-			return sendResultContent(names, out, held), nil
+			return sendUrgentContent(ctx, b, names, out, held), nil
 		}
 		if prepared.Outcome != "prepared" || prepared.SendArguments == nil {
 			prepared.Next = "Nothing was sent. Follow guidance; when it is resolved, call oa_messages_send again with the same receiver and body, and the same idempotency_key if you passed one."
@@ -232,7 +243,7 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 			return othersTextContent(othersTextNotice, "", raw)
 		}
 		args = *prepared.SendArguments
-		args.NotifyDelivered = in.NotifyDelivered
+		args.NotifyDelivered, args.Urgent = in.NotifyDelivered, in.Urgent
 		if !receiverNamesSame(names, in.To, in.Receiver, args.To) {
 			return receiverFormRefusal("to", receiverFormTo), nil
 		}
@@ -243,7 +254,7 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 		return nil, err
 	}
 	pending.settle(in, args, out)
-	return sendResultContent(names, out, args), nil
+	return sendUrgentContent(ctx, b, names, out, args), nil
 }
 
 // heldSendArguments is the request a send to a named chat makes while the
@@ -271,7 +282,7 @@ func heldSendArguments(in MessagesSendInput, prepared MessagesPrepareOutput, now
 		}
 		key = hex.EncodeToString(raw)
 	}
-	args := MessagesSendInput{To: "app:" + program, Context: in.Context, Kind: kind, Subject: in.Subject, Body: in.Body, IdempotencyKey: key, ExpiresUnixMs: now.Add(24 * time.Hour).UnixMilli(), NotifyDelivered: in.NotifyDelivered}
+	args := MessagesSendInput{To: "app:" + program, Context: in.Context, Kind: kind, Subject: in.Subject, Body: in.Body, IdempotencyKey: key, ExpiresUnixMs: now.Add(24 * time.Hour).UnixMilli(), NotifyDelivered: in.NotifyDelivered, Urgent: in.Urgent}
 	if kind == "question" {
 		args.AnswerByUnixMs = args.ExpiresUnixMs
 	}
@@ -288,7 +299,10 @@ const SendUncertainLead = "The send may or may not have been accepted"
 // when its outcome is uncertain: the same arguments again on this connection,
 // unless OpenAbstractions reconnected or the connection closed since.
 func sendResultContent(names AgentNames, out wire.SendResult, args MessagesSendInput) *mcp.CallToolResult {
-	title, _ := names.AgentTitle(strings.TrimPrefix(ReceiverName(names, args.To), "app:"))
+	title := ""
+	if _, ok := names.AgentTitle(strings.TrimPrefix(ReceiverName(names, args.To), "app:")); ok {
+		title = AgentTitleText(names, args.To)
+	}
 	r := messageReceiptContent(out)
 	if out.Outcome == wire.OutcomeSent {
 		if out.ChatTitle != "" {
@@ -298,8 +312,8 @@ func sendResultContent(names AgentNames, out wire.SendResult, args MessagesSendI
 		case out.AwaitingPermission:
 			r.Content = append(r.Content, assistantText(heldText(names, args.To)))
 		case out.WakeBlocked != nil && (*out.WakeBlocked == wire.WakeBlockedAppClosed || *out.WakeBlocked == wire.WakeBlockedHopLimit):
-			app, ok := names.AgentTitle(strings.TrimPrefix(ReceiverName(names, args.To), "app:"))
-			if !ok {
+			app := title
+			if app == "" {
 				app = "The app"
 			}
 			if *out.WakeBlocked == wire.WakeBlockedHopLimit {
@@ -312,7 +326,9 @@ func sendResultContent(names AgentNames, out wire.SendResult, args MessagesSendI
 		default:
 			r.Content = append(r.Content, assistantText(sentText(title)))
 		}
-		if text := notLiveText(title, out.Reason); text != "" {
+		if formerReason(out.Reason) == "receiver_not_connected" {
+			r.Content = append(r.Content, assistantText(notConnectedText(AgentTitleText(names, ReceiverName(names, args.To)), args.ExpiresUnixMs)))
+		} else if text := notLiveText(title, out.Reason); text != "" {
 			r.Content = append(r.Content, assistantText(text+" OA tells you if it expires unread."))
 		}
 	}
@@ -370,7 +386,10 @@ func sentText(receiver string) string {
 
 // heldText tells the sender its message waits for the person's answer.
 func heldText(names AgentNames, to string) string {
-	program := AgentTitle(names, to)
+	program := AgentTitleText(names, to)
+	if program == "" {
+		program = "that agent app"
+	}
 	return "Held until the person allows messaging " + program + "; OA asked in a popup. Continue; OA tells this chat when it is delivered or not. Tell the person to answer the OpenAbstractions popup."
 }
 
@@ -390,10 +409,20 @@ func notLiveText(receiver, reason string) string {
 		return "The receiving app is closed; the message waits until it opens."
 	case "receiver_lapsed", "receiver_withdrawn":
 		return receiver + " has no open connection to OpenAbstractions right now. The message is kept, and the chat reads it when it is open again."
-	case "receiver_not_connected":
-		return receiver + " has no connection to OpenAbstractions now, so nothing wakes it. Tell the person it reads the message when they next use that chat."
 	}
 	return ""
+}
+
+// notConnectedText tells the sender that the receiving agent app has no
+// connection now, until when its message waits, and that it arrives at the
+// app's next connection. app is the app's title as AgentTitleText gives it.
+func notConnectedText(app string, expiresUnixMs int64) string {
+	lead, later := app, app
+	if app == "" {
+		lead, later = "The receiving app", "it"
+	}
+	until := time.UnixMilli(expiresUnixMs).UTC().Format("2006-01-02 15:04 UTC")
+	return lead + " has no connection to OpenAbstractions now. The message waits until " + until + " and arrives when " + later + " next connects."
 }
 
 // formerReason reads a reason word an older runtime answers by its current
@@ -410,12 +439,21 @@ func formerReason(reason string) string {
 }
 
 // integrationTitle names the integration behind a receiving app as the
-// person knows it, "<agent title> integration" for a titled agent, otherwise the
-// app's own name.
+// person knows it, quoted: a titled agent's title, followed by "integration"
+// unless the title ends with that word, otherwise the app's own name.
 func integrationTitle(names AgentNames, app string) string {
 	app = strings.TrimPrefix(app, "app:")
-	if title, ok := names.AgentTitle(app); ok {
-		return title + " integration"
+	title, ok := names.AgentTitle(app)
+	if !ok {
+		return QuotedLabel(app)
 	}
-	return app
+	quoted := AgentTitleText(names, app)
+	if quoted == "" {
+		return ""
+	}
+	const word = " integration"
+	if trimmed := strings.TrimSpace(title); len(trimmed) >= len(word) && strings.EqualFold(trimmed[len(trimmed)-len(word):], word) {
+		return quoted
+	}
+	return quoted + word
 }

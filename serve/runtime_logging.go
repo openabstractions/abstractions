@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ func runtimeSetupMilestones(r *runtimeRights, signed func(context.Context, *iden
 	if r == nil || len(r.operators) == 0 {
 		return nil
 	}
-	installed := filepath.Join(filepath.Dir(r.self().Program), oaProgramFiles([]string{oaPanelProgramStem})[0])
+	installed := filepath.Join(filepath.Dir(r.self().Program), oasetup.OaProgramFiles([]string{oasetup.OaPanelProgramStem})[0])
 	return func(ctx context.Context, peer *identity.Peer, message string) bool {
 		if (message != "setup step accepted" && message != "setup step ended") || boxedPeer(peer) {
 			return false
@@ -286,8 +287,11 @@ func runtimeLogReads(directory *applicationDirectory, decide func(context.Contex
 // the file identity is the device and inode of /proc/<pid>/exe; when it
 // cannot be read, the same root-only path and digest stand for it. The account's own CLI of one
 // installation is such a process. When this process cannot read its own
-// image, nobody is recognized and the runtime log says why.
+// image, nobody is recognized and the runtime log says why. A peer whose
+// verified code signature names the runtime's own signer (runtimeOwnSigner)
+// is recognized by that signature.
 func runtimeSameImage(report func(error)) func(*identity.Peer) bool {
+	signer := runtimeOwnSigner(report)
 	key, digest, err := runtimeImage()
 	if err != nil {
 		report(fmt.Errorf("runtime image: %w", err))
@@ -299,7 +303,17 @@ func runtimeSameImage(report func(error)) func(*identity.Peer) bool {
 		return nil
 	}
 	rootOnly := runtime.GOOS == "linux" && trustedpath.CheckExecutable(program, trustedpath.MachineOwners()) == nil
+	ownCDHash := runtimeOwnCDHash(report)
 	return func(peer *identity.Peer) bool {
+		if peer != nil {
+			code, err := peer.Code.AtLeast(identity.ProofBound)
+			if err == nil && runtimeSameSigner(code, signer) {
+				return true
+			}
+		}
+		if peerCDHash, ok := peer.ImageCDHash(); ok {
+			return runtimeSameCDHash(peer, peerCDHash, ownCDHash, program)
+		}
 		peerDigest, _, ok := peer.ImageDigest()
 		if !ok || peerDigest != digest {
 			return false
@@ -313,6 +327,33 @@ func runtimeSameImage(report func(error)) func(*identity.Peer) bool {
 		path, err := peer.Path.AtLeast(identity.ProofBound)
 		return err == nil && identity.SameSubjectProgram(path, program)
 	}
+}
+
+// runtimeSameCDHash recognizes a macOS peer whose running code carries
+// the runtime's own cdhash from the runtime's own program path. own is ""
+// where the runtime's own cdhash could not be proven, and then no peer
+// matches.
+func runtimeSameCDHash(peer *identity.Peer, peerCDHash, own, program string) bool {
+	if own == "" || peerCDHash != own {
+		return false
+	}
+	path, err := peer.Path.AtLeast(identity.ProofBound)
+	return err == nil && identity.SameSubjectProgram(path, program)
+}
+
+// codeSigner is a Developer ID Application signer: its Team ID and
+// signing identifier.
+type codeSigner struct {
+	team, identifier string
+}
+
+// runtimeSameSigner reports a verified code signature anchored to Apple
+// with the runtime's own Team ID and signing identifier. Other programs of
+// the same team match no row. own is zero where the runtime carries no such
+// signature, and then no signature matches.
+func runtimeSameSigner(code identity.Code, own codeSigner) bool {
+	return own.team != "" && own.identifier != "" && code.Trusted && code.TeamAnchored &&
+		code.TeamID == own.team && code.Product == own.identifier
 }
 
 func runtimeImage() (key, digest string, err error) {

@@ -2,12 +2,7 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"html"
-	"io"
-	"log"
-	"net/http"
-	"net/url"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +12,6 @@ import (
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
-	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 type panelAgentEnrollment interface {
@@ -46,11 +40,10 @@ func (p *servicePanel) agentEnrollmentForPanel(ctx context.Context) (panelAgentE
 	return nativePanelAgentEnrollment{transport: binding.Transport()}, nil
 }
 
-// appIsAgent is whether a registered name is an agent app (ruling
-// 2026-11-28 adopters-declared-only 2.1): one of OpenAbstractions' own agent
-// connectors, with or without its digest part, or the Claude and Codex
-// agents they connect, which stay in the core (adopters-detached section 2);
-// an app whose kept Panel manifest panel declares an agent section; or an
+// appIsAgent is whether a registered name is an agent app: one of
+// OpenAbstractions' own agent connectors, with or without its digest part;
+// the vendor agent a catalogue entry names and only the operator path
+// registers; an app whose kept Panel manifest panel declares an agent section; or an
 // app whose ReadAgentEnrollment answers pending or enrolled. enrollment
 // reads that answer and is called only when the others do not decide; it
 // answers nil when the read failed.
@@ -60,7 +53,10 @@ func appIsAgent(name string, panel *registrationwire.PanelManifest, enrollment f
 			return true
 		}
 	}
-	if name == string(setup.AgentClaude) || name == string(setup.AgentCodex) {
+	// A vendor program registered under an entry's name carries no manifest
+	// of OA's. The operator path registers it with the person's Keep. A
+	// desktop app that registers itself counts only once it is enrolled.
+	if e, ok := integrations.Named(name); ok && e.Application != "" && !e.SelfRegisters {
 		return true
 	}
 	if panelDeclaresAgent(panel) {
@@ -90,15 +86,15 @@ func (p *servicePanel) appEnrollmentReader(ctx context.Context, name string) fun
 		once.Do(func() {
 			client, err := p.agentEnrollmentForPanel(ctx)
 			if err != nil {
-				log.Printf("app page: the assistant enrollment of %s is unreadable: %v", name, err)
+				slog.Warn("the assistant enrollment of {app} is unreadable: {cause}", "component", "app page", "app", name, "cause", err)
 				return
 			}
 			r, err := client.ReadAgentEnrollment(ctx, name)
 			switch {
 			case err != nil:
-				log.Printf("app page: the assistant enrollment of %s is unreadable: %v", name, err)
+				slog.Warn("the assistant enrollment of {app} is unreadable: {cause}", "component", "app page", "app", name, "cause", err)
 			case r.Outcome != applications.OutcomePage && r.Outcome != applications.OutcomeApplied || r.Enrollment == nil:
-				log.Printf("app page: the assistant enrollment of %s reads %s %s", name, r.Outcome, r.Reason)
+				slog.Info("the assistant enrollment of {app} reads {outcome} {reason}", "component", "app page", "app", name, "outcome", r.Outcome, "reason", r.Reason)
 			default:
 				v = r.Enrollment
 			}
@@ -106,135 +102,3 @@ func (p *servicePanel) appEnrollmentReader(ctx context.Context, name string) fun
 		return v
 	}
 }
-
-// appAgentGroup is the core's Assistant identity group with id: the state
-// enrollment holds, when it was read, and the link to the person's
-// enrollment page, where a request goes through SetAgentEnrollment and its
-// person-only Keep.
-func appAgentGroup(id, key, name string, enrollment *applications.AgentEnrollment) string {
-	href := "/app/" + url.PathEscape(name) + "/agent?k=" + url.QueryEscape(key)
-	state := "Keeping an app as an assistant grants no access or answering permission."
-	if enrollment != nil {
-		switch enrollment.State {
-		case applications.AgentEnrollmentStatePending:
-			state = "Waiting for your answer in the OpenAbstractions question."
-		case applications.AgentEnrollmentStateEnrolled:
-			state = "You kept this exact program as an assistant."
-		default:
-			state = "This app has no kept assistant identity."
-		}
-	}
-	return oaGroup(id, "Assistant identity", "Each access permission is reviewed separately.", oaRowNav("Review assistant identity", state, href))
-}
-
-// Proposed P-J15 copy remains reserved for owner C-59 acceptance. This source
-// control never accepts the native question itself or writes a permission.
-func agentEnrollmentPageBody(name, key string, r applications.AgentEnrollmentResult) string {
-	e := html.EscapeString
-	if r.Enrollment == nil || r.Outcome != applications.OutcomePage && r.Outcome != applications.OutcomeApplied {
-		if existing, ok := strings.CutPrefix(r.Reason, "enrollment:"); ok && validApplicationName(existing) {
-			return `<p>This program already has an assistant enrollment. <a href="/app/` + url.PathEscape(existing) + `/agent?k=` + url.QueryEscape(key) + `">Review its existing enrollment</a>.</p>`
-		}
-		return `<p>Assistant identity is unavailable: ` + e(r.Outcome.String()) + `.</p>`
-	}
-	v := r.Enrollment
-	state := "This app has no kept assistant identity."
-	if v.State == applications.AgentEnrollmentStatePending {
-		state = "Waiting for your answer in the OpenAbstractions question."
-	}
-	if v.State == applications.AgentEnrollmentStateEnrolled {
-		state = "You kept this exact program as an assistant."
-	}
-	button := "Ask to keep as assistant…"
-	enabled := true
-	if v.State != applications.AgentEnrollmentStateNone {
-		button = "Revoke assistant identity"
-		enabled = false
-	}
-	clear := ""
-	if v.State == applications.AgentEnrollmentStateNone && v.Revision != "" {
-		clear = `<form method="post"><input type="hidden" name="revision" value="` + e(v.Revision) + `"><input type="hidden" name="enabled" value="false"><button type="submit">Revoke the previous assistant enrollment</button></form>`
-	}
-	return `<p>` + e(state) + `</p><p>Each access permission is reviewed separately. This choice grants no command, messaging or answering permission.</p><details><summary>Details</summary><p>Program: <code>` + e(v.Program) + `</code></p></details>` +
-		`<form method="post"><input type="hidden" name="revision" value="` + e(v.Revision) + `"><input type="hidden" name="enabled" value="` + fmt.Sprint(enabled) + `"><button type="submit">` + e(button) + `</button></form>` + clear
-}
-
-func (p *servicePanel) appAgentEnrollment(key, name string) http.HandlerFunc {
-	render := func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := panelCall(r)
-		defer cancel()
-		client, err := p.agentEnrollmentForPanel(ctx)
-		if err != nil {
-			http.Error(w, "Assistant identity requires the current local runtime: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		var result applications.AgentEnrollmentResult
-		if r.Method == http.MethodPost {
-			raw, readErr := io.ReadAll(io.LimitReader(r.Body, 4097))
-			form, parseErr := url.ParseQuery(string(raw))
-			if readErr != nil || parseErr != nil || len(raw) > 4096 || len(form) != 2 || len(form["revision"]) != 1 || len(form["enabled"]) != 1 || len(form.Get("revision")) > 256 || form.Get("enabled") != "true" && form.Get("enabled") != "false" {
-				http.Error(w, "Invalid assistant identity change", http.StatusBadRequest)
-				return
-			}
-			result, err = client.SetAgentEnrollment(ctx, applications.AgentEnrollmentRequest{Application: name, ExpectedRevision: form.Get("revision"), Enabled: form.Get("enabled") == "true"})
-		} else {
-			result, err = client.ReadAgentEnrollment(ctx, name)
-		}
-		if err != nil {
-			http.Error(w, "Assistant identity could not be read or changed: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		body := `<div id="agent-enrollment" data-key="` + html.EscapeString(key) + `" data-route="/app/` +
-			url.PathEscape(name) + `/agent">` + agentEnrollmentPageBody(name, key, result) +
-			`</div><p id="agent-enrollment-status" role="status"></p>` + agentEnrollmentFormScript
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, panelPage(r, key, "application", "Assistant identity", body))
-	}
-	document, action := panelDocumentGuard(key, render), guard(key, render)
-	return func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			document(w, r)
-		case http.MethodPost:
-			action(w, r)
-		default:
-			http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
-		}
-	}
-}
-
-// Keep the response's exact revision and any link to an existing enrollment.
-// The ordinary document links still use the Panel's document navigation.
-const agentEnrollmentFormScript = `<script>
-(() => {
-  const view = document.getElementById('agent-enrollment');
-  const status = document.getElementById('agent-enrollment-status');
-  let busy = false;
-  view.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (busy) return;
-    const form = event.target;
-    const button = form.querySelector('button');
-    busy = true;
-    button.disabled = true;
-    status.textContent = '';
-    try {
-      const response = await fetch(view.dataset.route, {
-        method: 'POST',
-        headers: {'X-Panel-Key': view.dataset.key},
-        body: new URLSearchParams(new FormData(form))
-      });
-      const body = await response.text();
-      if (!response.ok) throw new Error(body.trim());
-      const reply = new DOMParser().parseFromString(body, 'text/html').getElementById('agent-enrollment');
-      if (!reply) throw new Error('Assistant identity response was incomplete.');
-      view.replaceChildren(...reply.childNodes);
-    } catch (error) {
-      status.textContent = error.message || 'Assistant identity could not be changed.';
-    } finally {
-      button.disabled = false;
-      busy = false;
-    }
-  });
-})();
-</script>`

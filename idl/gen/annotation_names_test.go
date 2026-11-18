@@ -87,6 +87,10 @@ func TestEveryCurrentDefinitionParses(t *testing.T) {
 			continue
 		}
 		seen[words[0]] = true
+		// A recipes file is JSON, read by its own front end in recipes.go.
+		if strings.HasSuffix(words[0], ".recipes.json") {
+			continue
+		}
 		path := filepath.Join(root, filepath.FromSlash(words[0]))
 		if _, err := loadDefinition(path); err != nil {
 			t.Errorf("%s: %v", words[0], err)

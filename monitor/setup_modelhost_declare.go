@@ -15,18 +15,14 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
-// A-SEC6 declarer ruling (FAC-R9): Setup declares modelhost and pytorch
-// through the Panel's registry client before it starts the model host, and
-// the component table lists oa:panel as their declarer. `openabstractions
-// models host` and `models unhost` compute the edits (--plan) and this Panel
-// writes them, so the runtime records the Panel as their declarer. Every
-// later re-declaration Setup makes, a repair or a restart included, goes
-// through here too. Model residency (residencyd), the model host's lender,
-// is declared and withdrawn in the same plans (architect ruling R1 of
-// 2026-11-24). The Presenter's start duty (reconcileSetupModelHost) writes
-// its plan through here as well; the table lists oa:presenter as a declarer
-// of modelhost and residency alone, so pytorch from the Presenter still
-// waits for the person (decisions/RULING-2026-12-06-presenter-declarer.md).
+// `openabstractions models host` and `models unhost` compute their edits
+// (--plan) and this Panel writes them through its own registry client, so
+// the runtime records the Panel as their declarer. The Panel declares and
+// withdraws model residency (residencyd) for a program in its own folder,
+// and changes the hosted models of an installed engine package's
+// registration. An engine package's own declaration.json declares its
+// providers; the Panel declares none of them. The Presenter's start duty
+// (reconcileSetupModelHost) writes its plan through here as well.
 
 // modelHostPlanStep and modelHostPlan are the command's --plan output
 // (serve models_host_plan.go).
@@ -129,7 +125,7 @@ func (p *servicePanel) modelHostDeclare(ctx context.Context, args ...string) err
 
 // modelHostPlanNames are the only names a model host plan may write: the
 // Panel lends its declarer standing to nothing else.
-var modelHostPlanNames = []string{product.ModelHost, product.DiffusersModelsHost, product.Residency, product.ModelHostMedia}
+var modelHostPlanNames = []string{product.Residency}
 
 // modelHostPlanFolder is the folder of this Panel's own programs; a test
 // replaces it.
@@ -147,6 +143,13 @@ var modelHostPlanFolder = func() string {
 func modelHostPlanProgram(program, name string) bool {
 	folder := modelHostPlanFolder()
 	return folder != "" && product.ShipsProvider(program, name) && product.InFolder(program, folder)
+}
+
+// modelHostPlanPackage reports a program of an engine package installed
+// beside this Panel: one directly in a package root of its engines folder.
+func modelHostPlanPackage(program string) bool {
+	folder := modelHostPlanFolder()
+	return folder != "" && filepath.IsAbs(program) && product.InFolder(filepath.Dir(filepath.Clean(program)), filepath.Join(folder, "engines"))
 }
 
 // applyModelHostPlan makes the plan's edits in order. The first edit takes
@@ -187,13 +190,18 @@ func applyModelHostPlan(ctx context.Context, registry modelHostRegistry, plan mo
 			if decodeErr != nil {
 				return fmt.Errorf("the model host's plan names an unreadable registration: %w", decodeErr)
 			}
-			if len(spec.Providers) == 0 || slices.ContainsFunc(spec.Providers, func(f registration.ProviderFacet) bool { return !slices.Contains(modelHostPlanNames, f.Name) }) ||
-				len(spec.Servers)+len(spec.Remotes)+len(spec.Applications) != 0 {
+			switch {
+			case step.Op == "replace_registration" && modelHostPlanPackage(spec.Program):
+				// An installed engine package's record: the runtime admits
+				// a change of its hosted models alone.
+			case len(spec.Providers) == 0 || slices.ContainsFunc(spec.Providers, func(f registration.ProviderFacet) bool { return !slices.Contains(modelHostPlanNames, f.Name) }) ||
+				len(spec.Servers)+len(spec.Remotes)+len(spec.Applications) != 0:
 				return errors.New("the model host's plan registers another engine")
-			}
-			for _, facet := range spec.Providers {
-				if !modelHostPlanProgram(spec.Program, facet.Name) {
-					return fmt.Errorf("the model host's plan names a program outside this Panel's folder for %q", facet.Name)
+			default:
+				for _, facet := range spec.Providers {
+					if !modelHostPlanProgram(spec.Program, facet.Name) {
+						return fmt.Errorf("the model host's plan names a program outside this Panel's folder for %q", facet.Name)
+					}
 				}
 			}
 			var typed registration.Change

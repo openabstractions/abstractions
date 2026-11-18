@@ -159,7 +159,7 @@ func TestInstalledClientsReadTheSameAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply, err := chat.Complete(ctx, request(servedModel, "hi")); err != nil || reply.Outcome != iwire.ReplyOutcomeNotPermitted {
+	if reply, err := chat1Complete(ctx, chat, request(servedModel, "hi")); err != nil || reply.Outcome != iwire.ReplyOutcomeNotPermitted {
 		t.Fatalf("native complete without a rule: %+v %v", reply, err)
 	}
 	// The window route: Python under its own key and complete rule. A root
@@ -199,7 +199,7 @@ func TestInstalledClientsReadTheSameAudit(t *testing.T) {
 	}
 	var entries []iwire.AuditEntry
 	for cursor := int64(0); ; {
-		page, err := operator.Audit(ctx, cursor, 256)
+		page, err := operator.WithContext(ctx).Audit(cursor, 256)
 		if err != nil || page.Outcome != iwire.AuditOutcomePage {
 			t.Fatalf("go audit: %+v %v", page, err)
 		}

@@ -145,7 +145,7 @@ func presenterSpend(ctx context.Context, name string) (spendLimit, bool) {
 	if err != nil {
 		return spendLimit{}, false
 	}
-	list, err := operator.Hosts(ctx)
+	list, err := operator.WithContext(ctx).Hosts()
 	if err != nil {
 		return spendLimit{}, false
 	}
@@ -187,8 +187,8 @@ func spendOf(name string, servers []hostedServer) (spendLimit, bool) {
 }
 
 // serviceLabel names the account a credential pays for a person: the
-// service's own label ("DeepSeek"), and, when the person keeps keys for two
-// accounts of one service, the name they gave this key ("DeepSeek (work)").
+// service's own label ("Acme AI"), and, when the person keeps keys for two
+// accounts of one service, the name they gave this key ("Acme AI (work)").
 // An internal or generated key name never shows; a key for no known service
 // reads "this service".
 func serviceLabel(name, base, kind string, servers []hostedServer) string {

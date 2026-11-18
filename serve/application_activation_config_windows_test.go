@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,7 +51,7 @@ func TestLegacyNativeActivationRequiresAndHoldsSavedRegistryImage(t *testing.T) 
 				}
 				source := applicationV3Source{Program: program, FileKey: applicationV3HeldKey(image), Code: image.Code, Proof: image.Proof}
 				if mode != "signed unpinned" {
-					source.ImageSHA256, err = registryHeldImageSHA256(ctx, image)
+					source.ImageSHA256, err = oasetup.RegistryHeldImageSHA256(ctx, image)
 				}
 				closeErr := image.Close()
 				if err != nil || closeErr != nil {
@@ -82,7 +84,7 @@ func TestLegacyNativeActivationRequiresAndHoldsSavedRegistryImage(t *testing.T) 
 				}
 			}
 			var launches atomic.Int32
-			d.launch = func(path string, args []string) error {
+			d.launch = func(_ context.Context, path string, args []string) error {
 				launches.Add(1)
 				if path != program || !reflect.DeepEqual(args, recipe.Arguments) {
 					t.Errorf("launch %q %q", path, args)
@@ -139,10 +141,7 @@ func TestLegacyNativeActivationUsesSignedGroupedKeepDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	f, err := os.CreateTemp(filepath.Dir(self), "legacy-signed-keep-*.exe")
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +160,7 @@ func TestLegacyNativeActivationUsesSignedGroupedKeepDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := applicationV3Source{Program: program, FileKey: applicationV3HeldKey(image), Code: image.Code, Proof: image.Proof}
-	digest, err := registryHeldImageSHA256(ctx, image)
+	digest, err := oasetup.RegistryHeldImageSHA256(ctx, image)
 	if err := errors.Join(err, image.Close()); err != nil || !source.signed() || source.Code.Catalog || digest == "" {
 		t.Fatalf("the copied control lacks a verified signed image: %+v, %v", source, err)
 	}
@@ -204,7 +203,7 @@ func TestLegacyNativeActivationUsesSignedGroupedKeepDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	var launches atomic.Int32
-	d.launch = func(path string, _ []string) error {
+	d.launch = func(_ context.Context, path string, _ []string) error {
 		launches.Add(1)
 		if path != program {
 			t.Errorf("launch %q, want %q", path, program)

@@ -9,7 +9,7 @@ import (
 
 	"github.com/openabstractions/abstractions/serve/internal/durabletemp"
 	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
-	"github.com/openabstractions/abstractions/serve/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain runs this package's tests with the person's per-user folders
@@ -18,7 +18,6 @@ import (
 // that keeps file IDs (durabletemp.Enter): the runtime's pairing and message
 // peer state, and the fixtures, pin folders by stored file ID.
 func TestMain(m *testing.M) {
-	checkPackageStandIn()
 	if mode := os.Getenv(crashChildVariable); mode != "" {
 		// runtime_crash_test.go: crash with this process's output captured.
 		crashChild(mode)

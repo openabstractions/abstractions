@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"slices"
 
@@ -9,8 +10,8 @@ import (
 	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
 )
 
-// ownModelHost is this installation's model host program, installed beside
-// the runtime; empty when none is.
+// ownModelHost is the model host program 0.9.0 installed beside the runtime,
+// for a kept registration that still names it; empty when none is there.
 var ownModelHost = func() string { return siblingProgram(modelHostProgram) }
 
 // upgradeModelHostContext names model_context and the Faster replies
@@ -42,7 +43,7 @@ func (d *applicationDirectory) upgradeModelHostContext(ctx context.Context, prog
 			record, ok := s.programs[name]
 			source, has := s.programSources[name]
 			approval := s.programApprovals[name]
-			if !ok || !has || !samePrograms(source.Program, program) || record.State != registration.StateEnabled ||
+			if !ok || !has || !oasetup.SamePrograms(source.Program, program) || record.State != registration.StateEnabled ||
 				record.IdentityEvidence != registration.IdentityEvidenceProgram || approval.Pending || approval.Removing ||
 				approval.KeptGeneration == "" || approval.KeptGeneration != record.Epoch ||
 				record.Verification == registration.VerificationChanged || record.Verification == registration.VerificationMissing {

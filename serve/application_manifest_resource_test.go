@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"testing"
 )
@@ -48,8 +49,8 @@ func manifestPE(data []byte, plus bool) []byte {
 	p32(raw+68, 72)
 	p32(raw+72, 4096+136)
 	p32(raw+76, uint32(len(data)))
-	p16(raw+88, uint16(len(applicationManifestResourceName)))
-	for i, c := range applicationManifestResourceName {
+	p16(raw+88, uint16(len(oasetup.ApplicationManifestResourceName)))
+	for i, c := range oasetup.ApplicationManifestResourceName {
 		p16(raw+90+i*2, uint16(c))
 	}
 	copy(b[raw+136:], data)
@@ -58,10 +59,10 @@ func manifestPE(data []byte, plus bool) []byte {
 
 func TestApplicationManifestResourceReadsBothPEFormats(t *testing.T) {
 	for _, plus := range []bool{false, true} {
-		for _, n := range []int{2, applicationManifestMaxBytes} {
+		for _, n := range []int{2, oasetup.ApplicationManifestMaxBytes} {
 			want := bytes.Repeat([]byte("x"), n)
 			b := manifestPE(want, plus)
-			got, err := readApplicationManifestResource(bytes.NewReader(b), int64(len(b)))
+			got, err := oasetup.ReadApplicationManifestResource(bytes.NewReader(b), int64(len(b)))
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("plus=%v bytes=%d: %d %v", plus, n, len(got), err)
 			}
@@ -123,13 +124,13 @@ func TestApplicationManifestResourceRejectsMalformedAndExcludedBytes(t *testing.
 		},
 		"truncated": func(b []byte) []byte { return b[:len(b)-1] },
 		"oversize manifest": func(b []byte) []byte {
-			return manifestPE(bytes.Repeat([]byte("x"), applicationManifestMaxBytes+1), false)
+			return manifestPE(bytes.Repeat([]byte("x"), oasetup.ApplicationManifestMaxBytes+1), false)
 		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			b := mutate(manifestPE([]byte("{}"), false))
-			got, err := readApplicationManifestResource(bytes.NewReader(b), int64(len(b)))
+			got, err := oasetup.ReadApplicationManifestResource(bytes.NewReader(b), int64(len(b)))
 			if err == nil || got != nil {
 				t.Fatalf("accepted %q", got)
 			}
@@ -140,15 +141,15 @@ func TestApplicationManifestResourceRejectsMalformedAndExcludedBytes(t *testing.
 func TestApplicationManifestResourceIgnoresOverlayAsAuthority(t *testing.T) {
 	b := manifestPE([]byte("{}"), false)
 	binary.LittleEndian.PutUint32(b[528:], 11)
-	b = append(b, []byte(applicationManifestResourceName+"{untrusted overlay}")...)
-	if _, err := readApplicationManifestResource(bytes.NewReader(b), int64(len(b))); !errors.Is(err, errApplicationManifestMissing) {
+	b = append(b, []byte(oasetup.ApplicationManifestResourceName+"{untrusted overlay}")...)
+	if _, err := oasetup.ReadApplicationManifestResource(bytes.NewReader(b), int64(len(b))); !errors.Is(err, oasetup.ErrApplicationManifestMissing) {
 		t.Fatal(err)
 	}
 	// A data entry pointing at appended bytes cannot make them resource data.
 	b = manifestPE([]byte("{}"), false)
 	binary.LittleEndian.PutUint32(b[584:], 4096+512)
 	b = append(b, []byte("{}")...)
-	if _, err := readApplicationManifestResource(bytes.NewReader(b), int64(len(b))); err == nil {
+	if _, err := oasetup.ReadApplicationManifestResource(bytes.NewReader(b), int64(len(b))); err == nil {
 		t.Fatal("overlay accepted")
 	}
 }
@@ -159,13 +160,13 @@ func (manifestFailReader) ReadAt([]byte, int64) (int, error) { return 0, io.ErrU
 
 func TestApplicationManifestResourceBoundedReadsAndFailure(t *testing.T) {
 	for _, size := range []int64{-1, 0, 1 << 40} {
-		if _, err := readApplicationManifestResource(manifestFailReader{}, size); err == nil {
+		if _, err := oasetup.ReadApplicationManifestResource(manifestFailReader{}, size); err == nil {
 			t.Fatal("failed read accepted")
 		}
 	}
 	b := manifestPE([]byte("{}"), false)
 	for n := 0; n < 650; n++ {
-		if _, err := readApplicationManifestResource(bytes.NewReader(b[:min(n, len(b))]), int64(n)); err == nil {
+		if _, err := oasetup.ReadApplicationManifestResource(bytes.NewReader(b[:min(n, len(b))]), int64(n)); err == nil {
 			t.Fatalf("truncation %d accepted", n)
 		}
 	}

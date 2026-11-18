@@ -61,10 +61,7 @@ func signedPlaceQuestionWith(t *testing.T, signed, updated, stranger identity.Co
 	r.firstUse, r.awaitQuestions, r.pendingQuestions = a.admitFirstUse, a.awaitQuestions, a.pendingQuestions
 	a.bindChangedProgram(r)
 
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	self, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

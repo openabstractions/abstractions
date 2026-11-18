@@ -104,7 +104,7 @@ type modelDamage struct {
 	refetch func(ctx context.Context, d damagedModel, bound string) (state refetchState, name, op string, err error)
 	logf    func(string, ...any)
 	// records are the span records that say which files a fill proved on
-	// this computer; without them no damaged file is replaced.
+	// this PC; without them no damaged file is replaced.
 	records *modelfiles.SpanRecords
 	// mu keeps one pass at a time.
 	mu sync.Mutex

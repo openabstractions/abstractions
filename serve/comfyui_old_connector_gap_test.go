@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"path/filepath"
 	"runtime"
@@ -87,7 +88,7 @@ func TestAnUnprovenDeclarerReadsMadeForAnOlderVersion(t *testing.T) {
 	f := providerFile{Declaration: hostDeclaration(entry), DeclaredBy: "claude-lookalike", Source: declarationSourceProduct}
 	_, buildErr := f.routerHost()
 	for name, verdict := range map[string]error{
-		"untrusted":  errImageUntrusted,
+		"untrusted":  oasetup.ErrImageUntrusted,
 		"unreadable": errors.New("the signer could not be read"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -126,7 +127,7 @@ func TestARecordedHostOfAGoneKindSaysTheConnectionIsTooOld(t *testing.T) {
 		want  string
 	}{
 		{"release signed", nil, "OpenAbstractions for ComfyUI is too old for this version of OpenAbstractions. Install its current version, then try again."},
-		{"unproven", errImageUntrusted, "The connection between ComfyUI and OpenAbstractions was made for an older version of OpenAbstractions. Install its current version, then try again."},
+		{"unproven", oasetup.ErrImageUntrusted, "The connection between ComfyUI and OpenAbstractions was made for an older version of OpenAbstractions. Install its current version, then try again."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := &runtimeProviders{registrationDirectory: func() *applicationDirectory { return directory },

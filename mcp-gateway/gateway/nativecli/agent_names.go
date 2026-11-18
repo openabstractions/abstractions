@@ -10,7 +10,6 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
-
 // helperBases are the catalogue integrations' helper bases on platform, in
 // catalogue order.
 func helperBases(platform string) []string {
@@ -36,6 +35,10 @@ func AgentApplicationName(leaf string) string {
 // update as a separate immutable helper beside the previous one. macOS and
 // Linux do; Windows replaces the helper in place.
 func VersionedAgentImages() bool { return versionedAgentImages(runtime.GOOS) }
+
+// VersionedAgentImagesOn is VersionedAgentImages for the system platform
+// names.
+func VersionedAgentImagesOn(platform string) bool { return versionedAgentImages(platform) }
 
 func versionedAgentImages(platform string) bool { return platform == "darwin" || platform == "linux" }
 

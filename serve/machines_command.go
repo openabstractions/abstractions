@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"time"
@@ -33,7 +34,7 @@ host-name slot, account-wide router inventory, and remote service admission unti
 `
 
 func machinesCommand(args []string, input io.Reader, output, diagnostics io.Writer) error {
-	if len(args) == 0 || containsHelp(args) {
+	if len(args) == 0 || oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, machinesUsage)
 		return err
 	}
@@ -41,7 +42,7 @@ func machinesCommand(args []string, input io.Reader, output, diagnostics io.Writ
 	switch verb {
 	case "list", "offer", "enter", "observe", "cancel", "remove":
 	default:
-		return commandMistake(diagnostics, "machines: unknown command", "openabstractions machines --help")
+		return oasetup.CommandMistake(diagnostics, "machines: unknown command", "openabstractions machines --help")
 	}
 	flags := flag.NewFlagSet("machines "+verb, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -62,14 +63,14 @@ func machinesCommand(args []string, input io.Reader, output, diagnostics io.Writ
 		return badFlag(flags, diagnostics, "machines "+verb, machinesUsage, args[1:], err)
 	}
 	if options.budget < 0 || *wait < 0 || *wait > 30*time.Second {
-		return commandMistake(diagnostics, "machines: invalid time budget", "openabstractions machines --help")
+		return oasetup.CommandMistake(diagnostics, "machines: invalid time budget", "openabstractions machines --help")
 	}
 	need := 0
 	if verb == "observe" || verb == "cancel" || verb == "remove" {
 		need = 1
 	}
 	if len(pos) != need {
-		return commandMistake(diagnostics, "machines: incorrect argument count", "openabstractions machines --help")
+		return oasetup.CommandMistake(diagnostics, "machines: incorrect argument count", "openabstractions machines --help")
 	}
 	var preparation mwire.MachinePreparation
 	var code string
@@ -86,7 +87,7 @@ func machinesCommand(args []string, input io.Reader, output, diagnostics io.Writ
 		r, ok := kind(*request)
 		o, offered := kind(*offer)
 		if !ok || !offered || !providerName.MatchString(*binding) {
-			return commandMistake(diagnostics, "machines: explicit scopes and binding-name are required", "openabstractions machines --help")
+			return oasetup.CommandMistake(diagnostics, "machines: explicit scopes and binding-name are required", "openabstractions machines --help")
 		}
 		preparation = mwire.MachinePreparation{Request: r, Offer: o, OfferHost: *host, NormalServiceAddress: *service, BindingName: *binding}
 		if verb == "enter" {

@@ -220,6 +220,12 @@ func (r *runtimeRights) decideTypedAsking(ctx context.Context, subject rwire.Sub
 	decision := r.policy.CheckBatchContext(bound, subject, rwire.CheckBatchRequest{Resources: []rwire.ConcreteResource{operation}})
 	r.admitted(note, decision.Outcome == rwire.BatchCheckOutcomeChecked && len(decision.Outcomes) == 1 && decision.Outcomes[0] == rwire.DecisionOutcomePermitted, subject, operation.Permission.Action, "typed")
 	if decision.Outcome == rwire.BatchCheckOutcomeChecked && len(decision.Outcomes) == 1 && decision.Outcomes[0] == rwire.DecisionOutcomeNotGranted && r.typedFirstUse != nil {
+		if r.awaitBook != nil && r.awaitBook(ctx) != nil {
+			// A closed Book asks nothing: the request reads unavailable,
+			// to be tried again, in place of a refusal.
+			decision.Outcomes = []rwire.DecisionOutcome{rwire.DecisionOutcomeUnavailable}
+			return decision
+		}
 		effect := rwire.PermissionEffect{Subject: subject, Selections: []rwire.PermissionSelection{{Permission: operation.Permission, Selector: rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: slices.Clone(operation.Target)}}}}
 		// The refusing boundary names the question it raised or joined
 		// (INF-W11, RIGHTS-FLOW ruling 2).
@@ -281,7 +287,7 @@ func (a *runtimeAsks) admitTypedPermission(ctx context.Context, effect rwire.Per
 		if outcome != "unknown" {
 			continue
 		}
-		record, outcome, err = a.book.AskTypedPermissionAuthorizedFrom(a.scope, effect.Subject.Program, key, p, listen.Seen{Why: "admitted by the runtime after a typed not_granted decision"}, requesterPublisher(boundPeer(ctx, effect.Subject))(), func() error {
+		record, outcome, err = a.book.AskTypedPermissionAuthorizedFrom(a.scope, effect.Subject.Program, key, p, listen.Seen{Why: "admitted by the runtime after a typed not_granted decision"}, keepPathImage(ctx, effect.Subject, requesterPublisher(boundPeer(ctx, effect.Subject))()), func() error {
 			current := a.permissionDecision(ctx, effect, decision.Revision)
 			if permissionDisposition(current, len(effect.Selections)) != askswire.PermissionOutcomePending {
 				return errors.New("asks: typed first-use admission changed")
@@ -368,7 +374,7 @@ func (a *runtimeAsks) applicationPermissionConsent(ctx context.Context, peer *id
 	if seen, proof := peer.Path.Get(); proof > identity.ProofNone {
 		via.Path, via.Bound = seen, true
 	}
-	record, outcome, err := a.book.AskTypedPermissionOccurrenceAuthorizedFrom(a.scope, subject.Program, requestKey, p, via, requesterPublisher(peer)(), func() error {
+	record, outcome, err := a.book.AskTypedPermissionOccurrenceAuthorizedFrom(a.scope, subject.Program, requestKey, p, via, keepPathImage(ctx, subject, requesterPublisher(peer)()), func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -433,19 +439,22 @@ func answerSaveStep(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func (a *runtimeAsks) applyPermissionAllow(ctx context.Context, by rwire.Subject, expected, id string, authorize func() error) (rwire.SelectorEdit, error) {
-	key := a.unsavedReaskKey(id)
-	edit, releaseCandidate, _, err := a.savePermissionEffectFor(ctx, by, expected, id, authorize, false, true)
-	if err == nil && edit.Outcome == rwire.PolicyEditOutcomeApplied {
-		unsavedReasks.saved(key)
+	flight, err := a.joinOperatorAllow(ctx, by, id, authorize, true)
+	unavailable := rwire.SelectorEdit{Outcome: rwire.PolicyEditOutcomeUnavailable, Current: []rwire.SelectorRuleRecord{}}
+	if flight == nil {
+		return unavailable, err
 	}
-	if err != nil || edit.Outcome == rwire.PolicyEditOutcomeUnavailable || edit.Outcome == rwire.PolicyEditOutcomeInvalid {
-		// The operator call returns only a closed outcome; keep the cause.
-		a.reportPermission(fmt.Errorf("permission Allow %s: outcome=%s: %v", id, edit.Outcome, err))
+	switch flight.outcome {
+	case allowNotRecorded:
+		return rwire.SelectorEdit{Outcome: rwire.PolicyEditOutcomeInvalid, Current: []rwire.SelectorRuleRecord{}}, err
+	case allowSaved, allowRefused:
+		return flight.selector, flight.err
 	}
-	if releaseCandidate && allowNotSaved(edit.Outcome, err) {
-		a.releasePermissionAllow(id, by, edit.Outcome.String(), err, authorize, true)
+	edit := flight.selector
+	if edit.Outcome == rwire.PolicyEditOutcomeApplied || edit.Outcome == 0 {
+		edit = unavailable
 	}
-	return edit, err
+	return edit, flight.err
 }
 func (a *runtimeAsks) undoPermissionEffect(ctx context.Context, by rwire.Subject, expected, id string, authorize func() error) (rwire.SelectorEdit, error) {
 	edit, err := a.changePermissionEffect(ctx, by, expected, id, authorize, true)
@@ -472,9 +481,23 @@ func (a *runtimeAsks) savePermissionEffectFor(ctx context.Context, by rwire.Subj
 	return a.savePermissionEffectForCaller(ctx, by, expected, id, authorize, undo, direct, false)
 }
 
-func (a *runtimeAsks) saveRecheckedMessagePermissionEffect(ctx context.Context, expected, id string) (rwire.SelectorEdit, bool, error) {
-	edit, releaseCandidate, _, err := a.savePermissionEffectForCaller(ctx, a.rights.self(), expected, id, func() error { return ctx.Err() }, false, false, true)
+// saveRecheckedMessagePermissionEffect saves a recorded message Allow again.
+// The rule names the subject that answered: the answering program for a
+// responder's answer, and the Panel for the person's.
+func (a *runtimeAsks) saveRecheckedMessagePermissionEffect(ctx context.Context, expected, id string, record asks.Record) (rwire.SelectorEdit, bool, error) {
+	edit, releaseCandidate, _, err := a.savePermissionEffectForCaller(ctx, a.answeringSubject(record), expected, id, func() error { return ctx.Err() }, false, false, true)
 	return edit, releaseCandidate, err
+}
+
+// answeringSubject is the subject a recorded answer names as its setter.
+func (a *runtimeAsks) answeringSubject(record asks.Record) rwire.Subject {
+	if record.AnsweredBy == asks.AnsweredByResponder && record.Answerer != "" {
+		return rwire.Subject{Account: a.rights.owner, Program: record.Answerer}
+	}
+	if record.AnsweredBy == asks.AnsweredByOperator && len(a.rights.panels.imagePaths) > 0 {
+		return rwire.Subject{Account: a.rights.owner, Program: a.rights.panels.imagePaths[0]}
+	}
+	return a.rights.self()
 }
 
 // For a deferred Allow, an attempt is a release candidate
@@ -491,8 +514,12 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 	var messageEffect *rwire.PermissionEffect
 	var keptEffect *rwire.PermissionEffect
 	var keptTarget grants.KeptApplicationClassTarget
+	var subjects []rwire.Subject
 	_, err := a.book.WithApplicationRecordContext(ctx, id, func(record asks.Record, _ string, _ []string) error {
 		if record.TypedPermission != nil {
+			if !undo {
+				subjects = []rwire.Subject{record.TypedPermission.Effect.Subject}
+			}
 			if target, ok := grants.KeptGraphEditTarget(record.TypedPermission.Effect); ok && !undo && !record.Pending() && record.Option == "allow" &&
 				record.AnsweredBy == asks.AnsweredByOperator && record.TypedPermission.Origin == "service" && record.TypedPermission.Purpose == "" {
 				effect := record.TypedPermission.Effect
@@ -614,13 +641,13 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 				return nil
 			}
 			if undo {
-				result, err = a.rights.policy.UndoLegacyPermissionEffect(ctx, expected, projected, nil, record.ID, check)
+				result, err = a.rights.policy.UndoLegacyPermissionEffectBy(ctx, expected, projected, nil, by, record.ID, check)
 			} else {
 				if messageGuard == nil {
 					return nil
 				}
 				attempted = true
-				result, err = a.rights.policy.ApplyLegacyPermissionEffect(ctx, expected, projected, rights.RuleEdit{By: by, Why: "allowed native agent messaging", Exact: true, Asker: record.AskerImage}, record.ID, retained, check)
+				result, err = a.rights.policy.ApplyLegacyPermissionEffect(ctx, expected, projected, rights.RuleEdit{By: by, Why: "allowed native agent messaging", Exact: true, Asker: record.AskerImage, AskerRequired: record.AuditMarked()}, record.ID, retained, check)
 				a.rights.noteAllowNotApplied(projected.Subject.Program, record.ID, err)
 			}
 		} else if deferredMessage {
@@ -634,7 +661,7 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 			} else if keptGuard != nil && asks.PermissionEffectDigest(*keptEffect) == p.Digest {
 				attempted = true
 				permit := true
-				result, err = a.rights.policy.ApplyPermissionEffect(ctx, expected, p.Effect, rights.RuleEdit{Permit: &permit, By: by, Why: "allowed exact kept-class command", Exact: true}, record.ID, retained, func() error {
+				result, err = a.rights.policy.ApplyPermissionEffect(ctx, expected, p.Effect, rights.RuleEdit{Permit: &permit, By: by, Why: "allowed exact kept-class command", Exact: true, Asker: record.AskerImage, AskerRequired: record.AuditMarked()}, record.ID, retained, func() error {
 					if err := keptGuard(ctx); err != nil {
 						return err
 					}
@@ -653,10 +680,10 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 				} else if record.AnsweredBy != asks.AnsweredByOperator {
 					return nil
 				}
-				result, err = a.rights.policy.UndoLegacyPermissionEffect(ctx, expected, p.Effect, answerer, record.ID, check)
+				result, err = a.rights.policy.UndoLegacyPermissionEffectBy(ctx, expected, p.Effect, answerer, by, record.ID, check)
 			} else if record.AnsweredBy == asks.AnsweredByOperator {
 				attempted = true
-				result, err = a.rights.policy.ApplyLegacyPermissionEffect(ctx, expected, p.Effect, rights.RuleEdit{By: by, Why: "allowed application permission", Exact: true, Asker: record.AskerImage}, record.ID, retained, check)
+				result, err = a.rights.policy.ApplyLegacyPermissionEffect(ctx, expected, p.Effect, rights.RuleEdit{By: by, Why: "allowed application permission", Exact: true, Asker: record.AskerImage, AskerRequired: record.AuditMarked()}, record.ID, retained, check)
 				a.rights.noteAllowNotApplied(p.Effect.Subject.Program, record.ID, err)
 			}
 		} else if record.AnsweredBy != asks.AnsweredByOperator {
@@ -666,7 +693,7 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 		} else {
 			permit := true
 			attempted = true
-			result, err = a.rights.policy.ApplyPermissionEffect(ctx, expected, p.Effect, rights.RuleEdit{Permit: &permit, By: by, Why: "allowed typed permission", Exact: true}, record.ID, retained, check)
+			result, err = a.rights.policy.ApplyPermissionEffect(ctx, expected, p.Effect, rights.RuleEdit{Permit: &permit, By: by, Why: "allowed typed permission", Exact: true, Asker: record.AskerImage, AskerRequired: record.AuditMarked()}, record.ID, retained, check)
 		}
 		return err
 	}
@@ -701,7 +728,7 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 		if !check(ctx) {
 			return result, false, directMessage, nil
 		}
-		unsaved, err := a.pinPermissionEdit(ctx, id, save)
+		unsaved, err := a.pinPermissionEdit(ctx, id, subjects, save)
 		if attempted && unsaved && ctx.Err() == nil &&
 			result.Outcome != rwire.PolicyEditOutcomeApplied && result.Outcome != rwire.PolicyEditOutcomeConflict && errors.Is(err, errOldMessageFacts) {
 			ctx, messageGuard, err = a.prepareMessagePermissionSave(ctx, *messageEffect, true)
@@ -713,7 +740,7 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 			}
 			result = unavailable
 			attempted = false
-			unsaved, err = a.pinPermissionEdit(ctx, id, save)
+			unsaved, err = a.pinPermissionEdit(ctx, id, subjects, save)
 		}
 		if !unsaved && err == nil && result.Outcome != rwire.PolicyEditOutcomeApplied {
 			result = unavailable
@@ -721,7 +748,7 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 		return result, attempted && unsaved && result.Outcome != rwire.PolicyEditOutcomeConflict, directMessage, err
 	}
 	if !nativeMessage {
-		unsaved, err := a.pinPreparedPermissionEdit(ctx, id, releaseKept, save)
+		unsaved, err := a.pinPreparedPermissionEdit(ctx, id, subjects, releaseKept, save)
 		if !unsaved && err == nil && result.Outcome != rwire.PolicyEditOutcomeApplied {
 			result = rwire.SelectorEdit{Outcome: rwire.PolicyEditOutcomeUnavailable, Current: []rwire.SelectorRuleRecord{}}
 		}

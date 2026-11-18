@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -55,6 +54,7 @@ func TestNativeChatPermissionUsesTheNewerObserveCapture(t *testing.T) {
 	ctx, cancel := runtimeTestContext(t, t.Context())
 	defer cancel()
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), firstUseActions)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestNativeChatPermissionUsesTheNewerObserveCapture(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = p.Close() })
 	options, _ := isolatedRuntime(t)
-	server, err := inferenceservice.ListenForPlacement(options.endpoint, p, inference.ExecutionLocal)
+	server, err := inferenceservice.ListenForPlacement(options.endpoint, p, inference.ExecutionThisComputer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,10 +179,7 @@ func TestNativeChatPermissionUsesTheNewerObserveCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	transport.Server = &listen.ServerExpectation{Principal: principal, Program: identity.CanonicalProgramPath(program)}
 	session, err := transport.OpenSession(ctx)
 	if err != nil {

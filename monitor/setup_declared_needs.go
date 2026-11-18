@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
@@ -42,7 +41,7 @@ func declaredNeedTitles(rows []registrationwire.Registration, modality string) [
 			if !ok || !slices.ContainsFunc(manifest.Needs.Models, func(n registrationwire.ModelNeed) bool { return n.Modality == modality }) {
 				continue
 			}
-			title := strings.TrimSpace(manifest.Title)
+			title := shownAppTitle(facet.Name, manifest.Title, row.Spec.Program)
 			if title == "" {
 				title = facet.Name
 			}

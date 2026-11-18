@@ -313,9 +313,9 @@ func TestResolveWaitBudgets(t *testing.T) {
 		t.Error("javascript resolvers import the package root statically; the codec module must load alone")
 	}
 	for _, want := range []string{
-		"const binding = await machine.resolveService(inferenceChatContract, {guarantees, scope});\n  const {Chat} = await import(\"../../../../index.js\");\n  return new Chat(binding);",
-		"const binding = await machine.resolveService(inferenceChatV2Contract, {guarantees, scope});\n  const {Chat} = await import(\"../../../../index.js\");\n  return new Chat(binding, ChatV2Client);",
-		"const {ChatV3} = await import(\"../../../../index.js\");\n  return new ChatV3(binding);",
+		"const binding = await machine.resolveService(inferenceChatContract, {guarantees, scope, waitMs: 30000});\n  return new ChatClient(binding);",
+		"const binding = await machine.resolveService(inferenceChatV2Contract, {guarantees, scope, waitMs: 30000});\n  return new ChatV2Client(binding);",
+		"const binding = await machine.resolveService(inferenceChatV3Contract, {guarantees, scope, waitMs: 30000});\n  return new ChatV3Client(binding);",
 		"const binding = await machine.resolveService(inferenceImageContract, {guarantees, scope, waitMs: ",
 	} {
 		if !strings.Contains(js.String(), want) {
@@ -389,5 +389,29 @@ func TestMembersOneInEveryStandaloneDecoder(t *testing.T) {
 		if strings.Contains(got, word) != c.checked {
 			t.Errorf("%s %s: member_count check present %v, want %v", c.rel, c.start, !c.checked, c.checked)
 		}
+	}
+}
+
+// Each generated Machine restores a saved binding through its shared core's
+// restore alone, so the trust rules stay in one place.
+func TestResolveRestoresThroughTheCore(t *testing.T) {
+	out, err := genGoResolve("", nil, &sdkNames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "func (m *Machine) RestoreBinding(ctx context.Context, contract string, saved ServiceReference) (Binding, error) {\n\treturn m.core().RestoreBinding(ctx, contract, saved)\n}\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("no pass-through RestoreBinding in\n%s", out)
+	}
+	py, err := genPyResolve(nil, &sdkNames{})
+	if err != nil || !strings.Contains(py, "    def restore_binding(self, contract, saved):\n") || !strings.Contains(py, "        return self._restore(contract, saved)\n") {
+		t.Fatalf("Python restore_binding: %v\n%s", err, py)
+	}
+	cpp, err := genCppResolve(nil, &sdkNames{})
+	if err != nil || !strings.Contains(cpp, "        return restore_service<Service>(resolver(), saved, guarantees);\n") {
+		t.Fatalf("C++ restore_binding: %v\n%s", err, cpp)
+	}
+	if !strings.Contains(rustRestoreBinding, "        self.restore_service(contract, saved)\n") {
+		t.Fatalf("Rust restore_binding:\n%s", rustRestoreBinding)
 	}
 }

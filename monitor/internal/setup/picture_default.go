@@ -9,7 +9,7 @@ import "context"
 // engine the family is the Klein set its registration serves, when one is
 // recorded. ok is false when no picture model is prepared.
 func InstalledPictureModel(ctx context.Context, journal Journal) (model string, ok bool, err error) {
-	for _, recipe := range defaultPictureRecipes {
+	for _, recipe := range defaultPictureRecipes() {
 		var first, recommended string
 		for _, offer := range PictureModelOffers(journal, recipe.engine) {
 			prepared, err := PictureModelConfigured(ctx, journal, offer.Plan)

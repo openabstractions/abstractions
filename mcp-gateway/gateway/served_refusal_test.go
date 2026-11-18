@@ -37,6 +37,7 @@ func TestRefusalNamesWhereASetUpModelIsServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := oatest.NewConfig("served-refusal")
+	// The gateway completes on chat@3, which the runtime serves.
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	cfg.Upstream = "http://127.0.0.1:1"

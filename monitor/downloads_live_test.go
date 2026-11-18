@@ -21,7 +21,6 @@ import (
 	"time"
 
 	download "github.com/openabstractions/abstraction-download/go"
-	operators "github.com/openabstractions/abstraction-download/go/abstraction/download/operators"
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -168,13 +167,13 @@ func (f liveFile) extensions() map[string]api.Raw {
 }
 
 // liveJobs is the Panel's job acceptance on the test runtime.
-func liveJobs(t *testing.T, ctx context.Context) (*client.JobsClient, string) {
+func liveJobs(t *testing.T, ctx context.Context) (*client.RecoverableAcceptanceClient, string) {
 	t.Helper()
 	jobs, err := panelMachine().ResolveJobAcceptance(ctx, client.Requirements{Guarantees: api.AdmissionGuarantees, Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := jobs.WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +184,7 @@ func liveJobs(t *testing.T, ctx context.Context) (*client.JobsClient, string) {
 func submitLive(t *testing.T, ctx context.Context, origin string, f liveFile, key string) string {
 	t.Helper()
 	jobs, epoch := liveJobs(t, ctx)
-	result, err := jobs.SubmitWithExtensions(ctx, api.SubmissionWithExtensions{Submission: f.submission(origin, key, epoch), Extensions: f.extensions()})
+	result, err := jobs.WithContext(ctx).SubmitWithExtensions(api.SubmissionWithExtensions{Submission: f.submission(origin, key, epoch), Extensions: f.extensions()})
 	if err != nil || result.Outcome != api.AcceptanceOutcomeAccepted || result.Receipt == nil {
 		t.Fatalf("submit %s: %+v %v", f.label, result, err)
 	}
@@ -206,7 +205,7 @@ func submitLiveGroup(t *testing.T, ctx context.Context, origin, label string, fi
 		}
 		set.Members = append(set.Members, member)
 	}
-	result, err := jobs.SubmitSet(ctx, set)
+	result, err := jobs.WithContext(ctx).SubmitSet(set)
 	if err != nil || result.Outcome != api.AcceptanceOutcomeAccepted || len(result.Receipts) != len(files) {
 		t.Fatalf("submit %s: %+v %v", label, result, err)
 	}
@@ -214,7 +213,7 @@ func submitLiveGroup(t *testing.T, ctx context.Context, origin, label string, fi
 }
 
 // liveRows reads the Downloads page's first page through the Panel.
-func liveRows(t *testing.T, h http.Handler) []operators.DownloadRow {
+func liveRows(t *testing.T, h http.Handler) []downloadRowView {
 	t.Helper()
 	r := downloadsRequest(t, h, "GET", "/downloads/rows", "")
 	var view struct {
@@ -225,9 +224,9 @@ func liveRows(t *testing.T, h http.Handler) []operators.DownloadRow {
 	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &view) != nil || view.Outcome != "page" || view.Activity {
 		t.Fatalf("listing: %d %s", r.Code, r.Body.String())
 	}
-	rows := make([]operators.DownloadRow, 0, len(view.Rows))
+	rows := make([]downloadRowView, 0, len(view.Rows))
 	for _, raw := range view.Rows {
-		var row operators.DownloadRow
+		var row downloadRowView
 		if err := json.Unmarshal(raw, &row); err != nil {
 			t.Fatalf("row %s: %v", raw, err)
 		}
@@ -237,10 +236,10 @@ func liveRows(t *testing.T, h http.Handler) []operators.DownloadRow {
 }
 
 // waitRow rereads the list until the row headed head meets want.
-func waitRow(t *testing.T, h http.Handler, head, what string, want func(operators.DownloadRow) bool) operators.DownloadRow {
+func waitRow(t *testing.T, h http.Handler, head, what string, want func(downloadRowView) bool) downloadRowView {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
-	var last []operators.DownloadRow
+	var last []downloadRowView
 	for time.Now().Before(deadline) {
 		last = liveRows(t, h)
 		for _, row := range last {
@@ -251,14 +250,14 @@ func waitRow(t *testing.T, h http.Handler, head, what string, want func(operator
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("no row %s reads %s: %+v", head, what, last)
-	return operators.DownloadRow{}
+	return downloadRowView{}
 }
 
 // waitAny rereads the list until one of the rows headed by heads meets want.
-func waitAny(t *testing.T, h http.Handler, heads []string, what string, want func(operators.DownloadRow) bool) operators.DownloadRow {
+func waitAny(t *testing.T, h http.Handler, heads []string, what string, want func(downloadRowView) bool) downloadRowView {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
-	var last []operators.DownloadRow
+	var last []downloadRowView
 	for time.Now().Before(deadline) {
 		last = liveRows(t, h)
 		for _, row := range last {
@@ -269,7 +268,7 @@ func waitAny(t *testing.T, h http.Handler, heads []string, what string, want fun
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("no row reads %s: %+v", what, last)
-	return operators.DownloadRow{}
+	return downloadRowView{}
 }
 
 // liveEngines submits n downloads of size bytes, each from its own throttled
@@ -318,7 +317,7 @@ func TestDownloadsReachTheLiveRuntime(t *testing.T) {
 	h := (&servicePanel{}).handler("test-key")
 
 	// A moving row names its app and class, with its rate and time left.
-	row := waitRow(t, h, flux, "a rate and time left", func(r operators.DownloadRow) bool { return r.BytesPerSecond > 0 && r.SecondsLeft > 0 })
+	row := waitRow(t, h, flux, "a rate and time left", func(r downloadRowView) bool { return r.BytesPerSecond > 0 && r.SecondsLeft > 0 })
 	if row.ApplicationTitle != "OpenAbstractions" || row.ScheduleClass != "normal" || row.Label != "FLUX.1 schnell" || row.State != api.WorkStateRunning || row.Group || row.Operations != 1 {
 		t.Fatalf("the moving row %+v", row)
 	}
@@ -341,7 +340,7 @@ func TestDownloadsReachTheLiveRuntime(t *testing.T) {
 	}
 	// A download the pool holds reads the count ahead of it in full, with
 	// the service's reason.
-	ahead := waitAny(t, h, waiting, "a count ahead", func(r operators.DownloadRow) bool { return strings.HasPrefix(r.Waiting, "pool:ahead:") })
+	ahead := waitAny(t, h, waiting, "a count ahead", func(r downloadRowView) bool { return strings.HasPrefix(r.Waiting, "pool:ahead:") })
 	n := strings.TrimPrefix(ahead.Waiting, "pool:ahead:")
 	if want := n + " downloads ahead"; n == "1" && ahead.Reason != "1 download ahead" || n != "1" && ahead.Reason != want || ahead.BytesPerSecond != 0 {
 		t.Fatalf("the waiting row %+v", ahead)
@@ -351,19 +350,19 @@ func TestDownloadsReachTheLiveRuntime(t *testing.T) {
 	if got := press(t, h, install, "pause"); got != "requested" {
 		t.Fatalf("pause: %s", got)
 	}
-	waitRow(t, h, install, "paused", func(r operators.DownloadRow) bool { return r.Paused && r.Reason == "Paused" })
+	waitRow(t, h, install, "paused", func(r downloadRowView) bool { return r.Paused && r.Reason == "Paused" })
 	if got := press(t, h, install, "resume"); got != "requested" {
 		t.Fatalf("resume: %s", got)
 	}
-	waitRow(t, h, install, "resumed", func(r operators.DownloadRow) bool { return !r.Paused && r.Reason != "Paused" })
+	waitRow(t, h, install, "resumed", func(r downloadRowView) bool { return !r.Paused && r.Reason != "Paused" })
 	if got := press(t, h, ahead.Head, "raise"); got != "requested" {
 		t.Fatalf("raise: %s", got)
 	}
-	waitRow(t, h, ahead.Head, "raised", func(r operators.DownloadRow) bool { return r.Raised && r.ScheduleClass == "interactive" })
+	waitRow(t, h, ahead.Head, "raised", func(r downloadRowView) bool { return r.Raised && r.ScheduleClass == "interactive" })
 	if got := press(t, h, flux, "cancel"); got != "requested" {
 		t.Fatalf("cancel: %s", got)
 	}
-	waitRow(t, h, flux, "cancelled", func(r operators.DownloadRow) bool { return r.State == api.WorkStateCancelled })
+	waitRow(t, h, flux, "cancelled", func(r downloadRowView) bool { return r.State == api.WorkStateCancelled })
 	// A finished row answers already_terminal.
 	if got := press(t, h, flux, "pause"); got != "already_terminal" {
 		t.Fatalf("pause after cancel: %s", got)
@@ -372,7 +371,7 @@ func TestDownloadsReachTheLiveRuntime(t *testing.T) {
 	// A download refused on the local network names the rule, and its
 	// message carries the plain reason the page shows. The service retries
 	// it with backoff, so the row may still be live.
-	failed := waitRow(t, h, refused, "its refusal", func(r operators.DownloadRow) bool { return r.Refusal != "" })
+	failed := waitRow(t, h, refused, "its refusal", func(r downloadRowView) bool { return r.Refusal != "" })
 	if failed.Refusal != "local_network" || failed.Failure == nil || !strings.Contains(failed.Failure.Message, "Refused: address is on your local network") {
 		t.Fatalf("the refused row %+v %+v", failed, failed.Failure)
 	}
@@ -404,18 +403,18 @@ func TestServeDownloadsForScreenshots(t *testing.T) {
 	refused := submitLive(t, ctx, origin, liveFile{label: "Shared model", size: 5, seed: 9, path: "/local"}, "local")
 	install := submitLiveGroup(t, ctx, origin, "Z-Image-Turbo", []liveFile{{label: "Diffusion model", size: 300 << 20, seed: 2}, {label: "Text encoder", size: 200 << 20, seed: 3}, {label: "Image decoder", size: 100 << 20, seed: 4}}, "install")
 	engines := liveEngines(t, ctx, download.PoolMax, 300<<20, 1<<20)
-	waitRow(t, h, flux, "a rate and time left", func(r operators.DownloadRow) bool { return r.BytesPerSecond > 0 && r.SecondsLeft > 0 })
-	waitRow(t, h, refused, "its refusal", func(r operators.DownloadRow) bool { return r.Refusal != "" })
+	waitRow(t, h, flux, "a rate and time left", func(r downloadRowView) bool { return r.BytesPerSecond > 0 && r.SecondsLeft > 0 })
+	waitRow(t, h, refused, "its refusal", func(r downloadRowView) bool { return r.Refusal != "" })
 	if press(t, h, install, "pause") != "requested" {
 		t.Fatal("pause refused")
 	}
-	waitRow(t, h, install, "paused", func(r operators.DownloadRow) bool { return r.Paused })
-	raised := waitAny(t, h, engines, "a count ahead", func(r operators.DownloadRow) bool { return strings.HasPrefix(r.Waiting, "pool:ahead:") })
+	waitRow(t, h, install, "paused", func(r downloadRowView) bool { return r.Paused })
+	raised := waitAny(t, h, engines, "a count ahead", func(r downloadRowView) bool { return strings.HasPrefix(r.Waiting, "pool:ahead:") })
 	if press(t, h, raised.Head, "raise") != "requested" {
 		t.Fatal("raise refused")
 	}
-	waitRow(t, h, raised.Head, "raised", func(r operators.DownloadRow) bool { return r.Raised })
-	waitAny(t, h, engines, "a count ahead", func(r operators.DownloadRow) bool { return strings.HasPrefix(r.Waiting, "pool:ahead:") })
+	waitRow(t, h, raised.Head, "raised", func(r downloadRowView) bool { return r.Raised })
+	waitAny(t, h, engines, "a count ahead", func(r downloadRowView) bool { return strings.HasPrefix(r.Waiting, "pool:ahead:") })
 	for _, r := range liveRows(t, h) {
 		t.Logf("row %s: state %s class %s raised %v paused %v rate %d left %d waiting %q reason %q refusal %q", r.Label, r.State, r.ScheduleClass, r.Raised, r.Paused, r.BytesPerSecond, r.SecondsLeft, r.Waiting, r.Reason, r.Refusal)
 	}

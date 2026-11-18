@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os/exec"
 	"strconv"
 	"testing"
@@ -66,7 +67,7 @@ func TestDarwinOwnedOccurrenceRejectsContradictoryNativeFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := ownedApplicationBinding{pid: process.PID, generation: process.Generation, account: account, desktop: "darwin:" + strconv.FormatUint(uint64(self.AuditSessionID), 10)}
-	image := ownedApplicationImage{program: "/bin/sleep", code: identity.Code{Trusted: true}, proof: identity.ProofBound, recheck: func(context.Context) error { return nil }, close: func() error { return nil }}
+	image := oasetup.OwnedApplicationImage{Program: "/bin/sleep", Code: identity.Code{Trusted: true}, Proof: identity.ProofBound, Recheck: func(context.Context) error { return nil }, Close: func() error { return nil }}
 	for _, field := range []string{"account", "session", "generation", "pid"} {
 		t.Run(field, func(t *testing.T) {
 			bad := base

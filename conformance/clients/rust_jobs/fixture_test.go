@@ -23,8 +23,9 @@ import (
 	download "github.com/openabstractions/abstraction-download/go"
 	"github.com/openabstractions/abstraction-download/go/netcost"
 	execution "github.com/openabstractions/abstraction-download/go/serve"
+	resolution "github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	resolution "github.com/openabstractions/abstraction-facade/go/resolution"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -82,16 +83,16 @@ func TestInstalledRustJobs(t *testing.T) {
 		}
 	}()
 	// Provider attribution is independent of the durable owner's identity.
-	var candidates []resolution.Candidate
+	var candidates []resolverhost.Candidate
 	for _, contract := range []string{"abstraction.job/acceptance@1", "abstraction.job/operations@1", "abstraction.job/inventory@1"} {
-		candidates = append(candidates, resolution.Candidate{Ready: true, Reference: wire.ServiceReference{Provider: "implementation-A", Capability: "abstraction.job", Contract: contract, Scope: wire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: options.JobEndpoint}})
+		candidates = append(candidates, resolverhost.Candidate{Ready: true, Reference: wire.ServiceReference{Provider: "implementation-A", Capability: "abstraction.job", Contract: contract, Scope: wire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: options.JobEndpoint}})
 	}
-	catalog, err := resolution.New(candidates)
+	catalog, err := resolverhost.New(candidates)
 	if err != nil {
 		t.Fatal(err)
 	}
 	aliasEndpoint := listen.Endpoint(prefix + "-alias")
-	alias, err := resolution.Listen(aliasEndpoint, catalog, func(p *identity.Peer, _ wire.ServiceReference) bool {
+	alias, err := resolverhost.Listen(aliasEndpoint, catalog, func(p *identity.Peer, _ wire.ServiceReference) bool {
 		return p != nil && p.Check(listen.Program) == nil
 	})
 	if err != nil {

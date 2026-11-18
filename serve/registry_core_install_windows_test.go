@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -106,13 +107,13 @@ func TestMachineCoreUpgradeRebindsProvenImagesWithoutCarryingKeep(t *testing.T) 
 			digest := hex.EncodeToString(sum[:])
 			shippedProviderImages = shippedTestRecord(map[string]string{filepath.Base(program): digest})
 			proofs := 0
-			observeMachineCoreImage = func(ctx context.Context, runtime, image *heldApplicationManifest) error {
+			observeMachineCoreImage = func(ctx context.Context, runtime, image *oasetup.HeldApplicationManifest) error {
 				proofs++
 				if test.tampered {
 					t.Fatal("a byte change reached machine custody proof")
 				}
-				if !identity.SameSubjectProgram(runtime.program, self) || !identity.SameSubjectProgram(image.program, program) {
-					t.Fatalf("proof read different native program paths: %s or %s", runtime.program, image.program)
+				if !identity.SameSubjectProgram(runtime.Program, self) || !identity.SameSubjectProgram(image.Program, program) {
+					t.Fatalf("proof read different native program paths: %s or %s", runtime.Program, image.Program)
 				}
 				if !test.machine {
 					return errors.New("no machine MSI component")
@@ -158,7 +159,7 @@ func TestMachineCoreUpgradeRebindsProvenImagesWithoutCarryingKeep(t *testing.T) 
 					hosts[0].Name != "core-image" || hosts[0].BindingID != supervisor.file.bindingID() {
 					t.Fatal("proved image was not offered before the machine authority was lost", hosts)
 				}
-				observeMachineCoreImage = func(context.Context, *heldApplicationManifest, *heldApplicationManifest) error {
+				observeMachineCoreImage = func(context.Context, *oasetup.HeldApplicationManifest, *oasetup.HeldApplicationManifest) error {
 					return errors.New("machine component removed or folder now writable")
 				}
 			} else if err := os.WriteFile(program, append(bytes, 1), 0600); err != nil {
@@ -227,9 +228,9 @@ func TestMachineCoreLaunchGrantsOnlyInstalledModelContext(t *testing.T) {
 	t.Cleanup(func() { shippedProviderImages, observeMachineCoreImage = priorRoster, priorProof })
 	shippedProviderImages = shippedTestRecord(map[string]string{"modelhostd.exe": digest})
 	proofs := 0
-	observeMachineCoreImage = func(ctx context.Context, runtime, image *heldApplicationManifest) error {
+	observeMachineCoreImage = func(ctx context.Context, runtime, image *oasetup.HeldApplicationManifest) error {
 		proofs++
-		if !identity.SameSubjectProgram(runtime.program, self) || !identity.SameSubjectProgram(image.program, program) {
+		if !identity.SameSubjectProgram(runtime.Program, self) || !identity.SameSubjectProgram(image.Program, program) {
 			t.Fatal("wrong held installation images")
 		}
 		return errors.Join(runtime.Recheck(ctx), image.Recheck(ctx))

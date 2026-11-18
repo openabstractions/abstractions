@@ -22,6 +22,7 @@ var (
 	settingsShowWindow   = user32.NewProc("ShowWindowAsync")
 	settingsForeground   = user32.NewProc("SetForegroundWindow")
 	settingsSendTimeout  = user32.NewProc("SendMessageTimeoutW")
+	settingsIsWindow     = user32.NewProc("IsWindow")
 	settingsEnumCallback = syscall.NewCallback(enumerateSettingsWindow)
 )
 
@@ -108,11 +109,22 @@ func enumerateSettingsWindow(hwnd uintptr, search *settingsWindowSearch) uintptr
 	if uintptr(pid) != marked || !settingsSameUserSession(pid, sid, session) {
 		return 1
 	}
-	minimized, _, _ := isIconic.Call(hwnd)
-	if minimized != 0 {
-		settingsShowWindow.Call(hwnd, 9) // SW_RESTORE
-	} else {
-		settingsShowWindow.Call(hwnd, 5) // SW_SHOW preserves a maximized window.
+	found, legacy := settingsShowFound(requestSettingsShow(hwnd), func() bool {
+		alive, _, _ := settingsIsWindow.Call(hwnd)
+		return alive != 0
+	})
+	if !found {
+		// The window closed before it took the request; the launch goes on
+		// until it owns the instance and opens its own window.
+		return 1
+	}
+	if legacy {
+		minimized, _, _ := isIconic.Call(hwnd)
+		if minimized != 0 {
+			settingsShowWindow.Call(hwnd, 9) // SW_RESTORE
+		} else {
+			settingsShowWindow.Call(hwnd, 5) // SW_SHOW preserves a maximized window.
+		}
 	}
 	// This call belongs to the newly launched foreground process. Passing a
 	// message to the old process would lose the launcher's foreground rights.
@@ -145,6 +157,33 @@ func settingsSameUserSession(pid uint32, sid *windows.SID, session uint32) bool 
 
 // pageHandoffKind marks a WM_COPYDATA whose payload is a Panel page name.
 const pageHandoffKind = 0x4F415047
+
+// showHandoffKind marks a WM_COPYDATA that asks a found Panel window to show
+// itself on its own UI thread.
+const showHandoffKind = 0x4F415357
+
+// requestSettingsShow asks hwnd to show itself and reports that it did. A
+// window that closed, hung or predates the request answers false.
+func requestSettingsShow(hwnd uintptr) bool {
+	payload := []byte{1}
+	cds := copyDataStruct{data: showHandoffKind, size: 1, bytes: uintptr(unsafe.Pointer(&payload[0]))}
+	var result uintptr
+	sent, _, _ := settingsSendTimeout.Call(hwnd, wmCopyData, 0, uintptr(unsafe.Pointer(&cds)), 0x0002, 5000, uintptr(unsafe.Pointer(&result)))
+	return sent != 0 && result == 1
+}
+
+// settingsShowFound decides a found window after its show request: shown
+// when it answered; still there but silent, as a hung or older window is,
+// shown by the launcher as before (legacy); gone, not found.
+func settingsShowFound(shown bool, alive func() bool) (found, legacy bool) {
+	if shown {
+		return true, false
+	}
+	if alive() {
+		return true, true
+	}
+	return false, false
+}
 
 // maxPageHandoff bounds the page token a window accepts.
 const maxPageHandoff = 256

@@ -38,6 +38,7 @@ func TestRuntimeStartRemovesLegacyAdminSecrets(t *testing.T) {
 // A runtime started on its own state folder leaves the account's files
 // alone: the account's admin secrets stay for the account's runtime.
 func TestPrivateStateRuntimeStartKeepsAccountAdminSecrets(t *testing.T) {
+	skipWithoutScreenSession(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("APPDATA", home)

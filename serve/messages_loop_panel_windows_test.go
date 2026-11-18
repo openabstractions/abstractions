@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,11 +29,8 @@ func TestMessageLoopPanelReadsActualStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.store.loopLimit = f.store.configuredMessageLoopLimit
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	panelPath := filepath.Join(t.TempDir(), oaProgramFiles([]string{oaPanelProgramStem})[0])
+	program := testProgram(t)
+	panelPath := filepath.Join(t.TempDir(), oasetup.OaProgramFiles([]string{oasetup.OaPanelProgramStem})[0])
 	module, err := filepath.Abs(filepath.Join("..", "monitor"))
 	if err != nil {
 		t.Fatal(err)

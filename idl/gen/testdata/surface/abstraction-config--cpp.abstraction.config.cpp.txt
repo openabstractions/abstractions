@@ -67,6 +67,7 @@ inline const std::vector<std::string> kReadOutcomeNames
 inline const std::vector<std::string> kIgnoredFieldReasonNames
 inline constexpr std::string_view kIgnoredFieldReasonUnknownKey
 inline constexpr std::string_view kIgnoredFieldReasonInvalidName
+inline constexpr std::string_view kIgnoredFieldReasonDamaged
 enum class ReplaceOutcome {Applied, Conflict, NotPermitted, Invalid, Unavailable, Corrupt, Forbidden}
 inline constexpr std::string_view wire_name(ReplaceOutcome value)
 inline std::optional<ReplaceOutcome> parse_replace_outcome(std::string_view name)
@@ -399,6 +400,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct ConfigReader
   virtual Snapshot read(const RunOverrides& overrides)
 template<class Transport>struct ConfigReaderClient : ConfigReader

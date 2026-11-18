@@ -7,7 +7,6 @@ import (
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -51,10 +50,7 @@ func TestGatewayColdHostPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { removeStoreItems(t, namespace) })
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	stop := startInferenceRuntime(t, options)
 	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}
 	out, diag, err := runCredentialsWithRuntimeProof(t, gwFixtureSecret+"\n", append([]string{"add", "gw-cred", "--target", "127.0.0.1", "--for", inference.Contract, "--for", "abstraction.router/router@1", "--from-stdin", "--use-by", self}, endpoint...)...)

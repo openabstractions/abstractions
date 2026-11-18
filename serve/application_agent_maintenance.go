@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"reflect"
 	"slices"
@@ -82,7 +83,7 @@ func (kept *agentKeptRelease) valid() bool {
 // a question enrollment's kept release names its question, and a Turn on's
 // or an install's names none.
 func (kept *agentKeptRelease) validFor(basis string) bool {
-	return kept != nil && (kept.Question != "") == (basis == agentBasisQuestion) && agentHex(kept.Revision, 24) && kept.FileKey != "" && kept.AnsweredMs > 0 && (reflect.DeepEqual(kept.Current, agentNativeRelease{}) || kept.Current.proven())
+	return kept != nil && (kept.Question != "") == (basis == agentBasisQuestion) && oasetup.AgentHex(kept.Revision, 24) && kept.FileKey != "" && kept.AnsweredMs > 0 && (reflect.DeepEqual(kept.Current, agentNativeRelease{}) || kept.Current.proven())
 }
 
 // Retained native person provenance is compared again in the existing update
@@ -296,8 +297,8 @@ func agentImageRelease(ctx context.Context, program string, pin agentUpdateImage
 		return nil, errors.New("agent release: image changed")
 	}
 	release = &agentNativeRelease{Component: agentReleaseComponent, ImageKey: pin.Key, ImageHash: pin.Hash, ImageBytes: pin.Bytes, Origin: origin}
-	resource, err := readApplicationNamedResource(bytes.NewReader(raw), int64(len(raw)), agentReleaseResourceName)
-	if errors.Is(err, errApplicationManifestMissing) {
+	resource, err := oasetup.ReadApplicationNamedResource(bytes.NewReader(raw), int64(len(raw)), agentReleaseResourceName)
+	if errors.Is(err, oasetup.ErrApplicationManifestMissing) {
 		return release, ctx.Err()
 	}
 	if err != nil {
@@ -397,7 +398,7 @@ func (d *applicationDirectory) agentMaintenanceProof(ctx context.Context, u *app
 }
 
 func canonicalAgentJSON(raw []byte) ([]byte, error) {
-	if len(raw) == 0 || len(raw) > applicationManifestMaxBytes {
+	if len(raw) == 0 || len(raw) > oasetup.ApplicationManifestMaxBytes {
 		return nil, errors.New("agent release: JSON bound")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -542,7 +543,7 @@ func agentReleaseChannel(channel string) bool {
 // validFor accepts signed release facts only: the publisher signature proves
 // them. Setup and enrollment consumers rely on that.
 func (release *agentNativeRelease) validFor(pin agentUpdateImage) bool {
-	if release == nil || release.Origin != "" || !release.Authenticated || !strings.HasPrefix(release.PublisherKey, "authenticode-dn-sha256:") || !agentHex(strings.TrimPrefix(release.PublisherKey, "authenticode-dn-sha256:"), 32) || !agentReleaseChannel(release.Channel) || release.Release == [4]uint32{} {
+	if release == nil || release.Origin != "" || !release.Authenticated || !strings.HasPrefix(release.PublisherKey, "authenticode-dn-sha256:") || !oasetup.AgentHex(strings.TrimPrefix(release.PublisherKey, "authenticode-dn-sha256:"), 32) || !agentReleaseChannel(release.Channel) || release.Release == [4]uint32{} {
 		return false
 	}
 	return release.boundTo(pin)
@@ -565,7 +566,7 @@ func (release *agentNativeRelease) proven() bool {
 }
 
 func (release *agentNativeRelease) boundTo(pin agentUpdateImage) bool {
-	if release.Component != agentReleaseComponent || release.ImageKey != pin.Key || release.ImageHash != pin.Hash || release.ImageBytes != pin.Bytes || pin.Bytes <= 0 || !agentHex(pin.Hash, 32) {
+	if release.Component != agentReleaseComponent || release.ImageKey != pin.Key || release.ImageHash != pin.Hash || release.ImageBytes != pin.Bytes || pin.Bytes <= 0 || !oasetup.AgentHex(pin.Hash, 32) {
 		return false
 	}
 	for _, part := range release.Release {
@@ -578,7 +579,7 @@ func (release *agentNativeRelease) boundTo(pin agentUpdateImage) bool {
 			return false
 		}
 		for i, hash := range set {
-			if !agentHex(hash, 32) || i > 0 && set[i-1] == hash {
+			if !oasetup.AgentHex(hash, 32) || i > 0 && set[i-1] == hash {
 				return false
 			}
 		}
@@ -625,6 +626,6 @@ func (d *applicationDirectory) agentMaintenanceQuestionHolds(proof *agentMainten
 		return false
 	}
 	origin, found, err := d.agentQuestions.a.book.ApplicationRecord(proof.Kept.Question)
-	keep := origin.Key == asks.AgentEnrollmentKey && origin.Option == "keep" || origin.Key == asks.AgentUpdateKey && origin.Option == "update"
+	keep := asks.ConnectYes(origin) || origin.Key == asks.AgentUpdateKey && origin.Option == "update"
 	return err == nil && found && !origin.Pending() && origin.Yes && keep && origin.AnsweredBy == asks.AnsweredByOperator && origin.Answered.UnixMilli() == proof.Kept.AnsweredMs
 }

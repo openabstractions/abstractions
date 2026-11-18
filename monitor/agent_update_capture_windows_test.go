@@ -1,6 +1,10 @@
+//go:build !panel
+
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,7 +172,7 @@ func TestKeepQuestionPopupCapture(t *testing.T) {
 	program := `C:\Users\person\AppData\Local\oa\a\cu\0.8.0-r17\launch-helper.exe`
 	record := askclient.RecordMetadata{ID: "keep-q", Key: asks.SelfRegisteredKey, About: program,
 		Text: program + " was added to OpenAbstractions. Keep it?", Options: []string{"keep", "remove"}}
-	retained := &askclient.CatalogueContent{Slots: map[string]string{"program": program, "title": program}}
+	retained := &asksapi.CatalogueContent{Slots: map[string]string{"program": program, "title": program}}
 	view := trayQuestionViewForContent(record, trayPublisher{}, nil, "", retained)
 	t.Logf("instruction=%q content=%q details=%q level=%q", view.Instruction, view.Content, view.Details, view.Level)
 	capturePopup(t, view, out)

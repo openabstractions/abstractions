@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	"net"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/openabstractions/abstraction-inference/adapters/go/gateway"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -81,8 +83,8 @@ func openGateway(address string, r *runtimeInference, record func(inference.Reco
 			return rights.awaitQuestions(ctx, rwire.Subject{Account: s.Account, Program: s.Program}, ids)
 		}
 		if rights.pendingQuestions != nil {
-			cfg.Pending = func(_ context.Context, s inference.Subject, ids []string) []string {
-				pending, err := rights.pendingQuestions(rwire.Subject{Account: s.Account, Program: s.Program}, ids)
+			cfg.Pending = func(ctx context.Context, s inference.Subject, ids []string) []string {
+				pending, err := rights.pendingJobQuestions(ctx, s, ids)
 				if err != nil {
 					report(err)
 					return nil
@@ -137,7 +139,7 @@ func (o *inferenceOperator) verifyKey(_ context.Context, subject inference.Subje
 	default:
 		return gateway.Grant{}, gateway.KeyUnknown
 	}
-	if subject.Account != o.credentials.owner || !samePrograms(record.Program, subject.Program) {
+	if subject.Account != o.credentials.owner || !oasetup.SamePrograms(record.Program, subject.Program) {
 		return gateway.Grant{}, gateway.KeyWrongProgram
 	}
 	return gateway.Grant{Credential: record.Credential}, gateway.KeyVerified
@@ -544,6 +546,11 @@ func (o *inferenceOperator) SetGateway(ctx context.Context, caller inference.Sub
 	if gatewayAddress(address) != nil {
 		return iwire.GatewayChange{Outcome: iwire.EditOutcomeInvalid, Reason: "address"}
 	}
+	if open && !o.gatewayAlreadyOpen(expected, address) {
+		if reason := o.gatewayGate(ctx, caller, expected, address); reason != "" {
+			return iwire.GatewayChange{Outcome: iwire.EditOutcomeForbidden, Reason: reason}
+		}
+	}
 	g := o.gateway
 	if g == nil {
 		return iwire.GatewayChange{Outcome: iwire.EditOutcomeUnavailable}
@@ -582,4 +589,48 @@ func (o *inferenceOperator) SetGateway(ctx context.Context, caller inference.Sub
 		return iwire.GatewayChange{Outcome: iwire.EditOutcomeUnavailable, Reason: why}
 	}
 	return iwire.GatewayChange{Outcome: iwire.EditOutcomeApplied, Revision: revision}
+}
+
+// gatewayGate holds opening the gateway for the operator gate: "" applies,
+// otherwise the refusal reason, naming the pending question when one was
+// raised.
+// gatewayAlreadyOpen reports a setting that is open at address already at
+// revision expected: opening it again changes nothing.
+func (o *inferenceOperator) gatewayAlreadyOpen(expected, address string) bool {
+	if o.gateway == nil {
+		return false
+	}
+	setting, revision, err := o.gateway.readSetting()
+	if err != nil || !setting.Open || revision != expected {
+		return false
+	}
+	current := setting.Address
+	if current == "" {
+		current = defaultGatewayAddress
+	}
+	return address == "" || address == current
+}
+
+func (o *inferenceOperator) gatewayGate(ctx context.Context, caller inference.Subject, expected, address string) string {
+	if o.credentials == nil || o.credentials.runtimeRights == nil {
+		return ""
+	}
+	changes := o.credentials.runtimeRights.operatorChanges()
+	if changes == nil {
+		return ""
+	}
+	shown := address
+	if shown == "" {
+		shown = defaultGatewayAddress
+	}
+	ok, question := changes.operatorGate(ctx, rights.BoundPeer(ctx), rwire.Subject{Account: caller.Account, Program: caller.Program}, gatedCall{
+		contract: "abstraction.inference/operator@1", method: "SetGateway", request: []byte(strconv.Quote(expected) + "\x00true\x00" + strconv.Quote(address)),
+		words: "open the inference gateway on " + shown, action: inference.ActionHostManage, resource: "gateway:" + shown})
+	switch {
+	case ok:
+		return ""
+	case question != "":
+		return "rights:person_only rights:question_pending:" + question
+	}
+	return "rights:person_only"
 }

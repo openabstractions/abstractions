@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,7 @@ func (run *connectRun) pendingKeeps(t *testing.T) []asks.Record {
 	}
 	var out []asks.Record
 	for _, r := range history {
-		if r.Pending() && r.Key == asks.SelfRegisteredKey {
+		if r.Pending() && asks.IsSelfRegistered(r.Key) {
 			out = append(out, r)
 		}
 	}
@@ -186,7 +187,7 @@ func TestConnectExpectationOnlyFromThePanel(t *testing.T) {
 func TestConnectExpectationPanelIsTheOnlyOperatorAdmitted(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return identity.NormalizeSubjectProgram(filepath.Join(dir, name)) }
-	for _, name := range oaProgramFiles(oaProgramStems) {
+	for _, name := range oasetup.OaProgramFiles(oasetup.OaProgramStems) {
 		if err := os.WriteFile(at(name), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -270,10 +271,7 @@ func TestPanelRoleSurvivesAliasAndRefusesReplacementAndNewReservedImage(t *testi
 }
 
 func TestExpectConnectChecksTheLivePanelImage(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	principal, err := identity.Self()
 	if err != nil {
 		t.Fatal(err)

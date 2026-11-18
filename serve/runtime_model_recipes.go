@@ -3,37 +3,68 @@ package main
 import (
 	"context"
 	"errors"
-	router "github.com/openabstractions/abstraction-router/go"
+	"fmt"
+	"log"
+	"slices"
 
+	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
+
+	modelwire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
-// releasedVideoRecipe adapts ModelHost's reviewed set without reading its
-// placement or contacting the provider. Catalogue rank owns which names a
-// FitRecipes caller can ask about.
+// releasedVideoRecipe is the video offer of the default video package
+// named name as a recipe: its title, its launch need, its files and
+// its measured times. Catalogue rank owns which names a FitRecipes caller
+// can ask about.
 func releasedVideoRecipe(name string) (modelservice.Recipe, bool) {
-	set, ok := modelhost.ModelSetFor(router.ProfileVideo, name)
+	for _, offer := range product.DefaultPackageOffers(router.ProfileVideo) {
+		if offer.Model != name || !slices.Contains(offer.Modalities, router.ProfileVideo) {
+			continue
+		}
+		recipe := modelservice.Recipe{Title: offer.Title,
+			Files:   make([]modelservice.RecipeFile, 0, len(offer.Files)),
+			Presets: make([]modelservice.RecipePreset, 0, len(offer.Timings))}
+		recipe.NeedBytes = product.OfferNeed(offer)
+		for _, file := range offer.Files {
+			recipe.Files = append(recipe.Files, modelservice.RecipeFile{Digest: file.Artifact.Digest, Size: file.Artifact.Size})
+		}
+		for _, measured := range offer.Timings {
+			var width, height int64
+			if _, err := fmt.Sscanf(measured.Size, "%dx%d", &width, &height); err != nil {
+				log.Printf("model catalogue: the %s offer's measured size %q does not read: %v", name, measured.Size, err)
+				continue
+			}
+			recipe.Presets = append(recipe.Presets, modelservice.RecipePreset{
+				Shape:   modelservice.RecipeShape{Width: width, Height: height, Frames: int64(measured.Frames)},
+				Seconds: measured.Seconds,
+			})
+		}
+		return recipe, true
+	}
+	return modelservice.Recipe{}, false
+}
+
+// videoRecipeRank names the video recipe FitRecipes ranks: the first video
+// offer of the package whose default_for names video, under that package's
+// version. Other uses rank none.
+func videoRecipeRank(_ context.Context, use modelwire.CatalogUse) (string, []string) {
+	if use != modelwire.CatalogUseVideo {
+		return "", nil
+	}
+	name, version, _, ok := modelhost.DefaultPackage(router.ProfileVideo)
 	if !ok {
-		return modelservice.Recipe{}, false
+		return "", nil
 	}
-	recipe := modelservice.Recipe{
-		Title: set.Title, NeedBytes: set.PeakBytes,
-		Files:   make([]modelservice.RecipeFile, 0, len(set.Files)),
-		Presets: make([]modelservice.RecipePreset, 0, len(set.Timings)),
+	offer, ok := product.FirstOfferOf(router.ProfileVideo)
+	if !ok {
+		return "", nil
 	}
-	for _, file := range set.Files {
-		recipe.Files = append(recipe.Files, modelservice.RecipeFile{Digest: "sha256:" + file.SHA256, Size: file.Size})
-	}
-	for _, measured := range set.Timings {
-		recipe.Presets = append(recipe.Presets, modelservice.RecipePreset{
-			Shape:   modelservice.RecipeShape{Width: int64(measured.Width), Height: int64(measured.Height), Frames: int64(measured.Frames)},
-			Seconds: measured.Seconds,
-		})
-	}
-	return recipe, true
+	return modelservice.CatalogVersion(name, version), []string{offer.Model}
 }
 
 // recipeCatalogue uses the same accepted source roster as Storage inventory.
@@ -41,6 +72,7 @@ func releasedVideoRecipe(name string) (modelservice.Recipe, bool) {
 // Raw inventory is held here and discarded once the requested bits are known.
 func recipeCatalogue(sources storageservice.Sources) modelservice.RecipeSources {
 	return modelservice.RecipeSources{
+		Rank:   videoRecipeRank,
 		Lookup: releasedVideoRecipe,
 		Present: func(ctx context.Context, pins []string) (map[string]bool, error) {
 			inventory, err := storageservice.Compose(ctx, sources(ctx))

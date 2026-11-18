@@ -607,9 +607,7 @@ func TestPackageUpdateProviderFollowsCompiledComponentOwnership(t *testing.T) {
 		checked   bool
 	}{
 		{"lemonade-engine", selectionProviderID, true},
-		{"thenoise-engine", theNoiseProviderID, true},
 		{"pytorch-engine", pyTorchProviderID, true},
-		{OpenCodeOfficialComponent, "", false},
 		{fixtureComponent, "", true},
 		{"foreign-engine", "", false},
 	} {

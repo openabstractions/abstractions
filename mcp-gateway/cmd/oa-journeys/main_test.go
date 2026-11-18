@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/internal/personfolders"
 )
 
 func TestMain(m *testing.M) { os.Exit(personfolders.Main(m)) }

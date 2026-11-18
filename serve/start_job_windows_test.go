@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 // it, 2026-11-22). The starter runs launchDetached inside such a job; closing
 // the job kills the starter, and the launched stand-in keeps running.
 func TestLaunchDetachedOutlivesStarterKillOnCloseJob(t *testing.T) {
-	if err := shellIsThisAccount(new(shellFrame)); errors.Is(err, errNoShell) {
+	if err := oasetup.ShellIsThisAccount(new(oasetup.ShellFrame)); errors.Is(err, oasetup.ErrNoShell) {
 		t.Skip("no unelevated desktop shell of this account in this session:", err)
 	}
 	marker := filepath.Join(t.TempDir(), "runtime-standin")
@@ -131,12 +132,12 @@ func TestRuntimeStarterHelperProcess(t *testing.T) {
 	bufio.NewReader(os.Stdin).ReadString('\n')
 	start := func(image string, args []string, flags uint32) error {
 		err := startDetached(image, args, flags)
-		if flags&createBreakawayFromJob != 0 && errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		if flags&oasetup.CreateBreakawayFromJob != 0 && errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			os.Stdout.WriteString("breakaway denied\n")
 		}
 		return err
 	}
-	if err := launchOutsideCallerJob(context.Background(), os.Args[0], []string{runtimeStandInArg, marker}, start, launchThroughShell, os.Stderr); err != nil {
+	if err := launchOutsideCallerJob(context.Background(), os.Args[0], []string{runtimeStandInArg, marker}, start, oasetup.LaunchThroughShell, os.Stderr); err != nil {
 		os.Stdout.WriteString("error " + err.Error() + "\n")
 		os.Exit(1)
 	}

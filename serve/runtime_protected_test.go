@@ -308,7 +308,8 @@ func TestRuntimeWithoutItsEndpointsWithdrawsNothing(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	second := exec.CommandContext(ctx, bin, "serve", "runtime", "--isolated", options.isolated, "--state-dir", options.stateDir)
+	signBuilt(t, bin)
+	second := exec.CommandContext(ctx, bin, isolatedProgramArgs(t, bin, "serve", "runtime", "--isolated", options.isolated, "--state-dir", options.stateDir)...)
 	out, err := second.CombinedOutput()
 	if err == nil {
 		t.Fatalf("a second runtime on the same endpoints started:\n%s", out)

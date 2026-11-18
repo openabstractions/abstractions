@@ -15,14 +15,14 @@ import (
 // Owner, 2026-12-05 (question 73): native-archive folders get no Remove in
 // Setup; their files stay; no legacy rows are kept. The Panel's own routes
 // serve no native-archive Remove. An approved plan with installed PyTorch and
-// TheNoise and an earlier release's record of ComfyUI's OA build keeps its
+// an earlier release's record of ComfyUI's OA build keeps its
 // journal and files, and the overview names no earlier-build row or Remove
 // action. ComfyUI itself left the core Setup (ruling 2026-11-28 1.2).
 func TestSetupOffersNoRemoveForNativeArchives(t *testing.T) {
 	stubOverviewMachine(t)
 	dir := t.TempDir()
 	journal := setup.Journal{Path: filepath.Join(dir, "plan.json")}
-	plan, err := journal.Catalog().Plan([]setup.AppID{setup.PyTorch, setup.TheNoise})
+	plan, err := journal.Catalog().Plan([]setup.AppID{setup.PyTorch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestSetupOffersNoRemoveForNativeArchives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, component := range []string{"pytorch-engine", "thenoise-engine"} {
+	for _, component := range []string{"pytorch-engine"} {
 		state.Effects[component] = setup.Effect{Phase: setup.Installed, Revision: 1}
 	}
 	raw, err := json.Marshal(state)
@@ -67,7 +67,7 @@ func TestSetupOffersNoRemoveForNativeArchives(t *testing.T) {
 			t.Errorf("POST %s: %d %q", request.path, out.Code, out.Body.String())
 		}
 	}
-	for _, engine := range []setup.AppID{setup.PyTorch, setup.TheNoise} {
+	for _, engine := range []setup.AppID{setup.PyTorch} {
 		body, _ := json.Marshal(setupChoiceRequest{Engine: engine, PlanID: plan.ID, Confirm: true})
 		if out := panelPost(t, handler, "/setup/engine/remove", string(body)); out.Code == http.StatusOK {
 			t.Errorf("%s was removed: %q", engine, out.Body.String())
@@ -103,7 +103,7 @@ func TestSetupOffersNoRemoveForNativeArchives(t *testing.T) {
 		t.Errorf("the overview names an earlier picture build: %s", got.Body.String())
 	}
 	for _, engine := range overview.Engines {
-		if (engine.ID == string(setup.PyTorch) || engine.ID == string(setup.TheNoise)) && engine.CanRemove {
+		if engine.ID == string(setup.PyTorch) && engine.CanRemove {
 			t.Errorf("%s offers Remove", engine.ID)
 		}
 	}

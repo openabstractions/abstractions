@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -42,10 +42,7 @@ func TestModelsOffersReadsTheVerifiedRouterUnderCurrentRights(t *testing.T) {
 			return nil
 		}
 	})
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	run := func(endpoint, expectedProgram string) ([]byte, error) {
 		t.Helper()
 		var out, diagnostics bytes.Buffer
@@ -83,8 +80,8 @@ func TestModelsOffersReadsTheVerifiedRouterUnderCurrentRights(t *testing.T) {
 	t.Setenv(runtimeEndpointVar, options.Endpoint)
 	for _, endpoint := range []string{options.Endpoint, ""} {
 		out, err := run(endpoint, "")
-		var usage *exitError
-		if !errors.As(err, &usage) || usage.code != exitUsage || len(out) != 0 || calls.Load() != priorCalls {
+		var usage *oasetup.ExitError
+		if !errors.As(err, &usage) || usage.Code != oasetup.ExitUsage || len(out) != 0 || calls.Load() != priorCalls {
 			t.Fatalf("named runtime without proof: %s, %v, calls %d", out, err, calls.Load()-priorCalls)
 		}
 	}
@@ -94,8 +91,8 @@ func TestModelsOffersReadsTheVerifiedRouterUnderCurrentRights(t *testing.T) {
 	priorCalls = calls.Load()
 	deny.Store(true)
 	out, err = run("", program)
-	var refused *exitError
-	if !errors.As(err, &refused) || refused.code != exitRefusedCall || len(out) != 0 || calls.Load() <= priorCalls {
+	var refused *oasetup.ExitError
+	if !errors.As(err, &refused) || refused.Code != oasetup.ExitRefusedCall || len(out) != 0 || calls.Load() <= priorCalls {
 		t.Fatalf("refused inventory: %s, %v, calls %d", out, err, calls.Load()-priorCalls)
 	}
 }

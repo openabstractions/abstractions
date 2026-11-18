@@ -61,7 +61,7 @@ func TestSentToABlockedChatSaysWhy(t *testing.T) {
 	// Without a title the sentence names the app.
 	missing := wire.WakeBlockedHelperMissing
 	out := wire.SendResult{Outcome: wire.OutcomeSent, MessageID: "m1", WakeBlocked: &missing}
-	want := "reinstall the oa-codex-integration to fix it."
+	want := `reinstall the "oa-codex-integration" to fix it.`
 	found := false
 	for _, c := range sendResultContent(noAgentNames{}, out, to).Content {
 		if text, ok := c.(*mcp.TextContent); ok && strings.HasSuffix(text.Text, want) {

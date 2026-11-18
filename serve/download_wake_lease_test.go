@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +16,7 @@ import (
 	"time"
 
 	"github.com/openabstractions/abstraction-identity/listen"
-	resclient "github.com/openabstractions/abstraction-resource/go/client"
+	resclient "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 )
 
@@ -49,10 +48,7 @@ func TestDownloadRunnerHoldsAwakeThroughLease(t *testing.T) {
 		}
 	})
 
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	// The runtime runs in this process, so the job's owner is the runtime's
 	// image, and an installation rule for that image admits only the serving
 	// runtime (servingStanding). The person's own rule admits the owner.
@@ -89,14 +85,14 @@ func TestDownloadRunnerHoldsAwakeThroughLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table := resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	table := resclient.NewTableClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	awake := func() int {
-		state, err := table.Holders(resourceservice.ResourceAwake, false)
-		if err != nil {
-			t.Fatal(err)
+		reply, err := table.Holders(resourceservice.ResourceAwake, false)
+		if err != nil || reply.Outcome != resclient.ResourceCallOutcomeOk {
+			t.Fatal(reply.Outcome, err)
 		}
 		n := 0
-		for _, h := range state.Holders {
+		for _, h := range reply.State.Holders {
 			if h.Lease != "" {
 				n++
 			}
@@ -195,14 +191,14 @@ func commandLineDownloadHoldsAwakeUntil(t *testing.T, end string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table := resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	table := resclient.NewTableClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	awake := func() int {
-		state, err := table.Holders(resourceservice.ResourceAwake, false)
-		if err != nil {
-			t.Fatal(err)
+		reply, err := table.Holders(resourceservice.ResourceAwake, false)
+		if err != nil || reply.Outcome != resclient.ResourceCallOutcomeOk {
+			t.Fatal(reply.Outcome, err)
 		}
 		n := 0
-		for _, h := range state.Holders {
+		for _, h := range reply.State.Holders {
 			if h.Lease != "" {
 				n++
 			}
@@ -314,10 +310,7 @@ func TestRefusedWakeLeaseLogsOnce(t *testing.T) {
 		t.Skip("Program proof unavailable on current shared transport")
 	}
 	options := startAwakeRuntime(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	if out, err := runRights(t, "grant", "--deny", "--program", self, "--action", resourceservice.ActionHold, "--resource", resourceservice.ResourceAwake,
 		"--why", "the person lets the device sleep", "--endpoint", options.endpoint, "--timeout", "30s"); err != nil {
 		t.Fatalf("rights deny: %v\n%s", err, out)

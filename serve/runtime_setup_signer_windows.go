@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -15,21 +16,21 @@ func signedSetupPanel(ctx context.Context, peer *identity.Peer, image fileid.Han
 }
 
 func setupPublisherMatches(ctx context.Context, peer fileid.Peer, image fileid.Handle, runtimeProgram string) bool {
-	panel, err := openHeldApplicationImage(ctx, peer, image.FileID().Path())
+	panel, err := oasetup.OpenHeldApplicationImage(ctx, peer, image.FileID().Path())
 	if err != nil {
 		return false
 	}
 	defer panel.Close()
-	if panel.key != image.FileID().Key() {
+	if panel.Key != image.FileID().Key() {
 		return false
 	}
-	runtimeImage, err := openHeldApplicationImage(ctx, fileid.Self, runtimeProgram)
+	runtimeImage, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, runtimeProgram)
 	if err != nil {
 		return false
 	}
 	defer runtimeImage.Close()
-	panelCode, panelProof, panelErr := identity.VerifyHeldFile(panel.file, nil)
-	runtimeCode, runtimeProof, runtimeErr := identity.VerifyHeldFile(runtimeImage.file, nil)
+	panelCode, panelProof, panelErr := identity.VerifyHeldFile(panel.File, nil)
+	runtimeCode, runtimeProof, runtimeErr := identity.VerifyHeldFile(runtimeImage.File, nil)
 	return panelErr == nil && runtimeErr == nil && panelProof == identity.ProofBound && runtimeProof == identity.ProofBound &&
 		sameShippedPublisher(panelCode, runtimeCode) && panel.Recheck(ctx) == nil && runtimeImage.Recheck(ctx) == nil
 }

@@ -23,8 +23,9 @@ func presentFixtureProgram() string {
 	return "/bin/sh"
 }
 
-// A local provider declaration whose program image is gone is skipped by the
-// router and the resolver, logged once, kept registered, and offered again
+// A local provider declaration whose program image is gone takes no route and
+// no resolver candidate, keeps its models listed with program:missing:<name>,
+// is logged once, kept registered, and offered again
 // when the program is back (architect ruling 2026-11-09, item 4: the stale
 // comfy-image-1828 declaration from a deleted dev worktree).
 func TestMissingProviderProgramIsSkippedAndRestored(t *testing.T) {
@@ -32,10 +33,7 @@ func TestMissingProviderProgramIsSkippedAndRestored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := testProgram(t)
 	program := filepath.Join(t.TempDir(), "worktree", "pytorchd.exe")
 	if err := os.MkdirAll(filepath.Dir(program), 0o700); err != nil {
 		t.Fatal(err)
@@ -74,10 +72,19 @@ func TestMissingProviderProgramIsSkippedAndRestored(t *testing.T) {
 		p.supervisors[f.Declaration.Name] = newFixtureProviderSupervisor(t, p, f)
 		p.mediated[f.bindingID()] = mediatedProvider{Endpoint: "private-mediated-" + f.Declaration.Name, Ready: true}
 	}
+	// routed is every router host that takes a route; listed is every host
+	// with its unavailable reason.
+	listed := func() map[string]string {
+		names := map[string]string{}
+		for _, h := range p.nativeInferenceHosts() {
+			names[h.Name] = h.UnavailableReason()
+		}
+		return names
+	}
 	routed := func() map[string]bool {
 		names := map[string]bool{}
-		for _, h := range p.nativeInferenceHosts() {
-			names[h.Name] = true
+		for name, why := range listed() {
+			names[name] = why == ""
 		}
 		return names
 	}
@@ -103,6 +110,9 @@ func TestMissingProviderProgramIsSkippedAndRestored(t *testing.T) {
 	p.recheckPrograms()
 	if names := routed(); names["comfy-image-1828"] || !names["pytorch-image"] {
 		t.Fatalf("a missing program must be skipped and the other provider kept: %v", names)
+	}
+	if why, ok := listed()["comfy-image-1828"]; !ok || why != inference.ProgramMissingPrefix+"comfy-image-1828" {
+		t.Fatalf("a missing program keeps its models listed with its reason, got %q listed %v", why, ok)
 	}
 	if names := resolvable(); names["comfy-image-1828"] || !names["pytorch-image"] {
 		t.Fatalf("a missing program offers no resolver candidate: %v", names)
@@ -148,5 +158,12 @@ func TestMissingProviderProgramIsSkippedAndRestored(t *testing.T) {
 	}
 	if got := lines("comfy-image-1828"); len(got) != 2 || !strings.Contains(got[1], "is back") {
 		t.Fatalf("a restored program logs one more line, got %q", got)
+	}
+	// The registration that comes back is the one that left: the same
+	// name, the same declaring app, the same models.
+	back := p.supervisors["comfy-image-1828"].file
+	if back.DeclaredBy != stale.DeclaredBy || back.Declaration.Name != stale.Declaration.Name ||
+		strings.Join(back.Declaration.Models, ",") != strings.Join(stale.Declaration.Models, ",") {
+		t.Fatalf("the returned registration changed: %+v", back)
 	}
 }

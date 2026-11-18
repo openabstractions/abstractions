@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -61,10 +62,10 @@ func TestIntegrationDiscoveryLeavesNamesThePersonOrAnotherProgramHolds(t *testin
 	run.d.mu.Lock()
 	defer run.d.mu.Unlock()
 	for helper, legacy := range map[string]string{elsewhere: other, removed: perAccountHelper(t, removed), refused: perAccountHelper(t, refused)} {
-		if f, ok := run.d.v3.files[helper]; ok && samePrograms(f.Source.Program, filepath.Join(root, helper, helper+".exe")) {
+		if f, ok := run.d.v3.files[helper]; ok && oasetup.SamePrograms(f.Source.Program, filepath.Join(root, helper, helper+".exe")) {
 			t.Errorf("%s registered the installed helper", helper)
 		}
-		if held, ok := run.d.descriptors[helper]; !ok || !samePrograms(held.Program, legacy) {
+		if held, ok := run.d.descriptors[helper]; !ok || !oasetup.SamePrograms(held.Program, legacy) {
 			t.Errorf("%s: the legacy entry changed: %v %+v", helper, ok, held)
 		}
 	}
@@ -76,10 +77,10 @@ func discoverAgentHelpersAsTheMSIPlacesThem(t *testing.T, before func(run *unsig
 	defer run.d.mu.Unlock()
 	for _, helper := range agentHelperNames {
 		f, ok := run.d.v3.files[helper]
-		if !ok || !samePrograms(f.Source.Program, filepath.Join(root, helper, helper+".exe")) {
+		if !ok || !oasetup.SamePrograms(f.Source.Program, filepath.Join(root, helper, helper+".exe")) {
 			t.Errorf("%s is not registered from its integration folder: %v %+v", helper, ok, f.Source)
 		}
-		if legacy, ok := run.d.descriptors[helper]; ok && !samePrograms(legacy.Program, filepath.Join(root, helper, helper+".exe")) {
+		if legacy, ok := run.d.descriptors[helper]; ok && !oasetup.SamePrograms(legacy.Program, filepath.Join(root, helper, helper+".exe")) {
 			t.Errorf("%s keeps the legacy entry of %s", helper, legacy.Program)
 		}
 	}
@@ -111,11 +112,22 @@ var agentHelperNames = []string{"oa-claude-integration", "oa-codex-integration",
 // discoverAgentHelpers lays each agent's helper out as its MSI installs it,
 // runs before for each helper, and runs one discovery pass.
 func discoverAgentHelpers(t *testing.T, before func(run *unsignedRun, helper string)) (*unsignedRun, string) {
-	manifests := map[string]string{
-		"oa-claude-integration":   privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"),
+	return discoverAgentHelpersFrom(t, currentAgentHelperManifests(t), before)
+}
+
+// currentAgentHelperManifests names the folder of each agent helper's
+// documents in this release.
+func currentAgentHelperManifests(t *testing.T) map[string]string {
+	return map[string]string{
+		"oa-claude-integration":   privateInput(t, "..", "adopters", "claude", "manifest"),
 		"oa-codex-integration":    filepath.Join("testdata", "agent-helpers", "oa-codex-integration"),
-		"oa-opencode-integration": privateInput(t, "..", "adopters", "opencode", "integration", "cmd", "oa-opencode-integration"),
+		"oa-opencode-integration": privateInput(t, "..", "adopters", "opencode", "integration", "manifest"),
 	}
+}
+
+// discoverAgentHelpersFrom is discoverAgentHelpers with each helper's
+// documents read from the folder manifests names.
+func discoverAgentHelpersFrom(t *testing.T, manifests map[string]string, before func(run *unsignedRun, helper string)) (*unsignedRun, string) {
 	run, root := newIntegrationRun(t)
 	// The runtime's selector catalogue, as a start with application logs loads it.
 	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{ApplicationLogs: true})

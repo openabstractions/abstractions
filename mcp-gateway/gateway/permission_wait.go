@@ -97,13 +97,9 @@ func permissionObservationVerdict(out askswire.PermissionObservation) questionVe
 	}
 }
 
-type permissionQuestionObserver interface {
-	ObserveQuestionContext(context.Context, string, int64) (askswire.PendingQuestion, error)
-}
-
-func waitForPermissionQuestion(ctx context.Context, permission permissionQuestionObserver, id string) (askswire.PermissionObservation, error) {
+func waitForPermissionQuestion(ctx context.Context, permission *askswire.PermissionApplicationClient, id string) (askswire.PermissionObservation, error) {
 	return WaitForAnswer(ctx, askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePending}, func(ctx context.Context, waitMS int64) (askswire.PermissionObservation, error) {
-		question, err := permission.ObserveQuestionContext(ctx, id, waitMS)
+		question, err := permission.WithContext(ctx).ObserveQuestion(id, waitMS)
 		return question.Observation, err
 	})
 }
@@ -124,7 +120,7 @@ func (o *OA) awaitQuestions(ctx context.Context, ids []string) (questionVerdict,
 		wait, cancel = context.WithDeadline(ctx, deadline.Add(-retryReserve))
 		defer cancel()
 	}
-	resolve := func(ctx context.Context) (permissionQuestionObserver, error) {
+	resolve := func(ctx context.Context) (*askswire.PermissionApplicationClient, error) {
 		return o.machine.ResolveAsksPermission(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	}
 	if o.permissionAt != nil {

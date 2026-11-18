@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -38,7 +39,7 @@ func countingRegistrationDirectory(t *testing.T, state string) (*applicationDire
 	if err != nil {
 		t.Fatal(err)
 	}
-	decode := func(raw []byte, program string, held *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+	decode := func(raw []byte, program string, held *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
 		manifests.Add(1)
 		return registration1459Decoder(raw, program, held)
 	}

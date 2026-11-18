@@ -9,6 +9,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"unicode/utf8"
@@ -151,7 +152,7 @@ func rightsPublishDescription(machine *client.Machine, source endpointSource, ca
 		edit, err = op.RegisterDescribedActionContext(ctx, revision, d)
 		cancel()
 		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: description publication unconfirmed; read the catalogue before another edit: %w", command, err)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: description publication unconfirmed; read the catalogue before another edit: %w", command, err)}
 		}
 		if !chosen || edit.Outcome != wire.ActionEditOutcomeConflict || attempt == rightsChosenRevisionAttempts-1 {
 			break

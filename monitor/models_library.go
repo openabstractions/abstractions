@@ -13,12 +13,12 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	rclient "github.com/openabstractions/abstraction-router/go/client"
+	rclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 )
 
-// The Models page's model list (done/P-J1a.md, Models page, 2026-11-01):
-// one row per model on this computer, joined from the two owners that know
+// The Models page's model list (decisions/P-J1a.md, Models page, 2026-11-01):
+// one row per model on this PC, joined from the two owners that know
 // about models. The storage inventory knows the files: their size and the
 // folder that holds them. The router knows what can run them: which engine
 // serves a name, for which uses, and which names an engine has loaded. The
@@ -38,7 +38,7 @@ var libraryReadCatalog = func(ctx context.Context) (rclient.ModelsSnapshot, erro
 	if err != nil {
 		return rclient.ModelsSnapshot{}, err
 	}
-	return router.ModelsContext(ctx, true)
+	return router.WithContext(ctx).Models(true)
 }
 
 // libraryReadResidents reads the router's hosts for what loaded each
@@ -48,7 +48,7 @@ var libraryReadResidents = func(ctx context.Context) ([]rclient.HostState, error
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := router.HostsContext(ctx, false)
+	snapshot, err := router.WithContext(ctx).Hosts(false)
 	return snapshot.Hosts, err
 }
 
@@ -95,7 +95,7 @@ var libraryReadPrograms = func(ctx context.Context) map[string][]string {
 	return out
 }
 
-// libraryModel is one model on this computer: its family, the uses an
+// libraryModel is one model on this PC: its family, the uses an
 // engine serves it for, and every copy the inventory found.
 type libraryModel struct {
 	// EngineGuide is the router's engine guide in words for the row's
@@ -122,6 +122,9 @@ type libraryModel struct {
 	// there are several, PreferredOffer identifies the main button, if any.
 	Offers         []libraryOffer `json:"offers,omitempty"`
 	PreferredOffer *libraryOffer  `json:"preferred_offer,omitempty"`
+	// Downloading is set while a download of one of the offers runs,
+	// whoever started it.
+	Downloading bool `json:"downloading,omitempty"`
 	// Speeds are the model's speed lines from speeds@1, newest setup first.
 	Speeds []librarySpeedLine `json:"speeds,omitempty"`
 }
@@ -300,6 +303,9 @@ func (p *servicePanel) inferenceLibrary(w http.ResponseWriter, r *http.Request) 
 	view.Models = attachLibraryOffers(view.Models, <-offers)
 	attachLibrarySpeeds(view.Models, <-speeds)
 	p.preferLibraryDownloads(view.Models)
+	if door, err := offerDownloadDoor(ctx); err == nil {
+		markLibraryDownloads(ctx, door, inFlightDigests(ctx, p.downloadWork()), view.Models)
+	}
 	attachLibraryContexts(view.Models, card)
 	for i := range view.Running {
 		view.Running[i].Memory = libraryEngineMemory(card, view.Running[i].Engine, programs[view.Running[i].Engine])
@@ -370,24 +376,40 @@ func readLibraryFiles(ctx context.Context) (libraryFiles, error) {
 		return libraryFiles{}, libraryDeadline(ctx, err)
 	}
 	result := libraryFiles{Stores: map[string]content.Store{}}
-	continuation := ""
-	for pages := 0; pages < 64; pages++ {
-		page, err := inventory.List(ctx, continuation, 256)
+	offered := personOfferedDigests(ctx)
+	pages, continuation := 0, ""
+	for page, err := range inventory(ctx).ListPages(256) {
+		var restart *content.ListRestart
+		if errors.As(err, &restart) {
+			result, pages = libraryFiles{Stores: map[string]content.Store{}}, 0
+			continue
+		}
+		if outcome, refused := inventoryRefusal(err); refused {
+			return libraryFiles{}, libraryInventoryRefusal{outcome}
+		}
 		if err != nil {
 			return libraryFiles{}, libraryDeadline(ctx, err)
-		}
-		if page.Outcome != content.InventoryOutcomePage {
-			return libraryFiles{}, libraryInventoryRefusal{page.Outcome}
 		}
 		for _, store := range page.Stores {
 			result.Stores[store.Name] = store
 		}
 		for _, item := range page.Manifests {
+			var files []personFile
+			for _, entry := range item.Manifest.Entries {
+				digest := entry.Digest
+				if entry.Evidence != content.EvidenceHashed {
+					digest = ""
+				}
+				files = append(files, personFile{digest, entry.Locator, item.Manifest.Descriptor["format"]})
+			}
+			if !personListsRecord(item.Manifest.Store, files, offered) {
+				continue
+			}
 			if file, ok := libraryFileOf(item.Manifest); ok {
 				result.Files = append(result.Files, file)
 			}
 		}
-		if page.Complete || page.Continuation == "" || page.Continuation == continuation {
+		if pages++; pages == 64 || page.Continuation == continuation {
 			return result, nil
 		}
 		continuation = page.Continuation
@@ -435,8 +457,8 @@ func libraryFileOf(m content.Manifest) (libraryFile, bool) {
 }
 
 // projectLibrary joins the router's families with the inventory's files by
-// family. A family is on this computer when a store holds it or an engine
-// on this computer serves it; a model only a hosted API serves is not.
+// family. A family is on this PC when a store holds it or an engine
+// on this PC serves it; a model only a hosted API serves is not.
 func projectLibrary(catalog rclient.ModelsSnapshot, files libraryFiles) ([]libraryModel, []libraryRunning) {
 	models := []libraryModel{}
 	running := []libraryRunning{}

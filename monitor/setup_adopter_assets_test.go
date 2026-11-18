@@ -18,7 +18,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -179,8 +178,8 @@ type panelTransfer struct {
 
 func (f *panelTransfer) Reserve(_ context.Context, _ setup.PinnedDownload, key string) (setup.WorkIdentity, error) {
 	f.work = setup.WorkIdentity{Key: key, HistoryEpoch: "epoch",
-		Binding:           client.JobsBinding{Endpoint: "accept", LogicalOwner: "owner"},
-		OperationsBinding: client.JobsBinding{Endpoint: "operations", LogicalOwner: "owner"}}
+		Binding:           setup.JobBinding{Endpoint: "accept", LogicalOwner: "owner"},
+		OperationsBinding: setup.JobBinding{Endpoint: "operations", LogicalOwner: "owner"}}
 	return f.work, nil
 }
 func (f *panelTransfer) Submit(context.Context, setup.PinnedDownload, setup.WorkIdentity) error {

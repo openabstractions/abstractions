@@ -2,42 +2,39 @@ package integrations
 
 import (
 	"bytes"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstraction-facade/go/manifest"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 )
 
-// The compiled manifests are byte copies of the shipped sources, each
-// passes the registry's manifest check, names its catalogue entry and
-// declares an agent section and host.
-func TestShippedManifestsMatchTheCatalogue(t *testing.T) {
-	sources := map[string]func() string{
+// Each integration ships one Panel manifest in its adapter's manifest
+// folder. It decodes, names the helper the catalogue pairs with the entry and
+// declares an agent host; the core keeps no copy.
+func TestEachIntegrationShipsItsOwnManifest(t *testing.T) {
+	manifests := map[string]func() string{
 		"claude": func() string {
-			return privateInput(t, "..", "..", "..", "installer", "integrations", "claude", "panel-manifest.json")
+			return privateInput(t, "..", "..", "..", "adopters", "claude", "manifest", "panel-manifest.json")
 		},
 		"codex": func() string {
-			return privateInput(t, "..", "..", "..", "installer", "integrations", "codex", "panel-manifest.json")
+			return privateInput(t, "..", "..", "..", "adopters", "codex", "manifest", "panel-manifest.json")
 		},
 		"opencode": func() string {
-			return privateInput(t, "..", "..", "..", "adopters", "opencode", "connector", "panel-manifest.json")
+			return privateInput(t, "..", "..", "..", "adopters", "opencode", "integration", "manifest", "panel-manifest.json")
 		},
 	}
 	for _, e := range All() {
-		compiled, ok := Manifest(e.Name)
-		if !ok {
-			t.Fatalf("%s has no manifest", e.Name)
+		raw, err := os.ReadFile(manifests[e.Name]())
+		if err != nil {
+			t.Fatalf("%s: %v", e.Name, err)
 		}
-		source := sources[e.Name]()
-		shipped, err := os.ReadFile(source)
-		if err != nil || !bytes.Equal(shipped, compiled) {
-			t.Fatalf("%s manifest differs from %s: %v", e.Name, source, err)
-		}
-		v, err := manifest.ParsePanelManifest(compiled, e.Name, nil)
-		if err != nil || v.Name != e.Name || v.AgentHost == nil {
+		v, err := registration.DecodePanelManifest(raw)
+		if err != nil || v.Name != HelperBase(e, "windows") || v.AgentHost == nil || len(v.AgentHost.Programs) == 0 {
 			t.Fatalf("%s manifest: %v", e.Name, err)
 		}
 	}
@@ -47,13 +44,34 @@ func TestShippedManifestsMatchTheCatalogue(t *testing.T) {
 	}
 }
 
+// InstalledManifest reads the manifest beside an installed helper image, and
+// a helper without one reads as missing.
+func TestInstalledManifestReadsBesideTheHelper(t *testing.T) {
+	dir := t.TempDir()
+	program := filepath.Join(dir, HelperImage(Integration{Application: "oa-codex-integration"}, runtime.GOOS))
+	if _, err := InstalledManifest(program); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing manifest: %v", err)
+	}
+	want := testManifest("oa-codex-integration")
+	if err := os.WriteFile(filepath.Join(dir, "oa-codex-integration"+ManifestSuffix), want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := InstalledManifest(program); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("installed manifest: %q %v", got, err)
+	}
+}
+
+// testManifest is a Panel manifest naming name, as a helper's package
+// installs it.
+func testManifest(name string) []byte { return []byte(`{"name":"` + name + `"}`) }
+
 // A helper's label comes from the manifest beside it and must name that
 // helper's own catalogue entry. A manifest naming another integration, or
 // beside an image outside the catalogue, yields no label: the label grants
 // nothing.
 func TestHelperLabelComesFromTheManifestBesideIt(t *testing.T) {
-	claude, _ := Manifest("claude")
-	codex, _ := Manifest("codex")
+	claude := testManifest("claude")
+	codex := testManifest("codex")
 	files := map[string][]byte{}
 	read := func(path string) ([]byte, error) {
 		if raw, ok := files[filepath.Base(path)]; ok {
@@ -113,7 +131,7 @@ func TestHelperLabelSurvivesAnUnreadableManifest(t *testing.T) {
 	if got := HelperLabel(program, "windows"); got != "oa-claude-integration" {
 		t.Fatalf("oversized manifest: label %q", got)
 	}
-	codex, _ := Manifest("codex")
+	codex := testManifest("codex")
 	if err := os.WriteFile(manifestPath, codex, 0o600); err != nil {
 		t.Fatal(err)
 	}

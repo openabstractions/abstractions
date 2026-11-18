@@ -19,7 +19,7 @@ struct Page {
   6:optional i64 unread(omit="absent")
 }(document="true",unknown_fields="refuse")
 service Messages {
-  Page Wait(1:string instance,2:string context,3:View view,4:string after,5:string revision,6:i64 wait_ms(range="0..30000"))(idempotent="true")
+  Page Wait(1:string instance,2:string context,3:View view,4:string after,5:string revision,6:i64 wait_ms(range="0..30000"))(idempotent="true",parked="preflight headers")
 }(wire_name="abstraction.facade/messages@1")
 `)
 	if err != nil {

@@ -157,6 +157,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait MachineControl
   type Error
   fn start_offer(&self, request: MachineRequestIdentity, invitation_address: ::std::string::String, preparation: MachinePreparation) -> ::std::result::Result<MachineStart, Self::Error>
@@ -168,3 +172,6 @@ pub trait MachineControl
 pub struct MachineControlClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn list_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<MachineRecord>, ListError<CallError<T::Error>, MachinePage>>

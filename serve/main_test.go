@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -26,13 +28,13 @@ func TestMistakeWriteFailureRemainsReportable(t *testing.T) {
 		call func() error
 	}{
 		{"command", func() error {
-			return commandMistake(failedMistakeWriter{}, "missing command", "openabstractions --help")
+			return oasetup.CommandMistake(failedMistakeWriter{}, "missing command", "openabstractions --help")
 		}},
 		{"flag", func() error { return flagMistake(failedMistakeWriter{}, "status", "Usage: status", "invalid flag") }},
 	} {
 		t.Run(mistake.name, func(t *testing.T) {
 			err := mistake.call()
-			if err == nil || reported(err) || exitStatus(err) != exitUsage || !strings.Contains(err.Error(), "diagnostic write") {
+			if err == nil || reported(err) || exitStatus(err) != oasetup.ExitUsage || !strings.Contains(err.Error(), "diagnostic write") {
 				t.Fatalf("write failure incorrectly marked reported: %v", err)
 			}
 		})
@@ -40,8 +42,8 @@ func TestMistakeWriteFailureRemainsReportable(t *testing.T) {
 }
 
 func TestMistakeShortWriteRemainsReportable(t *testing.T) {
-	err := commandMistake(shortMistakeWriter{}, "missing command", "openabstractions --help")
-	if err == nil || reported(err) || exitStatus(err) != exitUsage || !errors.Is(err, io.ErrShortWrite) {
+	err := oasetup.CommandMistake(shortMistakeWriter{}, "missing command", "openabstractions --help")
+	if err == nil || reported(err) || exitStatus(err) != oasetup.ExitUsage || !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("short write incorrectly marked reported: %v", err)
 	}
 }
@@ -154,8 +156,8 @@ func TestServeSupervisorRetiresHost(t *testing.T) {
 	}
 	for _, name := range []string{"supervisor"} {
 		err := capabilities[name](nil)
-		var exit *exitError
-		if !errors.As(err, &exit) || exit.code != exitUsage || !strings.Contains(err.Error(), "serve supervisor is the Windows runtime supervisor") {
+		var exit *oasetup.ExitError
+		if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage || !strings.Contains(err.Error(), "serve supervisor is the Windows runtime supervisor") {
 			t.Fatalf("serve %s: %v, want the Windows-only refusal naming serve supervisor", name, err)
 		}
 	}
@@ -167,7 +169,7 @@ func TestServeSupervisorRetiresHost(t *testing.T) {
 // template, the restart registration) and the installer's Startup shortcut.
 func TestNoLaunchPathNamesServeHost(t *testing.T) {
 	old := regexp.MustCompile(`serve host --service|"serve host"|"serve", "host"|Arguments="serve host`)
-	names := []string{"start_windows.go", "host_windows.go", "hostregister_windows.go"}
+	names := []string{"start_windows.go", "host_windows.go", filepath.Join("internal", "oasetup", "hostregister_windows.go")}
 	// The installer tree ships in redist; only the private workspace has it beside serve.
 	t.Run("installer", func(t *testing.T) {
 		names = append(names, privateInput(t, "..", "installer", "abstraction.wxs"))
@@ -212,8 +214,8 @@ func TestInferenceServerAcceptsOldFlags(t *testing.T) {
 	} {
 		var output, diagnostics bytes.Buffer
 		err := inferenceCommand(withRuntimeProgram(t, args), &output, &diagnostics)
-		var exit *exitError
-		if !errors.As(err, &exit) || exit.code != exitUsage || !strings.Contains(diagnostics.String(), "must not be negative") {
+		var exit *oasetup.ExitError
+		if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage || !strings.Contains(diagnostics.String(), "must not be negative") {
 			t.Fatalf("%v: %v\n%s", args, err, diagnostics.String())
 		}
 		if !strings.Contains(diagnostics.String(), "inference server add") {
@@ -255,9 +257,9 @@ func TestBareCommandGroupsAreMistakesNotHelp(t *testing.T) {
 			"models: a command is required", "openabstractions models --help"},
 		{"provider", func(o, d *bytes.Buffer) error { return providerCommand(nil, o, d) },
 			"provider: a command is required", "openabstractions provider --help"},
-		{"host", func(o, d *bytes.Buffer) error { return hostCommand(nil, o, d) },
+		{"host", func(o, d *bytes.Buffer) error { return oasetup.HostCommand(nil, o, d) },
 			"host: a command is required", "openabstractions host --help"},
-		{"service", func(o, d *bytes.Buffer) error { return serviceCommand(nil, o, d) },
+		{"service", func(o, d *bytes.Buffer) error { return oasetup.ServiceCommand(nil, o, d) },
 			"service: a command is required", "openabstractions service --help"},
 		{"storage", func(o, d *bytes.Buffer) error { return storageCommand(nil, o, d) },
 			"storage: a command is required", "openabstractions storage --help"},
@@ -268,8 +270,8 @@ func TestBareCommandGroupsAreMistakesNotHelp(t *testing.T) {
 		t.Run(g.name, func(t *testing.T) {
 			var output, diagnostics bytes.Buffer
 			err := g.run(&output, &diagnostics)
-			var exit *exitError
-			if !errors.As(err, &exit) || exit.code != exitUsage {
+			var exit *oasetup.ExitError
+			if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 				t.Fatalf("%s: err = %v, want *exitError{exitUsage}", g.name, err)
 			}
 			if !reported(err) {
@@ -306,12 +308,12 @@ func TestCapabilityUsageErrorsExitTwo(t *testing.T) {
 			t.Fatalf("no capability called %q", name)
 		}
 		err := run([]string{"--not-a-real-flag"})
-		var exit *exitError
+		var exit *oasetup.ExitError
 		if !errors.As(err, &exit) {
 			t.Fatalf("%s: err = %v, want *exitError", name, err)
 		}
-		if exit.code != exitUsage {
-			t.Fatalf("%s: code = %d, want %d", name, exit.code, exitUsage)
+		if exit.Code != oasetup.ExitUsage {
+			t.Fatalf("%s: code = %d, want %d", name, exit.Code, oasetup.ExitUsage)
 		}
 	}
 }
@@ -389,8 +391,8 @@ func TestBadFlagShapeAcrossCommands(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var output, diagnostics bytes.Buffer
 			err := c.run([]string{"--bogus-flag"}, &output, &diagnostics)
-			var exit *exitError
-			if !errors.As(err, &exit) || exit.code != exitUsage {
+			var exit *oasetup.ExitError
+			if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 				t.Fatalf("%s --bogus-flag: err = %v, want *exitError{exitUsage}", c.name, err)
 			}
 			if !reported(err) {
@@ -489,8 +491,8 @@ func TestTakesNoArgumentsIsAThreeLineMistake(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var output, diagnostics bytes.Buffer
 			err := c.run(&output, &diagnostics)
-			var exit *exitError
-			if !errors.As(err, &exit) || exit.code != exitUsage {
+			var exit *oasetup.ExitError
+			if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 				t.Fatalf("%s: err = %v, want *exitError{exitUsage}", c.name, err)
 			}
 			if output.Len() != 0 {
@@ -536,26 +538,26 @@ func TestMalformedValuesAreSentencesNotRawErrors(t *testing.T) {
 	}{
 		{"status --timeout (duration)", func(o, d *bytes.Buffer) error {
 			return runtimeStatus([]string{"--timeout", "banana"}, o, d)
-		}, exitUsage, []string{"--timeout", `"banana"`, "duration"}},
+		}, oasetup.ExitUsage, []string{"--timeout", `"banana"`, "duration"}},
 		{"download (URL)", func(o, d *bytes.Buffer) error {
 			return downloadCommand([]string{"not-a-url", "--timeout", "2s"}, o, d)
-		}, exitUsage, []string{`"not-a-url"`, "URL"}},
+		}, oasetup.ExitUsage, []string{`"not-a-url"`, "URL"}},
 		{"jobs migrate-legacy apply --mapping (path)", func(o, d *bytes.Buffer) error {
 			return jobsCommand([]string{"migrate-legacy", "apply", "--state-dir", privateTestState(t), "--mapping", "/oa-sweep-test/absent-mapping.json"}, o, d)
-		}, exitNotResolved, []string{"--mapping", "/oa-sweep-test/absent-mapping.json", "does not exist"}},
+		}, oasetup.ExitNotResolved, []string{"--mapping", "/oa-sweep-test/absent-mapping.json", "does not exist"}},
 		{"status describe, malformed (endpoint)", func(o, d *bytes.Buffer) error {
 			return statusDescribe([]string{"abstraction.config/reader@1", "--timeout", "2s"}, o, d)
-		}, exitUsage, []string{"takes an endpoint", "for example"}},
+		}, oasetup.ExitUsage, []string{"takes an endpoint", "for example"}},
 		{"status describe, well-formed but absent (endpoint)", func(o, d *bytes.Buffer) error {
 			return statusDescribe([]string{fullEndpoint(t, fixtureNameForRuntime()), "--timeout", "2s"}, o, d)
-		}, exitNotResolved, []string{"no runtime listens at", `run "openabstractions status"`}},
+		}, oasetup.ExitNotResolved, []string{"no runtime listens at", `run "openabstractions status"`}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var output, diagnostics bytes.Buffer
 			err := c.run(&output, &diagnostics)
-			var exit *exitError
-			if !errors.As(err, &exit) || exit.code != c.want {
+			var exit *oasetup.ExitError
+			if !errors.As(err, &exit) || exit.Code != c.want {
 				t.Fatalf("%s: err = %v, want *exitError{%d}", c.name, err, c.want)
 			}
 			combined := output.String() + diagnostics.String() + err.Error()

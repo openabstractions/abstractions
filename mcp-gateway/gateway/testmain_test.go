@@ -1,12 +1,13 @@
 package gateway
 
 import (
+	"context"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain runs this package's tests with the person's per-user folders
@@ -23,7 +24,7 @@ const testPictureEngine = "pytorch"
 
 func (testEngines) EngineTitle(provider string) (string, bool) {
 	title, ok := map[string]string{"modelhost": "llama.cpp", "pytorch-image": "Diffusers", testPictureEngine: "Diffusers",
-		"lemonade-image": "Lemonade", "thenoise-image": "TheNoise"}[provider]
+		"lemonade-image": "Lemonade"}[provider]
 	return title, ok
 }
 
@@ -34,11 +35,11 @@ func (testEngines) EngineInstallerTitle(engine string) (string, bool) {
 
 func (testEngines) PictureEngineMissing(string) bool { return false }
 
-func (testEngines) PictureSetupModel() (name, title, engine string, ok bool) {
+func (testEngines) PictureSetupModel(context.Context) (name, title, engine string, ok bool) {
 	return "z-image-turbo", "Z-Image-Turbo", testPictureEngine, true
 }
 
-func (testEngines) PictureSetupNeeds() (int64, int64) { return 32 << 30, 33 << 30 }
+func (testEngines) PictureSetupNeeds(context.Context) (int64, int64) { return 32 << 30, 33 << 30 }
 
 // testVideoSetup reports whether the host offers LTX-2.5: where its reviewed
 // engine runs, Windows x64.

@@ -59,7 +59,6 @@ func TestNativeCompletionImageStagingRefusal(t *testing.T) {
 	var records atomic.Int64
 	cfg := oatest.NewConfig("image-staging")
 	cfg.Allowed = []string{binary}
-	cfg.ChatV3 = true
 	cfg.JobRoot = filepath.Join(dir, "jobs")
 	cfg.Record = func(inference.Record) { records.Add(1) }
 	runtime := oatest.Start(t, cfg)
@@ -117,7 +116,7 @@ func TestNativeCompletionRefusesImageForSelectedTextOnlyModel(t *testing.T) {
 		return map[string]*router.ModelCapabilities{"text-fixture:1b": {Input: []string{"text"}}, "vision-fixture:2b": {Input: []string{"text", "image"}}}
 	})
 	cfg := oatest.NewConfig("capability")
-	cfg.JobRoot, cfg.ChatV3, cfg.Allowed = filepath.Join(dir, "jobs"), true, []string{binary}
+	cfg.JobRoot, cfg.Allowed = filepath.Join(dir, "jobs"), []string{binary}
 	cfg.Hosts = []*router.Host{host}
 	cfg.LocalHTTP = func(_ context.Context, selected *router.Host) (*http.Client, error) {
 		if selected.Name != host.Name || selected.Base != host.Base {

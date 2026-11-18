@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ import (
 
 type logonFixture struct {
 	ops             windowsLogonOps
-	values          map[string]logonValue
+	values          map[string]oasetup.LogonValue
 	writes, removes int
 	selection       bootstrap.Selection
 	dir             string
@@ -26,14 +27,14 @@ type logonFixture struct {
 
 func newLogonFixture(t *testing.T, panel bool) *logonFixture {
 	t.Helper()
-	f := &logonFixture{dir: t.TempDir(), values: map[string]logonValue{}}
-	for _, name := range []string{"openabstractions.exe", windowlessName} {
+	f := &logonFixture{dir: t.TempDir(), values: map[string]oasetup.LogonValue{}}
+	for _, name := range []string{"openabstractions.exe", oasetup.WindowlessName} {
 		if err := os.WriteFile(filepath.Join(f.dir, name), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if panel {
-		for _, name := range []string{"Abstraction Panel.exe", presenterImage} {
+		for _, name := range []string{"Abstraction Panel.exe", oasetup.PresenterImage} {
 			if err := os.WriteFile(filepath.Join(f.dir, name), nil, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -43,10 +44,10 @@ func newLogonFixture(t *testing.T, panel bool) *logonFixture {
 	f.ops = windowsLogonOps{
 		selection: func(context.Context) (bootstrap.Selection, error) { return f.selection, nil },
 		account:   func() (string, error) { return "S-1-5-21-123", nil }, guard: func() error { return nil },
-		executable: func() (string, error) { return filepath.Join(f.dir, windowlessName), nil },
+		executable: func() (string, error) { return filepath.Join(f.dir, oasetup.WindowlessName), nil },
 		plain:      func(string) error { return nil }, stat: os.Lstat,
-		read:   func(name string) (logonValue, bool, error) { v, ok := f.values[name]; return v, ok, nil },
-		write:  func(name string, v logonValue) error { f.writes++; f.values[name] = v; return nil },
+		read:   func(name string) (oasetup.LogonValue, bool, error) { v, ok := f.values[name]; return v, ok, nil },
+		write:  func(name string, v oasetup.LogonValue) error { f.writes++; f.values[name] = v; return nil },
 		remove: func(name string) error { f.removes++; delete(f.values, name); return nil },
 	}
 	return f
@@ -105,7 +106,7 @@ func TestWindowsConfirmedApplicationsDriveOwnedLoginAndRetainInstallation(t *tes
 	if len(f.values) != 0 {
 		t.Fatal("last confirmed removal retained login entries", f.values)
 	}
-	for _, name := range []string{"openabstractions.exe", windowlessName, "Abstraction Panel.exe"} {
+	for _, name := range []string{"openabstractions.exe", oasetup.WindowlessName, "Abstraction Panel.exe"} {
 		if info, err := os.Lstat(filepath.Join(f.dir, name)); err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("runtime installation changed: %s: %v", name, err)
 		}
@@ -139,7 +140,7 @@ func TestWindowsLogonForeignValuesRefuseBeforeMutation(t *testing.T) {
 	for _, kind := range []uint32{registry.SZ, registry.EXPAND_SZ, registry.BINARY} {
 		for _, enabled := range []bool{false, true} {
 			f := newLogonFixture(t, true)
-			f.values[presenterLogonName] = logonValue{kind, []byte("foreign")}
+			f.values[oasetup.PresenterLogonName] = oasetup.LogonValue{Kind: kind, Data: []byte("foreign")}
 			if err := reconcileWindowsLogon(context.Background(), enabled, f.ops); err == nil {
 				t.Fatal("foreign accepted")
 			}
@@ -166,7 +167,7 @@ func TestWindowsLogonRejectsAccountEndpointAndProgram(t *testing.T) {
 			case "plain":
 				f.ops.plain = func(string) error { return errors.New("redirected path") }
 			case "missing-runtime":
-				if err := os.Remove(filepath.Join(f.dir, windowlessName)); err != nil {
+				if err := os.Remove(filepath.Join(f.dir, oasetup.WindowlessName)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -184,10 +185,10 @@ func TestWindowsLogonRechecksBeforeEachMutation(t *testing.T) {
 	f := newLogonFixture(t, true)
 	read := f.ops.read
 	reads := 0
-	f.ops.read = func(name string) (logonValue, bool, error) {
+	f.ops.read = func(name string) (oasetup.LogonValue, bool, error) {
 		reads++
 		if reads == 3 {
-			f.values[name] = logonValue{registry.SZ, []byte("changed")}
+			f.values[name] = oasetup.LogonValue{Kind: registry.SZ, Data: []byte("changed")}
 		}
 		return read(name)
 	}
@@ -202,8 +203,8 @@ func TestWindowsLogonRechecksBeforeEachMutation(t *testing.T) {
 func TestWindowsLogonPartialFailureThenReversal(t *testing.T) {
 	f := newLogonFixture(t, true)
 	write := f.ops.write
-	f.ops.write = func(name string, v logonValue) error {
-		if name == presenterLogonName {
+	f.ops.write = func(name string, v oasetup.LogonValue) error {
+		if name == oasetup.PresenterLogonName {
 			return errors.New("denied")
 		}
 		return write(name, v)
@@ -232,7 +233,7 @@ func TestWindowsLogonCancellationAndCommandLimit(t *testing.T) {
 	if f.writes+f.removes != 0 {
 		t.Fatal("canceled mutation")
 	}
-	if _, err := runtimeLogonCommand(`C:\`+strings.Repeat("x", 260)+`.exe`, "serve supervisor"); err == nil {
+	if _, err := oasetup.RuntimeLogonCommand(`C:\`+strings.Repeat("x", 260)+`.exe`, "serve supervisor"); err == nil {
 		t.Fatal("oversize command accepted")
 	}
 }
@@ -242,7 +243,7 @@ func TestWindowsLogonMissingPanelRemovesOnlyItsExactOwnedValue(t *testing.T) {
 	if err := reconcileWindowsLogon(context.Background(), true, f.ops); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(f.dir, presenterImage)); err != nil {
+	if err := os.Remove(filepath.Join(f.dir, oasetup.PresenterImage)); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcileWindowsLogon(context.Background(), true, f.ops); err != nil {
@@ -257,42 +258,42 @@ func TestWindowsLogonSelectedDirectorySurvivesSelfAliasesAndPayloadRemoval(t *te
 	for _, mode := range []string{"case-alias", "hardlinked-server"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newLogonFixture(t, true)
-			self := filepath.Join(strings.ToUpper(f.dir), windowlessName)
+			self := filepath.Join(strings.ToUpper(f.dir), oasetup.WindowlessName)
 			if mode == "hardlinked-server" {
 				other := t.TempDir()
-				for _, name := range []string{"openabstractions.exe", windowlessName} {
+				for _, name := range []string{"openabstractions.exe", oasetup.WindowlessName} {
 					if err := os.Link(filepath.Join(f.dir, name), filepath.Join(other, name)); err != nil {
 						t.Fatal(err)
 					}
 				}
 				// A real same-file server in another folder is identity admission,
 				// never authority to select that folder's siblings for login.
-				if err := os.WriteFile(filepath.Join(other, presenterImage), []byte("foreign sibling"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(other, oasetup.PresenterImage), []byte("foreign sibling"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				self = filepath.Join(other, windowlessName)
+				self = filepath.Join(other, oasetup.WindowlessName)
 			}
 			f.ops.executable = func() (string, error) { return self, nil }
 			if err := reconcileWindowsLogon(context.Background(), true, f.ops); err != nil {
 				t.Fatal(err)
 			}
-			for i, name := range []string{runtimeLogonName, presenterLogonName} {
-				program, args := filepath.Join(f.dir, windowlessName), "serve supervisor"
+			for i, name := range []string{oasetup.RuntimeLogonName, oasetup.PresenterLogonName} {
+				program, args := filepath.Join(f.dir, oasetup.WindowlessName), "serve supervisor"
 				if i == 1 {
-					program, args = filepath.Join(f.dir, presenterImage), "--background"
+					program, args = filepath.Join(f.dir, oasetup.PresenterImage), "--background"
 				}
-				expected, err := runtimeLogonCommand(program, args)
-				if err != nil || !f.values[name].equal(expected) {
+				expected, err := oasetup.RuntimeLogonCommand(program, args)
+				if err != nil || !f.values[name].Equal(expected) {
 					t.Fatalf("selected command %s differs: %v", name, err)
 				}
 			}
-			for _, name := range []string{"openabstractions.exe", windowlessName, "Abstraction Panel.exe", presenterImage} {
+			for _, name := range []string{"openabstractions.exe", oasetup.WindowlessName, "Abstraction Panel.exe", oasetup.PresenterImage} {
 				if err := os.Remove(filepath.Join(f.dir, name)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			// Commit cleanup has only MSI's original ToolsFolder after removal.
-			if err := removeWindowsLogon(context.Background(), f.dir+`\.`, f.ops.read, f.ops.remove); err != nil {
+			if err := oasetup.RemoveWindowsLogon(context.Background(), f.dir+`\.`, f.ops.read, f.ops.remove); err != nil {
 				t.Fatal(err)
 			}
 			if len(f.values) != 0 || f.removes != 2 {
@@ -307,20 +308,20 @@ func TestWindowsLogonSelectedDirectorySurvivesSelfAliasesAndPayloadRemoval(t *te
 // presenter's, turning login off removes it, and uninstall cleanup removes it
 // before any reconcile ran. A Panel entry of another folder stays foreign.
 func TestWindowsLogonMigratesPanelBackgroundEntryToPresenter(t *testing.T) {
-	legacy := func(f *logonFixture) logonValue {
-		value, err := runtimeLogonCommand(filepath.Join(f.dir, "Abstraction Panel.exe"), "--background")
+	legacy := func(f *logonFixture) oasetup.LogonValue {
+		value, err := oasetup.RuntimeLogonCommand(filepath.Join(f.dir, "Abstraction Panel.exe"), "--background")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return value
 	}
 	f := newLogonFixture(t, true)
-	f.values[presenterLogonName] = legacy(f)
+	f.values[oasetup.PresenterLogonName] = legacy(f)
 	if err := reconcileWindowsLogon(context.Background(), true, f.ops); err != nil {
 		t.Fatal(err)
 	}
-	want, err := runtimeLogonCommand(filepath.Join(f.dir, presenterImage), "--background")
-	if err != nil || !f.values[presenterLogonName].equal(want) || f.writes != 2 {
+	want, err := oasetup.RuntimeLogonCommand(filepath.Join(f.dir, oasetup.PresenterImage), "--background")
+	if err != nil || !f.values[oasetup.PresenterLogonName].Equal(want) || f.writes != 2 {
 		t.Fatal("legacy presenter entry not replaced", f.values, f.writes, err)
 	}
 	if runtime, presenter, err := readWindowsLogon(context.Background(), f.ops); err != nil || !runtime || !presenter {
@@ -328,7 +329,7 @@ func TestWindowsLogonMigratesPanelBackgroundEntryToPresenter(t *testing.T) {
 	}
 
 	f = newLogonFixture(t, true)
-	f.values[presenterLogonName] = legacy(f)
+	f.values[oasetup.PresenterLogonName] = legacy(f)
 	if runtime, presenter, err := readWindowsLogon(context.Background(), f.ops); err != nil || runtime || presenter {
 		t.Fatal("a legacy entry reads as the presenter's", runtime, presenter, err)
 	}
@@ -340,8 +341,8 @@ func TestWindowsLogonMigratesPanelBackgroundEntryToPresenter(t *testing.T) {
 	}
 
 	f = newLogonFixture(t, true)
-	f.values[presenterLogonName] = legacy(f)
-	if err := removeWindowsLogon(context.Background(), f.dir, f.ops.read, f.ops.remove); err != nil || len(f.values) != 0 {
+	f.values[oasetup.PresenterLogonName] = legacy(f)
+	if err := oasetup.RemoveWindowsLogon(context.Background(), f.dir, f.ops.read, f.ops.remove); err != nil || len(f.values) != 0 {
 		t.Fatal("uninstall kept the legacy presenter entry", f.values, err)
 	}
 
@@ -350,11 +351,11 @@ func TestWindowsLogonMigratesPanelBackgroundEntryToPresenter(t *testing.T) {
 	if err := os.WriteFile(otherPanel, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	other, err := runtimeLogonCommand(otherPanel, "--background")
+	other, err := oasetup.RuntimeLogonCommand(otherPanel, "--background")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.values[presenterLogonName] = other
+	f.values[oasetup.PresenterLogonName] = other
 	if err := reconcileWindowsLogon(context.Background(), true, f.ops); err == nil || f.writes+f.removes != 0 {
 		t.Fatal("another folder's Panel entry was taken over", err)
 	}
@@ -365,8 +366,8 @@ func TestWindowsLogonMigratesPanelBackgroundEntryToPresenter(t *testing.T) {
 // removes it. An entry naming an existing program of another installation,
 // or another product's program, is refused before any change.
 func TestWindowsLogonLeftoverOfMissingProgramIsReplacedOrRemoved(t *testing.T) {
-	command := func(program, arguments string) logonValue {
-		value, err := runtimeLogonCommand(program, arguments)
+	command := func(program, arguments string) oasetup.LogonValue {
+		value, err := oasetup.RuntimeLogonCommand(program, arguments)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -375,8 +376,8 @@ func TestWindowsLogonLeftoverOfMissingProgramIsReplacedOrRemoved(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		f := newLogonFixture(t, true)
 		gone := filepath.Join(t.TempDir(), "old install", "tools")
-		f.values[runtimeLogonName] = command(filepath.Join(gone, windowlessName), "serve supervisor")
-		f.values[presenterLogonName] = command(filepath.Join(gone, "Abstraction Panel.exe"), "--background")
+		f.values[oasetup.RuntimeLogonName] = command(filepath.Join(gone, oasetup.WindowlessName), "serve supervisor")
+		f.values[oasetup.PresenterLogonName] = command(filepath.Join(gone, "Abstraction Panel.exe"), "--background")
 		if err := reconcileWindowsLogon(context.Background(), enabled, f.ops); err != nil {
 			t.Fatalf("enabled=%v: %v", enabled, err)
 		}
@@ -388,7 +389,7 @@ func TestWindowsLogonLeftoverOfMissingProgramIsReplacedOrRemoved(t *testing.T) {
 	for _, mode := range []string{"existing-installation", "other-product"} {
 		f := newLogonFixture(t, true)
 		other := t.TempDir()
-		program := filepath.Join(other, windowlessName)
+		program := filepath.Join(other, oasetup.WindowlessName)
 		if mode == "existing-installation" {
 			if err := os.WriteFile(program, nil, 0600); err != nil {
 				t.Fatal(err)
@@ -396,7 +397,7 @@ func TestWindowsLogonLeftoverOfMissingProgramIsReplacedOrRemoved(t *testing.T) {
 		} else {
 			program = filepath.Join(other, "gone", "other.exe")
 		}
-		f.values[runtimeLogonName] = command(program, "serve supervisor")
+		f.values[oasetup.RuntimeLogonName] = command(program, "serve supervisor")
 		for _, enabled := range []bool{true, false} {
 			if err := reconcileWindowsLogon(context.Background(), enabled, f.ops); err == nil || !strings.Contains(err.Error(), "foreign") {
 				t.Fatalf("%s enabled=%v accepted: %v", mode, enabled, err)

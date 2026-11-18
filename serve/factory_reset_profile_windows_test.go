@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func TestFactoryResetInactiveProfileMovesUnderExclusiveLifecycle(t *testing.T) {
 	r, _ := resetFixture(t)
 	profile := filepath.Join(r.Roaming, "Abstraction Panel")
 	resetWrite(t, filepath.Join(profile, "EBWebView", "Default", "Preferences"), "profile")
-	lifecycle, err := resetGuard(context.Background(), r, false)
+	lifecycle, err := oasetup.ResetGuard(context.Background(), r, false)
 	if err != nil {
 		t.Fatal(err)
 	}

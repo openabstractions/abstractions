@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"sync"
 	"time"
@@ -20,7 +21,7 @@ import (
 type ownedApplicationProcess struct {
 	mu      sync.Mutex
 	pin     *identity.Binding
-	image   ownedApplicationImage
+	image   oasetup.OwnedApplicationImage
 	binding ownedApplicationBinding
 }
 
@@ -107,7 +108,7 @@ func (p *ownedApplicationProcess) checkLocked(ctx context.Context, b ownedApplic
 	if p.pin == nil || b != expected || b.pid <= 0 || b.generation == 0 || !b.started.IsZero() {
 		return errors.New("application host: changed native occurrence binding")
 	}
-	if err := p.image.admit(ctx); err != nil {
+	if err := p.image.Admit(ctx); err != nil {
 		return err
 	}
 	live, err := p.pin.Alive()
@@ -149,7 +150,7 @@ func (p *ownedApplicationProcess) close() error {
 	if p.pin == nil {
 		return nil
 	}
-	err := errors.Join(p.pin.Close(), p.image.close())
+	err := errors.Join(p.pin.Close(), p.image.Close())
 	p.pin = nil
 	return err
 }

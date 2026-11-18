@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openabstractions/abstractions/examples/rights-playground/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // The copied test image stands in for the operator CLI and refuses missing

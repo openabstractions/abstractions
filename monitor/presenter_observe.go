@@ -1,8 +1,11 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
-	"log"
+	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -55,11 +58,23 @@ func sessionChanged(session presenterSession) <-chan struct{} {
 
 // untilSessionChange is ctx ended also by the session change changed.
 func untilSessionChange(ctx context.Context, changed <-chan struct{}) (context.Context, context.CancelFunc) {
-	wait, cancel := context.WithCancel(ctx)
-	if changed != nil {
+	return untilChangeOrWake(ctx, changed, nil)
+}
+
+// untilChangeOrWake is one observe attempt: ctx ended also by the session
+// change changed, by a signal on woken, or after observeAttempt. A nil
+// channel never ends it. The generated clients fill no limit of their own:
+// a runtime that took the observe and never answers ends the attempt with
+// context.DeadlineExceeded, a change or wake with context.Canceled, and the
+// loop observes again either way.
+func untilChangeOrWake(ctx context.Context, changed, woken <-chan struct{}) (context.Context, context.CancelFunc) {
+	wait, cancel := context.WithTimeout(ctx, observeAttempt)
+	if changed != nil || woken != nil {
 		go func() {
 			select {
 			case <-changed:
+				cancel()
+			case <-woken:
 				cancel()
 			case <-wait.Done():
 			}
@@ -68,9 +83,63 @@ func untilSessionChange(ctx context.Context, changed <-chan struct{}) (context.C
 	return wait, cancel
 }
 
+// questionRequeue holds the questions whose answer ended unsent after their
+// window closed, for the presenter loop to show again. add is safe from any
+// goroutine; the loop takes the ids and wakes on Woken.
+type questionRequeue struct {
+	mu    sync.Mutex
+	ids   []string
+	woken chan struct{}
+}
+
+func newQuestionRequeue() *questionRequeue {
+	return &questionRequeue{woken: make(chan struct{}, 1)}
+}
+
+// add queues id and wakes the loop.
+func (q *questionRequeue) add(id string) {
+	if q == nil || id == "" {
+		return
+	}
+	q.mu.Lock()
+	if !slices.Contains(q.ids, id) {
+		q.ids = append(q.ids, id)
+	}
+	q.mu.Unlock()
+	select {
+	case q.woken <- struct{}{}:
+	default:
+	}
+}
+
+// take returns the queued ids and empties the queue.
+func (q *questionRequeue) take() []string {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	ids := q.ids
+	q.ids = nil
+	return ids
+}
+
+// Woken signals once after one or more adds; nil for a nil queue.
+func (q *questionRequeue) Woken() <-chan struct{} {
+	if q == nil {
+		return nil
+	}
+	return q.woken
+}
+
 // observeLimit is the longest wait one observe call may hold (asks@1 bounds
 // wait_ms to 0..30000).
 const observeLimit = 30 * time.Second
+
+// observeAttempt bounds one observe call: the wait it declares, at most
+// observeLimit, plus trayCallBudget, the time one presenter call takes to
+// come back. Tests shorten it.
+var observeAttempt = observeLimit + trayCallBudget
 
 // observeWaitMS is how long one observe call waits: the call's bound, or
 // what remains of ctx. A wait that ends with ctx leaves the caller its
@@ -101,9 +170,39 @@ func waitForRuntime(ctx context.Context, changed <-chan struct{}) error {
 	return nil
 }
 
+// runtimeRetryLimit is the longest wait between two tries of an answer that
+// waits for the runtime: each wait doubles from runtimeRetry up to it, so an
+// answer that waits long costs almost no CPU.
+const runtimeRetryLimit = time.Minute
+
+// runtimeBackoff is the growing wait between tries: runtimeRetry first,
+// doubled after each try up to runtimeRetryLimit.
+type runtimeBackoff struct{ next time.Duration }
+
+// wait waits the present delay, or until ctx ends or changed signals, and
+// doubles the next one. A session change ends the wait at once and starts
+// the next one over at runtimeRetry.
+func (b *runtimeBackoff) wait(ctx context.Context, changed <-chan struct{}) error {
+	delay := b.next
+	if delay <= 0 {
+		delay = runtimeRetry
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		b.next = min(2*delay, runtimeRetryLimit)
+	case <-changed:
+		b.next = runtimeRetry
+	}
+	return nil
+}
+
 // questionObserver is operator@1's change feed (ASK-O18).
 type questionObserver interface {
-	ObserveContext(ctx context.Context, cursor string, waitMS int64) (askclient.OccurrenceChangePage, error)
+	ObserveContext(ctx context.Context, cursor string, waitMS int64) (asksapi.OccurrenceChangePage, error)
 }
 
 // errObserveRefused is an observation the runtime refused, such as an
@@ -139,7 +238,7 @@ func startOccurrenceFeed(ctx context.Context, observer questionObserver, budget 
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("question changes unavailable; the open question closes on its answer here: %v", err)
+			slog.Warn("question changes unavailable; the open question closes on its answer here: {cause}", "component", "panel", "cause", err)
 		}
 		return occurrenceFeed{}, false
 	}

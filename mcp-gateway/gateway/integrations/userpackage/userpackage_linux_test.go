@@ -196,6 +196,25 @@ func TestLinuxPackageInstallRefusesOlderVersion(t *testing.T) {
 	}
 }
 
+// TestLinuxPackageInstallRefusesAMissingSignedFile: a package without one of
+// its documents or signatures installs nothing.
+func TestLinuxPackageInstallRefusesAMissingSignedFile(t *testing.T) {
+	testHome(t)
+	const helper = "oa-test-integration"
+	for _, name := range packageFiles(helper)[1:] {
+		folder := packageFolder(t, helper, "x")
+		if err := os.Remove(filepath.Join(folder, name)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Install(folder, "0.9.1", ""); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("a package without %s: %v", name, err)
+		}
+		if _, err := os.Lstat(filepath.Join(integrationsFolder(), helper)); err == nil {
+			t.Fatalf("a package without %s was installed", name)
+		}
+	}
+}
+
 // TestLinuxPreviewCopyHandsOverToPackage: a preview's copy of the helper in
 // <config>/agent-integrations, with its signature, documents and the
 // integration's shipped manifest beside it, takes the installed package's

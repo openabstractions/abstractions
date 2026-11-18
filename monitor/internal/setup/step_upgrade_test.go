@@ -94,7 +94,7 @@ func TestStepUpgradeFrom090KeepsQwen36WithoutRoom(t *testing.T) {
 		kept   string
 	}{
 		"disk":   {20_000_000_000, false, "Qwen4 35B needs 39 GB of free disk space; 20 GB is free."},
-		"memory": {1 << 40, true, "Qwen4 35B needs more memory for models than this computer has."},
+		"memory": {1 << 40, true, "Qwen4 35B needs more memory for models than this PC has."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, earlier := upgradedWorld(t)
@@ -122,7 +122,7 @@ func TestStepUpgradeFrom090KeepsQwen36WithoutRoom(t *testing.T) {
 			if err != nil || !state.Ready() || state.Kept != tc.kept || state.ModelPlanID != earlier.ID {
 				t.Fatalf("state %+v, %v", state, err)
 			}
-			if n := w.last(); n.Title != "Already set up" || n.Body != "Apps use Qwen3.6 35B on this computer." {
+			if n := w.last(); n.Title != "Already set up" || n.Body != "Apps use Qwen3.6 35B on this PC." {
 				t.Fatalf("notice %+v", n)
 			}
 			if got := journalPlan(t, w.codingJournal()); got != earlier.ID {

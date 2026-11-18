@@ -24,7 +24,7 @@ async function request(p,opts){
  const shell=fs.readFileSync(path.join(root,'panel_shell.go'),'utf8');
  const marker='const plainScript = `',start=shell.indexOf(marker)+marker.length;
  const plain=shell.slice(start,shell.indexOf('`',start)).split('<script>')[1].split('</script>')[0];
- const script=file=>fs.readFileSync(path.join(root,file),'utf8').split('<script>')[1].split('</script>')[0];
+ const script=file=>require(path.join(root,'page_go_script.js')).pageScript(fs.readFileSync(path.join(root,file),'utf8'));
  assert(html.includes(script('credentials_page.go'))&&html.includes(script('connect_page.go')),'received page and executed scripts agree');
  const c={URLSearchParams,console,location:{search:'?k=test-key'},document:{getElementById:el,createElement:node},fetch:request};c.window=c;
  vm.runInNewContext(plain,c);vm.runInNewContext(script('connect_page.go'),c);vm.runInNewContext(script('credentials_page.go'),c);

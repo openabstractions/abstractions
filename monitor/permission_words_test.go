@@ -32,7 +32,7 @@ const hold=resource=>({Action:'abstraction.resource/hold',Resource:resource});
 assert.deepEqual(words('Hold a device resource',hold('card:0')),{label:'Use the graphics card',caption:''});
 assert.deepEqual(words('Hold a device resource',hold('card:1')),{label:'Use graphics card 2',caption:''});
 assert.deepEqual(words('Hold a device resource',hold('memory')),{label:'Use memory',caption:''});
-assert.deepEqual(words('Hold a device resource',hold('awake')),{label:'Keep this computer awake',caption:''});
+assert.deepEqual(words('Hold a device resource',hold('awake')),{label:'Keep this PC awake',caption:''});
 assert.deepEqual(words('Look up models',{Action:'abstraction.model/lookup',Resource:'card:0',Expired:true}),{label:'Look up models',caption:'Graphics card · Expired'});
 assert.deepEqual(words('Read stored content',{Action:'abstraction.storage/content.read',Resource:'sha256:ab'}),{label:'Read stored content',caption:'Stored content'});
 `
@@ -56,10 +56,10 @@ func rightsPageScriptForWords() string { return rightsPage }
 // and the threat model quotes the exact label.
 func TestElevatedCallersSwitchReadsAsAStatement(t *testing.T) {
 	view := presentDefault(rwire.AccountDefault{Name: "elevated-callers", On: true})
-	if view.Label != "Programs run as administrator can change permissions without asking" || view.Caption != "You see each change in Activity." {
+	if view.Label != "Programs run as administrator can do everything without asking" || view.Caption != "Every action through OpenAbstractions, except a script using a model. Activity shows each program that did." {
 		t.Fatalf("elevated-callers: %+v", view)
 	}
-	if encoded, _ := json.Marshal(view); !strings.Contains(string(encoded), `"Caption":"You see each change in Activity."`) {
+	if encoded, _ := json.Marshal(view); !strings.Contains(string(encoded), `"Caption":"Every action through OpenAbstractions, except a script using a model. Activity shows each program that did."`) {
 		t.Fatalf("the caption does not reach the page: %s", encoded)
 	}
 }

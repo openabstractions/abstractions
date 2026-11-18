@@ -16,11 +16,11 @@ type asksWatchFixture struct {
 	reads     int
 }
 
-func (f *asksWatchFixture) ListAnswerableContext(context.Context, string, int64) (asks.OperatorPage, error) {
+func (f *asksWatchFixture) ListAnswerable(string, int64) (asks.OperatorPage, error) {
 	f.reads++
 	return f.questions, nil
 }
-func (f *asksWatchFixture) ListChoicesContext(context.Context, string, int64) (asks.AnswerableChoicePage, error) {
+func (f *asksWatchFixture) ListChoices(string, int64) (asks.AnswerableChoicePage, error) {
 	f.reads++
 	return f.choices, nil
 }

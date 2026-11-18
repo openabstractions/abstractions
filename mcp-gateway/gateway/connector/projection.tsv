@@ -17,6 +17,7 @@ transport_excluded	abstraction.applications/operator@1	ReserveOfferDownload	pers
 transport_excluded	abstraction.applications/operator@1	RemovalsForPerson	person_only: the person's operator programs, the Panel and openabstractions, list the apps the person removed; agents and apps are forbidden
 transport_excluded	abstraction.applications/operator@1	RemoveForPerson	person_only: only the person removes an app, from the Panel or openabstractions; agents and apps are forbidden
 transport_excluded	abstraction.applications/operator@1	SetBox	person_only: only the person boxes or unboxes an app (box-by-declaration ruling 2026-11-23); an agent, another app and a box are forbidden
+not_built	abstraction.asks/application@2	AskActionApproval	backlog/MCP-API-EMITTER.md
 not_built	abstraction.asks/application@1	Ask	backlog/MCP-API-EMITTER.md
 not_built	abstraction.asks/application@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.asks/application@2	Acknowledge	backlog/MCP-API-EMITTER.md
@@ -64,14 +65,17 @@ projected	abstraction.asks/permission-operator@1	ListPermissions	oa_api_read
 projected	abstraction.asks/permission-operator@1	ReadPermissionDetails	oa_api_read
 not_built	abstraction.asks/permission@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.asks/permission@1	ObserveQuestion	backlog/MCP-API-EMITTER.md
+projected	abstraction.asks/permission@1	ObserveOwnQuestions	oa_api_read
 not_built	abstraction.asks/permission@1	Request	backlog/MCP-API-EMITTER.md
-projected	abstraction.asks/responder@1	Answer	oa_asks_answer
-projected	abstraction.asks/responder@1	AnswerChoice	oa_asks_answer_choice
+projected	abstraction.asks/responder@1	AnswerActionApproval	oa_asks_answer_action_approval
+transport_excluded	abstraction.asks/responder@1	Answer	person_only: every OA permission question and shared choice goes to the person; an agent answers only another app's action approval
+transport_excluded	abstraction.asks/responder@1	AnswerChoice	person_only: every OA permission question and shared choice goes to the person; an agent answers only another app's action approval
 transport_excluded	abstraction.asks/responder-wait@1	ListWaiting	local_adapter: the enrolled native responder adapter reads live occurrence IDs for wake scheduling
 transport_excluded	abstraction.asks/responder-wait@1	Observe	local_adapter: only the enrolled native responder adapter observes changes to the Asks lists it may read
-projected	abstraction.asks/responder@1	ListAnswerable	oa_asks_list_answerable
-projected	abstraction.asks/responder@1	ListChoices	oa_asks_list_choices
-not_built	abstraction.asks/responder@1	RequestAnswering	backlog/MCP-API-EMITTER.md
+projected	abstraction.asks/responder@1	ListActionApprovals	oa_asks_list_action_approvals
+transport_excluded	abstraction.asks/responder@1	ListAnswerable	person_only: every OA permission question and shared choice goes to the person; an agent answers only another app's action approval
+transport_excluded	abstraction.asks/responder@1	ListChoices	person_only: every OA permission question and shared choice goes to the person; an agent answers only another app's action approval
+transport_excluded	abstraction.asks/responder@1	RequestAnswering	person_only: every OA permission question and shared choice goes to the person; an agent answers only another app's action approval
 not_built	abstraction.config/editor@1	ReadUser	backlog/MCP-API-EMITTER.md
 not_built	abstraction.config/editor@1	ReplaceUser	backlog/MCP-API-EMITTER.md
 not_built	abstraction.config/editor@2	ReadUser	backlog/MCP-API-EMITTER.md
@@ -108,6 +112,7 @@ not_built	abstraction.credentials/reader@2	Read	backlog/MCP-API-EMITTER.md
 transport_excluded	abstraction.credentials/wrap@1	UnwrapKey	secret: the result key is a prompt-cache data key; only the model host program the runtime designates unwraps one (credentials CRED-W1); an agent and every other program are forbidden
 transport_excluded	abstraction.credentials/wrap@1	WrapKey	secret: key is a prompt-cache data key; only the model host program the runtime designates wraps one (credentials CRED-W1); an agent and every other program are forbidden
 projected	abstraction.download/operator@1	ListDownloads	oa_api_read
+projected	abstraction.download/operator@1	ReadDownloadDetails	oa_api_read
 not_built	abstraction.download/operator@1	RaiseOperation	backlog/MCP-API-EMITTER.md
 not_built	abstraction.download/operator@1	RestartOperation	backlog/MCP-API-EMITTER.md
 not_built	abstraction.download/operator@1	DeletePartial	backlog/MCP-API-EMITTER.md
@@ -161,6 +166,7 @@ not_built	abstraction.facade/machines@1	List	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/machines@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/machines@1	Remove	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/machines@1	StartOffer	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.facade/messages@1	AgentApplicationsList	local_adapter: the gateway reads the agent names for its messages tool descriptions and receiver check; no tool argument carries the list
 not_built	abstraction.facade/messages@1	InboxOpen	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	InboxOpenChat	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	InboxesForPerson	backlog/MCP-API-EMITTER.md
@@ -179,6 +185,8 @@ not_built	abstraction.facade/messages@1	StopForPerson	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/messages@1	Wait	backlog/MCP-API-EMITTER.md
 transport_excluded	abstraction.facade/messages@1	TurnWake	local_adapter: the gateway calls it for a ticketed read and for the host adapter's keyed turn signal; no tool argument carries a wake key
 transport_excluded	abstraction.facade/messages@1	PersonTurn	local_adapter: the gateway calls it for the Claude host adapter's keyed person signal after the empty TurnWake
+transport_excluded	abstraction.facade/messages@1	TurnActivity	local_adapter: the gateway states its chat's activity from the host program's own events; no tool argument carries the activity
+transport_excluded	abstraction.facade/messages@1	InterruptTurn	local_adapter: oa_messages_send's urgent argument calls it on the message the send accepted
 not_built	abstraction.facade/registry@1	Declarations	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@1	Declare	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@1	Observe	backlog/MCP-API-EMITTER.md
@@ -220,9 +228,11 @@ not_built	abstraction.inference/chat@4	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/chat@4	Start	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/embed@1	Embed	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@1	Cancel	backlog/MCP-API-EMITTER.md
+not_built	abstraction.inference/image@1	GetTiming	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@1	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@1	Start	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@2	Cancel	backlog/MCP-API-EMITTER.md
+not_built	abstraction.inference/image@2	GetTiming	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@2	Observe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@2	Start	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@2	StartWithGuarantees	backlog/MCP-API-EMITTER.md
@@ -397,6 +407,7 @@ not_built	abstraction.storage/holds@1	Release	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/holds@1	Renew	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory-source@1	Describe	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory-source@1	Observe	backlog/MCP-API-EMITTER.md
+not_built	abstraction.storage/inventory-source@1	Recheck	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory-source@1	Remove	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory-source@1	Snapshot	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory-source@1	Verify	backlog/MCP-API-EMITTER.md
@@ -404,7 +415,13 @@ not_built	abstraction.storage/inventory@1	Find	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory@1	Holders	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory@1	List	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory@1	ListStore	backlog/MCP-API-EMITTER.md
+not_built	abstraction.storage/inventory@1	ReportDamage	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/inventory@1	Unheld	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.storage/operator@1	Find	person_only: the person's operator programs read every stored record for Setup and the Models and Storage pages; agents and apps read inventory@1 under content.read
+transport_excluded	abstraction.storage/operator@1	Holders	person_only: the person's operator programs read every stored record for Setup and the Models and Storage pages; agents and apps read inventory@1 under content.read
+transport_excluded	abstraction.storage/operator@1	List	person_only: the person's operator programs read every stored record for Setup and the Models and Storage pages; agents and apps read inventory@1 under content.read
+transport_excluded	abstraction.storage/operator@1	ListStore	person_only: the person's operator programs read every stored record for Setup and the Models and Storage pages; agents and apps read inventory@1 under content.read
+transport_excluded	abstraction.storage/operator@1	Unheld	person_only: the person's operator programs read every stored record for Setup and the Models and Storage pages; agents and apps read inventory@1 under content.read
 not_built	abstraction.storage/lend@1	Lend	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/lend@1	Lends	backlog/MCP-API-EMITTER.md
 not_built	abstraction.storage/lend@1	Unlend	backlog/MCP-API-EMITTER.md

@@ -5,20 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
-	"io/fs"
-	"log"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
-	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/grants"
-	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -28,11 +22,15 @@ import (
 // the page accepts has a handler.
 const appConnectButtonHTML = `<button id="app-connect" class="oa-primary" disabled data-revision="`
 
-func appConnectGroup(n *nativeApplications) string {
+func appConnectGroup(n *nativeApplications, names *programTitler) string {
 	if n.manifest == nil || n.revision == "" || n.disabled {
 		return ""
 	}
-	var rows []string
+	title := shownAppTitle(n.manifest.Name, n.manifest.Title, "")
+	if title == "" {
+		title = n.manifest.Name
+	}
+	var rows, technical []string
 	for _, request := range n.manifest.Requests {
 		var resource string
 		if json.Unmarshal([]byte(request.Resource), &resource) != nil {
@@ -43,26 +41,27 @@ func appConnectGroup(n *nativeApplications) string {
 				continue
 			}
 		}
-		caption := resource
-		if definition, ok := grants.PermissionDefinition(request.Action); ok {
-			caption = definition.Disclosure + " " + resource
-		}
+		technical = append(technical, request.Action+" "+resource)
+		caption := ""
 		if request.Action != "abstraction.asks/question.ask" && request.Action != grants.NotificationPostAction &&
 			(strings.HasPrefix(request.Action, "abstraction.asks/") || strings.HasPrefix(request.Action, "abstraction.rights/")) {
-			caption = "Asks you when " + n.manifest.Title + " first uses this."
+			caption = "Asks you when " + title + " first uses this."
+		} else if words, _ := ruleRowWords(names, policyRuleView{Action: request.Action, Resource: resource}); !strings.EqualFold(strings.TrimSuffix(words, "."), strings.TrimSuffix(strings.TrimSpace(request.Purpose), ".")) {
+			caption = words
 		}
-		rows = append(rows, oaRow(request.Purpose, caption, "", ""))
+		rows = append(rows, oaRow(strings.TrimSuffix(strings.TrimSpace(request.Purpose), "."), caption, "", ""))
 	}
 	if len(rows) == 0 {
 		return ""
 	}
-	caption := "Review the permissions " + n.manifest.Title + " is asking for."
+	caption := "Review the permissions " + title + " is asking for."
 	if n.scriptHost {
-		caption = n.manifest.Title + " runs scripts. What you allow here covers any script it runs."
+		caption = title + " runs scripts. What you allow here covers any script it runs."
 	}
 	rows = append(rows, oaRow("Allow these requests", "",
 		appConnectButtonHTML+html.EscapeString(n.revision)+`">Connect</button>`, "app-connect-status"))
-	return oaGroup("app-connect-section", n.manifest.Title+" asks for permissions", caption, rows...)
+	rows = append(rows, oaTechnicalDetails("<pre>"+html.EscapeString(strings.Join(technical, "\n"))+"</pre>"))
+	return oaGroup("app-connect-section", title+" asks for permissions", caption, rows...)
 }
 
 func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name string) {
@@ -74,23 +73,11 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 	defer cancel()
 	p.logAction(ctx, "application.connect", map[string]string{"application.name": name})
 	party, agent := appConnectAgent(name)
-	if agent && body.Revision == "" {
-		// An agent's Connect without requests runs its enrollment alone,
-		// once the program it connects is installed for this account.
-		if agentHostMissing(ctx, party) {
-			title, _ := integrations.TitleOf(integrations.HelperOf(string(party)))
-			slog.Warn("app page: could not connect", "app", name, "cause", "unavailable", "reason", "host_missing")
-			p.appConnectStopped(name, title)
-			panelJSON(w, appActionReply{Outcome: applications.ConnectOutcomeUnavailable.String(), Message: appHostMissingMessage(title)})
-			return
-		}
-	}
 	if body.Revision == "" && p.appTurnOnRemoved(w, ctx, name, agent) {
 		return
 	}
 	if agent && body.Revision == "" {
-		p.startConnectedAgentEnrollment(ctx, name)
-		panelJSON(w, appActionReply{Outcome: applications.ConnectOutcomeApplied.String(), Message: appConnectAskingLine})
+		p.appTurnOnAgent(w, ctx, name, party)
 		return
 	}
 	// Connect acts on the native entry the page showed. A read that fails is
@@ -118,7 +105,7 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 	}
 	title := appEntryTitle(*entry)
 	if appUnknownMethod(err) {
-		log.Printf("app page: Connect answered unknown_method for %s", name)
+		slog.Warn("Connect answered unknown_method for {app}", "component", "app page", "app", name)
 		p.appConnectStopped(name, title)
 		panelJSON(w, appActionReply{Outcome: "unsupported", Message: "Restart OpenAbstractions to finish the update, then connect."})
 		return
@@ -128,11 +115,6 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 		p.appConnectStopped(name, title)
 		panelError(w, err)
 		return
-	}
-	if result.Outcome == applications.ConnectOutcomeApplied || result.Outcome == applications.ConnectOutcomeUnchanged {
-		// The Keep question waits for the person; Connect answers now and
-		// the enrollment runs on within the enroll step's own limit.
-		p.startConnectedAgentEnrollment(ctx, name)
 	}
 	message := "OpenAbstractions could not connect this app."
 	switch result.Outcome {
@@ -147,10 +129,6 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 		message = "The app's permissions stayed the same."
 	case applications.ConnectOutcomeConflict:
 		message = "The app changed. Review its current requests."
-	case applications.ConnectOutcomeUnavailable:
-		if result.Reason == "declared_host" {
-			message = appHostMissingMessage(appHostName(*entry))
-		}
 	}
 	panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: message})
 }
@@ -158,7 +136,7 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 // appTurnOnRemoved turns on an app the person turned off through its
 // removal. The runtime registers an installed integration again in the same
 // call; any other app's next registration applies. An agent's enrollment
-// follows. It reports whether it answered: an app without a removal is left
+// is the runtime's, in the same call. It reports whether it answered: an app without a removal is left
 // to the caller, and so is an agent whose removal could not be read.
 func (p *servicePanel) appTurnOnRemoved(w http.ResponseWriter, ctx context.Context, name string, agent bool) bool {
 	operator, err := appRemovedOperator(p, ctx)
@@ -183,7 +161,7 @@ func (p *servicePanel) appTurnOnRemoved(w http.ResponseWriter, ctx context.Conte
 	if removed == nil {
 		return false
 	}
-	title := removed.Title
+	title := shownAppTitle(name, removed.Title, removed.Program)
 	if title == "" {
 		title = name
 	}
@@ -194,9 +172,6 @@ func (p *servicePanel) appTurnOnRemoved(w http.ResponseWriter, ctx context.Conte
 		return true
 	}
 	switch {
-	case agent:
-		p.startConnectedAgentEnrollment(ctx, name)
-		panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: appConnectAskingLine})
 	case result.Revision != "":
 		panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: title + " is connected."})
 	default:
@@ -232,10 +207,10 @@ func removalOf(ctx context.Context, operator removedAppsOperator, name string) (
 // could not be read names it by its registered name and writes a log line.
 func (p *servicePanel) appConnectStopped(name, title string) {
 	if title == "" {
-		log.Printf("app page: the Activity line of %s's stopped Connect names the app by its registered name: its title is unreadable", name)
+		slog.Warn("the Activity line of {app}'s stopped Connect names the app by its registered name: its title is unreadable", "component", "app page", "app", name)
 		title = name
 	}
-	p.appActivity.add(applicationActivity{App: title, What: "Connect stopped. OpenAbstractions couldn't connect " + title + ".", Outcome: "Not connected"})
+	p.appActivity.add(applicationActivity{App: title, What: "Connect stopped. OpenAbstractions couldn't connect " + title + ".", Outcome: "Couldn't connect"})
 }
 
 // appConnectChange names what differs between the entry the page showed and
@@ -268,20 +243,65 @@ func appAgentConnectGroup(name, title string) string {
 // agent integration connects, is not installed.
 func appHostMissingMessage(host string) string { return "Install " + host + " first, then connect." }
 
-// agentHostMissing reports whether the vendor program party's integration
-// binds as its host, the agent_host its kept Panel manifest declares, is
-// absent from this account; tests set it.
-var agentHostMissing = func(ctx context.Context, party setup.AgentParty) bool {
-	official, ok := declaredHostOf(ctx, setup.AppID(party))
-	if !ok {
-		return false
-	}
-	local, err := layout.LocalAppData()
+// appTurnOnAgent is Turn on of an agent integration without requests: the
+// runtime's operator@1 Connect at the revision of the app's row, which
+// completes the name, requests and enrollment and writes the app's
+// settings. An app whose row reads app_missing asks for the app first.
+func (p *servicePanel) appTurnOnAgent(w http.ResponseWriter, ctx context.Context, name string, party setup.AgentParty) {
+	title, _ := integrations.TitleOf(integrations.HelperOf(string(party)))
+	states, err := appStates(ctx)
 	if err != nil {
-		return false
+		slog.Warn("app page: could not turn on", "app", name, "cause", panelErrorCause(err), "error", err.Error(), "step", "read state")
+		p.appConnectStopped(name, title)
+		panelError(w, err)
+		return
 	}
-	_, err = os.Stat(filepath.Join(local, filepath.FromSlash(official.LocalAppData)))
-	return errors.Is(err, fs.ErrNotExist)
+	var row applications.ApplicationConnection
+	found := false
+	for _, state := range states {
+		if state.Application == name {
+			row, found = state, true
+			break
+		}
+	}
+	if !found {
+		slog.Warn("app page: could not turn on", "app", name, "cause", "unavailable", "reason", "no_row")
+		p.appConnectStopped(name, title)
+		panelJSON(w, appActionReply{Outcome: applications.ConnectOutcomeUnavailable.String(), Message: "OpenAbstractions could not connect this app."})
+		return
+	}
+	if row.State == applications.ConnectionStateAppMissing {
+		slog.Warn("app page: could not connect", "app", name, "cause", "unavailable", "reason", "host_missing")
+		p.appConnectStopped(name, title)
+		panelJSON(w, appActionReply{Outcome: applications.ConnectOutcomeUnavailable.String(), Message: appHostMissingMessage(title)})
+		return
+	}
+	operator, err := appRemovedOperator(p, ctx)
+	var result applications.ConnectResult
+	if err == nil {
+		result, err = operator.ConnectRemoval(ctx, name, row.Revision)
+	}
+	if err != nil {
+		slog.Warn("app page: could not turn on", "app", name, "cause", panelErrorCause(err), "error", err.Error())
+		p.appConnectStopped(name, title)
+		panelError(w, err)
+		return
+	}
+	if row.Title != "" {
+		title = integratedApp(row.Title)
+	}
+	message := "OpenAbstractions could not connect this app."
+	switch result.Outcome {
+	case applications.ConnectOutcomeApplied, applications.ConnectOutcomeUnchanged:
+		message = title + " is connected."
+	case applications.ConnectOutcomeConflict:
+		message = "The app changed. Review its current requests."
+	}
+	if result.Outcome != applications.ConnectOutcomeApplied && result.Outcome != applications.ConnectOutcomeUnchanged {
+		slog.Warn("app page: could not turn on", "app", name, "cause", result.Outcome.String(), "reason", result.Reason)
+		p.appConnectStopped(name, title)
+	}
+	panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: message})
 }
 
 // appHostName names the program an agent integration runs inside.
@@ -308,111 +328,7 @@ func appConnectAgent(name string) (setup.AgentParty, bool) {
 	return "", false
 }
 
-// appConnectEnrollFailures holds, by app name, why the enrollment after
-// the last Connect failed. The app page shows it until a later enrollment
-// succeeds.
-var appConnectEnrollFailures sync.Map
-
-// appConnectEnrollStep is the enroll step that runs after Connect: it holds
-// the helper the integration's MSI installed and runs the connection page's
-// enroll step.
-// Tests replace it.
-var appConnectEnrollStep = func(p *servicePanel, ctx context.Context, party setup.AgentParty) (string, error) {
-	image, err := prepareAgentConnectionImage(ctx, party, false)
-	if err != nil {
-		observeAgentEnrollment(ctx, "image", map[string]string{"error": err.Error()})
-		return "", err
-	}
-	defer image.Close()
-	observeAgentEnrollment(ctx, "image", map[string]string{"program": image.Program(), "file_key": image.FileKey()})
-	return p.enrollAgentImage(ctx, party, image)
-}
-
-// enrollAgentImage registers image as party's helper app when it is not yet
-// registered and requests its agent enrollment, which raises the Keep
-// question "Connect <Title> integration?" and waits for its answer. Every
-// agent enrolls through it.
-func (p *servicePanel) enrollAgentImage(ctx context.Context, party setup.AgentParty, image heldAgentImage) (string, error) {
-	native, err := p.agentEnrollmentForPanel(ctx)
-	if err != nil {
-		observeAgentEnrollment(ctx, "enrollment_owner", map[string]string{"error": err.Error()})
-		return "unknown", err
-	}
-	client := contextEnrollmentClient{
-		read: native.ReadAgentEnrollment,
-		set: func(request applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error) {
-			return native.SetAgentEnrollment(ctx, request)
-		},
-	}
-	title, _ := integrations.TitleOf(integrations.HelperOf(string(party)))
-	return agentConnectionSetup(ctx, image, client, func(ctx context.Context, descriptor fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
-		directory, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-		if err != nil {
-			return fwire.ApplicationChange{}, err
-		}
-		return directory.WithContext(ctx).Register(descriptor)
-	}, integrations.HelperOf(string(party)), title+" integration", true, enrollmentFailureFor)
-}
-
-// appConnectEnrollments counts the enrollments Connect started that are
-// still running; a test waits for them before it ends.
-var appConnectEnrollments sync.WaitGroup
-
-// startConnectedAgentEnrollment runs enrollConnectedAgent past the request,
-// which answers at once while the Keep question waits for the person.
-func (p *servicePanel) startConnectedAgentEnrollment(ctx context.Context, name string) {
-	appConnectEnrollments.Add(1)
-	appConnectAskingMark(name, 1)
-	go func() {
-		defer appConnectEnrollments.Done()
-		defer appConnectAskingMark(name, -1)
-		p.enrollConnectedAgent(context.WithoutCancel(ctx), name)
-	}()
-}
-
-// enrollConnectedAgent requests the agent enrollment of a connected agent
-// integration as its connection page does, which asks the person the Keep
-// question for this image when no answer holds. A failure writes a log line
-// and shows on the app's page.
-func (p *servicePanel) enrollConnectedAgent(ctx context.Context, name string) {
-	party, ok := appConnectAgent(name)
-	if !ok || name == "" {
-		return
-	}
-	record := func(level slog.Level, stage string, attrs map[string]string) {
-		attrs["app"], attrs["stage"] = name, stage
-		args := make([]any, 0, 2*len(attrs))
-		for k, v := range attrs {
-			args = append(args, k, v)
-		}
-		slog.Log(ctx, level, "app page: agent enrollment after Connect", args...)
-		//unchecked: the sink state shows a failed write; standard error keeps the line
-		_ = p.log.record(ctx, level, "app page: agent enrollment after Connect", attrs)
-	}
-	ctx = withAgentEnrollmentObserver(ctx, func(stage string, attrs map[string]string) { record(slog.LevelInfo, stage, attrs) })
-	record(slog.LevelInfo, "started", map[string]string{})
-	state, err := appConnectEnrollStep(p, ctx, party)
-	if err != nil {
-		record(slog.LevelWarn, "failed", map[string]string{"error": err.Error()})
-		title, _ := integrations.TitleOf(integrations.HelperOf(string(party)))
-		cause := agentSetupBlocker(err, title)
-		if cause == "" {
-			cause = err.Error()
-		}
-		appConnectEnrollFailures.Store(name, cause)
-		return
-	}
-	appConnectEnrollFailures.Delete(name)
-	record(slog.LevelInfo, "done", map[string]string{"state": state})
-}
-
 type agentEnrollmentObserverKey struct{}
-
-// withAgentEnrollmentObserver has the enroll step report each stage to
-// observe.
-func withAgentEnrollmentObserver(ctx context.Context, observe func(stage string, attrs map[string]string)) context.Context {
-	return context.WithValue(ctx, agentEnrollmentObserverKey{}, observe)
-}
 
 // observeAgentEnrollment reports one enroll stage to the observer in ctx,
 // when there is one.
@@ -420,17 +336,6 @@ func observeAgentEnrollment(ctx context.Context, stage string, attrs map[string]
 	if observe, ok := ctx.Value(agentEnrollmentObserverKey{}).(func(string, map[string]string)); ok {
 		observe(stage, attrs)
 	}
-}
-
-// appConnectEnrollmentNotice is the app page's row for a failed enrollment
-// after Connect, or empty.
-func appConnectEnrollmentNotice(name string) string {
-	cause, ok := appConnectEnrollFailures.Load(name)
-	if !ok {
-		return ""
-	}
-	return oaGroup("app-connect-enrollment", "Messaging is not set up", "OpenAbstractions could not finish connecting this app for messages. Press Connect again.",
-		oaRow("Cause", cause.(string), "", ""))
 }
 
 // appConnectAskingLine is what the person reads while the question of an

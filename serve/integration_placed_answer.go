@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -24,14 +25,14 @@ const installedWithPackageWhy = "Installed with its OpenAbstractions package"
 type placedCopyKey struct{}
 
 type placedCopyRegistration struct {
-	held    *heldApplicationManifest
+	held    *oasetup.HeldApplicationManifest
 	removed func(ctx context.Context, name string) bool
 }
 
 // withPlacedCopy marks a program's own registration of the held image, whose
 // name an account package may answer. removed reports a removal record of the
 // person naming the app.
-func withPlacedCopy(ctx context.Context, held *heldApplicationManifest, removed func(context.Context, string) bool) context.Context {
+func withPlacedCopy(ctx context.Context, held *oasetup.HeldApplicationManifest, removed func(context.Context, string) bool) context.Context {
 	return context.WithValue(ctx, placedCopyKey{}, placedCopyRegistration{held: held, removed: removed})
 }
 
@@ -39,7 +40,7 @@ func withPlacedCopy(ctx context.Context, held *heldApplicationManifest, removed 
 // extension packages, beside its integrations folder. Tests replace
 // integrationAccountRoot.
 func placedPackageRoots() []string {
-	root := integrationAccountRoot()
+	root := oasetup.IntegrationAccountRoot()
 	if root == "" {
 		return nil
 	}
@@ -69,7 +70,7 @@ func placedCopyAnswer(ctx context.Context, subject rwire.Subject, name string) b
 	if key, ok := callerImageKey(ctx); !ok || key == "" || key != applicationV3HeldKey(held) {
 		return false
 	}
-	digest, _, err := applicationHeldPin(ctx, held)
+	digest, _, err := oasetup.ApplicationHeldPin(ctx, held)
 	if err != nil || digest == "" {
 		return false
 	}
@@ -77,10 +78,10 @@ func placedCopyAnswer(ctx context.Context, subject rwire.Subject, name string) b
 	vouched := ""
 	for _, root := range placedPackageRoots() {
 		folder := filepath.Join(root, name)
-		if !ordinaryEntry(root, true) || !ordinaryEntry(folder, true) || !ordinaryEntry(filepath.Join(folder, integrationInstallFile), false) {
+		if !ordinaryEntry(root, true) || !ordinaryEntry(folder, true) || !ordinaryEntry(filepath.Join(folder, oasetup.IntegrationInstallFile), false) {
 			continue
 		}
-		record, ok := readIntegrationInstall(folder, false)
+		record, ok := oasetup.ReadIntegrationInstall(folder, false)
 		if !ok || !identity.SameSubjectProgram(record.Program, subject.Program) {
 			continue
 		}
@@ -143,7 +144,7 @@ func packageHolds(folder, base, digest string) bool {
 }
 
 func fileSHA256(path string) (string, bool) {
-	f, err := openSharedRead(path)
+	f, err := oasetup.OpenSharedRead(path)
 	if err != nil {
 		return "", false
 	}

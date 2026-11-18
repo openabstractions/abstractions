@@ -24,10 +24,7 @@ func posixAgentHelper(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	in, err := os.Open(self)
 	if err != nil {
 		t.Fatal(err)

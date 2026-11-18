@@ -51,8 +51,6 @@ var replyOnlyKept = map[string]bool{
 	"oa_inference_job_diagnose":       true,
 	"oa_jobs_follow":                  true,
 	"oa_asks_watch":                   true,
-	"oa_asks_list_answerable":         true,
-	"oa_asks_list_choices":            true,
 	ToolToolsMore:                     true,
 	// Prepare sends nothing; the send it prepares is checked as a send.
 	ToolMessagesPrepare: true,
@@ -82,10 +80,6 @@ type ReplyOnlyTurn struct {
 	// paired messages read in the current mark can use the paired route.
 	localReads    []replyOnlyRead
 	pairedReplies map[string]bool
-	// resend holds the receiver chats of undelivered reports the turn read:
-	// program and context. The turn may send there to resend or replace the
-	// lost message (architect ruling 2026-11-28, 2(b)).
-	resend map[string]bool
 	// threads holds the sender chats of the local peer messages the turn
 	// read: program and context. The turn may send there, in that thread
 	// (S5: only sends to anyone other than the thread's sender are refused).
@@ -103,6 +97,13 @@ type ReplyOnlyTurn struct {
 	// limited and make request_full_tools answer read_first; they do not
 	// limit a person's own step.
 	lost bool
+	// free is the last wake prompt id whose reservation began no mark. Its
+	// steps are limited only by a mark a later read starts.
+	free string
+	// person is the prompt id of the adapter's person-turn signal, until the
+	// turn ends, a wake is reserved or a pointer is issued: a read then
+	// answers that prompt. A signal without a prompt id sets none.
+	person string
 	// Now is the mark's clock; nil reads time.Now.
 	Now func() time.Time
 }
@@ -117,8 +118,28 @@ func replyOnlyResendKey(program, contextName string) string {
 	return program + "\x00" + contextName
 }
 
+// liveLocked reports a mark that names at least one sender. A mark with no
+// sender has nobody to ask the person about and limits nothing.
 func (t *ReplyOnlyTurn) liveLocked() bool {
-	return t.prompt != "" || t.clock().Before(t.until)
+	return len(t.senders) > 0 && (t.prompt != "" || t.clock().Before(t.until))
+}
+
+// replyOnlyAgentText reports senders or a read that carries another agent's
+// text: a note, question or reply with a sender and no delivery report.
+func replyOnlyAgentText(senders []string, read []wire.Message) bool {
+	if slices.ContainsFunc(senders, func(s string) bool { return s != "" }) {
+		return true
+	}
+	for _, m := range read {
+		h := m.Header
+		if h.Delivery != nil || h.Kind != wire.KindNote && h.Kind != wire.KindQuestion && h.Kind != wire.KindReply {
+			continue
+		}
+		if _, ok := ReplyOnlySender(h.From, h.RemoteOrigin != nil); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *ReplyOnlyTurn) clock() time.Time {
@@ -129,13 +150,28 @@ func (t *ReplyOnlyTurn) clock() time.Time {
 }
 
 // mark starts or extends the mark with the turn's senders (application
-// names) and the IDs of the messages it read, which it may answer.
+// names) and the IDs of the messages it read, which it may answer. Only
+// another agent's text starts a mark. A woken read of OA's delivery reports
+// alone extends a live mark; without one it opens the turn's lease with no
+// sender, which limits nothing until a read in the same lease brings
+// another agent's text.
 func (t *ReplyOnlyTurn) Mark(senders []string, read []wire.Message) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.person = ""
+	if !t.liveLocked() && !replyOnlyAgentText(senders, read) {
+		now := t.clock()
+		if t.prompt == "" && !now.Before(t.until) {
+			t.clearLocked()
+		}
+		if len(t.senders) == 0 {
+			t.until = now.Add(ReplyOnlyLease)
+		}
+		return
+	}
 	t.markLocked(senders, read)
 }
 
@@ -144,6 +180,10 @@ func (t *ReplyOnlyTurn) markLocked(senders []string, read []wire.Message) {
 	now := t.clock()
 	if t.prompt == "" && !now.Before(t.until) {
 		t.clearLocked()
+	}
+	if t.prompt == "" && t.free != "" {
+		// A mark started in a free wake prompt's turn binds to that prompt.
+		t.prompt, t.free = t.free, ""
 	}
 	t.generation++
 	t.until = now.Add(ReplyOnlyLease)
@@ -156,15 +196,8 @@ func (t *ReplyOnlyTurn) markLocked(senders []string, read []wire.Message) {
 		if m.Header.Kind != wire.KindNote && m.Header.Kind != wire.KindQuestion && m.Header.Kind != wire.KindReply {
 			continue
 		}
-		// An undelivered report names the chat the lost message was for: its
-		// From and FromContext. Its own ID answers nothing.
-		if d := m.Header.Delivery; d != nil {
-			if *d == wire.DeliveryUndelivered && m.Header.RemoteOrigin == nil && m.Header.Reference == nil && strings.HasPrefix(m.Header.From, "app:") && m.Header.FromContext != "" {
-				if t.resend == nil {
-					t.resend = map[string]bool{}
-				}
-				t.resend[replyOnlyResendKey(m.Header.From, m.Header.FromContext)] = true
-			}
+		// A delivery report is OA's own text and answers nothing.
+		if m.Header.Delivery != nil {
 			continue
 		}
 		sender, ok := ReplyOnlySender(m.Header.From, m.Header.RemoteOrigin != nil)
@@ -217,7 +250,7 @@ func (t *ReplyOnlyTurn) rememberedLocked(id string) (replyOnlyRead, bool) {
 
 func (t *ReplyOnlyTurn) clearLocked() {
 	t.answerID, t.answerFrom, t.answerChat = "", "", ""
-	t.until, t.senders, t.pairedReplies, t.resend, t.threads, t.wakeChats, t.prompt, t.lost = time.Time{}, nil, nil, nil, nil, nil, "", false
+	t.until, t.senders, t.pairedReplies, t.threads, t.wakeChats, t.prompt, t.lost = time.Time{}, nil, nil, nil, nil, "", false
 	t.generation++
 }
 
@@ -231,6 +264,31 @@ func (t *ReplyOnlyTurn) NoteLostPrompt(promptID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.lost = true
+}
+
+// FreePrompt records a wake prompt id whose reservation began no mark, so
+// its steps are not taken for a lost record.
+func (t *ReplyOnlyTurn) FreePrompt(promptID string) {
+	if t == nil || promptID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.person = ""
+	if t.prompt != promptID {
+		t.free = promptID
+	}
+}
+
+// IsFreePrompt reports a wake prompt id whose reservation began no mark and
+// that no mark has taken since.
+func (t *ReplyOnlyTurn) IsFreePrompt(promptID string) bool {
+	if t == nil || promptID == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.free == promptID && t.prompt != promptID
 }
 
 // Lost reports any wake prompt id OA has no record for.
@@ -279,6 +337,7 @@ func (t *ReplyOnlyTurn) EndTurn() {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.person = ""
 	if t.prompt != "" {
 		return
 	}
@@ -327,6 +386,7 @@ func (t *ReplyOnlyTurn) BeginWakePrompt(senders []string, headers []wire.Header,
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.clearLocked()
+	t.person = ""
 	t.markLocked(senders, nil)
 	t.wakeChatsLocked(headers)
 	t.prompt = promptID
@@ -339,6 +399,7 @@ func (t *ReplyOnlyTurn) MarkWakePrompt(senders []string, headers []wire.Header, 
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.person = ""
 	t.markLocked(senders, nil)
 	t.wakeChatsLocked(headers)
 	if promptID != "" {
@@ -365,14 +426,17 @@ func (t *ReplyOnlyTurn) wakeChatsLocked(headers []wire.Header) {
 }
 
 // read remembers local body reads in any turn. A live mark also records
-// the senders and routes of the current read.
+// the senders and routes of the current read, and another agent's text read
+// within a woken turn's lease, or within a free wake prompt's turn, starts
+// the mark.
 func (t *ReplyOnlyTurn) Read(messages []wire.Message) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.liveLocked() {
+	woken := t.clock().Before(t.until) || t.free != "" && t.prompt == ""
+	if t.liveLocked() || woken && replyOnlyAgentText(nil, messages) {
 		t.markLocked(nil, messages)
 		return
 	}
@@ -387,13 +451,40 @@ func (t *ReplyOnlyTurn) Read(messages []wire.Message) {
 	}
 }
 
-func (t *ReplyOnlyTurn) End() {
+// End ends every mark at the adapter's person-turn signal and opens the
+// turn of the person's prompt promptID.
+func (t *ReplyOnlyTurn) End(promptID string) {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.clearLocked()
+	t.free = ""
+	t.person = promptID
+}
+
+// PointerIssued closes the person's turn when OA issues a wake pointer: the
+// next read may be the pointer's turn.
+func (t *ReplyOnlyTurn) PointerIssued() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.person = ""
+}
+
+// PersonTurn reports a turn the person started, proven by the adapter's
+// person-turn signal for one prompt, that no turn end, wake reservation or
+// pointer has closed since.
+func (t *ReplyOnlyTurn) PersonTurn() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.person != ""
 }
 
 // replyOnlyPrograms are the programs a send names: the prepared form's to and
@@ -484,33 +575,6 @@ func (t *ReplyOnlyTurn) ThreadContext(program string) string {
 	return ""
 }
 
-// canResend reports a send to the exact chat of an undelivered report this
-// turn read: the prepared form's to and context, or the one-call form's
-// receiver and context. It holds only in a turn no peer message started or
-// joined: a turn with senders stays within S5, so a peer cannot steer it to
-// the chat of an older unacknowledged report (security review 2026-11-28).
-// Replies, withdrawals and paired routes stay refused.
-func (t *ReplyOnlyTurn) CanResend(names AgentNames, in MessagesSendInput) bool {
-	if t == nil || in.Context == "" || in.ReplyTo != "" || in.ReplyReference != nil || in.Withdraw != "" || in.WithdrawReference != nil || in.PeerKey != "" || in.Kind == "reply" {
-		return false
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if !t.liveLocked() || len(t.resend) == 0 || len(t.senders) != 0 {
-		return false
-	}
-	programs := replyOnlyPrograms(names, in)
-	if len(programs) == 0 {
-		return false
-	}
-	for _, program := range programs {
-		if !t.resend[replyOnlyResendKey(program, in.Context)] {
-			return false
-		}
-	}
-	return true
-}
-
 func (t *ReplyOnlyTurn) Active() bool {
 	if t == nil {
 		return false
@@ -594,10 +658,11 @@ const ReplyOnlyRemote = "remote:"
 
 // ReplyOnlySender is a mark's name for a message's sender: the local agent's
 // application name, or ReplyOnlyRemote and the sender as the message names it
-// for a paired computer's.
+// for a paired computer's. Every paired computer's message is another
+// agent's, also one that names no sender.
 func ReplyOnlySender(from string, remote bool) (string, bool) {
 	if remote {
-		return ReplyOnlyRemote + from, from != ""
+		return ReplyOnlyRemote + from, true
 	}
 	name, ok := strings.CutPrefix(from, "app:")
 	return name, ok && name != ""

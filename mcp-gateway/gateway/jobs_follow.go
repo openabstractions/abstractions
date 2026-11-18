@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"encoding/json"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -24,13 +23,8 @@ func (o *OA) JobsFollowWork(ctx context.Context, identity wire.RequestIdentity, 
 	if err != nil {
 		return wire.WorkObservation{}, err
 	}
-	// Keep the resolved provider's native trust. The ordinary tool budget
-	// covers the declared 30-second read, including resolution and transport.
-	client, err := facade.NewJobsWithTransport(binding.Transport().WithDefaults(2*time.Minute, 2<<20), facade.JobsOptions{})
-	if err != nil {
-		return wire.WorkObservation{}, err
-	}
-	return client.FollowWork(ctx, identity, after, waitMS)
+	// The generated call widens the binding's limit by its declared wait.
+	return wire.NewOperationControlClient(binding.Transport()).WithContext(ctx).FollowWork(identity, after, waitMS)
 }
 
 type jobsFollowInput struct {

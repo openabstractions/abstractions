@@ -1,0 +1,229 @@
+{
+  "name": "llama.cpp-vulkan",
+  "version": "b13171-oa.3",
+  "publisher": "OpenAbstractions",
+  "serves": [
+    "abstraction.inference/chat@1",
+    "abstraction.inference/embed@1",
+    "abstraction.inference/preload@1"
+  ],
+  "uses": [
+    "abstraction.config/observer@2",
+    "abstraction.config/reader@2",
+    "abstraction.logging/crash@1",
+    "abstraction.logging/sink@1",
+    "abstraction.resource/leases@1",
+    "abstraction.storage/content-reader@1",
+    "abstraction.storage/lend@2"
+  ],
+  "binding": {
+    "kind": "http-path",
+    "kit": "llamacpp",
+    "reason": "OA's llama-server binds its own socket path; E2's OA IPC package replaces it"
+  },
+  "builds": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "vulkan",
+      "program": "llama-server.exe",
+      "files": [
+        {
+          "path": "ggml-base.dll",
+          "size": 731648,
+          "sha256": "e3bcedc1018964001734dcad8ad1886e1b79a5e9e69582f535f40e43ff580ce3"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "size": 1158144,
+          "sha256": "ca36915120821f0c383b0d6736f5b0ca127f41249a4e8ce64957edce817876ba"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "size": 1289216,
+          "sha256": "2187f6415ab3f29d1e1a6823cec935966ea5a99cac1c497395d65784e5b33439"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "size": 1301504,
+          "sha256": "e53c7e1522a84669c7a0275ffde8216279de0d4eaf3f034b0a278d5ac660bea0"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "size": 1160192,
+          "sha256": "523e9faabd48079fb334f01872f9d2e722a6ec7e2b75167e399969f56ac7201a"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "size": 1301504,
+          "sha256": "001a921f7eef2737667df5f39c96998979592d5c5603787205b379ccebbbb7ac"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "size": 1155072,
+          "sha256": "046c1fc3f1b27882a6372633d3ac2f61c53d9ca85e8924cbf0f4a945231f0e45"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "size": 1289216,
+          "sha256": "5bf6ea7d65766a5c1662df3ac09913dc00702626589bca47091a0a7e20039cd1"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "size": 903680,
+          "sha256": "44b6386bd9a1d3d19900720ce009e1f4cf1a62ff91f38b3c08d5d8f4d91250a4"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "size": 908288,
+          "sha256": "8df678351f790deaf53341539c9d9f814be0d0486899707ee56cbb2d482efb60"
+        },
+        {
+          "path": "ggml-vulkan.dll",
+          "size": 44168192,
+          "sha256": "ae98036df248c5e72c8f7b12cfab31532f8f84c0371663e915ca072356b0e3b0"
+        },
+        {
+          "path": "ggml.dll",
+          "size": 61952,
+          "sha256": "c7ba8bdb1be5dce17e30c274361c6f6d68b0111f67c4183f49bbc6e34b391884"
+        },
+        {
+          "path": "llama-common.dll",
+          "size": 9765376,
+          "sha256": "53797673f3884a4128c2904d91f793ccf27590277641f9f26793ff018155fc42"
+        },
+        {
+          "path": "llama-server-impl.dll",
+          "size": 4440064,
+          "sha256": "7ffeb72a03acbcc1f199f34d5877d615abe45d5c3af3f16bfb486c91accde9c1"
+        },
+        {
+          "path": "llama-server.exe",
+          "size": 10752,
+          "sha256": "dbba4f1e65fa59e0f58b2318fcaedeaa8a38c8b689a8c63f38c512b27caf2b49"
+        },
+        {
+          "path": "llama.cpp.txt",
+          "size": 1078,
+          "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+        },
+        {
+          "path": "llama.dll",
+          "size": 3670528,
+          "sha256": "067634c26746bac3fc81910107113c788b6e38eb0f0cd7600a20eecdbf06746f"
+        },
+        {
+          "path": "mtmd.dll",
+          "size": 3963904,
+          "sha256": "dc71edda27f703c78b2be99e5ba08a5158c57fc6e26f729232391e84a53a9872"
+        }
+      ],
+      "runtime": {
+        "name": "Microsoft Visual C++ 2015-2026 Redistributable (x64)",
+        "version": "14.51.36231",
+        "folder": "Microsoft.VC145.CRT",
+        "files": [
+          {
+            "path": "msvcp140.dll",
+            "size": 643512,
+            "sha256": "7c26614e1d733892c2deac7e245ce115504b1d80592dd0a01b08e3e5a55f89ca"
+          },
+          {
+            "path": "vcruntime140.dll",
+            "size": 178616,
+            "sha256": "d1f4225df2cd877dbf130d5668a021dce3f94118455ff5ec952061c30afc9ce7"
+          },
+          {
+            "path": "vcruntime140_1.dll",
+            "size": 50112,
+            "sha256": "a7146c08f89fe5b04541ab507cdb59ff7b44534d4ba3c668a426c6450a03434e"
+          }
+        ]
+      },
+      "archive": {
+        "name": "llama-b13171-oa.3-build-win-vulkan-x64.zip",
+        "size": 77282314,
+        "sha256": "dd541d7634f671f7df991dc07e828c121aec580dd258a842ef217873939f7e90",
+        "source_commit": "88405c1afe4557e6e90e078650d94d61a3a568aa"
+      },
+      "bundle": {
+        "name": "llama-b13171-oa.3-win-vulkan-x64.zip",
+        "size": 78154874,
+        "sha256": "ccfc1f829831cfadf9bbd2558efc2eb83c621250b600da96df10a815f86199b7"
+      },
+      "review": "research/security-reviews/llama.cpp-b13171-win-vulkan-x64.md"
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "backend": "cpu",
+      "program": "llama-server",
+      "files": [
+        {
+          "path": "llama-server",
+          "size": 19188816,
+          "sha256": "5529ab664565db5248c949c18ebb6dbcbe44bf15a0b86c37e22d48ebb57611cc"
+        },
+        {
+          "path": "llama.cpp.txt",
+          "size": 1078,
+          "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+        }
+      ],
+      "archive": {
+        "name": "llama-b13171-oa.3-linux-cpu-x64.zip",
+        "size": 19190118,
+        "sha256": "10e4b86625f74158eead417a926936cc824d41c38077d642e15f853c5baf4b54",
+        "source_commit": "88405c1afe4557e6e90e078650d94d61a3a568aa"
+      },
+      "bundle": {
+        "name": "llama-b13171-oa.3-linux-cpu-x64.zip",
+        "size": 19190118,
+        "sha256": "10e4b86625f74158eead417a926936cc824d41c38077d642e15f853c5baf4b54"
+      },
+      "review": "research/security-reviews/llama.cpp-b13171-linux-cpu-x64.md"
+    }
+  ],
+  "parts": [
+    {
+      "role": "weights",
+      "formats": [
+        "gguf"
+      ],
+      "required": true,
+      "loans": [
+        "device:vk_nt",
+        "mapping",
+        "promise",
+        "path"
+      ]
+    },
+    {
+      "role": "projector",
+      "formats": [
+        "gguf"
+      ],
+      "required": false,
+      "loans": [
+        "path"
+      ]
+    }
+  ],
+  "resources": {
+    "device": "gpu",
+    "costs": {
+      "weight_byte": 1
+    }
+  },
+  "profile": {
+    "lazy_loan": "windows-x64",
+    "prefill_share": true,
+    "slot_state": "target+draft-inline"
+  },
+  "title": "OpenAbstractions for llama.cpp",
+  "package_files": {
+    "declaration.json": "627c222efbe59b468e42aa43d0a8ab0951adbc4ed41c5ea86774086f90a1126f",
+    "models.json": "8e7f879f912ac789f52de7bc28a0f7d7ad18646633abeeacd6db43bb5adc191a"
+  }
+}

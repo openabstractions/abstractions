@@ -26,6 +26,9 @@ type runtimeBorrow struct {
 	models    atomic.Pointer[borrowInventory]
 	// Only the inventory refresh goroutine writes the last installed set.
 	installed []string
+	// counted is the last observation's borrowable models, models waiting
+	// for a digest and borrowers, written by the same goroutine.
+	counted [3]int
 	// unhashed are the models a shipped engine could borrow once their
 	// digests are recorded (borrowHashTargets), from the last observation.
 	unhashed atomic.Pointer[map[string]borrowHashTarget]
@@ -33,9 +36,19 @@ type runtimeBorrow struct {
 	// has written its rules.
 	observedMu sync.Mutex
 	observed   chan struct{}
+	// refreshed is the generation of the last inventory pass that
+	// finished; nil until the first pass finishes.
+	refreshed atomic.Pointer[inventoryGeneration]
 	// sources are the designated inventory sources, read for the caller;
 	// nil reads the providers' (runtimeProviders.inventorySources).
 	sources func(context.Context) []storageservice.DesignatedSource
+	// life ends with the runtime, and with it every hash check in flight.
+	life context.Context
+	// verifyMu guards verifying, the models whose hash check runs now, and
+	// told, the models whose line was written.
+	verifyMu  sync.Mutex
+	verifying map[string]bool
+	told      map[string]bool
 }
 
 // borrowHashTarget is a model with no recorded digest and the store whose
@@ -90,9 +103,12 @@ func (b *runtimeBorrow) authorize(ctx context.Context, peer *identity.Peer, acti
 		return false
 	}
 	sameChild := func() bool {
+		// The lock covers the read of the child; an inventory refresh reads
+		// every supervisor meanwhile.
 		s.mu.Lock()
-		defer s.mu.Unlock()
-		child, ok := s.child.(interface {
+		current := s.child
+		s.mu.Unlock()
+		child, ok := current.(interface {
 			PID() int
 			StartTime() time.Time
 		})
@@ -101,23 +117,35 @@ func (b *runtimeBorrow) authorize(ctx context.Context, peer *identity.Peer, acti
 	if !sameChild() {
 		return false
 	}
-	// Only the current lender's check waits for a model's hash, and proves
-	// its occurrence again against the observation that carries the digest.
-	if unhashed {
-		if !b.awaitDigest(ctx, resource) {
+	// Only the current lender's check waits: for the inventory refresh in
+	// flight, then for a model's hash. It proves its occurrence again
+	// against the observation that carries the model.
+	for {
+		if unhashed {
+			if !b.awaitRefresh(ctx, resource) && !b.awaitDigest(ctx, resource) {
+				return false
+			}
+			observed = b.models.Load()
+			if !sameChild() {
+				return false
+			}
+		}
+		b.providers.mu.Lock()
+		held := ctx.Err() == nil && !b.providers.closed && b.providers.supervisors[residencyName] == s
+		// A replacement can keep the same resource while retiring the
+		// observation that this native occurrence was checked against.
+		designated := held && b.models.Load().containsCurrent(resource) && observed != nil && observed.generation.current()
+		b.providers.mu.Unlock()
+		if designated {
+			return true
+		}
+		if !held || observed == nil || observed.generation.current() {
 			return false
 		}
-		observed = b.models.Load()
-		if !sameChild() {
-			return false
-		}
+		// A refresh retired the observation during the check; the check
+		// waits for it and proves the occurrence again.
+		unhashed = true
 	}
-	b.providers.mu.Lock()
-	defer b.providers.mu.Unlock()
-	// A replacement can keep the same resource while retiring the
-	// observation that this native occurrence was checked against.
-	return ctx.Err() == nil && !b.providers.closed && b.providers.supervisors[residencyName] == s &&
-		b.models.Load().containsCurrent(resource) && observed.generation.current()
 }
 
 // observe reconciles exact installation rules from the same current native
@@ -133,6 +161,10 @@ func (b *runtimeBorrow) observe(ctx context.Context, current storageservice.Comp
 	resources := borrowModelResources(current, accepted)
 	unhashed := borrowHashTargets(current, accepted)
 	b.unhashed.Store(&unhashed)
+	if counts := [3]int{len(resources), len(unhashed), len(programs)}; counts != b.counted {
+		b.counted = counts
+		b.reportDigest(fmt.Errorf("runtime Borrow: %d models may be borrowed by %d engines; %d wait for a digest", counts[0], counts[2], counts[1]))
+	}
 	if !generation.current() {
 		b.models.Store(nil)
 		return nil
@@ -162,26 +194,7 @@ func (b *runtimeBorrow) observe(ctx context.Context, current storageservice.Comp
 }
 
 func (b *runtimeBorrow) shippedPrograms() ([]string, []string) {
-	var programs, sources []string
-	for _, s := range b.providers.sorted() {
-		d := s.file.Declaration
-		if d.remote() || d.host() || s.file.Disabled {
-			continue
-		}
-		engine := d.Name == modelHostName || borrowRuleNames[d.Name]
-		inventory := slices.Contains(d.Contracts, storageInventorySource)
-		if (!engine && !inventory) || !b.providers.shippedProvider(s.file) {
-			continue
-		}
-		if engine {
-			programs = append(programs, d.Program)
-		}
-		if inventory {
-			sources = append(sources, d.Program)
-		}
-	}
-	slices.Sort(programs)
-	return slices.Compact(programs), sources
+	return b.providers.shippedEngines()
 }
 
 // shippedStores are the stores the runtime accepted for a shipped inventory
@@ -289,6 +302,35 @@ func (b *runtimeBorrow) noteObserved() {
 	}
 }
 
+// finishRefresh records that an inventory pass of generation finished,
+// whether or not it published an observation, and wakes the waiting loads.
+func (b *runtimeBorrow) finishRefresh(generation inventoryGeneration) {
+	b.refreshed.Store(&generation)
+	b.noteObserved()
+}
+
+// awaitRefresh waits, within the caller's deadline, until the inventory
+// pass that a provider start, registry or rights change scheduled has
+// finished. It reports whether resource is in that pass's current
+// observation. A pass whose generation a later change retired is followed
+// by another, and the load waits for that one too.
+func (b *runtimeBorrow) awaitRefresh(ctx context.Context, resource string) bool {
+	for {
+		next := b.nextObservation()
+		if b.models.Load().containsCurrent(resource) {
+			return true
+		}
+		if last := b.refreshed.Load(); last != nil && last.current() {
+			return false
+		}
+		select {
+		case <-next:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 func (b *runtimeBorrow) nextObservation() <-chan struct{} {
 	b.observedMu.Lock()
 	defer b.observedMu.Unlock()
@@ -299,14 +341,13 @@ func (b *runtimeBorrow) nextObservation() <-chan struct{} {
 }
 
 // awaitDigest is a load about to borrow a model that has no recorded digest
-// yet. The model's inventory source hashes it through Verify, once per
-// file stamp; its digest record wakes an inventory refresh, whose
-// observation writes the borrow rule. The load waits for that within its
-// caller's deadline. A deadline that ends first reads false and logs one
-// line: the engine reads the model's file this load, the hash goes on, and
-// a later load borrows.
+// yet. The load never waits for the check: the model's inventory source is
+// asked through Verify, in the background and one check at a time per
+// model, and the load reads false at once and the engine reads the model's
+// file. The line for the model is written once. A recorded digest wakes an inventory refresh, whose
+// observation writes the borrow rule. It reads true only when the current
+// observation already carries the model.
 func (b *runtimeBorrow) awaitDigest(ctx context.Context, resource string) bool {
-	next := b.nextObservation()
 	if b.models.Load().containsCurrent(resource) {
 		return true
 	}
@@ -315,31 +356,46 @@ func (b *runtimeBorrow) awaitDigest(ctx context.Context, resource string) bool {
 	if unhashed := b.unhashed.Load(); unhashed != nil {
 		target, ok = (*unhashed)[resource]
 	}
-	if !ok {
+	if !ok || ctx.Err() != nil {
 		return false
 	}
-	page, err := b.verify(ctx, target)
-	if err == nil && page.Outcome != content.SourcePageOutcomePage {
-		err = fmt.Errorf("verify: %s", page.Outcome)
-	}
-	if err != nil {
-		b.reportDigest(fmt.Errorf("runtime Borrow: model %s has no recorded digest and could not be hashed; the engine reads its file: %w", target.id, err))
+	b.verifyMu.Lock()
+	if b.verifying[target.id] {
+		b.verifyMu.Unlock()
 		return false
 	}
-	// An observation read while the source hashes can miss the model; the
-	// load keeps waiting for the one that carries its digest.
-	for {
-		select {
-		case <-next:
-		case <-ctx.Done():
-			b.reportDigest(fmt.Errorf("runtime Borrow: model %s is still being hashed; the engine reads its file this time, and a later load borrows it", target.id))
-			return false
-		}
-		next = b.nextObservation()
-		if b.models.Load().containsCurrent(resource) {
-			return true
-		}
+	if b.verifying == nil {
+		b.verifying, b.told = map[string]bool{}, map[string]bool{}
 	}
+	b.verifying[target.id] = true
+	tell := !b.told[target.id]
+	b.told[target.id] = true
+	b.verifyMu.Unlock()
+	check, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := func() bool { return false }
+	if b.life != nil {
+		stop = context.AfterFunc(b.life, cancel)
+	}
+	go func() {
+		defer func() {
+			stop()
+			cancel()
+			b.verifyMu.Lock()
+			delete(b.verifying, target.id)
+			b.verifyMu.Unlock()
+		}()
+		page, err := b.verify(check, target)
+		if err == nil && page.Outcome != content.SourcePageOutcomePage {
+			err = fmt.Errorf("verify: %s", page.Outcome)
+		}
+		if err != nil && check.Err() == nil {
+			b.reportDigest(fmt.Errorf("runtime Borrow: model %s has no recorded digest and could not be hashed; the engine reads its file: %w", target.id, err))
+		}
+	}()
+	if tell {
+		b.reportDigest(fmt.Errorf("runtime Borrow: model %s has no recorded digest; the engine reads its file. Its inventory source hashes a file on a local drive, and a load after that borrows it", target.id))
+	}
+	return false
 }
 
 // verify asks the shipped inventory source of target's store, read for

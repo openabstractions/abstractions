@@ -1,6 +1,6 @@
 {
   "name": "opencode",
-  "title": "OpenAbstractions for OpenCode",
+  "title": "OpenCode",
   "program": "{local_app_data}/Programs/@opencode-aidesktop/OpenCode.exe",
   "start_guidance": "Open OpenCode as usual. Installing connected it to OpenAbstractions: your other apps reach OpenCode under the name opencode. OpenAbstractions asks you once when OpenCode first needs anything more."
 }

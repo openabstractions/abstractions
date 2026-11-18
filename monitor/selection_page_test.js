@@ -18,7 +18,14 @@ assert(markup.includes('id="models-profile" aria-label="Defaults for" disabled><
 
 const shell = fs.readFileSync(__dirname + '/panel_shell.go', 'utf8');
 const plain = shell.slice(shell.indexOf('const plainScript = `') + 21).split('<script>')[1].split('</script>')[0];
-function goScript(source, name) { const marker = 'const ' + name + ' = `<script>', start = source.indexOf(marker); return source.slice(start + marker.length, source.indexOf('</script>`', start)) }
+// The script is a Go const or var; a Go value spliced in (` + name + `)
+// reads as a JavaScript string of that name.
+function goScript(source, name) {
+ const marker = [' ' + name + ' = `<script>'].find(m => source.includes('const' + m) || source.includes('var' + m));
+ assert(marker, name + ' not found');
+ const start = source.indexOf(marker);
+ return source.slice(start + marker.length, source.indexOf('</script>`', start)).replace(/`\s*\+\s*(\w+)\s*\+\s*`/g, (_, value) => JSON.stringify(value));
+}
 function node(tag) {
  return {tagName: String(tag || '').toUpperCase(), value: '', textContent: '', className: '', hidden: false, disabled: false, dataset: {}, attrs: {}, children: [],
   append(...v) { this.children.push(...v) }, replaceChildren(...v) { this.children = v }, setAttribute(k, v) { this.attrs[k] = v }, removeAttribute(k) { delete this.attrs[k] }};

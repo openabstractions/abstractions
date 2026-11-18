@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
+	"github.com/openabstractions/abstraction-resource/go/platform/dbus"
 )
 
 // Linux presents only generic text because this entry cannot prove the
@@ -23,11 +24,9 @@ func (linuxGenericNoticeSession) Changed() <-chan struct{} { return nil }
 func runBackground() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	var sink panelLog
-	defer routeBackgroundLog(&sink)()
 	var surface notificationSurface
 	var observers sync.WaitGroup
-	if address, err := linuxSessionBusAddress(os.Getenv("DBUS_SESSION_BUS_ADDRESS")); err == nil {
+	if address, err := dbus.ParseAddress(dbus.SessionBusAddress()); err == nil {
 		desktop := &linuxNotificationSurface{ctx: ctx, address: address, native: map[[2]string]linuxNativeNotification{},
 			actions: make(chan linuxNoticeAction, linuxBusSignals)}
 		surface = desktop
@@ -53,7 +52,7 @@ func observeLinuxNoticeActions(ctx context.Context, desktop *linuxNotificationSu
 		case action := <-desktop.actions:
 			if desktop.consumeQuestionAction(action) && ctx.Err() == nil {
 				if err := openQuestions(); err != nil {
-					log.Print("desktop question notice could not open Questions: ", err)
+					slog.Warn("the desktop question notice could not open Questions", "component", "background", "cause", err)
 				}
 			}
 		}
@@ -108,7 +107,7 @@ func observeLinuxQuestions(ctx context.Context, presenter *notificationPresenter
 			operator = nil
 			if !degraded {
 				degraded = true
-				log.Print("desktop question notices: waiting for the local runtime")
+				slog.Info("desktop question notices: waiting for the local runtime", "component", "panel")
 			}
 			if waitForRuntime(ctx, nil) != nil {
 				return

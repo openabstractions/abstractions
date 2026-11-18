@@ -38,10 +38,7 @@ func TestPyTorchOperatorProgramReturnsToItsRecordedPath(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("native operator program proof unavailable")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	oldBytes, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -69,10 +66,7 @@ func TestRetainedPyTorchReleaseImagesAtRecordedPath(t *testing.T) {
 	}
 	oldBytes := pyTorchReadPinned(t, oldPath, "917db2258b236945819a2124d97e9ff895033a2af0f88a04f9752d1fd02a1090")
 	previewBytes := pyTorchReadPinned(t, previewPath, "67de87802fd8c3db1a0a003977733fdf01de88a53460e3a541e38b3031ee77d1")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	standIn, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -100,10 +94,7 @@ func pyTorchReadPinned(t *testing.T, path, digest string) []byte {
 
 func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registration.Verification, scenarios []pyTorchProgramScenario) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
 			// Keep the fixture inside the running test executable's folder. The
@@ -146,7 +137,7 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 			if err != nil {
 				t.Fatal(err)
 			}
-			spec := registry3Candidate(t, pytorchName).Spec
+			spec := registry3Candidate(t, pytorchTestName).Spec
 			spec.Program = program
 			spec.Providers[0].Services = []string{inference.ImageContract}
 			spec.Providers[0].Models = []registration.ScopedModel{{Modality: "image", Model: "oa-pytorch-test"}}
@@ -158,7 +149,7 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 			if err != nil {
 				t.Fatal(err)
 			}
-			initial := pyTorchPendingReview(t, operator, asks.SelfRegisteredNoRequestsKey)
+			initial := pyTorchPendingReview(t, operator, asks.ConnectKey)
 			if initial == nil {
 				t.Fatal("operator registration did not ask the person to Keep")
 			}
@@ -190,7 +181,7 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 					if err != nil || listed.Outcome != legacy.DeclarationListOutcomePage {
 						t.Fatalf("%s registry list: %+v %v", stage, listed, err)
 					}
-					found := slices.IndexFunc(listed.Declarations, func(s legacy.DeclarationState) bool { return s.Declaration.Name == pytorchName })
+					found := slices.IndexFunc(listed.Declarations, func(s legacy.DeclarationState) bool { return s.Declaration.Name == pytorchTestName })
 					if found < 0 || listed.Declarations[found].Declaration.Program != key {
 						t.Fatalf("%s: legacy registry lost the recorded locator: %+v", stage, listed)
 					}
@@ -198,11 +189,13 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 					if state.Restarts != 0 || state.Readiness == legacy.DeclarationReadinessReady {
 						t.Fatalf("%s: inventory-only fixture unexpectedly started its provider: %+v", stage, state)
 					}
-					hosts, err := routes.HostsContext(readCtx, true)
+					hosts, err := routes.WithContext(readCtx).Hosts(true)
 					if err != nil {
 						t.Fatal(err)
 					}
-					routed := slices.ContainsFunc(hosts.Hosts, func(host routerwire.HostState) bool { return host.Host == pytorchName })
+					// A provider whose program is missing stays listed with its
+					// reason; the router never reads it, and it takes no route.
+					routed := slices.ContainsFunc(hosts.Hosts, func(host routerwire.HostState) bool { return host.Host == pytorchTestName && host.Up })
 					// The answer follower commits Keep before publishing the route.
 					// Read its approval after observing publication so an earlier
 					// changed row cannot be paired with the newly active route.
@@ -258,7 +251,7 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 			}
 			missing := read("missing image", false, programMissingReason)
 			if missing.Revision != kept.Revision || missing.Epoch != kept.Epoch ||
-				pyTorchPendingReview(t, operator, asks.ProgramReviewKey) != nil || pyTorchPendingReview(t, operator, asks.SelfRegisteredNoRequestsKey) != nil {
+				pyTorchPendingReview(t, operator, asks.ProgramReviewKey) != nil || pyTorchPendingReview(t, operator, asks.ConnectKey) != nil {
 				t.Fatal("a missing image discarded the original Keep or asked for review", missing)
 			}
 			readFileKey(oldFile)
@@ -310,7 +303,7 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 				t.Fatalf("native question did not identify the current image: %+v", target)
 			}
 			title, body, details, err := asks.ProgramReviewPresentation(slots)
-			if err != nil || title != "Keep allowing Diffusers (pytorchd.exe) to provide services to OpenAbstractions?" || body != review.Text ||
+			if err != nil || title != "Use these changed programs?" || body != review.Text ||
 				body != "Use them only if you updated them yourself." || !strings.Contains(details, "Program: "+key) {
 				t.Fatalf("runtime's changed-program wording: %q / %q / %q (%v)", title, body, details, err)
 			}

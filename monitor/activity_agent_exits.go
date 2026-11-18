@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	wire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -37,6 +39,77 @@ var activityAgentReader = func(ctx context.Context) (activityAgentHistory, error
 	return reader.WithContext(ctx), nil
 }
 
+// activityAgentTitle is the registered title of program.
+var activityAgentTitle = func(ctx context.Context, p *servicePanel, program string) (string, bool) {
+	return p.programTitler(ctx).title(program)
+}
+
+// activityAgentExitAgent is one agent the picker offers.
+type activityAgentExitAgent struct {
+	Name  string `json:"name"`
+	Title string `json:"title"`
+}
+
+// activityAgentExitAgents lists the agents whose kept helper has recorded at
+// least one background run, by the helper's registered title, in catalogue
+// order. A helper that is not kept or whose history does not read is left
+// out with one log line.
+func (p *servicePanel) activityAgentExitAgents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := panelCall(r)
+	defer cancel()
+	agents := []activityAgentExitAgent{}
+	for _, e := range integrations.All() {
+		if e.Application == "" {
+			continue
+		}
+		if title, ok := p.agentWithRuns(ctx, e); ok {
+			agents = append(agents, activityAgentExitAgent{Name: e.Name, Title: title})
+		}
+	}
+	panelJSON(w, map[string]any{"agents": agents})
+}
+
+// agentWithRuns reads e's kept helper history until its first background run
+// record and answers the helper's title.
+func (p *servicePanel) agentWithRuns(ctx context.Context, e integrations.Integration) (string, bool) {
+	image, err := activityAgentHold(ctx, setup.AgentParty(e.Name))
+	if err != nil {
+		return "", false
+	}
+	defer image.Close()
+	reader, err := activityAgentReader(ctx)
+	if err != nil {
+		slog.Warn("background runs of {app} are unread: {cause}", "component", "activity", "app", e.Name, "cause", err)
+		return "", false
+	}
+	program := image.Program()
+	cursor := ""
+	for ctx.Err() == nil {
+		page, err := reader.Read(wire.ApplicationLogTarget{Selection: wire.ApplicationLogSelectionOneApp, Program: program}, cursor, 64, 65536)
+		if err != nil || page.Outcome != wire.HistoryPageOutcomePage {
+			slog.Info("background runs of {app} are unread: {cause}", "component", "activity", "app", e.Name, "cause", err)
+			return "", false
+		}
+		for _, record := range page.Records {
+			if record.Attrs["oa_event"] == "agent.start.exit" {
+				if title, ok := activityAgentTitle(ctx, p, program); ok && title != "" {
+					return title, true
+				}
+				return e.Title, true
+			}
+		}
+		if page.AtEnd || page.Next == "" {
+			return "", false
+		}
+		cursor = page.Next
+	}
+	return "", false
+}
+
 // Read only the selected, currently kept helper through the scoped @2 owner.
 // Its persisted native emitter stamp supplies attribution; record text does not.
 func (p *servicePanel) activityAgentExits(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +124,7 @@ func (p *servicePanel) activityAgentExits(w http.ResponseWriter, r *http.Request
 		return
 	}
 	party := setup.AgentParty(r.URL.Query().Get("agent"))
-	if party != setup.AgentClaude && party != setup.AgentCodex && party != setup.AgentOpenCode {
+	if _, ok := integrations.Named(string(party)); !ok {
 		http.Error(w, "Choose an agent connection", http.StatusBadRequest)
 		return
 	}
@@ -153,14 +226,22 @@ func activityAgentExit(record wire.Record) (activityEvent, bool) {
 	return activityEvent{At: at.UnixMilli(), What: "Background run ended", Result: strings.Join(parts, "; ")}, true
 }
 
-var agentExitActivitySection = oaGroup("agent-exits", "Background agent runs", "How each run of Claude or Codex without a window ended, and what it used.",
-	`<label>Agent <select id="agent-exit-agent"><option value="all">All agents</option><option value="claude">Claude</option><option value="codex">Codex</option></select></label>`,
+// The picker offers the agents with recorded runs, which the script reads.
+var agentExitActivitySection = activityFold("agent-exits", "Background agent runs", "How each agent run without a window ended, and what it used",
+	`<label>Agent <select id="agent-exit-agent"><option value="all">All agents</option></select></label>`,
 	oaStatus("agent-exit-status"),
-	`<div id="agent-exit-results" hidden>` + oaTable("agent-exit-table", "Time", "Agent", "Status") + `</div>`,
+	`<div id="agent-exit-results" hidden>`+oaTable("agent-exit-table", "Time", "Agent", "Status")+`</div>`,
 	`<button id="agent-exit-more" type="button" hidden>Show more</button>`)
 
 const agentExitActivityScript = `
-const agentExitNames={claude:'Claude',codex:'Codex'};
+const agentExitNames={};let agentExitAgentsRead=null;
+function readAgentExitAgents(){
+ if(!agentExitAgentsRead)agentExitAgentsRead=call('/activity/agent-exit-agents').then(r=>{
+  const pick=el('agent-exit-agent');
+  for(const a of (r&&r.agents)||[]){if(agentExitNames[a.name])continue;agentExitNames[a.name]=a.title;const o=document.createElement('option');o.value=a.name;o.textContent=a.title;pick.append(o)}
+ },()=>{agentExitAgentsRead=null;console.warn('Activity could not read the agents with background runs')});
+ return agentExitAgentsRead;
+}
 let agentExitGeneration=0,agentExitExpanded=false,agentExitPages=new Map();
 function agentExitFilter(){return el('agent-exit-agent').value||'all'}
 async function agentExitPage(agent,cursor){
@@ -179,6 +260,7 @@ function agentExitStatus(filter,pages,hasRuns,hasMore){
 }
 async function readAgentExits(more=false){
  const filter=agentExitFilter(),turn=++agentExitGeneration,body=el('agent-exit-table').querySelector('tbody'),results=el('agent-exit-results'),next=el('agent-exit-more');
+ await readAgentExitAgents();
  if(!more){
   agentExitExpanded=false;
   agentExitPages=new Map((filter==='all'?Object.keys(agentExitNames):[filter]).map(agent=>[agent,{events:[],next:''}]));

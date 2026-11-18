@@ -6,11 +6,14 @@ import (
 	"strings"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/openabstractions/abstraction-identity/fileid"
 )
 
 // finalPath is an existing path as the file system resolves it: junctions,
 // symbolic links, 8.3 short names and mapped network drives followed,
-// through the open handle's final name (GetFinalPathNameByHandle).
+// through the open handle's final name (fileid.FinalPath; a name ending in a
+// dot or a space keeps its \\?\ spelling, which reads that file).
 // filepath.EvalSymlinks leaves a junction unresolved, since Go reports a
 // junction as an irregular file. A variable so tests can stand in a mapped
 // drive without creating one.
@@ -26,19 +29,12 @@ var finalPath = func(path string) (string, error) {
 	}
 	//unchecked: the handle carries no data access
 	defer windows.CloseHandle(handle)
-	buf := make([]uint16, windows.MAX_PATH)
-	for {
-		n, err := windows.GetFinalPathNameByHandle(handle, &buf[0], uint32(len(buf)), 0)
-		if err != nil {
-			return "", err
-		}
-		if int(n) < len(buf) {
-			final := windows.UTF16ToString(buf[:n])
-			if rest, ok := strings.CutPrefix(final, `\\?\UNC\`); ok {
-				return `\\` + rest, nil
-			}
-			return strings.TrimPrefix(final, `\\?\`), nil
-		}
-		buf = make([]uint16, n+1)
+	final, err := fileid.FinalPath(handle)
+	if err != nil {
+		return "", err
 	}
+	if rest, ok := strings.CutPrefix(final, `UNC\`); ok {
+		return `\\` + rest, nil
+	}
+	return final, nil
 }

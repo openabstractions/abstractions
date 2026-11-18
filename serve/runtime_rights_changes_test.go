@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -234,9 +235,9 @@ func (g *changeGate) activity(t *testing.T, want int) []map[string]string {
 }
 
 func exitCode(err error) int {
-	var exit *exitError
+	var exit *oasetup.ExitError
 	if errors.As(err, &exit) {
-		return exit.code
+		return exit.Code
 	}
 	return -1
 }
@@ -250,7 +251,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 	bin := probeBinary(t)
 
 	pending, err := g.rights(t, append(g.grantArgs(bin), "--wait", "0s")...)
-	if exitCode(err) != exitWaiting || pending.Outcome != "pending" || pending.Request == "" || pending.Expires == "" {
+	if exitCode(err) != oasetup.ExitWaiting || pending.Outcome != "pending" || pending.Request == "" || pending.Expires == "" {
 		t.Fatalf("an unelevated grant did not wait for the person: %v %+v", err, pending)
 	}
 	if read := g.rule(t, bin); read.Outcome != "unknown" {
@@ -264,7 +265,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 	// questions answer is not an answer path for an unelevated command line.
 	var out, diagnostics bytes.Buffer
 	err = questionsCommand(withRuntimeProgram(t, []string{"answer", pending.Request, "allow", "--endpoint", g.options.endpoint}), &out, &diagnostics)
-	if exitCode(err) != exitRefusedCall || !strings.Contains(err.Error(), "forbidden") {
+	if exitCode(err) != oasetup.ExitRefusedCall || !strings.Contains(err.Error(), "forbidden") {
 		t.Fatalf("the command line answered its own request: %v %s%s", err, out.String(), diagnostics.String())
 	}
 	if read := g.rule(t, bin); read.Outcome != "unknown" {
@@ -276,7 +277,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 
 	// The same request again joins the pending one.
 	joined, err := g.rights(t, append(g.grantArgs(bin), "--wait", "0s")...)
-	if exitCode(err) != exitWaiting || joined.Request != pending.Request {
+	if exitCode(err) != oasetup.ExitWaiting || joined.Request != pending.Request {
 		t.Fatalf("a repeated request made a second question: %v %+v", err, joined)
 	}
 
@@ -305,13 +306,13 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 
 	// Not now changes nothing: a revoke the person refuses leaves the rule.
 	revoke, err := g.rights(t, "revoke", "--program", bin, "--action", host.JobSubmitAction, "--resource", host.JobKindResource("download"), "--wait", "0s")
-	if exitCode(err) != exitWaiting || revoke.Outcome != "pending" {
+	if exitCode(err) != oasetup.ExitWaiting || revoke.Outcome != "pending" {
 		t.Fatalf("an unelevated revoke: %v %+v", err, revoke)
 	}
 	g.asPanel(t, revoke.Request, "not_now")
 	follow.Reset()
 	err = g.command(t, []string{"requests", "--follow", revoke.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
-	if exitCode(err) != exitRefusedCall || !strings.Contains(follow.String(), `"refused"`) {
+	if exitCode(err) != oasetup.ExitRefusedCall || !strings.Contains(follow.String(), `"refused"`) {
 		t.Fatalf("a refused revoke: %v %s", err, follow.String())
 	}
 	if read := g.rule(t, bin); read.Outcome != "found" {
@@ -352,7 +353,7 @@ func TestElevatedCommandLineIsExemptUntilTheSwitchIsOff(t *testing.T) {
 		t.Fatalf("switching elevated-callers off: %v %+v", err, off)
 	}
 	pending, err := g.rights(t, "revoke", "--program", bin, "--action", host.JobSubmitAction, "--resource", host.JobKindResource("download"), "--wait", "0s")
-	if exitCode(err) != exitWaiting || pending.Outcome != "pending" {
+	if exitCode(err) != oasetup.ExitWaiting || pending.Outcome != "pending" {
 		t.Fatalf("with the switch off, an elevated revoke did not ask: %v %+v", err, pending)
 	}
 	if read := g.rule(t, bin); read.Outcome != "found" {
@@ -370,12 +371,12 @@ func TestUnansweredChangeRequestExpires(t *testing.T) {
 	bin := probeBinary(t)
 
 	pending, err := g.rights(t, append(g.grantArgs(bin), "--wait", "0s")...)
-	if exitCode(err) != exitWaiting || pending.Outcome != "pending" {
+	if exitCode(err) != oasetup.ExitWaiting || pending.Outcome != "pending" {
 		t.Fatalf("an unelevated grant: %v %+v", err, pending)
 	}
 	var follow, diagnostics bytes.Buffer
 	err = g.command(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
-	if exitCode(err) != exitRefusedCall || !strings.Contains(follow.String(), `"expired"`) {
+	if exitCode(err) != oasetup.ExitRefusedCall || !strings.Contains(follow.String(), `"expired"`) {
 		t.Fatalf("an unanswered request did not expire: %v %s", err, follow.String())
 	}
 	if decision := g.asPanel(t, pending.Request, "allow"); decision.Outcome == askclient.OperatorDecisionOutcomeAnswered {
@@ -416,7 +417,7 @@ func TestPersonRepeatedAnswerIsWritten(t *testing.T) {
 					}
 					return
 				}
-				if exitCode(err) != exitWaiting || applied.Outcome != "pending" {
+				if exitCode(err) != oasetup.ExitWaiting || applied.Outcome != "pending" {
 					t.Fatalf("the grant did not ask: %v %+v", err, applied)
 				}
 				if decision := g.asPanel(t, applied.Request, "allow"); decision.Outcome != askclient.OperatorDecisionOutcomeAnswered {

@@ -90,6 +90,14 @@ inline constexpr bool operator!=(ChoiceAckOutcome value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, ChoiceAckOutcome value)
 inline constexpr bool operator!=(std::string_view name, ChoiceAckOutcome value)
 inline const std::vector<std::string> kChoiceAckOutcomeNames
+enum class ActionApprovalKind {OutsideFolder, RepeatedCall, Other}
+inline constexpr std::string_view wire_name(ActionApprovalKind value)
+inline std::optional<ActionApprovalKind> parse_action_approval_kind(std::string_view name)
+inline constexpr bool operator==(ActionApprovalKind value, std::string_view name)
+inline constexpr bool operator!=(ActionApprovalKind value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, ActionApprovalKind value)
+inline constexpr bool operator!=(std::string_view name, ActionApprovalKind value)
+inline const std::vector<std::string> kActionApprovalKindNames
 enum class ChoiceDecisionOutcome {Answered, Dismissed, Expired, Gone, Unknown, Conflict, Invalid, Forbidden, Unavailable}
 inline constexpr std::string_view wire_name(ChoiceDecisionOutcome value)
 inline std::optional<ChoiceDecisionOutcome> parse_choice_decision_outcome(std::string_view name)
@@ -130,6 +138,22 @@ inline constexpr bool operator!=(PermissionOutcome value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, PermissionOutcome value)
 inline constexpr bool operator!=(std::string_view name, PermissionOutcome value)
 inline const std::vector<std::string> kPermissionOutcomeNames
+enum class OwnQuestionState {Pending, Allowed, Refused, Never, Expired, None, Changed}
+inline constexpr std::string_view wire_name(OwnQuestionState value)
+inline std::optional<OwnQuestionState> parse_own_question_state(std::string_view name)
+inline constexpr bool operator==(OwnQuestionState value, std::string_view name)
+inline constexpr bool operator!=(OwnQuestionState value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, OwnQuestionState value)
+inline constexpr bool operator!=(std::string_view name, OwnQuestionState value)
+inline const std::vector<std::string> kOwnQuestionStateNames
+enum class OwnQuestionOutcome {Page, Invalid, Forbidden, Unavailable}
+inline constexpr std::string_view wire_name(OwnQuestionOutcome value)
+inline std::optional<OwnQuestionOutcome> parse_own_question_outcome(std::string_view name)
+inline constexpr bool operator==(OwnQuestionOutcome value, std::string_view name)
+inline constexpr bool operator!=(OwnQuestionOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, OwnQuestionOutcome value)
+inline constexpr bool operator!=(std::string_view name, OwnQuestionOutcome value)
+inline const std::vector<std::string> kOwnQuestionOutcomeNames
 enum class NotificationActivation {App, OpenActivity}
 inline constexpr std::string_view wire_name(NotificationActivation value)
 inline std::optional<NotificationActivation> parse_notification_activation(std::string_view name)
@@ -340,6 +364,26 @@ struct ChoiceObservation
   std::optional<ChoiceAnswer> answer
 struct ChoiceAcknowledgement
   ChoiceAckOutcome outcome
+struct ActionApproval
+  ActionApprovalKind kind
+  std::string tool
+  std::vector<std::string> targets
+  std::string call
+  std::string context
+  bool subagent
+struct AnswerableActionApproval
+  std::string id
+  std::string asker
+  std::string context
+  std::int64_t pending_until_ms
+  std::vector<ChoiceOption> options
+  std::optional<ActionApproval> action
+  bool wake
+struct AnswerableActionApprovalPage
+  OperatorPageOutcome outcome
+  std::vector<AnswerableActionApproval> approvals
+  std::string next
+  bool complete
 struct ChoiceRecord
   std::string id
   std::string asker
@@ -446,6 +490,14 @@ struct TypedPermissionDetails
 struct PendingQuestion
   PermissionObservation observation
   std::int64_t pending_until_ms
+struct OwnQuestion
+  std::string id
+  OwnQuestionState state
+  std::int64_t pending_until_ms
+struct OwnQuestionPage
+  OwnQuestionOutcome outcome
+  std::vector<OwnQuestion> questions
+  std::string next
 struct NotificationAction
   std::string id
   std::string title
@@ -598,6 +650,12 @@ inline std::string to_json(const ChoiceObservation& v)
 inline ChoiceObservation from_json<ChoiceObservation>(std::string_view data)
 inline std::string to_json(const ChoiceAcknowledgement& v)
 inline ChoiceAcknowledgement from_json<ChoiceAcknowledgement>(std::string_view data)
+inline std::string to_json(const ActionApproval& v)
+inline ActionApproval from_json<ActionApproval>(std::string_view data)
+inline std::string to_json(const AnswerableActionApproval& v)
+inline AnswerableActionApproval from_json<AnswerableActionApproval>(std::string_view data)
+inline std::string to_json(const AnswerableActionApprovalPage& v)
+inline AnswerableActionApprovalPage from_json<AnswerableActionApprovalPage>(std::string_view data)
 inline std::string to_json(const ChoiceRecord& v)
 inline ChoiceRecord from_json<ChoiceRecord>(std::string_view data)
 inline std::string to_json(const ChoicePage& v)
@@ -630,6 +688,10 @@ inline std::string to_json(const TypedPermissionDetails& v)
 inline TypedPermissionDetails from_json<TypedPermissionDetails>(std::string_view data)
 inline std::string to_json(const PendingQuestion& v)
 inline PendingQuestion from_json<PendingQuestion>(std::string_view data)
+inline std::string to_json(const OwnQuestion& v)
+inline OwnQuestion from_json<OwnQuestion>(std::string_view data)
+inline std::string to_json(const OwnQuestionPage& v)
+inline OwnQuestionPage from_json<OwnQuestionPage>(std::string_view data)
 inline std::string to_json(const PermissionDisplaySelection& v)
 inline PermissionDisplaySelection from_json<PermissionDisplaySelection>(std::string_view data)
 inline std::string to_json(const PermissionDisplay& v)
@@ -690,6 +752,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct QuestionApplication
   virtual QuestionObservation ask(const ApplicationQuestion& question)
   virtual QuestionObservation observe(const std::string& request_key, const std::int64_t& wait_ms)
@@ -742,6 +809,18 @@ template<class Transport>struct QuestionOperatorClient : QuestionOperator
   AnswerEntryPage list_answers(const std::string& cursor, const std::int64_t& limit) override
   OccurrenceChangePage observe(const std::string& cursor, const std::int64_t& wait_ms) override
   auto observe_pages(const std::string& cursor, const std::int64_t& wait_ms)
+  auto list_answer_contents_pages(const std::int64_t& limit)
+  auto list_answer_contents_items(const std::int64_t& limit)
+  std::vector<AnswerContent> list_answer_contents_all(const std::int64_t& limit)
+  auto list_choices_pages(const std::int64_t& limit)
+  auto list_choices_items(const std::int64_t& limit)
+  std::vector<ChoiceRecord> list_choices_all(const std::int64_t& limit)
+  auto list_questions_pages(const std::int64_t& limit)
+  auto list_questions_items(const std::int64_t& limit)
+  std::vector<RecordMetadata> list_questions_all(const std::int64_t& limit)
+  auto list_answers_pages(const std::int64_t& limit)
+  auto list_answers_items(const std::int64_t& limit)
+  std::vector<AnswerEntry> list_answers_all(const std::int64_t& limit)
 struct QuestionOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -759,6 +838,7 @@ struct ChoiceApplication
   virtual ChoiceDecision answer(const RequestRef& request_ref, const std::string& option, const bool& if_pending)
   virtual ChoiceDecision dismiss(const RequestRef& request_ref)
   virtual ChoiceObservation share_choice(const ChoiceRequest& request, const std::vector<std::string>& assistant_options)
+  virtual ChoiceObservation ask_action_approval(const RequestRef& request_ref, const std::int64_t& pending_until_ms, const ActionApproval& action)
   virtual ChoiceAcknowledgement acknowledge(const RequestRef& request_ref, const ChoiceAnswer& answer)
 template<class Transport>struct ChoiceApplicationClient : ChoiceApplication
   Transport& transport_
@@ -767,6 +847,7 @@ template<class Transport>struct ChoiceApplicationClient : ChoiceApplication
   ChoiceDecision answer(const RequestRef& request_ref, const std::string& option, const bool& if_pending) override
   ChoiceDecision dismiss(const RequestRef& request_ref) override
   ChoiceObservation share_choice(const ChoiceRequest& request, const std::vector<std::string>& assistant_options) override
+  ChoiceObservation ask_action_approval(const RequestRef& request_ref, const std::int64_t& pending_until_ms, const ActionApproval& action) override
   ChoiceAcknowledgement acknowledge(const RequestRef& request_ref, const ChoiceAnswer& answer) override
 struct ChoiceApplicationService
   inline static constexpr std::string_view kWireName
@@ -784,6 +865,8 @@ struct QuestionResponder
   virtual ResponderDecision answer(const std::string& id, const std::string& option)
   virtual AnswerableChoicePage list_choices(const std::string& cursor, const std::int64_t& limit)
   virtual::abstraction::rights::api::Decision request_answering()
+  virtual AnswerableActionApprovalPage list_action_approvals(const std::string& context, const std::string& cursor, const std::int64_t& limit)
+  virtual ChoiceDecision answer_action_approval(const std::string& context, const std::string& id, const std::string& option)
   virtual ChoiceDecision answer_choice(const std::string& id, const std::string& option)
 template<class Transport>struct QuestionResponderClient : QuestionResponder
   Transport& transport_
@@ -791,7 +874,18 @@ template<class Transport>struct QuestionResponderClient : QuestionResponder
   ResponderDecision answer(const std::string& id, const std::string& option) override
   AnswerableChoicePage list_choices(const std::string& cursor, const std::int64_t& limit) override
   ::abstraction::rights::api::Decision request_answering() override
+  AnswerableActionApprovalPage list_action_approvals(const std::string& context, const std::string& cursor, const std::int64_t& limit) override
+  ChoiceDecision answer_action_approval(const std::string& context, const std::string& id, const std::string& option) override
   ChoiceDecision answer_choice(const std::string& id, const std::string& option) override
+  auto list_answerable_pages(const std::int64_t& limit)
+  auto list_answerable_items(const std::int64_t& limit)
+  std::vector<RecordMetadata> list_answerable_all(const std::int64_t& limit)
+  auto list_choices_pages(const std::int64_t& limit)
+  auto list_choices_items(const std::int64_t& limit)
+  std::vector<AnswerableChoice> list_choices_all(const std::int64_t& limit)
+  auto list_action_approvals_pages(const std::string& context, const std::int64_t& limit)
+  auto list_action_approvals_items(const std::string& context, const std::int64_t& limit)
+  std::vector<AnswerableActionApproval> list_action_approvals_all(const std::string& context, const std::int64_t& limit)
 struct QuestionResponderService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -806,12 +900,15 @@ struct QuestionResponderDispatcher : FrameWriter, FrameExchanger
 struct PermissionApplication
   virtual PermissionObservation request(const PermissionIntent& request)
   virtual PermissionObservation observe(const std::string& request_key, const std::int64_t& wait_ms)
+  virtual OwnQuestionPage observe_own_questions(const std::string& cursor, const std::int64_t& wait_ms, const std::string& question)
   virtual PendingQuestion observe_question(const std::string& id, const std::int64_t& wait_ms)
 template<class Transport>struct PermissionApplicationClient : PermissionApplication
   Transport& transport_
   PermissionObservation request(const PermissionIntent& request) override
   PermissionObservation observe(const std::string& request_key, const std::int64_t& wait_ms) override
+  OwnQuestionPage observe_own_questions(const std::string& cursor, const std::int64_t& wait_ms, const std::string& question) override
   PendingQuestion observe_question(const std::string& id, const std::int64_t& wait_ms) override
+  auto observe_own_questions_pages(const std::string& cursor, const std::int64_t& wait_ms, const std::string& question)
 struct PermissionApplicationService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -832,6 +929,9 @@ template<class Transport>struct PermissionOperatorClient : PermissionOperator
   OperatorPage list_permissions(const std::string& cursor, const std::int64_t& limit) override
   TypedPermissionDetails read_permission_details(const std::string& id) override
   OperatorDecision answer_permission_if_pending(const std::string& id, const std::string& option) override
+  auto list_permissions_pages(const std::int64_t& limit)
+  auto list_permissions_items(const std::int64_t& limit)
+  std::vector<RecordMetadata> list_permissions_all(const std::int64_t& limit)
 struct PermissionOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -883,6 +983,12 @@ template<class Transport>struct NotificationOperatorClient : NotificationOperato
   NotifierPage list_notifiers(const std::string& cursor, const std::int64_t& limit) override
   NotificationChangePage observe(const std::string& cursor, const std::int64_t& wait_ms) override
   auto observe_pages(const std::string& cursor, const std::int64_t& wait_ms)
+  auto list_notifications_pages(const std::int64_t& limit)
+  auto list_notifications_items(const std::int64_t& limit)
+  std::vector<NotificationRecord> list_notifications_all(const std::int64_t& limit)
+  auto list_notifiers_pages(const std::int64_t& limit)
+  auto list_notifiers_items(const std::int64_t& limit)
+  std::vector<NotifierCount> list_notifiers_all(const std::int64_t& limit)
 struct NotificationOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -946,6 +1052,12 @@ inline std::string encode_choice_observation(const ChoiceObservation& v)
 inline ChoiceObservation decode_choice_observation(std::string_view in)
 inline std::string encode_choice_acknowledgement(const ChoiceAcknowledgement& v)
 inline ChoiceAcknowledgement decode_choice_acknowledgement(std::string_view in)
+inline std::string encode_action_approval(const ActionApproval& v)
+inline ActionApproval decode_action_approval(std::string_view in)
+inline std::string encode_answerable_action_approval(const AnswerableActionApproval& v)
+inline AnswerableActionApproval decode_answerable_action_approval(std::string_view in)
+inline std::string encode_answerable_action_approval_page(const AnswerableActionApprovalPage& v)
+inline AnswerableActionApprovalPage decode_answerable_action_approval_page(std::string_view in)
 inline std::string encode_choice_record(const ChoiceRecord& v)
 inline ChoiceRecord decode_choice_record(std::string_view in)
 inline std::string encode_choice_page(const ChoicePage& v)
@@ -978,6 +1090,10 @@ inline std::string encode_typed_permission_details(const TypedPermissionDetails&
 inline TypedPermissionDetails decode_typed_permission_details(std::string_view in)
 inline std::string encode_pending_question(const PendingQuestion& v)
 inline PendingQuestion decode_pending_question(std::string_view in)
+inline std::string encode_own_question(const OwnQuestion& v)
+inline OwnQuestion decode_own_question(std::string_view in)
+inline std::string encode_own_question_page(const OwnQuestionPage& v)
+inline OwnQuestionPage decode_own_question_page(std::string_view in)
 inline std::string encode_permission_display_selection(const PermissionDisplaySelection& v)
 inline PermissionDisplaySelection decode_permission_display_selection(std::string_view in)
 inline std::string encode_permission_display(const PermissionDisplay& v)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 )
 
@@ -26,7 +27,7 @@ func (d *applicationDirectory) carryMovedChatsLocked(ctx context.Context, name s
 			from = e.mark.Program
 		}
 	}
-	if from == "" || samePrograms(from, f.Source.Program) {
+	if from == "" || oasetup.SamePrograms(from, f.Source.Program) {
 		return nil
 	}
 	return d.carryChatsFor(ctx, name, from, f.Source.Program)

@@ -174,7 +174,8 @@ type panelNavItem struct {
 // EA18, History E81C, Download E896, Devices E772, Cloud E753, ReportDocument
 // E9F9, Permissions (a key) E8D7, Setting E713.
 var panelNavItems = []panelNavItem{
-	{ID: "status", Label: "Apps", Path: "/", Group: "main", Icon: iconStatus, Segoe: "E71D", SF: "square.grid.2x2", Words: "Catalog add app install connect"},
+	{ID: "status", Label: "Apps", Path: "/", Group: "main", Icon: iconStatus, Segoe: "E71D", SF: "square.grid.2x2", Words: "app connect"},
+	{ID: "catalog", Label: "Catalog", Path: "/catalog", Group: "main", Icon: iconCatalog, Segoe: "E719", SF: "bag", Words: "add install get integration engine"},
 	{ID: "work", Label: "Activity", Path: "/work", Group: "main", Icon: iconWork, Segoe: "E81C", SF: "clock.arrow.circlepath"},
 	{ID: "downloads", Label: "Downloads", Path: "/downloads", Group: "main", Icon: iconDownloads, Segoe: "E896", SF: "arrow.down.circle"},
 	{ID: "card", Label: "Device", Path: "/card", Group: "main", Icon: iconCard, Segoe: "E772", SF: "memorychip"},
@@ -196,7 +197,6 @@ const navBadgeID = "rights"
 var navAliases = map[string]string{
 	"/get-started": "/setup",
 	"/apps":        "/",
-	"/catalog":     "/",
 	"/models":      "/inference",
 	"/permissions": "/rights",
 	"/activity":    "/work",
@@ -276,6 +276,7 @@ func redirectAlias(target string) http.HandlerFunc {
 // 24x24 glyphs, one per nav item, rendered on colored tiles by panel.css.
 const (
 	iconSetup       = `<path d="M12 2l2.9 6.6 7.1.6-5.4 4.7 1.6 7L12 17.2 5.8 20.9l1.6-7L2 9.2l7.1-.6L12 2z"/>`
+	iconCatalog     = `<path d="M7 7V6a5 5 0 0110 0v1h3a1 1 0 011 1l-1 12a2 2 0 01-2 2H6a2 2 0 01-2-2L3 8a1 1 0 011-1h3zm2 0h6V6a3 3 0 00-6 0v1z"/>`
 	iconStatus      = `<path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-1.2 14.6l-4.4-4.4 1.4-1.4 3 3 6-6 1.4 1.4-7.4 7.4z"/>`
 	iconWork        = `<path d="M10 4h4a2 2 0 012 2v1h3a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9a2 2 0 012-2h3V6a2 2 0 012-2zm0 3h4V6h-4v1zM5 9v9h14V9H5z"/>`
 	iconDownloads   = `<path d="M11 3h2v9.17l3.59-3.58L18 10l-6 6-6-6 1.41-1.41L11 12.17V3zM4 18h16v2H4z"/>`
@@ -303,10 +304,12 @@ type navSection struct {
 var (
 	navSectionsOnce sync.Once
 	navSectionsByID map[string][]navSection
-	sectionHeading  = regexp.MustCompile(`(?s)<section id="([A-Za-z0-9_-]+)"([^>]*)>\s*<h2[^>]*>(.*?)</h2>`)
-	sectionRowText  = regexp.MustCompile(`(?s)<span class="oa-row-label">(.*?)</span>|<summary>(.*?)<span`)
-	markupTag       = regexp.MustCompile(`(?s)<[^>]*>`)
-	hiddenAttr      = regexp.MustCompile(`\bhidden\b`)
+	// A section is titled by its heading, or, as Activity's lists are, by
+	// the label of the expander row it opens with.
+	sectionHeading = regexp.MustCompile(`(?s)<section id="([A-Za-z0-9_-]+)"([^>]*)>\s*(?:<h2[^>]*>(.*?)</h2>|<details class="oa-expander"><summary>(?:<span class="oa-row-text"><span class="oa-row-label">)?([^<]*)<)`)
+	sectionRowText = regexp.MustCompile(`(?s)<span class="oa-row-label">(.*?)</span>|<summary>(.*?)<span`)
+	markupTag      = regexp.MustCompile(`(?s)<[^>]*>`)
+	hiddenAttr     = regexp.MustCompile(`\bhidden\b`)
 )
 
 // navSectionKeywords names what a section holds when its rows are drawn by
@@ -318,7 +321,6 @@ var navSectionKeywords = map[string]string{
 	"registry#hosts-section":      "budget spend spending cost tokens model server",
 	"work#account-work":           "job jobs download downloads queue",
 	"downloads#downloads":         "download queue pause resume",
-	"work#timeline":               "log history",
 	"settings#settings":           "folders locations disk space download",
 	"card#holders":                "GPU graphics memory VRAM",
 	"storage#storage-section":     "storage cache disk space temporary files",
@@ -355,7 +357,12 @@ func navSections() map[string][]navSection {
 				if hiddenAttr.MatchString(fragment[at[4]:at[5]]) {
 					continue
 				}
-				title := plainText(fragment[at[6]:at[7]])
+				title := ""
+				if at[6] >= 0 {
+					title = plainText(fragment[at[6]:at[7]])
+				} else if at[8] >= 0 {
+					title = plainText(fragment[at[8]:at[9]])
+				}
 				if title == "" {
 					continue
 				}
@@ -687,10 +694,10 @@ func panelPage(r *http.Request, key, active, title, fragment string) string {
 // runtimeBanner is the page's one runtime-down sentence (owner, 2026-11-09:
 // "Show one runtime-down sentence per Panel page"). It is the Apps health
 // banner's shape: the first sentence as the row's label, the second as its
-// caption, and Check again as its one action, since the Panel has no way to
+// caption, and Try again as its one action, since the Panel has no way to
 // start the runtime. runtimeScript shows it while the runtime is down.
 const runtimeBanner = `<div id="oa-runtime" hidden><div class="oa-row"><div class="oa-row-text"><span class="oa-row-label" id="oa-runtime-label">OpenAbstractions is not running</span><span class="oa-row-caption" id="oa-runtime-caption">Open OpenAbstractions from the Start menu, then check again</span></div>` +
-	`<div class="oa-row-control"><button id="oa-runtime-retry">Check again</button></div>` +
+	`<div class="oa-row-control"><button id="oa-runtime-retry">Try again</button></div>` +
 	`<p class="oa-status" id="oa-runtime-status" role="status" aria-live="polite" data-state="idle"></p></div></div>`
 
 // runtimeEcho marks element, a read-status line or row that holds nothing
@@ -778,17 +785,20 @@ function oaRuntimeMark(down){
 }
 // oaRuntimeCheck reads /runtime once at a time: an error in its answer is a
 // runtime that is not running (the Apps banner's reading). A Panel that does
-// not answer changes nothing here.
-function oaRuntimeCheck(){
+// not answer changes nothing here. start sends the check as a POST, which
+// starts the installed runtime when it is down; the arrival check and Check
+// again send it. A start that failed puts its reason in oa-runtime-status.
+function oaRuntimeCheck(start){
  if(oaRuntimeState.checking)return oaRuntimeState.checking;
  if(typeof fetch!=='function')return Promise.resolve(null);
  var key=new URLSearchParams(location.search).get('k')||'';
  var done=function(v){
   oaRuntimeState.checking=null;
-  if(v&&typeof v==='object'){var was=oaRuntimeState.down;oaRuntimeMark(!!v.error);if(!v.error&&!was&&oaRuntimeState.quiet>0)oaRuntimeBack(false)}
+  if(v&&typeof v==='object'){var was=oaRuntimeState.down;oaRuntimeMark(!!v.error);if(!v.error&&!was&&oaRuntimeState.quiet>0)oaRuntimeBack(false);
+   if(v.error&&v.start&&typeof oaSetStatus==='function')oaSetStatus('oa-runtime-status','error',String(v.start))}
   return v;
  };
- oaRuntimeState.checking=fetch('/runtime',{headers:{'X-Panel-Key':key}}).then(function(r){return r&&r.ok?r.json():null}).then(done,function(){return done(null)});
+ oaRuntimeState.checking=fetch('/runtime',start?{method:'POST',headers:{'X-Panel-Key':key}}:{headers:{'X-Panel-Key':key}}).then(function(r){return r&&r.ok?r.json():null}).then(done,function(){return done(null)});
  return oaRuntimeState.checking;
 }
 // oaRuntimeSuspect is a section's report of runtime_unavailable: the check
@@ -798,12 +808,12 @@ function oaRuntimeSuspect(){if(!oaRuntimeState.down)oaRuntimeCheck()}
 // decides whether the banner shows; oaReady and readyScript mark the page
 // settled through it.
 function oaAfterRuntimeCheck(fn){var first=oaRuntimeState.first;if(first&&typeof first.then==='function')first.then(fn,fn);else fn()}
-oaRuntimeState.first=oaRuntimeCheck();
+oaRuntimeState.first=oaRuntimeCheck(true);
 (function(){
  function bind(){
   oaRuntimeShow();
   var retry=document.getElementById('oa-runtime-retry');if(!retry)return;
-  retry.onclick=function(){return oaRuntimeCheck().then(function(){if(oaRuntimeState.down)oaSetStatus('oa-runtime-status','idle','Checked '+oaLocalTime(new Date())+'; still not running.')})};
+  retry.onclick=function(){return oaRuntimeCheck(true).then(function(v){if(oaRuntimeState.down&&!(v&&v.start))oaSetStatus('oa-runtime-status','idle','Checked '+oaLocalTime(new Date())+'; still not running.')})};
  }
  if(document.readyState==='loading'&&typeof document.addEventListener==='function')document.addEventListener('DOMContentLoaded',bind);else bind();
  if(typeof document.addEventListener==='function')document.addEventListener('visibilitychange',function(){if(oaRuntimeState.down&&document.visibilityState!=='hidden')oaRuntimeCheck()});
@@ -1155,7 +1165,7 @@ function oaResourceLabel(resource){
  var title=function(name){name=name.replace(/-[0-9a-f]{4,}$/,'');if(Object.prototype.hasOwnProperty.call(oaSourceTitles,name)&&oaSourceTitles[name])return oaSourceTitles[name];var words=name.replace(/[-_.]+/g,' ');return Object.prototype.hasOwnProperty.call(oaResourceTitles,name)&&oaResourceTitles[name]?oaResourceTitles[name]:words.charAt(0).toUpperCase()+words.slice(1)};
  var store=/^store:([a-z0-9][a-z0-9_.-]*)$/.exec(resource);
  if(store)return title(store[1])+' models';
- if(resource==='awake')return 'Keeping this device awake';
+ if(resource==='awake')return 'Keeping this PC awake';
  // A config key reads as its Settings label (panelSettingLabels).
  if(typeof oaSettingLabels==='object'&&oaSettingLabels&&Object.prototype.hasOwnProperty.call(oaSettingLabels,resource))return oaSettingLabels[resource];
  if(/^[a-z][a-z0-9_.-]*$/.test(resource))return title(resource);
@@ -1183,9 +1193,9 @@ function oaResourceLabel(resource){
 function oaHostState(up){return up?'Up':'Not reachable'}
 // oaIntegrationLine is an integration's state line (setup_integrations.go)
 // in the one set of words Catalog and Apps both show: Needs attention with
-// its reason, Connected or Not connected to OpenAbstractions, or Not
+// its reason, Connected or Not turned on yet, or Not
 // installed (agent-ux 2026-11-22).
-function oaIntegrationLine(g){if(!g)return '';if(g.attention&&!g.connected)return 'Needs attention · '+g.attention;if(g.connected)return 'Connected to OpenAbstractions';return g.state==='get'?'Not installed':'Not connected to OpenAbstractions'}
+function oaIntegrationLine(g){if(!g)return '';if(g.attention&&!g.connected)return 'Needs attention · '+g.attention;if(g.connected)return 'Connected to OpenAbstractions';return g.state==='get'?'Not installed':'Not turned on yet'}
 function oaIntegrationNeedsAttention(g){return !!(g&&g.attention&&!g.connected)}
 // oaRuleWords is one saved permission in the words an app's page and the
 // Permissions page both show (agent-ux 2026-11-22): a label that says what
@@ -1195,7 +1205,7 @@ function oaIntegrationNeedsAttention(g){return !!(g&&g.attention&&!g.connected)}
 function oaHoldLabel(resource){
  var card=/^card:(\d+)$/.exec(resource);
  if(card)return Number(card[1])>0?'Use graphics card '+(Number(card[1])+1):'Use the graphics card';
- if(resource==='awake')return 'Keep this computer awake';
+ if(resource==='awake')return 'Keep this PC awake';
  if(resource==='memory')return 'Use memory';
  return 'Use '+oaResourceLabel(resource);
 }
@@ -1310,7 +1320,7 @@ function oaModelWords(id){
   if(/^\d+(?:\.\d+)?[bmk]$|^a\d+(?:\.\d+)?b$/.test(w))return w.toUpperCase();
   if(/^(?:i?q\d[a-z0-9_]*|f16|f32|bf16|fp16|fp8|int4|int8|awq|gptq|gguf|onnx|mlx|npu\d*|gpu|cpu)$/.test(w))return w.toUpperCase();
   if(i>0)return w.replace(/_/g,' ');
-  if(w==='whisper.cpp')return 'Whisper';
+  w=w.replace(/\.cpp$/,'');
   var m=/^([a-z]+)(.*)$/.exec(w);if(!m)return w.replace(/_/g,' ');
   var family=has(m[1])?oaModelFamilies[m[1]]:m[1].charAt(0).toUpperCase()+m[1].slice(1);
   if(family==='FLUX'&&/^\d$/.test(m[2]))return 'FLUX.'+m[2];
@@ -1345,8 +1355,9 @@ function oaBytesOf(done,total){var t=Math.max(0,Number(total)||0),unit=oaByteUni
 // with no amount is left out; a missing total draws the parts alone.
 // oaOutcome is an outcome in one plain sentence. An outcome the
 // table does not know, or a missing one, reads as the thing that could
-// not be read and writes a console line.
-function oaOutcome(table,o,what){if(table&&table[o])return table[o];console.warn(what+': unknown answer '+String(o));return what+' could not be read. Nothing is assumed.'}
+// not be read and writes one Panel log line per thing and word.
+var oaOutcomeLogged={};
+function oaOutcome(table,o,what){if(table&&table[o])return table[o];const word=what+': unknown answer '+String(o);console.warn(word);if(!oaOutcomeLogged[word]){oaOutcomeLogged[word]=true;if(typeof oaReportPanelFailure==='function')oaReportPanelFailure(what,word)}return what+' could not be read. Nothing is assumed.'}
 function oaMeter(parts,total){
  var box=document.createElement('div'),bar=document.createElement('div'),legend=document.createElement('div'),t=Math.max(0,Number(total)||0),used=0,list=[];
  box.className='oa-meter';bar.className='oa-meter-bar';legend.className='oa-meter-legend';
@@ -1378,7 +1389,7 @@ function oaRegisteredApps(){
  if(oaRegisteredRead)return oaRegisteredRead;
  try{
   var key=new URLSearchParams(location.search).get('k');
-  oaRegisteredRead=fetch('/apps/registrations?source=applications&wait_ms=0',{headers:{'X-Panel-Key':key}}).then(function(r){
+  oaRegisteredRead=fetch('/apps/registrations?source=applications&wait_ms=0&rules=1',{headers:{'X-Panel-Key':key}}).then(function(r){
    if(!r.ok)throw Error('registrations '+r.status);return r.json();
   }).then(function(page){
    var apps=[],entries=page&&page.entries||[];
@@ -1466,7 +1477,7 @@ function oaAccountChooser(selectId,inputId,selfAccount,selfAccountName){
  return {rebuild:rebuild};
 }
 // oaStartAgain is the runtime-down banner's caption: where a person opens
-// OpenAbstractions on this platform, then Check again.
+// OpenAbstractions on this platform, then Try again.
 function oaStartAgain(){var root=typeof document!=='undefined'&&document.documentElement,mac=!!(root&&root.getAttribute&&root.getAttribute('data-platform')==='macos');return 'Open OpenAbstractions from '+(mac?'Applications':'the Start menu')+', then check again'}
 function oaPlain(text){
  var t=text==null?'':String(text);var lower=t.toLowerCase();var line;
@@ -1478,6 +1489,9 @@ function oaPlain(text){
  }else if(lower.indexOf('forbidden')!==-1||lower.indexOf('not permitted')!==-1||lower.indexOf('no rule')!==-1){
   line='OpenAbstractions did not permit this Panel to do this; nothing was changed.';
   var rule=oaRuleName(t);if(rule)line+=' It needs the “'+oaActionPhrase(rule)+'” permission.';
+ }else if(lower.indexOf('deadline exceeded')!==-1||lower.indexOf('timed out')!==-1){
+  // A wait ran out before OpenAbstractions answered.
+  line='OpenAbstractions took too long to answer. Try again.';
  }else if(lower.indexOf('integration update stopped')!==-1&&lower.indexOf('share access flags')!==-1){
   line='The connection helper is still in use. Fully quit the agent and close other connection setup windows, then check again. Recovery files were preserved.';
  }else if(lower.trim()==='incompatible'||lower.indexOf('service resolution: incompatible')!==-1||(lower.indexOf('incompatible')!==-1&&oaContractName(t))){
@@ -1678,13 +1692,9 @@ function oaShowResult(id,line,raw,title){
 }
 </script>`
 
-// panelPageRegistry lists every Panel page script by its registration name.
-var panelPageRegistry = map[string]string{
-	"status": servicePage, "work": workPage, "downloads": downloadsPage, "card": cardPage,
-	"rights": rightsPage, "setup": setupPage, "inference": inferencePage, "storage": storagePage,
-	"registry": registryPage, "logs": logsPage, "machines": machinesPage, "credentials-page": credentialsPage,
-	"settings": settingsPage, "explore": explorePage,
-}
+// panelPageRegistry holds every Panel page script by its registration name,
+// as the route table registers it through panelHTMLPage.
+var panelPageRegistry = map[string]string{}
 
 var panelPageRegistryMu sync.Mutex
 
@@ -1696,8 +1706,14 @@ func registerPanelPage(active, fragment string) {
 	panelPageRegistry[active] = fragment
 }
 
-// panelPages returns a copy of every registered page script by name.
+// panelRoutesRead builds the route table once, so that every page it serves
+// is registered.
+var panelRoutesRead sync.Once
+
+// panelPages returns a copy of every page script the route table serves, by
+// name.
 func panelPages() map[string]string {
+	panelRoutesRead.Do(func() { (&servicePanel{}).routes("") })
 	panelPageRegistryMu.Lock()
 	defer panelPageRegistryMu.Unlock()
 	pages := make(map[string]string, len(panelPageRegistry))

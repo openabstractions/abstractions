@@ -2,13 +2,20 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	registrywire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 
 	modelwire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
@@ -16,11 +23,76 @@ import (
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
-// codeCatalogue reuses model's compiled catalogue reader. Fit's entries carry
-// their curated metadata even when this zero pool fits none; no store, model
-// file, registry or resource service is read here.
-func codeCatalogue(ctx context.Context) []modelwire.FitEntry {
-	result := modelservice.FitCatalog(ctx, modelwire.CatalogUseCode, modelservice.CatalogSources{
+// chatCatalogue is the model catalogue of the installed package whose
+// default_for names chat: the models.json its installer records, or that its
+// package root in the installation's engines folder holds, else the engine
+// catalogue's copy of its offers. p may be nil, for a command without the
+// runtime's providers; then installer records alone count.
+func chatCatalogue(ctx context.Context, p *runtimeProviders) modelservice.Catalogue {
+	name, _, _, ok := modelhost.DefaultPackage("chat")
+	if !ok {
+		return modelhost.ModalityCatalogue("chat", "", nil)
+	}
+	rows := readInstalledPackageOffers(ctx)
+	if p != nil {
+		rows = append(rows, p.packageRootOffers()...)
+	}
+	var offers []registration.ModelOffer
+	version := ""
+	seen := map[string]bool{}
+	for _, row := range rows {
+		pkg, v := installedPackageIdentity(row.file)
+		if pkg != name || v == "" {
+			continue
+		}
+		version = v
+		for _, offer := range row.offers {
+			if !seen[offer.Model] {
+				seen[offer.Model] = true
+				offers = append(offers, offer)
+			}
+		}
+	}
+	return modelhost.ModalityCatalogue("chat", version, offers)
+}
+
+// installedPackageIdentity is the name and version of the package whose
+// models.json file is: a package root's oa-engine.json beside it, or the
+// manifest the catalogue lists for an installer's engines.tsv id. Empty when
+// neither reads.
+func installedPackageIdentity(file product.EngineOffersFile) (string, string) {
+	if !strings.HasPrefix(file.Product, packageOffersProduct) {
+		if m, ok := product.CatalogEnginePackage(file.Engine); ok {
+			return m.Name, m.Version
+		}
+		return "", ""
+	}
+	raw, err := readInstalledOffersFile(filepath.Join(filepath.Dir(file.Path), "oa-engine.json"))
+	if err != nil {
+		log.Printf("model catalogue: the package beside %s names no version: %v", file.Path, err)
+		return "", ""
+	}
+	var manifest struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		log.Printf("model catalogue: the package beside %s names no version: %v", file.Path, err)
+		return "", ""
+	}
+	return manifest.Name, manifest.Version
+}
+
+// chatCatalogueRead is chatCatalogue as catalog@1 Fit's catalogue read.
+func chatCatalogueRead(p *runtimeProviders) func(context.Context) (modelservice.Catalogue, error) {
+	return func(ctx context.Context) (modelservice.Catalogue, error) { return chatCatalogue(ctx, p), nil }
+}
+
+// codeCatalogue is the chat package's catalogue entries for code. Fit's
+// entries carry the offers' numbers even when this zero pool fits none; no
+// store, model file, registry or resource service is read here.
+func codeCatalogue(ctx context.Context, p *runtimeProviders) []modelwire.FitEntry {
+	result := chatCatalogue(ctx, p).Fit(ctx, modelwire.CatalogUseCode, modelservice.CatalogSources{
 		Pool:   func(context.Context) (int64, error) { return 0, nil },
 		Served: func(context.Context, string) ([]modelservice.ServedFamily, error) { return nil, nil },
 	})
@@ -30,10 +102,10 @@ func codeCatalogue(ctx context.Context) []modelwire.FitEntry {
 // catalogueContent pins digest, which must name exactly one reviewed coding
 // catalogue entry and, when the model catalogue states the object's own
 // hashed digest (held), equal it. The pin carries the entry's size.
-func catalogueContent(ctx context.Context, digest, held string) (string, error) {
+func catalogueContent(ctx context.Context, p *runtimeProviders, digest, held string) (string, error) {
 	matches := 0
 	var size int64
-	for _, entry := range codeCatalogue(ctx) {
+	for _, entry := range codeCatalogue(ctx, p) {
 		if entry.Digest == digest {
 			matches++
 			size = entry.DownloadBytes

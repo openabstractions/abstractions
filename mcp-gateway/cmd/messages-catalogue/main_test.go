@@ -94,8 +94,8 @@ func TestMessagesCatalogueCarriesReceiverInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, text := range []string{
-		"ping or message Claude", "Sending never waits", "never look them up as models",
-		"OA accepts a note, or a question that is still open, addressed to this chat",
+		"ping or message an agent app", "Sending never waits", "never look them up as models",
+		"OpenAbstractions accepts a note, or a question that is still open, addressed to this chat",
 		"If a wake prompt includes a ticket, pass it to oa_messages_read as wake_ticket",
 		"In 'OpenAbstractions: another message (...)', the code in parentheses is the ticket",
 	} {
@@ -178,7 +178,7 @@ func TestMessagesCatalogueDirectsAgentDiscoveryToPermittedConversations(t *testi
 func TestMessagesCatalogueEmptyDiscoveryGuidance(t *testing.T) {
 	sentences := []string{
 		"Sending never waits: continue your work or end your turn.",
-		"OA brings replies, delivery problems and permission answers into this chat by itself.",
+		"OpenAbstractions brings replies, delivery problems and permission answers into this chat by itself.",
 	}
 	for _, name := range []string{
 		"mcp-gateway/gateway/connector/generated/messages-tools.json",

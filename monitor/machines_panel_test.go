@@ -16,11 +16,12 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-facade/go/probe"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -134,19 +135,19 @@ func TestMachinesPageScreenshot(t *testing.T) {
 	rightsDone := make(chan error, 1)
 	go func() { rightsDone <- rightsHost.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); rightsHost.Close(); <-rightsDone })
-	candidates := []resolution.Candidate{}
+	candidates := []resolverhost.Candidate{}
 	for _, contract := range []string{"abstraction.facade/machines@1", "abstraction.facade/registry@1"} {
-		candidates = append(candidates, resolution.Candidate{Ready: true, Reference: fwire.ServiceReference{Provider: "owned-visual-fixture", Capability: "abstraction.facade", Contract: contract, Scope: fwire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: endpoint}})
+		candidates = append(candidates, resolverhost.Candidate{Ready: true, Reference: fwire.ServiceReference{Provider: "owned-visual-fixture", Capability: "abstraction.facade", Contract: contract, Scope: fwire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: endpoint}})
 	}
 	for _, contract := range []string{"abstraction.rights/operator@1", "abstraction.rights/authorization@2", "abstraction.rights/operator@2"} {
-		candidates = append(candidates, resolution.Candidate{Ready: true, Reference: fwire.ServiceReference{Provider: "owned-visual-policy", Capability: "abstraction.rights", Contract: contract, Scope: fwire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: rightsAt}})
+		candidates = append(candidates, resolverhost.Candidate{Ready: true, Reference: fwire.ServiceReference{Provider: "owned-visual-policy", Capability: "abstraction.rights", Contract: contract, Scope: fwire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: rightsAt}})
 	}
-	catalog, err := resolution.New(candidates)
+	catalog, err := resolverhost.New(candidates)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resolverEndpoint := listen.Endpoint(fixtureName("machines-visual-resolver"))
-	r, err := resolution.Listen(resolverEndpoint, catalog, func(*identity.Peer, fwire.ServiceReference) bool { return true })
+	r, err := resolverhost.Listen(resolverEndpoint, catalog, func(*identity.Peer, fwire.ServiceReference) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestMachinesPageLastCallVisibility(t *testing.T) {
 func TestMachinePairingNativePresentationAndPassivePage(t *testing.T) {
 	record := askclient.RecordMetadata{ID: "owned-question", Key: asks.PairingKey, Text: "PC key fixture; check 123456; gives no permissions; receives host owned", Options: []string{"once", "refuse"}}
 	view := trayQuestionView(record, trayPublisher{})
-	if view.Content != record.Text || view.Title != "OpenAbstractions" || view.Instruction != "Pair these computers?" || view.Default != "refuse" || view.Footer != "" || !strings.Contains(view.Details, "uncertain") {
+	if view.Content != record.Text || view.Title != "OpenAbstractions" || view.Instruction != "Pair these PCs?" || view.Default != "refuse" || view.Footer != "" || !strings.Contains(view.Details, "uncertain") {
 		t.Fatalf("native frozen agreement projection: %+v", view)
 	}
 	for _, choice := range view.Choices {
@@ -258,13 +259,13 @@ func TestMachinePairingNativePresentationAndPassivePage(t *testing.T) {
 		t.Fatal(response.Code)
 	}
 	page := response.Body.String()
-	for _, required := range []string{"Add computer", "pair-purpose", "Connect without model access", "Use models on the other computer", "Let the other computer use my models", "Use models on both computers", "Setup progress", "Access to this computer"} {
+	for _, required := range []string{"Add PC", "pair-purpose", "Connect without model access", "Use models on the other PC", "Let the other PC use my models", "Use models on both PCs", "Setup progress", "Access to this PC"} {
 		if !strings.Contains(page, required) {
 			t.Fatalf("approved pairing page missing %q", required)
 		}
 	}
 	main := strings.Split(strings.Split(page, "<section id=\"pair-connections\" data-runtime-echo>")[1], "</section>")[0]
-	if strings.Contains(main, "<form") || strings.Contains(main, "Pair these computers?") || strings.Contains(main, "This computer allows") {
+	if strings.Contains(main, "<form") || strings.Contains(main, "Pair these PCs?") || strings.Contains(main, "This PC allows") {
 		t.Fatal("settings became a permission question")
 	}
 	if strings.Contains(page, "localStorage") || strings.Contains(page, "sessionStorage") {

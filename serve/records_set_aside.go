@@ -16,7 +16,7 @@ import (
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
-// OA repairs its own records (CLAUDE.md). A record a store cannot read is
+// OA repairs its own records. A record a store cannot read is
 // moved into the set-aside folder beside that store, with one log line and
 // one Activity line, and the store serves every other record. A set-aside
 // record is out of its store's index: nothing reads it, so it grants nothing.

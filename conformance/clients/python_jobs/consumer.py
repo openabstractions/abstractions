@@ -9,8 +9,8 @@ sys.path.insert(0,sys.argv[1])
 from abstraction.ipc import Library, FrameError, DISCONNECTED, CANCELLED
 from abstraction.facade.client import Machine
 from abstraction.facade import Scope
-from abstraction.facade.jobs import Jobs
 import abstraction.job.acceptance as job
+import abstraction.job.recipes as recipes
 import abstraction.download.request as download
 
 assert importlib.util.find_spec("abstraction.logging") is None, "unrelated logging package present"
@@ -18,8 +18,8 @@ assert importlib.util.find_spec("abstraction.config") is None, "unrelated config
 
 library=Library()
 machine=Machine(sys.argv[2],library,timeout=3)
-client=machine.resolve_job_acceptance(scope=Scope.LOCAL)
-window=client.get_history_window()
+binding=machine.resolve_service("abstraction.job/acceptance@1",scope=Scope.LOCAL)
+window=job.RecoverableAcceptanceClient(binding).get_history_window()
 identity=job.RequestIdentity(key="retained-python-key",history_epoch=window.history_epoch)
 request=download.Request(artifact=download.Artifact(digest=sys.argv[4],size=int(sys.argv[5])),
                          sources=[download.Source(scheme="http",locator=sys.argv[3])])
@@ -34,26 +34,27 @@ class LostReply:
             self.lost=True
             raise FrameError(DISCONNECTED,"fixture dropped actual acceptance reply")
         return reply
-lost=LostReply(client._transport)
-client._acceptance=job.RecoverableAcceptanceClient(lost)
-try:client.submit(submission)
+try:job.RecoverableAcceptanceClient(LostReply(binding)).submit(submission)
 except FrameError as error:assert error.status==DISCONNECTED
 else:raise AssertionError("reply-loss fixture did not run")
-recovered=client.reconcile(identity)
-assert recovered.outcome=="accepted" and recovered.receipt.logical_owner==window.logical_owner
-assert client.owner==window.logical_owner
+owner=window.logical_owner
+recovered=recipes.reconcile(binding,recipes.ReconcileInput(identity=identity,owner=owner)).result
+assert recovered.outcome=="accepted" and recovered.receipt.logical_owner==owner
 receipt=recovered.receipt
 signal=library.cancellation()
 try:
     signal.signal()
-    waiting=client.with_waiting(cancellation=signal)
-    try:waiting.observe_work(identity)
+    waiting=binding.with_waiting(cancellation=signal)
+    try:job.OperationControlClient(waiting).observe_work(identity)
     except FrameError as error:assert error.status==CANCELLED
     else:raise AssertionError("cancelled wait succeeded")
 finally:signal.close()
-restored=Jobs.restore(client.endpoint,client.owner,library=library,
-                      required_guarantees=receipt.accepted_guarantees,timeout=3)
+# The saved reference binds again after a restart without asking the resolver.
+saved=binding.reference
 os.environ['ABSTRACTION_RUNTIME_ENDPOINT']='must-not-rediscover'
+bound=machine.restore_binding("abstraction.job/acceptance@1",saved)
+restored=job.OperationControlClient(bound)
+acceptance=job.RecoverableAcceptanceClient(bound)
 end=time.monotonic()+10
 while True:
     observation=restored.observe_work(identity)
@@ -63,15 +64,15 @@ while True:
     assert time.monotonic()<end,observation.snapshot.state
     time.sleep(.01)
 output=io.BytesIO()
-count=restored.copy_result(identity,output)
+count=recipes.copy_result(bound,recipes.CopyResultInput(identity=identity,owner=owner,destination=output,parallel=16)).written
 expected=bytes(range(256))*1025
 assert count==len(expected) and output.getvalue()==expected
-unknown=restored.reconcile(job.RequestIdentity(key="never-submitted",history_epoch=window.history_epoch+"-unavailable"))
+unknown=acceptance.reconcile(job.RequestIdentity(key="never-submitted",history_epoch=window.history_epoch+"-unavailable"))
 assert unknown.outcome=="unknown"
 request.sources[0].locator += "/different"
-conflict=restored.submit(job.Submission(identity=identity,kind="download",spec=download.encode(request)))
+conflict=acceptance.submit(job.Submission(identity=identity,kind="download",spec=download.encode(request)))
 assert conflict.outcome=="key_conflict",conflict.outcome
-assert restored.cancel_work(identity).outcome=="already_terminal"
+assert acceptance.cancel_work(identity).outcome=="already_terminal"
 inventory=machine.resolve_job_inventory(scope=Scope.LOCAL)
 page=inventory.list_work("",1)
 assert page.outcome=="page" and len(page.snapshots)==1
@@ -90,7 +91,7 @@ constrained=download.Request(artifact=download.Artifact(digest="",size=0),
                              sources=[download.Source(scheme="http",locator=sys.argv[3]+"/constrained")],
                              constraints=download.Constraints(network=download.Network.UNMETERED))
 waiting_identity=job.RequestIdentity(key="waiting-python-key",history_epoch=window.history_epoch)
-accepted=restored.submit(job.Submission(identity=waiting_identity,kind="download",spec=download.encode(constrained),
+accepted=acceptance.submit(job.Submission(identity=waiting_identity,kind="download",spec=download.encode(constrained),
                                         required_guarantees=list(download.NETWORK_COST_GUARANTEES)))
 assert accepted.outcome=="accepted" and download.NETWORK_COST_GUARANTEES[0] in accepted.receipt.accepted_guarantees,accepted
 end=time.monotonic()+10
@@ -103,7 +104,7 @@ while True:
     assert snapshot.state in ("pending","running"),snapshot
     assert time.monotonic()<end,snapshot
     time.sleep(.02)
-assert restored.cancel_work(waiting_identity).outcome=="requested"
+assert acceptance.cancel_work(waiting_identity).outcome=="requested"
 while True:
     snapshot=restored.observe_work(waiting_identity).snapshot
     if snapshot.state=="cancelled":
@@ -118,7 +119,7 @@ while True:
 named=download.Request(artifact=download.Artifact(digest="",size=0),
                        sources=[download.Source(scheme="http",locator=sys.argv[3]+"/credential",credential="hf")])
 credential_identity=job.RequestIdentity(key="credential-python-key",history_epoch=window.history_epoch)
-accepted=restored.submit(job.Submission(identity=credential_identity,kind="download",spec=download.encode(named),
+accepted=acceptance.submit(job.Submission(identity=credential_identity,kind="download",spec=download.encode(named),
                                         required_guarantees=list(download.CREDENTIAL_GUARANTEES)))
 assert accepted.outcome=="accepted",accepted
 while True:
@@ -133,7 +134,7 @@ assert failure.classification==job.FailureClass.PERMANENT and failure.cause==job
 assert failure.message=="download attempt failed: credential:revoked:hf",failure
 missing=download.Request(artifact=download.Artifact(digest="",size=0),
                          sources=[download.Source(scheme="http",locator=sys.argv[3]+"/missing",credential="missing")])
-refused=restored.submit(job.Submission(identity=job.RequestIdentity(key="missing-python-key",history_epoch=window.history_epoch),
+refused=acceptance.submit(job.Submission(identity=job.RequestIdentity(key="missing-python-key",history_epoch=window.history_epoch),
                                        kind="download",spec=download.encode(missing),required_guarantees=list(download.CREDENTIAL_GUARANTEES)))
 assert refused.outcome=="invalid" and refused.reason=="credential:unknown:missing" and refused.receipt is None,refused
-print("PASS: real lost reply/reconcile, fixed restored owner, wait cancellation distinct, exact bounded bytes, unknown/conflict, inventory, derived label, network:metered wait, credential cause and admission refusal")
+print("PASS: real lost reply/reconcile, restored binding and owner, wait cancellation distinct, exact bounded bytes, unknown/conflict, inventory, derived label, network:metered wait, credential cause and admission refusal")

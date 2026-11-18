@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"slices"
 	"time"
@@ -24,10 +26,24 @@ const trayCallBudget = 2 * time.Second
 type trayAnnouncer struct {
 	seen        map[string]bool
 	choicesSeen map[string]bool
+	// requeue holds the questions to announce again whose answer ended
+	// unsent after their window closed. The loop that owns the announcer
+	// forgets them.
+	requeue *questionRequeue
 }
 
 func newTrayAnnouncer() *trayAnnouncer {
-	return &trayAnnouncer{seen: map[string]bool{}, choicesSeen: map[string]bool{}}
+	return &trayAnnouncer{seen: map[string]bool{}, choicesSeen: map[string]bool{}, requeue: newQuestionRequeue()}
+}
+
+// forgetRequeued forgets every requeued question and reports whether there
+// was one. Only the loop that owns the announcer calls it.
+func (a *trayAnnouncer) forgetRequeued() bool {
+	ids := a.requeue.take()
+	for _, id := range ids {
+		a.forget(id)
+	}
+	return len(ids) > 0
 }
 
 // forget lets a question dismissed because Windows locked the session be
@@ -99,13 +115,13 @@ func observeTray(ctx context.Context, operator trayOperator, permissions func(co
 	var questions, typed []askclient.RecordMetadata
 	var permission presenterPermissionOperator
 	for _, change := range changes.Changes {
-		if change.State != askclient.OccurrenceStatePending {
+		if change.State != asksapi.OccurrenceStatePending {
 			result.settled = append(result.settled, change.ID)
 			continue
 		}
 		read, cancel := context.WithTimeout(ctx, trayCallBudget)
 		switch change.Kind {
-		case askclient.OccurrenceKindQuestion:
+		case asksapi.OccurrenceKindQuestion:
 			current, err := operator.ReadAttributedQuestionContext(read, change.ID)
 			cancel()
 			if err != nil {
@@ -114,7 +130,7 @@ func observeTray(ctx context.Context, operator trayOperator, permissions func(co
 			if q := current.Question; q.Outcome == askclient.OperatorQuestionOutcomeFound && q.Record != nil && q.Record.ID == change.ID {
 				questions = append(questions, *q.Record)
 			}
-		case askclient.OccurrenceKindPermission:
+		case asksapi.OccurrenceKindPermission:
 			if permission == nil {
 				if permission, err = permissions(read); err != nil {
 					cancel()

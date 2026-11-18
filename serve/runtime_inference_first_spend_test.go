@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -64,10 +63,7 @@ func credentialAllowAtReply(t *testing.T) bool {
 	if err := r.policy.RegisterAction(credentials.ActionApply); err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	subject := rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
 	var posts atomic.Int32
 	posted := make(chan struct{})
@@ -157,6 +153,21 @@ func credentialAllowAtReply(t *testing.T) bool {
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseSave) }) }
 	defer release()
+	// The runtime saves the recorded Allow. The hold sits inside that save,
+	// with the Book record pinned, for the one answer it names.
+	var holdID atomic.Value
+	holdID.Store("")
+	saving := make(chan struct{}, 1)
+	a.flights.inSave = func(id string) {
+		if id != holdID.Load().(string) {
+			return
+		}
+		select {
+		case saving <- struct{}{}:
+		default:
+		}
+		<-releaseSave
+	}
 	call, cancel := context.WithTimeout(ctx, listen.DefaultFrameTimeout)
 	defer cancel()
 	returned := make(chan iwire.Admission, 1)
@@ -219,18 +230,9 @@ func credentialAllowAtReply(t *testing.T) bool {
 	case <-call.Done():
 		t.Fatal(call.Err())
 	}
-	saving := make(chan struct{}, 1)
 	saved := make(chan error, 1)
-	go func() {
-		saved <- apply(id, func() error {
-			select {
-			case saving <- struct{}{}:
-			default:
-			}
-			<-releaseSave
-			return nil
-		})
-	}()
+	holdID.Store(id)
+	go func() { saved <- apply(id, func() error { return nil }) }()
 	select {
 	case <-saving:
 	case <-call.Done():
@@ -297,10 +299,7 @@ func TestNativeImageCollectsCompleteInputAndOutputBeforeWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.policy.Definitions = catalog
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	subject := inference.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
 	bound := rwire.Subject{Account: subject.Account, Program: subject.Program}
 	content, err := composeContent(runtimeFlags{endpoint: "native1447-gather"}, t.TempDir(), r)
@@ -422,10 +421,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					t.Fatal(err)
 				}
 				r.policy.Definitions = catalog
-				exe, err := os.Executable()
-				if err != nil {
-					t.Fatal(err)
-				}
+				exe := testProgram(t)
 				subject := inference.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
 				bound := rwire.Subject{Account: subject.Account, Program: subject.Program}
 				if gate != "complete" {
@@ -594,7 +590,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 				if mediated {
 					// This inert hosted upstream exercises the mediated frame and
 					// exact binding under its required remote execution placement.
-					host, err = inferenceservice.ListenMediated(endpoint, provider, inference.ExecutionRemote, inference.ExecutionBinding{Host: "fixture", BindingID: fixtureHostBinding})
+					host, err = inferenceservice.ListenMediated(endpoint, provider, inference.ExecutionHosted, inference.ExecutionBinding{Host: "fixture", BindingID: fixtureHostBinding})
 				} else {
 					host, err = inferenceservice.Listen(endpoint, provider)
 				}
@@ -956,7 +952,7 @@ func TestGatewayKeyRuleAcceptsAPlaceholder(t *testing.T) {
 // committed.
 func TestGatewayCallWaitsForItsFirstUseQuestion(t *testing.T) {
 	r, a, book := inputAsks(t)
-	jan := rwire.Subject{Account: r.owner, Program: appProgram("jan")}
+	jan := rwire.Subject{Account: r.owner, Program: askingProgram(t, "jan")}
 	asked := &inference.Asked{}
 	ctx := inference.WithAsked(context.Background(), asked)
 	if d := r.decideAsking(ctx, jan, inference.ActionComplete, "host:deepseek"); d.Outcome != rwire.DecisionOutcomeNotGranted {
@@ -1012,3 +1008,47 @@ func TestGatewayCallWaitsForItsFirstUseQuestion(t *testing.T) {
 		t.Fatal("a refused question released the call")
 	}
 }
+
+// A first-use question that leaves the Book because the person's
+// rules now decide it (withdrawDecidedFirstUse) releases the waiting call by
+// that decision. A pending Connect that writes the app's rule withdraws the
+// question the call raised a moment before; the call once ended
+// rights:not_granted with the rule already saved.
+func TestFirstUseWaitAnswersAWithdrawnQuestionByTheRules(t *testing.T) {
+	r, a, _ := inputAsks(t)
+	subject := rwire.Subject{Account: r.owner, Program: appProgram("waiting")}
+	const target = "host:modelhost"
+	asked := &inference.Asked{}
+	r.decideAsking(inference.WithAsked(context.Background(), asked), subject, inference.ActionComplete, target)
+	if len(asked.IDs()) != 1 {
+		t.Fatalf("pending questions: %v", asked.IDs())
+	}
+	// The question leaves the Book in the same rules change that decides
+	// it, before the waiting call reads the change.
+	stop := r.policy.OnChange(func() { a.withdrawDecidedFirstUse(context.Background()) })
+	defer stop()
+	ctx, cancel := testWaitContext(t, context.Background())
+	defer cancel()
+	result := make(chan bool, 1)
+	go func() { result <- a.awaitQuestions(ctx, subject, asked.IDs()) }()
+	// Give the wait its first read of the open question.
+	time.Sleep(awaitFirstRead)
+	if err := r.policy.Set(subject, inference.ActionComplete, target, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case allowed := <-result:
+		if !allowed {
+			t.Fatal("the call ended refused although the rules now permit it")
+		}
+	case <-ctx.Done():
+		t.Fatal("the call kept waiting after its question was withdrawn")
+	}
+	if pending, err := a.pendingQuestionsContext(context.Background(), subject, asked.IDs()); err != nil || len(pending) != 0 {
+		t.Fatalf("the question was not withdrawn: %v %v", pending, err)
+	}
+}
+
+// awaitFirstRead is the pause that lets a started wait read its open
+// question once before the test changes the rules.
+const awaitFirstRead = 100 * time.Millisecond

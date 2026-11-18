@@ -1,4 +1,6 @@
 class DispatchError
+class ListRefusal
+class ListRestart
 enum MachineCancelOutcome
   Updated
   Unknown
@@ -11,6 +13,9 @@ class MachineControlClient
   observe(operationId, after, waitMs)
   cancel(operationId)
   list(cursor, limit)
+  listPages(limit)
+  listItems(limit)
+  listAll(limit)
   remove(expectedRevision, peerKey)
 object MachineControlService {wireName, Client}
 enum MachineListOutcome

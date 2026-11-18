@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,15 +19,12 @@ import (
 
 func upgradeAtomicFixture(t *testing.T) (string, []byte, []byte) {
 	t.Helper()
-	created, err := handleCreated(windows.CurrentProcess())
+	created, err := oasetup.HandleCreated(windows.CurrentProcess())
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := upgradeExclusion{Version: 1, Scope: "user", Folders: []string{testFolder}, Installer: processIdentity{PID: uint32(os.Getpid()), Created: created, Image: image}, Begun: time.Now().Add(-time.Second).UTC()}
+	image := testProgram(t)
+	record := oasetup.UpgradeExclusion{Version: 1, Scope: "user", Folders: []string{testFolder}, Installer: oasetup.ProcessIdentity{PID: uint32(os.Getpid()), Created: created, Image: image}, Begun: time.Now().Add(-time.Second).UTC()}
 	old, err := json.Marshal(record)
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +35,7 @@ func upgradeAtomicFixture(t *testing.T) (string, []byte, []byte) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "upgrade-v1", "exclusion.json")
-	if err := writeExclusionFile(path, "user", old); err != nil {
+	if err := oasetup.WriteExclusionFile(path, "user", old); err != nil {
 		t.Fatal(err)
 	}
 	return path, old, new
@@ -45,41 +43,41 @@ func upgradeAtomicFixture(t *testing.T) (string, []byte, []byte) {
 
 func TestUpgradeChainUsesTrustedAtomicWriterBeforeV1Exclusion(t *testing.T) {
 	path, old, _ := upgradeAtomicFixture(t)
-	var record upgradeExclusion
+	var record oasetup.UpgradeExclusion
 	if err := json.Unmarshal(old, &record); err != nil {
 		t.Fatal(err)
 	}
-	chain := upgradeChain{Version: 1, Scope: "user", Token: strings.Repeat("a", 32), Holder: record.Installer}
+	chain := oasetup.UpgradeChain{Version: 1, Scope: "user", Token: strings.Repeat("a", 32), Holder: record.Installer}
 	data, _ := json.Marshal(chain)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := writeExclusionFileContext(ctx, chainPath(path), "user", data); err != nil {
+	if err := oasetup.WriteExclusionFileContext(ctx, oasetup.ChainPath(path), "user", data); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(path) {
 		t.Fatal("chain write created an exclusion")
 	}
-	if err := writeExclusionFileContext(ctx, path, "user", old); err != nil {
+	if err := oasetup.WriteExclusionFileContext(ctx, path, "user", old); err != nil {
 		t.Fatal(err)
 	}
-	env := systemExclusionEnv()
-	env.path = func(string) (string, error) { return path, nil }
-	if !env.matchingChain(path, "user", chain.Token, record.Installer) {
+	env := oasetup.SystemExclusionEnv()
+	env.Path = func(string) (string, error) { return path, nil }
+	if !env.MatchingChain(path, "user", chain.Token, record.Installer) {
 		t.Fatal("trusted chain not readable")
 	}
-	if _, err := decodeExclusion(old); err != nil {
+	if _, err := oasetup.DecodeExclusion(old); err != nil {
 		t.Fatal("v1 format changed", err)
 	}
-	if _, err := decodeExclusion(data); err == nil {
+	if _, err := oasetup.DecodeExclusion(data); err == nil {
 		t.Fatal("sidecar accepted as v1 exclusion")
 	}
-	if notes := env.release("user"); len(notes) != 0 {
+	if notes := env.Release("user"); len(notes) != 0 {
 		t.Fatal(notes)
 	}
-	if fileExists(path) || fileExists(chainPath(path)) {
+	if fileExists(path) || fileExists(oasetup.ChainPath(path)) {
 		t.Fatal("rollback retained chain or exclusion")
 	}
 }
@@ -117,14 +115,14 @@ func TestUpgradeAtomicLegacySharingCommitsExactStagedFileAfterReaderCloses(t *te
 	defer cancel()
 	defer legacy.Close()
 	collided := make(chan struct{}, 1)
-	ctx = context.WithValue(ctx, exclusionAtomicRetryObserver{}, func() {
+	ctx = context.WithValue(ctx, oasetup.ExclusionAtomicRetryObserver{}, func() {
 		select {
 		case collided <- struct{}{}:
 		default:
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- writeExclusionFileContext(ctx, path, "user", new) }()
+	go func() { done <- oasetup.WriteExclusionFileContext(ctx, path, "user", new) }()
 	stage, key := waitUpgradeAtomicStage(t, path)
 	select {
 	case <-collided:
@@ -139,7 +137,7 @@ func TestUpgradeAtomicLegacySharingCommitsExactStagedFileAfterReaderCloses(t *te
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	after, err := readExclusionFile(path)
+	after, err := oasetup.ReadExclusionFile(path)
 	if err != nil || !bytes.Equal(after, new) {
 		t.Fatal(string(after), err)
 	}
@@ -168,7 +166,7 @@ func TestUpgradeAtomicLegacySharingDeadlineCancelAndChangedRecord(t *testing.T) 
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
 			defer cancel()
 			collided := make(chan struct{}, 1)
-			ctx = context.WithValue(ctx, exclusionAtomicRetryObserver{}, func() {
+			ctx = context.WithValue(ctx, oasetup.ExclusionAtomicRetryObserver{}, func() {
 				select {
 				case collided <- struct{}{}:
 				default:
@@ -176,7 +174,7 @@ func TestUpgradeAtomicLegacySharingDeadlineCancelAndChangedRecord(t *testing.T) 
 			})
 			start := time.Now()
 			done := make(chan error, 1)
-			go func() { done <- writeExclusionFileContext(ctx, path, "user", new) }()
+			go func() { done <- oasetup.WriteExclusionFileContext(ctx, path, "user", new) }()
 			if mode != "deadline" {
 				waitUpgradeAtomicStage(t, path)
 				select {
@@ -187,7 +185,7 @@ func TestUpgradeAtomicLegacySharingDeadlineCancelAndChangedRecord(t *testing.T) 
 				if mode == "cancel" {
 					cancel()
 				} else {
-					var record upgradeExclusion
+					var record oasetup.UpgradeExclusion
 					if err := json.Unmarshal(old, &record); err != nil {
 						t.Fatal(err)
 					}
@@ -234,7 +232,7 @@ func TestUpgradeAtomicDeniedACLIsBoundedAndOtherRefusalsImmediate(t *testing.T) 
 		t.Run(mode, func(t *testing.T) {
 			path, old, new := upgradeAtomicFixture(t)
 			if mode == "holder" {
-				var record upgradeExclusion
+				var record oasetup.UpgradeExclusion
 				json.Unmarshal(old, &record)
 				record.Installer.Image += "-other-claim"
 				old, _ = json.Marshal(record)
@@ -311,7 +309,7 @@ func TestUpgradeAtomicDeniedACLIsBoundedAndOtherRefusalsImmediate(t *testing.T) 
 			defer cancel()
 			// The error proves the bound: a denied ACL ends with the
 			// caller's deadline, and any other refusal ends before it.
-			err = writeExclusionFileContext(ctx, path, "user", new)
+			err = oasetup.WriteExclusionFileContext(ctx, path, "user", new)
 			if mode == "acl" {
 				if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 					t.Fatal("denied ACL was bypassed or unbounded", err)
@@ -340,7 +338,7 @@ func TestUpgradeAdmissionPrecedesExclusionWriteAndSharesStopDeadline(t *testing.
 	x := newTestExclusion(t)
 	var events []string
 	var deadline time.Time
-	x.env.writeContext = func(ctx context.Context, _ string, _ string, _ []byte) error {
+	x.env.WriteContext = func(ctx context.Context, _ string, _ string, _ []byte) error {
 		events = append(events, "write")
 		got, _ := ctx.Deadline()
 		if !got.Equal(deadline) {
@@ -361,14 +359,14 @@ func TestUpgradeAdmissionPrecedesExclusionWriteAndSharesStopDeadline(t *testing.
 		}
 		return nil
 	}
-	if err := holdAndStopUpgradeAdmission("user", []string{testFolder}, holderFor(77), x.env, admit, stop); err != nil {
+	if err := oasetup.HoldAndStopUpgradeAdmission("user", []string{testFolder}, holderFor(77), x.env, admit, stop); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(events, []string{"admit", "write", "stop"}) {
 		t.Fatal(events)
 	}
 	events = nil
-	if err := holdAndStopUpgradeAdmission("user", []string{testFolder}, holderFor(77), x.env, func(context.Context, []string) error { return windows.ERROR_ACCESS_DENIED }, stop); !errors.Is(err, windows.ERROR_ACCESS_DENIED) || len(events) != 0 {
+	if err := oasetup.HoldAndStopUpgradeAdmission("user", []string{testFolder}, holderFor(77), x.env, func(context.Context, []string) error { return windows.ERROR_ACCESS_DENIED }, stop); !errors.Is(err, windows.ERROR_ACCESS_DENIED) || len(events) != 0 {
 		t.Fatal(err, events)
 	}
 }
@@ -379,7 +377,7 @@ func TestUpgradeReleaseSharingAndReadonlyRefusalLeaveGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = removeExclusionFile(path)
+	err = oasetup.RemoveExclusionFile(path)
 	legacy.Close()
 	if err == nil || !strings.Contains(err.Error(), "stage=remove-record") {
 		t.Fatal("guard falsely released with legacy reader", err)
@@ -388,7 +386,7 @@ func TestUpgradeReleaseSharingAndReadonlyRefusalLeaveGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Chmod(path, 0600)
-	if err := removeExclusionFile(path); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+	if err := oasetup.RemoveExclusionFile(path); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		t.Fatal("read-only flag overridden", err)
 	}
 	after, err := os.ReadFile(path)

@@ -68,7 +68,7 @@ func installedHostDescriptor(ctx context.Context, party setup.AgentParty) (_ fwi
 	path := filepath.Join(local, "Programs", "OpenAbstractions", "apps", name, "openabstractions-application.json")
 	release, err = holdInstalledHostFiles(ctx, path, host)
 	if err != nil {
-		return zero, nil, fmt.Errorf("the declared host %s or its app manifest is not on this computer: %w", host, err)
+		return zero, nil, fmt.Errorf("the declared host %s or its app manifest is not on this PC: %w", host, err)
 	}
 	descriptor, err := readApplicationManifest(ctx, path)
 	if err == nil && (descriptor.Name != name || descriptor.Activation != nil || !identity.SameSubjectProgram(descriptor.Program, host)) {
@@ -85,7 +85,7 @@ func installedHostDescriptor(ctx context.Context, party setup.AgentParty) (_ fwi
 // rule 2026-12-19). The runtime gives the app its name with no question when
 // the installed integration declares that program and the program carries
 // the declared signer. When OpenAbstractions cannot take the registration
-// now, or the host program is not on this computer, the installation goes on
+// now, or the host program is not on this PC, the installation goes on
 // and the app connects at its next start.
 func connectInstalledHostAtInstall(ctx context.Context, party setup.AgentParty, diagnostics io.Writer) {
 	descriptor, release, err := installedHostDescriptor(ctx, party)
@@ -95,7 +95,7 @@ func connectInstalledHostAtInstall(ctx context.Context, party setup.AgentParty, 
 	}
 	defer func() {
 		if err := release(); err != nil {
-			fmt.Fprintln(diagnostics, "OA: the held host files could not be released:", err)
+			fmt.Fprintln(diagnostics, "OpenAbstractions: the held host files could not be released:", err)
 		}
 	}()
 	if _, err := (&servicePanel{}).connectApplication(ctx, descriptor); err != nil {

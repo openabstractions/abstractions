@@ -1,0 +1,67 @@
+{
+  "name": "pytorch-image",
+  "version": "torch-2.11.0-rocm7.13.0",
+  "publisher": "OpenAbstractions",
+  "serves": [
+    "abstraction.inference/image@1",
+    "abstraction.storage/content-reader@1",
+    "abstraction.storage/content-writer@1"
+  ],
+  "uses": [
+    "abstraction.logging/crash@1",
+    "abstraction.logging/sink@1",
+    "abstraction.resource/leases@1"
+  ],
+  "binding": {
+    "kind": "oa-ipc",
+    "kit": "torch"
+  },
+  "builds": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "hip",
+      "targets": [
+        "gfx1151"
+      ],
+      "program": "engine/venv/Scripts/python.exe",
+      "files": [
+        {
+          "path": "engine/venv/Scripts/python.exe",
+          "size": 274424,
+          "sha256": "0b471133e110cfb53a061cad528ce8e517d7b9ac41a0a396c39ad795a487fc14"
+        }
+      ],
+      "runtime": {
+        "name": "Microsoft Visual C++ 2015-2026 Redistributable (x64)",
+        "version": "14.51.36231",
+        "folder": "Microsoft.VC145.CRT",
+        "files": [
+          {
+            "path": "engine/venv/Lib/site-packages/torch/lib/msvcp140.dll",
+            "size": 643512,
+            "sha256": "7c26614e1d733892c2deac7e245ce115504b1d80592dd0a01b08e3e5a55f89ca"
+          }
+        ]
+      }
+    }
+  ],
+  "arguments": [
+    {
+      "words": [
+        "serve",
+        "--endpoint",
+        "{endpoint}"
+      ]
+    }
+  ],
+  "parts": [],
+  "engine_ids": [
+    "pytorch"
+  ],
+  "folders": {
+    "site-packages": "engine/venv/Lib/site-packages",
+    "sandbox-manifest": "sandbox.json"
+  },
+  "title": "OpenAbstractions for Diffusers Image"
+}

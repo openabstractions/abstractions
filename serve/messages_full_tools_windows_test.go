@@ -11,6 +11,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -36,6 +37,13 @@ func fullToolsRuntime(t *testing.T) *fullToolsRun {
 	}
 	f.other.host.messageNotices = f.run.f.a
 	f.other.host.ctx = f.run.ctx
+	// The runtime reads an app's wake declaration from its applications@3
+	// store, which a start attaches; without it no app definitely declares
+	// none.
+	gateway := &applicationV3Gateway{directory: f.other.host.directory, policy: f.run.f.a.rights}
+	if err := f.other.host.directory.attachApplicationV3(f.run.ctx, gateway.decoder); err != nil {
+		t.Fatal(err)
+	}
 	si, sender := messagesStateOpen(t, f, f.reader, "native-agent", "source")
 	ri, receiver := messagesStateOpen(t, f, f.other, "other-agent", "target")
 	return &fullToolsRun{f: f, sender: sender, receiver: receiver, si: si, ri: ri}
@@ -240,7 +248,7 @@ func TestFullToolsRequestWaitsForTheSweepAfterALostRecord(t *testing.T) {
 	// A wake in that time is tried again: it does not start a turn with the
 	// host's tools limited.
 	host := &applicationsHost{messageRights: rights}
-	if on, err := host.decideIntegrationWake(t.Context(), &messageRecord{}, "other-agent", "", applicationMessageStartRequest{}); on || err == nil {
+	if on, _, err := host.decideIntegrationWake(t.Context(), &messageRecord{}, "other-agent", "", applicationMessageStartRequest{}, false); on || err == nil {
 		t.Fatal("a wake before the sweep was decided", on, err)
 	}
 	if asked != 2 {
@@ -249,5 +257,72 @@ func TestFullToolsRequestWaitsForTheSweepAfterALostRecord(t *testing.T) {
 	rights.fullToolsSweep = func(context.Context) { rights.fullTools.swept(nil) }
 	if out := r.request(t, "source", true); out.Outcome != msg.FullToolsOutcomePending || out.Question == "" {
 		t.Fatal("the request after the sweep", out)
+	}
+}
+
+// A full-tools question that ran out unanswered is no No: the next request
+// raises a new question, while the person's own Not now holds the request
+// back with no question.
+func TestFullToolsQuestionThatRanOutAsksAgain(t *testing.T) {
+	r := fullToolsRuntime(t)
+	r.note(t, "full-tools-note")
+	first := r.request(t, "source", true)
+	if first.Outcome != msg.FullToolsOutcomePending {
+		t.Fatal(first)
+	}
+	book := r.f.run.f.a.book
+	if err := book.SetPendingLifetime(time.Nanosecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := book.ExpireDue(); err != nil {
+		t.Fatal(err)
+	}
+	if err := book.SetPendingLifetime(asks.DefaultPendingLifetime); err != nil {
+		t.Fatal(err)
+	}
+	again := r.request(t, "source", true)
+	if again.Outcome != msg.FullToolsOutcomePending || again.Question == "" || again.Question == first.Question {
+		t.Fatal("a question that ran out did not ask again", first, again)
+	}
+	answer(t, r.f.run.f, again.Question, "refuse")
+	if out := r.request(t, "source", true); out.Outcome != msg.FullToolsOutcomeNotAllowed {
+		t.Fatal("the person's Not now asked again at once", out)
+	}
+}
+
+// A woken turn reads the sender of a start permit an update carried from a
+// 0.9.0 permit whose woken turns kept the chat's own tools at full level, on
+// both wake paths; a reply-only read's full-tools call for that sender stays
+// without a rule.
+func TestFullToolsWakeHonoursCarried090StartPermit(t *testing.T) {
+	r := fullToolsRuntime(t)
+	r.note(t, "full-tools-carried")
+	policy := r.f.other.host.messageRights
+	if err := policy.policy.RegisterAction(grants.ApplicationMessageStartAction); err != nil {
+		t.Fatal(err)
+	}
+	var image applicationAgentImage
+	r.f.other.host.directory.currentAgentEnrollmentImage(r.f.run.ctx, "native-agent", &image)
+	if image.Program == "" {
+		t.Fatal("the sender has no enrolled image")
+	}
+	sender := rwire.Subject{Account: r.f.otherSubject.Account, Program: image.Program}
+	current := messageStartResource("other-agent")
+	earlier := messageStartResourceWorded("receiver-090", "earlier")
+	if err := policy.policy.Set(sender, grants.ApplicationMessageStartAction, earlier, true); err != nil {
+		t.Fatal(err)
+	}
+	policy.kept()
+	carry := []rights.RuleCarry{{Subject: sender, Action: grants.ApplicationMessageStartAction, To: current, Permits: []string{earlier}, Label: keptWakeLabelFor(r.f.otherSubject.Program)}}
+	if n, err := policy.policy.CarryRules(r.f.run.ctx, carry, rights.RuleEdit{By: policy.self(), Why: startTranslationWhy}, func() error { return nil }); err != nil || len(n) != 1 {
+		t.Fatalf("carry: %v %v", n, err)
+	}
+	if out := r.request(t, "source", false); out.Outcome != msg.FullToolsOutcomeNotAllowed {
+		t.Fatal("a reply-only read took the carried permit", out)
+	}
+	host := r.f.other.host
+	record := &messageRecord{Actor: messageActor{Account: r.f.otherSubject.Account, Application: "native-agent", Context: "source"}}
+	if !host.messageToolLevel(r.f.run.ctx, record, r.f.otherSubject.Account, "other-agent", r.f.otherSubject.Program, host.directory.readReceiverWake(r.f.run.ctx, "other-agent")) {
+		t.Fatal("a woken turn's level ignored the carried permit")
 	}
 }

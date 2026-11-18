@@ -1,17 +1,18 @@
 package main
 
 import (
+	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"testing"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	asksservice "github.com/openabstractions/abstraction-asks/go/application"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -65,7 +66,7 @@ func TestNativeUploadAsksBeforeWritingInput(t *testing.T) {
 		}
 		var pending []asks.Record
 		for _, q := range records {
-			if q.Pending() && samePrograms(q.About, subject.Program) {
+			if q.Pending() && oasetup.SamePrograms(q.About, subject.Program) {
 				pending = append(pending, q)
 			}
 		}
@@ -93,7 +94,7 @@ func TestNativeUploadAsksBeforeWritingInput(t *testing.T) {
 				continue
 			}
 			for _, q := range records {
-				if !q.Pending() || !samePrograms(q.About, subject.Program) {
+				if !q.Pending() || !oasetup.SamePrograms(q.About, subject.Program) {
 					continue
 				}
 				if _, _, err := book.AnswerApplication(q.ID, "allow"); err != nil {
@@ -114,7 +115,7 @@ func TestNativeUploadAsksBeforeWritingInput(t *testing.T) {
 	}()
 	budget, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	stored, err := client.UploadInput(budget, askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), writer, client.InputImageProfile, requestID(t), digest, bytes.NewReader(editInputPNG), size)
+	stored, err := client.UploadInput(budget, askswire.NewPermissionApplicationClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), writer, client.InputImageProfile, requestID(t), digest, bytes.NewReader(editInputPNG), size)
 	if err != nil || stored.Digest != digest {
 		t.Fatalf("UploadInput: %+v %v", stored, err)
 	}
@@ -127,7 +128,7 @@ func TestNativeUploadAsksBeforeWritingInput(t *testing.T) {
 		t.Fatal(found, err)
 	}
 	permission, ok := asks.PermissionForRecord(r.owner, record)
-	if !ok || len(permission.Targets) != 2 || !samePrograms(permission.Targets[0].Program, subject.Program) || permission.Targets[0].Resource != inference.InputResource(inference.InputImage) {
+	if !ok || len(permission.Targets) != 2 || !oasetup.SamePrograms(permission.Targets[0].Program, subject.Program) || permission.Targets[0].Resource != inference.InputResource(inference.InputImage) {
 		t.Fatalf("the question asked %+v, want the paired input:image question about %s", permission, subject.Program)
 	}
 	if got, outcome := content.read(inference.WithInputProfile(ctx, inference.InputImage), subject, digest, size); outcome != inference.ContentResolved || !bytes.Equal(got, editInputPNG) {
@@ -135,7 +136,7 @@ func TestNativeUploadAsksBeforeWritingInput(t *testing.T) {
 	}
 
 	// Asking again with the grant held raises nothing and writes at once.
-	if _, err := client.UploadInput(ctx, askclient.NewPermissionWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), writer, client.InputImageProfile, requestID(t), digest, bytes.NewReader(editInputPNG), size); err != nil {
+	if _, err := client.UploadInput(ctx, askswire.NewPermissionApplicationClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), writer, client.InputImageProfile, requestID(t), digest, bytes.NewReader(editInputPNG), size); err != nil {
 		t.Fatalf("UploadInput with the grant held: %v", err)
 	}
 	if pending := pendingAbout(); len(pending) != 0 {

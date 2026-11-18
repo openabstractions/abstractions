@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/openabstractions/abstraction-facade/go/client"
 )
 
 type fakeTransfer struct {
@@ -29,7 +27,7 @@ type fakeTransfer struct {
 
 func (f *fakeTransfer) Reserve(_ context.Context, _ PinnedDownload, key string) (WorkIdentity, error) {
 	f.reserve++
-	f.last = WorkIdentity{Key: key, HistoryEpoch: "epoch", Binding: client.JobsBinding{Endpoint: "accept", LogicalOwner: "owner"}, OperationsBinding: client.JobsBinding{Endpoint: "operations", LogicalOwner: "owner"}}
+	f.last = WorkIdentity{Key: key, HistoryEpoch: "epoch", Binding: JobBinding{Endpoint: "accept", LogicalOwner: "owner"}, OperationsBinding: JobBinding{Endpoint: "operations", LogicalOwner: "owner"}}
 	return f.last, nil
 }
 func (f *fakeTransfer) Submit(_ context.Context, _ PinnedDownload, work WorkIdentity) error {
@@ -57,8 +55,8 @@ func TestPriorCatalogKeepsRequestedWorkPausedAndBlocksPlanReplacement(t *testing
 		t.Fatal(err)
 	}
 	work := &WorkIdentity{Key: "old-request", HistoryEpoch: "old-epoch",
-		Binding:           client.JobsBinding{Endpoint: "old-accept", LogicalOwner: "owner"},
-		OperationsBinding: client.JobsBinding{Endpoint: "old-operations", LogicalOwner: "owner"}}
+		Binding:           JobBinding{Endpoint: "old-accept", LogicalOwner: "owner"},
+		OperationsBinding: JobBinding{Endpoint: "old-operations", LogicalOwner: "owner"}}
 	if _, err := journal.Update(ctx, oldPlan.ID, "lemonade-engine", state.Effects["lemonade-engine"], Effect{Phase: Requested, Work: work}); err != nil {
 		t.Fatal(err)
 	}

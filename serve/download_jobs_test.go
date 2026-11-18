@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -201,10 +202,10 @@ func (w *countDownloadWrites) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func assertExit(t *testing.T, err error, code int, what string) *exitError {
+func assertExit(t *testing.T, err error, code int, what string) *oasetup.ExitError {
 	t.Helper()
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != code {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != code {
 		t.Fatalf("%s: want exit %d, got %v", what, code, err)
 	}
 	return exit
@@ -409,7 +410,7 @@ func TestDownloadRefusesAReusedKeyWithDifferentArguments(t *testing.T) {
 	}
 	out.Reset()
 	err := downloadCommand(withRuntimeProgram(t, []string{"--endpoint", endpoint, "--key", "shared", "--no-wait", "http://127.0.0.1:1/second"}), &out, &diagnostics)
-	exit := assertExit(t, err, exitRefusedCall, "reused key")
+	exit := assertExit(t, err, oasetup.ExitRefusedCall, "reused key")
 	if !strings.Contains(exit.Error(), "key_conflict") {
 		t.Fatalf("refusal did not name the contract's word: %v", exit)
 	}
@@ -427,7 +428,7 @@ func TestJobsRefusesAnOperationOutsideThisScope(t *testing.T) {
 	endpoint := serviceRuntime(t)
 	var out bytes.Buffer
 	err := jobsCommand(withRuntimeProgram(t, []string{"show", "absent-operation", "--endpoint", endpoint, "--json"}), &out, io.Discard)
-	assertExit(t, err, exitRefusedCall, "absent operation")
+	assertExit(t, err, oasetup.ExitRefusedCall, "absent operation")
 	if out.Len() != 0 {
 		t.Fatalf("refusal wrote a document: %s", out.Bytes())
 	}
@@ -463,7 +464,7 @@ func TestServiceCommandsRefuseWithoutARuntime(t *testing.T) {
 	} {
 		var out, diagnostics bytes.Buffer
 		err := run(&out, &diagnostics)
-		exit := assertExit(t, err, exitNotResolved, name)
+		exit := assertExit(t, err, oasetup.ExitNotResolved, name)
 		// A dead endpoint (nothing listens at absent) gets status describe's
 		// own sentence (item 2, round 5), naming the endpoint, not the raw
 		// dial error noRuntimeFirstLine used to introduce.
@@ -489,7 +490,7 @@ func TestDownloadAndJobsUsageRefusalsSendNothing(t *testing.T) {
 		{"--verify", "http://example.invalid/a"},
 	} {
 		var out bytes.Buffer
-		assertExit(t, downloadCommand(args, &out, io.Discard), exitUsage, strings.Join(args, " "))
+		assertExit(t, downloadCommand(args, &out, io.Discard), oasetup.ExitUsage, strings.Join(args, " "))
 		if out.Len() != 0 {
 			t.Fatalf("%v wrote %q", args, out.String())
 		}
@@ -509,7 +510,7 @@ func TestDownloadAndJobsUsageRefusalsSendNothing(t *testing.T) {
 		{"unknown"},
 	} {
 		var out bytes.Buffer
-		assertExit(t, jobsCommand(args, &out, io.Discard), exitUsage, strings.Join(args, " "))
+		assertExit(t, jobsCommand(args, &out, io.Discard), oasetup.ExitUsage, strings.Join(args, " "))
 		if out.Len() != 0 {
 			t.Fatalf("%v wrote %q", args, out.String())
 		}
@@ -533,8 +534,8 @@ func TestDownloadAndJobsHelp(t *testing.T) {
 	// stderr, nothing on stdout.
 	var out, diagnostics bytes.Buffer
 	err := downloadCommand(nil, &out, &diagnostics)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUsage {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 		t.Fatalf("download with no URL: err = %v, want *exitError{exitUsage}", err)
 	}
 	if out.Len() != 0 {
@@ -577,7 +578,7 @@ func TestDownloadEndsFailedOnADigestMismatch(t *testing.T) {
 	args := withRuntimeProgram(t, []string{source, "--endpoint", endpoint, "--out", sink, "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"})
 
 	var out, diagnostics bytes.Buffer
-	exit := assertExit(t, downloadCommand(withRuntimeProgram(t, args), &out, &diagnostics), exitEnded, "download with a wrong digest")
+	exit := assertExit(t, downloadCommand(withRuntimeProgram(t, args), &out, &diagnostics), oasetup.ExitEnded, "download with a wrong digest")
 	if !strings.Contains(exit.Error(), "failed") || !strings.Contains(exit.Error(), "permanent") {
 		t.Fatalf("exit 5 did not name a permanent failure: %v", exit)
 	}
@@ -675,14 +676,14 @@ func TestDownloadRetrySubmitsTheNextAttempt(t *testing.T) {
 	}
 
 	_, err := run()
-	exit := assertExit(t, err, exitEnded, "attempt 0 against a broken source")
+	exit := assertExit(t, err, oasetup.ExitEnded, "attempt 0 against a broken source")
 	if !strings.Contains(exit.Error(), "--retry submits attempt 1") {
 		t.Fatalf("the failure did not say how to retry: %v", exit)
 	}
 	// The source is repaired, and still nothing retries without being asked.
 	repaired.Store(true)
 	_, err = run()
-	assertExit(t, err, exitEnded, "the same command after the repair")
+	assertExit(t, err, oasetup.ExitEnded, "the same command after the repair")
 
 	retried, err := run("--retry")
 	if err != nil {
@@ -731,7 +732,7 @@ func TestDownloadRetrySubmitsTheNextAttempt(t *testing.T) {
 	}
 	// A complete attempt makes the next one ineligible, and the runtime says so.
 	_, err = run("--retry")
-	exit = assertExit(t, err, exitRefusedCall, "--retry after a complete attempt")
+	exit = assertExit(t, err, oasetup.ExitRefusedCall, "--retry after a complete attempt")
 	if !strings.Contains(exit.Error(), "invalid") || !strings.Contains(exit.Error(), "attempt 1 is complete") {
 		t.Fatalf("the ineligible retry did not name why: %v", exit)
 	}

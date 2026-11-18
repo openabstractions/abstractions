@@ -113,8 +113,8 @@ assert.deepStrictEqual(lit(items), ['work'], 'a hashchange on a page with no has
   const attrs = { 'data-search': search };
   return { hidden: false, href: href || '', textContent: '', getAttribute: (k) => attrs[k], setAttribute: (k, v) => { attrs[k] = v }, attrs };
  }
- const navItems = [node('get started review and install', '/setup'), node('apps your apps', '/'), node('Permissions Pending requests Saved permissions', '/rights'), node('device who uses the graphics card keeping this device awake', '/card')];
- const hits = [node('pending requests', '/rights#questions'), node('saved permissions', '/rights#rights-section'), node('keeping this device awake', '/card#awake-section')];
+ const navItems = [node('get started review and install', '/setup'), node('apps your apps', '/'), node('Permissions Pending requests Saved permissions', '/rights'), node('device who uses the graphics card keeping this PC awake', '/card')];
+ const hits = [node('pending requests', '/rights#questions'), node('saved permissions', '/rights#rights-section'), node('keeping this PC awake', '/card#awake-section')];
  hits.forEach((h) => { h.hidden = true });
  const sep = node(''), hitBox = node(''), none = node(''), badge = node('');
  hitBox.hidden = true; none.hidden = true; badge.hidden = true;

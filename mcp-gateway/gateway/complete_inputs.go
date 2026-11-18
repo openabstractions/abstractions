@@ -147,7 +147,11 @@ func (o *OA) chatImageReader(ctx context.Context) (contentReader, error) {
 	if o.imageReader != nil {
 		return o.imageReader(ctx)
 	}
-	return o.machine.ResolveStorage(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	reader, err := o.machine.ResolveStorage(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return contentwire.NewContentReaderClient(reader.Transport().WithContext(ctx)), nil
 }
 
 func (o *OA) chatImageWriter(ctx context.Context) (contentWriter, error) {
@@ -222,7 +226,7 @@ func devicePath(path string) bool {
 
 // sniffChatImage names a stored image's media type from its first bytes.
 func sniffChatImage(ctx context.Context, reader contentReader, digest string) (string, error) {
-	opened, err := reader.Open(ctx, digest)
+	opened, err := reader.Open(digest)
 	if err != nil {
 		return "", err
 	}
@@ -231,8 +235,8 @@ func sniffChatImage(ctx context.Context, reader contentReader, digest string) (s
 	}
 	resource := *opened.Resource
 	//unchecked: closing a read handle after the bytes are in hand changes no answer; the reader expires it
-	defer reader.Close(context.WithoutCancel(ctx), resource)
-	read, err := reader.Read(ctx, resource, 0, min(512, max(resource.Size, 1)))
+	defer reader.Close(resource.Handle)
+	read, err := reader.Read(resource.Handle, 0, min(512, max(resource.Size, 1)))
 	if err != nil {
 		return "", err
 	}

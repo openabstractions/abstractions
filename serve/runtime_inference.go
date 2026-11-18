@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	modelservice "github.com/openabstractions/abstraction-model/go/service"
+	resclient "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,17 +24,18 @@ import (
 	"github.com/openabstractions/abstraction-inference/adapters/go/realtime"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	"github.com/openabstractions/abstraction-inference/go/abstraction/inference/speeds"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
-	modelservice "github.com/openabstractions/abstraction-model/go/service"
-	resclient "github.com/openabstractions/abstraction-resource/go/client"
 	resourceplatform "github.com/openabstractions/abstraction-resource/go/platform"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	resourcewake "github.com/openabstractions/abstraction-resource/go/wake"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
+	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -207,6 +210,10 @@ func (r *runtimeInference) ImageV2Available() bool { return true }
 
 // OperatorAvailable publishes operator@1 beside chat@1 on the same endpoint.
 func (r *runtimeInference) OperatorAvailable() bool { return r.operator != nil }
+
+// SpeedsAvailable publishes speeds@1 beside operator@1 on the same endpoint;
+// it admits the callers operator@1 admits.
+func (r *runtimeInference) SpeedsAvailable() bool { return r.operator != nil }
 
 func (r *runtimeInference) ChatV2Available() bool { return true }
 
@@ -391,7 +398,7 @@ func inferenceRecordContract(rec inference.Record) string {
 // selection reason, so a fallback is never read as the preferred route.
 func inferenceLogRecord(rec inference.Record, at time.Time) logstore.Record {
 	attrs := map[string]string{"profile": rec.Profile, "route": rec.Route, "rung": rec.Rung, "operation": rec.Operation, "account": rec.Account, "program": rec.Program, "host": rec.Host, "domain": remoteAuditLabel(rec.Domain), "claim": remoteAuditLabel(rec.Claim),
-		"model": rec.Model, "family": rec.Family, "credential": rec.Credential, "outcome": rec.Outcome, "reason": rec.Reason,
+		"model": rec.Model, "family": rec.Family, "credential": rec.Credential, "outcome": rec.Outcome, "reason": rec.Reason, "host_reason": rec.HostReason,
 		"ceiling": rec.Ceiling, "tokens_in": strconv.FormatInt(rec.TokensIn, 10), "tokens_out": strconv.FormatInt(rec.TokensOut, 10),
 		"audio_seconds": strconv.FormatInt(rec.AudioSeconds, 10), "characters": strconv.FormatInt(rec.Characters, 10), "wall_ms": strconv.FormatInt(rec.WallMS, 10),
 		"preferred_model": rec.Preferred, "preferred_host": rec.PreferredHost, "selection": rec.Selection}
@@ -556,6 +563,18 @@ func (p *runtimeProviders) hostProgram(host string) string {
 // composeInference needs the composed credentials: its policy decides and its
 // holder applies. Without a state directory there is neither, and inference is
 // omitted.
+// bindHostRights gives Rights the runtime's host binding view: the binding a
+// decision reads, a damaged declaration, and the wait for the next
+// publication, which also ends at each commit of the rules from the first
+// decision on, and whether a routed binding is on its way to the view.
+func bindHostRights(policy *rightspolicy.DecisionPolicy, b *runtimeHostBindings) {
+	policy.CurrentHostBinding = b.currentHostBinding
+	policy.HostDamaged = b.hostDamaged
+	policy.HostBindingWait = b.hostBindingWait
+	policy.HostBindingComing = b.hostBindingComing
+	policy.OnChange(b.signalRules)
+}
+
 func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCredentials, sink logstore.Sink, report func(error)) (*runtimeInference, error) {
 	if c == nil {
 		if options.gateway != "" {
@@ -573,7 +592,11 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		return nil, err
 	}
 	if c.holder != nil {
-		if err := content.enableText(textStoreDir(state), holderTextKeys{c.holder}); err != nil {
+		keys := holderTextKeys{holder: c.holder}
+		if c.runtimeRights != nil {
+			keys.self = c.runtimeRights.self().Program
+		}
+		if err := content.enableText(textStoreDir(state), keys); err != nil {
 			return nil, err
 		}
 	}
@@ -599,8 +622,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	if rights := c.runtimeRights; rights != nil && rights.policy != nil {
 		bindings := &runtimeHostBindings{rights: rights, startedView: make(chan struct{}), startedRights: make(chan struct{}), startupRead: make(chan struct{}), recovery: make(chan struct{}, 1)}
 		c.hostBindings = bindings
-		rights.policy.CurrentHostBinding = bindings.currentHostBinding
-		rights.policy.HostDamaged = bindings.hostDamaged
+		bindHostRights(rights.policy, bindings)
 		if providers != nil {
 			providers.hostBindings = bindings
 		}
@@ -648,6 +670,10 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 			}
 			return result.Enrollment.Program, result.Enrollment.State == applications.AgentEnrollmentStateEnrolled, nil
 		}
+		providers.takeoverRules = rights.movePackageRules
+		providers.takeoverBlocks = rights.movePackageBlocks
+		providers.packageWordRules = rights.carryHostRules
+		providers.operatorCaller = rights.isOperator
 		providers.admittedOperator = func(component, program string) bool {
 			switch component {
 			case "oa:panel":
@@ -664,13 +690,17 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	if providers != nil && providers.hostBindings != nil {
 		providers.hostBindings.router = r
 	}
-	r.SetFamilyTitleLookup(modelservice.FamilyTitleLookup())
+	r.SetFamilyTitleLookup(providers.familyTitles(engineFamilyTitles()))
 	// Who holds the card is measured once, by the table, and read from there.
 	resources := composeResources(state, r, c.runtimeRights, sink, report)
 	r.SetResidency(tableResidency{table: resources.table})
 	var programReview *shippedProgramReview
 	if providers != nil {
 		providers.registrationDirectory = providers.readyRegistrationDirectory.Load
+		if c.runtimeRights != nil {
+			c.runtimeRights.packageImages = providers.admittedPackageImages
+			providers.settlePackageImages = c.runtimeRights.settlePackageImages
+		}
 		r.SetModelOffersSource(providers.routerModelOffers)
 		providers.shippedImageUpdated = func() {
 			if sink != nil {
@@ -701,9 +731,17 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		}
 		// The inventory reports the context one conversation gets on the
 		// model host, from this machine's pool and the person's choice.
-		providers.conversationContext = planConversationContext(tablePool(resources.table), modelContextChoice(func() (typedContextReader, error) {
+		catalogue := func(ctx context.Context) modelservice.Catalogue { return chatCatalogue(ctx, providers) }
+		providers.conversationContext = planConversationContext(catalogue, tablePool(resources.table), modelContextChoice(func() (typedContextReader, error) {
 			return runtimeConfigClient(options)
 		}))
+		providers.storeLists.useDownloadRoot(options.jobRoot)
+		providers.storeRootsSetting = storeRootsSetting(func() (typedContextReader, error) {
+			return runtimeConfigClient(options)
+		})
+		if options.composedProviders != nil {
+			options.composedProviders(providers)
+		}
 	}
 	runtimeProgram := c.operators[0]
 	c.hostedCredential = func(name string) string {
@@ -740,6 +778,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		return nil, err
 	}
 	operator.providers = providers
+	operator.cardPool = tablePool(resources.table)
 	if providers != nil && providers.hostBindings != nil {
 		bindings := providers.hostBindings
 		r.OnSourceRead = func(complete bool) {
@@ -758,18 +797,18 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 			stopRightsRecovery()
 		}
 	}()
-	var wakeClient *resclient.Client
+	var wakeClient *resclient.LeasesClient
 	leaseEndpoint, leaseErr := resourceTableEndpoint(options)
 	var leaseTransport listen.FrameClient
 	if leaseErr == nil {
 		leaseTransport, leaseErr = runtimeSelfTransport(leaseEndpoint)
 	}
 	if leaseErr == nil {
-		wakeClient = resclient.NewWithTransport(leaseTransport)
+		wakeClient = resclient.NewLeasesClient(leaseTransport)
 	} else {
 		report(leaseErr)
 	}
-	resumeEvents, stopResume, resumeErr := resourceplatform.WatchResume()
+	resumeEvents, stopResume, resumeErr := resourceplatform.WatchResume(ctx)
 	if resumeErr != nil {
 		report(resumeErr)
 	}
@@ -783,6 +822,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		SingleSend:  true,
 		PairedReach: providers.pairedReachFor,
 		LocalHTTP:   providers.localInferenceHTTP,
+		Power:       requestPower,
 		// A model only a declaration waiting for the person's Keep names
 		// answers approval:pending, never not-here.
 		Waiting:            providers.waitingReason,
@@ -838,6 +878,19 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		}}
 	if providers != nil && providers.hostBindings != nil {
 		cfg.AwaitHostPublication = rightsRecovery.awaitHostPublication
+		cfg.AwaitBindingProjection = providers.awaitProjection
+	}
+	// A chat admitted to wait for Rights holds the first-use questions its
+	// later decision raises, as the gateway window holds a refused call.
+	// The Asks owner attaches its wait to the rights after this
+	// composition; it is read at the call.
+	if rights := c.runtimeRights; rights != nil {
+		cfg.AwaitQuestions = func(ctx context.Context, s inference.Subject, ids []string) bool {
+			if rights.awaitQuestions == nil {
+				return false
+			}
+			return rights.awaitQuestions(ctx, rwire.Subject{Account: s.Account, Program: s.Program}, ids)
+		}
 	}
 	if config.IdleMS > 0 {
 		cfg.Idle = time.Duration(config.IdleMS) * time.Millisecond
@@ -857,6 +910,9 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		return nil, err
 	}
 	if providers != nil {
+		providers.mu.Lock()
+		providers.awaitBindingRuns = provider.AwaitBindingRuns
+		providers.mu.Unlock()
 		if err := operator.refreshHostsContext(context.Background(), false); err != nil {
 			report(err)
 		}
@@ -891,7 +947,9 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		provider.Close()
 		return nil, err
 	}
-	h, err := inferenceservice.ListenForPlacement(endpoint, provider, inference.ExecutionLocal)
+	// The ordinary endpoint serves on this PC, then on the person's
+	// paired runtimes the person allowed; never on a hosted server.
+	h, err := inferenceservice.ListenForPlacement(endpoint, provider, inference.ExecutionPersonsComputers)
 	if err != nil {
 		//unchecked: tearing down what was already built before returning err, which this call already reports
 		provider.Close()
@@ -900,6 +958,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	// Local chat applications resolve chat@3 for visible loading,
 	// thinking and per-session conversation labels.
 	h.ApplicationChatV3 = true
+	h.StoreRequestPiece = content.requestPieces()
 	h.OnError = report
 	h.AwaitQuestions = c.runtimeRights.awaitNativeQuestions
 	h.ConfirmAllowedQuestions = c.runtimeRights.confirmNativeAllowedQuestions
@@ -918,7 +977,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		provider.Close()
 		return nil, err
 	}
-	remoteHost, err := inferenceservice.ListenForPlacement(remoteEndpoint, provider, inference.ExecutionRemote)
+	remoteHost, err := inferenceservice.ListenForPlacement(remoteEndpoint, provider, inference.ExecutionHosted)
 	if err != nil {
 		//unchecked: tearing down what was already built before returning err, which this call already reports
 		h.Close()
@@ -929,6 +988,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	// Hosted models speak chat@3 and chat@4 under the same hosted
 	// admission as chat@1.
 	remoteHost.ApplicationChatV3 = true
+	remoteHost.StoreRequestPiece = content.requestPieces()
 	remoteHost.OnError = report
 	remoteHost.AwaitQuestions = c.runtimeRights.awaitNativeQuestions
 	remoteHost.ConfirmAllowedQuestions = c.runtimeRights.confirmNativeAllowedQuestions
@@ -988,7 +1048,9 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		if composed.provenance != nil {
 			provenance, bindings := composed.provenance, providers.hostBindings
 			r.SetListGate(func(ctx context.Context) error {
-				provenance.awaitRunning(ctx)
+				if err := provenance.awaitRunning(ctx); err != nil {
+					return err
+				}
 				return bindings.awaitSettled(ctx)
 			})
 			composed.provenance.rights = rightsRecovery
@@ -1002,10 +1064,12 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 			composed.Close()
 			return nil, err
 		}
-		providers.watchCheckedHosts(func(ctx context.Context, reason string) {
-			if err := operator.refreshHostsContext(ctx, true, reason); err != nil && ctx.Err() == nil {
+		providers.watchHostRefresh(func(ctx context.Context, reason string) error {
+			err := operator.refreshHostsContext(ctx, true, reason)
+			if err != nil && ctx.Err() == nil {
 				report(err)
 			}
+			return err
 		})
 		registryAt, err := registryEndpoint(options)
 		if err == nil {
@@ -1040,7 +1104,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 // resource service's delegated acquire. The resource service decides the
 // app's own hold-awake rule. A program without the rule runs its calls without
 // the hold, reported once per program.
-func inferenceWake(client *resclient.Client, report func(error)) func(context.Context, inference.Subject, string) (func(), error) {
+func inferenceWake(client *resclient.LeasesClient, report func(error)) func(context.Context, inference.Subject, string) (func(), error) {
 	var refused sync.Map
 	return func(ctx context.Context, subject inference.Subject, why string) (func(), error) {
 		held, err := (resourcewake.Holder{Client: client, Subject: &rwire.Subject{
@@ -1146,17 +1210,22 @@ func (r *runtimeInference) configure(o *host.Options, routerEndpoint, resourceEn
 		o.RightsActions = append(o.RightsActions, routerservice.ActionResidentLoad, routerservice.ActionResidentUnload)
 		o.Providers = r.providers
 		o.Registry, o.RegistryEndpoint = r.registry, r.registryEndpoint
-		o.RightsActions = append(o.RightsActions, ActionInventoryProvide, ActionProviderManage, inventoryReadAction, ActionLend)
+		o.RightsActions = append(o.RightsActions, ActionInventoryProvide, ActionProviderManage, inventoryReadAction, storageservice.OperatorReadAction, ActionLend)
 		if r.lending != nil {
 			o.Lending, o.LendingEndpoint = r.lending, r.lendingEndpoint
 		}
 		// What the machine holds, composed from every accepted declared source
 		// and read by applications under one rule of its own.
 		o.StorageInventoryPolicy = host.ContentPolicyFromRights(r.content.rights.decider(), inventoryReadAction)
+		// The person's operator programs read every record, and no bytes.
+		o.StorageOperatorPolicy = host.ContentPolicyFromRights(r.content.rights.decider(), storageservice.OperatorReadAction)
 		// The served inventory also lists the download archive.
-		o.StorageInventorySources = withArchiveSource(r.providers.inventorySources, newArchiveInventory())
-		o.ModelRecipes = recipeCatalogue(o.StorageInventorySources)
+		// A read waits for a source that is starting; recipes read what is ready.
+		archive := newArchiveInventory()
+		o.StorageInventorySources = withArchiveSource(r.providers.servedInventorySources, archive)
+		o.ModelRecipes = recipeCatalogue(withArchiveSource(r.providers.inventorySources, archive))
 	}
+	o.ModelCatalogue = chatCatalogueRead(r.providers)
 }
 
 // runtimeRouterEndpoint follows the runtime's endpoint selection for router@1.
@@ -1220,4 +1289,17 @@ func composeGatewayWindows(ctx context.Context, composed *runtimeInference, oper
 	operator.standardPort = composed.standardPort
 	operator.router.SetSelf(composed.standardPort.self)
 	operator.providers.setOwnWindows(composed.standardPort.self)
+}
+
+// requestPower is the machine's power source as the platform reports it
+// when a request ends; empty where the platform reports none.
+func requestPower() speeds.Power {
+	power, err := resourceplatform.ReadPower()
+	switch {
+	case err != nil:
+		return ""
+	case power.OnBattery:
+		return speeds.PowerBattery
+	}
+	return speeds.PowerMains
 }

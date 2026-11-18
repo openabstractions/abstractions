@@ -1,17 +1,24 @@
 package product
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"testing"
 )
 
 // The PyTorch package's declaration comes from its manifest and offers
-// alone: the provider program in tools, the line serve --endpoint
+// as the installed package states them: the provider program in tools, the line serve --endpoint
 // {endpoint}, its served contracts and every image offer.
 func TestEngineDeclarationFromManifest(t *testing.T) {
 	tools := filepath.Join("C:", "tools")
-	d, ok := EngineDeclaration("pytorch", tools)
+	priorFiles, priorRoots := installedOffersFiles, installedRoots
+	t.Cleanup(func() { installedOffersFiles, installedRoots = priorFiles, priorRoots })
+	installedOffersFiles = func(context.Context) ([]EngineOffersFile, error) { return nil, nil }
+	installedRoots = func() []InstalledPackage {
+		return []InstalledPackage{{ID: "pytorch", Models: PackageModels{Offers: CatalogEngineOffers("pytorch")}}}
+	}
+	d, ok := EngineDeclaration(t.Context(), "pytorch", tools)
 	if !ok {
 		t.Fatal("no declaration for the PyTorch package")
 	}
@@ -33,7 +40,7 @@ func TestEngineDeclarationFromManifest(t *testing.T) {
 	if got := EngineDeclarationModels(d, "image"); len(got) != 3 || got[0] != "flux2-klein-4b-compact" {
 		t.Fatalf("image models %v", got)
 	}
-	if _, ok := EngineDeclaration("no-such-package", tools); ok {
+	if _, ok := EngineDeclaration(t.Context(), "no-such-package", tools); ok {
 		t.Fatal("a package with no manifest has a declaration")
 	}
 }

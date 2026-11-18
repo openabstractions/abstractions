@@ -27,6 +27,8 @@ func CancelOutcomeValues() []CancelOutcome
 func ParseCancelOutcome(word string) (CancelOutcome, bool)
 type Cancellation wire.Cancellation
 type CeilingLimit wire.CeilingLimit
+type ChatContentV4 wire.ChatContentV4
+type ChatOptionsV4 wire.ChatOptionsV4
 type ChatReasoning wire.ChatReasoning
 type ChatReasoningApplied wire.ChatReasoningApplied
 type ChatReasoningEffort wire.ChatReasoningEffort
@@ -50,11 +52,17 @@ const ChatReasoningSupportApproximated
 const ChatReasoningSupportNotSupported
 const ChatReasoningSupportOverridden
 func ChatReasoningSupportValues() []ChatReasoningSupport
+type ChatReasoningV4 wire.ChatReasoningV4
 type ChatUse wire.ChatUse
 const ChatUseTitle
 func ChatUseValues() []ChatUse
 func ParseChatUse(word string) (ChatUse, bool)
 type Cost wire.Cost
+type CostBasis wire.CostBasis
+const CostBasisReported
+const CostBasisListed
+const CostBasisSubscription
+func CostBasisValues() []CostBasis
 type Delivery wire.Delivery
 type Delta wire.Delta
 type DeltaKind wire.DeltaKind
@@ -196,6 +204,7 @@ const RequestGuaranteeLocalOnly
 const RequestGuaranteeHostedAllowed
 func RequestGuaranteeValues() []RequestGuarantee
 type RequestPage wire.RequestPage
+type RequestV4 wire.RequestV4
 type Role wire.Role
 const RoleSystem
 const RoleUser

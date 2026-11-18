@@ -220,11 +220,22 @@ func (g *shippedProgramReview) captureReviewMember(ctx context.Context, candidat
 	defer held.Close()
 	fact := asks.ProgramReviewTarget{Program: record.Spec.Program, Revision: record.Revision, Cause: candidate.Cause,
 		Spec: programReviewSpecDigest(record.Spec), Image: digest, FileKey: applicationV3HeldKey(held)}
+	if fact.Cause == "approval:pending" && record.State == registration.StatePendingApproval && record.Verification != registration.VerificationChanged {
+		fact.Cause = asks.ProgramReviewFirst
+	}
 	if record.IdentityEvidence == registration.IdentityEvidenceProgram && len(record.Spec.Providers) > 0 &&
 		len(record.Spec.Applications) == 0 && len(record.Spec.Remotes) == 0 {
 		fact.Supported = registrationProgramCodeAccepted(held.Code, held.Proof)
 		if fact.Supported {
 			fact.Title = groupedEngineReviewTitle(record.Spec)
+		}
+		// A first question names the program's own verified signer as its
+		// publisher; a name the question cannot carry leaves it unnamed.
+		if fact.Supported && fact.Cause == asks.ProgramReviewFirst && held.Code.Trusted {
+			fact.Publisher = held.Code.Subject
+			if _, err := asks.ProgramReviewSlots(asks.ProgramReviewFacts{Targets: []asks.ProgramReviewTarget{fact}}); err != nil {
+				fact.Publisher = ""
+			}
 		}
 	}
 	member := programReviewMember{record: record, fact: fact, declaredBy: reading.declaredBy, reading: reading}
@@ -234,10 +245,21 @@ func (g *shippedProgramReview) captureReviewMember(ctx context.Context, candidat
 
 // After native tools-folder admission, name the configured engine that each
 // displayed facet matches. The new image's metadata supplies no title.
+// A program inside an engine package root takes the package's title.
 func groupedEngineReviewTitle(spec registration.RegistrationSpec) string {
+	if title := packageTitle(spec.Program); title != "" {
+		return title
+	}
+	// A program the component table lists takes the engine title of the
+	// names it ships: the registration's own engine name, else the title
+	// title an OA engine package declares for an earlier release's provider.
 	var title string
 	for _, provider := range spec.Providers {
-		name, known := product.EngineTitle(provider.Name)
+		engineNames := make([]string, 0, len(provider.Engines))
+		for _, e := range provider.Engines {
+			engineNames = append(engineNames, e.Name)
+		}
+		name, known := product.EngineTitle(provider.Name, engineNames...)
 		if !known || !product.ShipsProvider(spec.Program, provider.Name) || title != "" && name != title {
 			return ""
 		}
@@ -283,22 +305,28 @@ func (g *shippedProgramReview) reviewMembersCurrent(ctx context.Context, members
 	return ctx.Err() == nil
 }
 
+// markReview records the asked review. A mark that meets the start's
+// adoption of host permissions runs again, provider fence included, once the
+// adoption ends.
 func (g *shippedProgramReview) markReview(ctx context.Context, members []programReviewMember) error {
-	release := func() {}
-	if g.lockProviderIntent != nil {
-		intent, unlock, err := g.lockProviderIntent(ctx)
-		if err != nil {
-			return err
-		}
-		release = unlock
-		for _, member := range members {
-			if !intent.permits(member.reading) {
-				release()
-				return errors.New("program review: provider changed before recording the question")
+	err := g.d.afterStartupAdoption(ctx, func() error {
+		release := func() {}
+		if g.lockProviderIntent != nil {
+			intent, unlock, err := g.lockProviderIntent(ctx)
+			if err != nil {
+				return err
+			}
+			release = unlock
+			for _, member := range members {
+				if !intent.permits(member.reading) {
+					release()
+					return errors.New("program review: provider changed before recording the question")
+				}
 			}
 		}
-	}
-	if err := g.d.markProgramReview(ctx, members, g.question, release); err != nil {
+		return g.d.markProgramReview(ctx, members, g.question, release)
+	})
+	if err != nil {
 		return err
 	}
 	for i := range members {
@@ -427,6 +455,9 @@ func programReviewMemberDigest(member programReviewMember, code identity.Code, p
 	// A saved pending marker can change the presentation cause after restart.
 	// The captured image and registry facts still describe the same decision.
 	target.Cause = ""
+	// A review stored before the publisher was recorded counts for the same
+	// signed image: code binds the signer.
+	target.Publisher = ""
 	type facet struct {
 		Reference registration.FacetReference
 		Condition registrationFacetCondition

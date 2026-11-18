@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // shippedFixtureProgram spells an installed component as this platform
@@ -38,11 +38,20 @@ func installedPerMachine(t *testing.T) string {
 }
 
 // installedPerMachineAt makes machine the per-machine install folder, with
-// no per-user install folder, and returns it.
+// no per-user install folder, and returns it. Only an administrator writes
+// that folder, so a program inside it passes the administrator-only check.
 func installedPerMachineAt(t *testing.T, machine string) string {
 	t.Helper()
-	savedMachine, savedUser := standingInstallFolders, standingUserInstallFolder
-	t.Cleanup(func() { standingInstallFolders, standingUserInstallFolder = savedMachine, savedUser })
+	savedMachine, savedUser, savedCheck := standingInstallFolders, standingUserInstallFolder, integrationMachineCheck
+	t.Cleanup(func() {
+		standingInstallFolders, standingUserInstallFolder, integrationMachineCheck = savedMachine, savedUser, savedCheck
+	})
+	integrationMachineCheck = func(image string) error {
+		if product.InFolder(image, machine) {
+			return nil
+		}
+		return savedCheck(image)
+	}
 	standingInstallFolders = func() []string { return []string{machine} }
 	standingUserInstallFolder = func() string { return "" }
 	return machine
@@ -54,25 +63,21 @@ func installedPerMachineAt(t *testing.T, machine string) string {
 // installation's declarations folder, ranks as no shipped picture engine
 // unless the runtime's signer signed it (security review F1, 2026-11-09).
 func TestPerUserRuntimeFolderRanksOnlySameSignerProviders(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	tools := filepath.Dir(exe)
 	savedMachine, savedUser := standingInstallFolders, standingUserInstallFolder
 	t.Cleanup(func() { standingInstallFolders, standingUserInstallFolder = savedMachine, savedUser })
 	standingInstallFolders = func() []string { return nil }
 	standingUserInstallFolder = func() string { return tools }
-	p := &runtimeProviders{installation: filepath.Join(tools, installationDeclarationsDir)}
+	p := &runtimeProviders{installation: filepath.Join(tools, oasetup.InstallationDeclarationsDir)}
 	dropped := filepath.Join(tools, shippedFixtureProgram("lemonaded.exe"))
 	files := []providerFile{
-		{Source: declarationSourceOperator, Declaration: providerDeclaration{Name: product.Lemonade, Program: dropped}},
-		{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: product.Lemonade, Program: dropped}},
+		{Source: declarationSourceOperator, Declaration: providerDeclaration{Name: "lemonade-image", Program: dropped}},
+		{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: "lemonade-image", Program: dropped}},
 	}
-	last := len(pictureProviderPreference)
 	signedByRuntimeSigner(t)
 	for _, f := range files {
-		if p.shippedProvider(f) || pictureProviderRank(f.Declaration.Name, p.shippedProvider(f)) != last {
+		if p.shippedProvider(f) {
 			t.Errorf("an unsigned %s declaration of %s beside the per-user runtime ranks as shipped", f.Source, dropped)
 		}
 	}
@@ -97,16 +102,16 @@ func TestPerUserRuntimeFolderRanksOnlySameSignerProviders(t *testing.T) {
 func TestPerMachineRuntimeFolderVouchesByPathOnly(t *testing.T) {
 	machine := installedPerMachine(t)
 	signedByRuntimeSigner(t)
-	p := &runtimeProviders{installation: filepath.Join(machine, installationDeclarationsDir)}
+	p := &runtimeProviders{installation: filepath.Join(machine, oasetup.InstallationDeclarationsDir)}
 	elsewhere := filepath.Join(t.TempDir(), "evil.exe")
 	// The installation as declarer grants nothing: the program decides.
-	if p.shippedProvider(providerFile{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: product.Lemonade, Program: elsewhere}}) {
+	if p.shippedProvider(providerFile{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: "lemonade-image", Program: elsewhere}}) {
 		t.Error("a per-machine installation's declaration of a program elsewhere is shipped")
 	}
-	if !p.shippedProvider(providerFile{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: product.Lemonade, Program: filepath.Join(machine, shippedFixtureProgram("lemonaded.exe"))}}) {
+	if !p.shippedProvider(providerFile{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: "lemonade-image", Program: filepath.Join(machine, shippedFixtureProgram("lemonaded.exe"))}}) {
 		t.Error("a per-machine program is not shipped")
 	}
-	if p.shippedProvider(providerFile{Source: declarationSourceOperator, Declaration: providerDeclaration{Name: product.Lemonade, Program: elsewhere}}) {
+	if p.shippedProvider(providerFile{Source: declarationSourceOperator, Declaration: providerDeclaration{Name: "lemonade-image", Program: elsewhere}}) {
 		t.Error("a program elsewhere is shipped")
 	}
 	if runtime.GOOS != "windows" {
@@ -119,11 +124,11 @@ func TestPerMachineRuntimeFolderVouchesByPathOnly(t *testing.T) {
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, machine).CombinedOutput(); err != nil {
 		t.Fatalf("mklink /J: %v %s", err, out)
 	}
-	if p.shippedProvider(providerFile{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: product.Lemonade, Program: filepath.Join(link, "lemonaded.exe")}}) {
+	if p.shippedProvider(providerFile{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: "lemonade-image", Program: filepath.Join(link, "lemonaded.exe")}}) {
 		t.Error("a program through a junction to the per-machine folder is shipped")
 	}
-	linked := &runtimeProviders{installation: filepath.Join(link, installationDeclarationsDir)}
-	if linked.shippedProvider(providerFile{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: product.Lemonade, Program: elsewhere}}) {
+	linked := &runtimeProviders{installation: filepath.Join(link, oasetup.InstallationDeclarationsDir)}
+	if linked.shippedProvider(providerFile{Source: declarationSourceInstallation, Declaration: providerDeclaration{Name: "lemonade-image", Program: elsewhere}}) {
 		t.Error("an installation read through a junction to the per-machine folder vouches by path")
 	}
 }

@@ -72,7 +72,7 @@ func (p *parser) serviceDef() error {
 			return e
 		}
 		for k := range ann {
-			if k != "doc" && k != "idempotent" && k != "readonly" && k != "idempotency_key" && k != "remote" && k != "observe" && k != "observe_next" && k != "result_present" && k != "result_when" && k != "result_is" && k != "crash_hook" && k != "client" && k != "idempotency_key_from" && k != "events" && k != "waits" {
+			if k != "doc" && k != "idempotent" && k != "readonly" && k != "idempotency_key" && k != "remote" && k != "observe" && k != "observe_next" && k != "observe_gap" && k != "observe_on" && k != "result_present" && k != "result_when" && k != "result_is" && k != "crash_hook" && k != "client" && k != "idempotency_key_from" && k != "events" && k != "waits" && k != "parked" && k != "parked_bounds" && k != "parked_answer" && k != "older" && k != "request" && !listAnnotation(k) {
 				return fmt.Errorf("unknown method annotation %s", k)
 			}
 		}
@@ -93,11 +93,30 @@ func (p *parser) serviceDef() error {
 			}
 			m.CrashHook = true
 		}
+		if v, ok := ann["request"]; ok {
+			// [DEF-S5]: the receiver hands the handler a request longer than
+			// one frame as it arrives. Only generated dispatchers read it.
+			if v != "stream" {
+				return fmt.Errorf("method %s: request takes \"stream\"", mn)
+			}
+			if oneway || len(m.Args) != 1 {
+				return fmt.Errorf("method %s: request = \"stream\" belongs to a replying method of one argument", mn)
+			}
+			m.RequestStream = true
+		}
 		if v, ok := ann["client"]; ok {
 			if v != "queued" {
 				return fmt.Errorf("client takes \"queued\"")
 			}
 			m.Client = v
+		}
+		m.Parked, m.ParkedBounds, m.ParkedAnswer = ann["parked"], ann["parked_bounds"], ann["parked_answer"]
+		m.Older = ann["older"]
+		if _, ok := ann["older"]; ok && m.Older == "" {
+			return fmt.Errorf("method %s: older names the method an earlier receiver serves instead", mn)
+		}
+		if e = validateParked(m); e != nil {
+			return fmt.Errorf("method %s: %w", mn, e)
 		}
 		m.Observe, m.ObserveNext = ann["observe"], ann["observe_next"]
 		if _, ok := ann["observe"]; ok && m.Observe == "" {
@@ -108,6 +127,12 @@ func (p *parser) serviceDef() error {
 		}
 		if m.Observe != "" && m.ObserveNext == "" {
 			m.ObserveNext = "next"
+		}
+		if e = parseObserveOutcomes(&m, ann); e != nil {
+			return e
+		}
+		if e = parseListAnnotations(&m, ann); e != nil {
+			return e
 		}
 		if m.Trait, m.IdempotencyKey, e = methodTrait(mn, ann); e != nil {
 			return e
@@ -204,6 +229,9 @@ func (p *parser) validateServices() error {
 				return fmt.Errorf("method %s: events belongs to a thrift_compact engine service ([DEF-E11])", m.Name)
 			}
 		}
+		if err := validateOlder(s); err != nil {
+			return err
+		}
 	}
 	if reindentsOpaque(p.def) {
 		return fmt.Errorf("opaque = \"reindent\" lays opaque values out again and a service frame carries them verbatim ([DEF-E6]); a service belongs in a definition that declares opaque = \"verbatim\"")
@@ -230,6 +258,13 @@ func (p *parser) validateServices() error {
 			return e
 		}
 	}
+	if hasRequestStream(p.def) {
+		for _, n := range requestStreamNames {
+			if e := reserve(n); e != nil {
+				return e
+			}
+		}
+	}
 	for _, n := range append(surfaces(endpointTypes()), "EndpointV2Contract", "DescribeEndpointWithChecks", "ServeEndpointWithChecks") {
 		if e := reserve(n); e != nil {
 			return e
@@ -238,6 +273,13 @@ func (p *parser) validateServices() error {
 	for i := range p.def.Services {
 		if err := resolveErrorCodes(p.def, &p.def.Services[i]); err != nil {
 			return err
+		}
+	}
+	if hasList(p.def) {
+		for _, n := range listTypeNames {
+			if e := reserve(n); e != nil {
+				return e
+			}
 		}
 	}
 	wireNames := map[string]bool{}
@@ -253,8 +295,11 @@ func (p *parser) validateServices() error {
 			return fmt.Errorf("service %s needs a unique nonempty wire_name", s.Name)
 		}
 		wireNames[s.WireName] = true
-		if s.WireName == parkedApplicationsV2 {
+		if goParkedRoute(s) {
 			if err := reserve("ParkedServiceMethod"); err != nil {
+				return err
+			}
+			if err := reserve("ServiceReplyOutcome"); err != nil {
 				return err
 			}
 		}
@@ -265,6 +310,9 @@ func (p *parser) validateServices() error {
 			return fmt.Errorf("service %s has no methods", s.Name)
 		}
 		if err := validateObserveNames(s); err != nil {
+			return err
+		}
+		if err := validateListNames(s); err != nil {
 			return err
 		}
 		for _, n := range []string{s.Name + "Client", s.Name + "Dispatcher", s.Name + "Transport", s.Name + "Service"} {
@@ -283,7 +331,7 @@ func (p *parser) validateServices() error {
 			if !serviceIdentifier(m.Name) || methods[exported(m.Name)] || goName(m.Name) == "RemoteMethodProfile" || goName(m.Name) == "WithContext" || svcHasExtension(s) && goName(m.Name) == "WithDescription" || exported(m.Name) == "DescribeMetadata" || exported(m.Name) == "DescribeServiceMetadata" || m.Name == "transport_" || m.Name == s.Name+"Client" || m.Name == s.Name {
 				return fmt.Errorf("invalid or colliding method %s", m.Name)
 			}
-			if goParkedApplicationService(s) && (goName(m.Name) == "PreflightParkedFrame" || goName(m.Name) == "ExchangeParkedFrame") {
+			if goParkedPreflightService(s) && (goName(m.Name) == "PreflightParkedFrame" || goName(m.Name) == "ExchangeParkedFrame") {
 				return fmt.Errorf("invalid or colliding method %s", m.Name)
 			}
 			methods[exported(m.Name)] = true
@@ -301,6 +349,17 @@ func (p *parser) validateServices() error {
 					return fmt.Errorf("generated observe helper collides with %s", name)
 				}
 				methods[name] = true
+			}
+			if m.List != "" {
+				if err := validateList(p.def, m); err != nil {
+					return fmt.Errorf("%s.%s: %w", s.Name, m.Name, err)
+				}
+				for _, name := range listHelperNames(m)[0] {
+					if methods[name] {
+						return fmt.Errorf("generated list helper collides with %s", name)
+					}
+					methods[name] = true
+				}
 			}
 			if e := reserve(argsName(s, m)); e != nil {
 				return e
@@ -781,12 +840,13 @@ func goService(b *strings.Builder, s *Definition) {
 		return
 	}
 	emitDecodedCleanupPrimitive(b, s, "go")
+	emitSecretFrames(b, s)
 	const plainPayload = `func servicePayload(frame []byte)(*OAServiceFrame,error){r:=&reader{buf:frame};r.ws();v,err:=r.decodeOAServiceFrame();if err!=nil{return nil,err};r.ws();if r.pos!=len(r.buf){return nil,r.refuse("trailing_bytes")};if v.Version!=1{return nil,DispatchError("unknown_version")};return v,nil}`
 	payload := plainPayload
 	if goHasParkedEnvelope(s) {
 		payload = goParkedServicePayload
 	}
-	b.WriteString(`
+	b.WriteString(secretService(s, `
 // A transport consumes or copies frames before returning. WriteFrame is one-way.
 type FrameWriter interface{WriteFrame(frame []byte)error}
 type DispatchError string
@@ -826,7 +886,7 @@ func exchangeTimed(t interface{},frame []byte,v OAServiceFrame)([]byte,error){
  }
  x,ok:=t.(interface{ExchangeFrame([]byte)([]byte,error)});if !ok{return nil,DispatchError("wrong_mode")};return x.ExchangeFrame(frame)
 }
-`)
+`))
 	if len(s.Services) > 1 {
 		b.WriteString(`
 // ServiceName validates the request envelope and version for routing. The chosen
@@ -839,7 +899,7 @@ func ServiceMethod(frame []byte)(service string,method string,err error){v,err:=
 `)
 	}
 	if hasReplies(s) {
-		b.WriteString(`
+		b.WriteString(secretService(s, `
 // ExchangeFrame returns the response associated with this call. Correlation,
 // serialization and deadlines belong to the transport, not this codec.
 type FrameExchanger interface{ExchangeFrame(frame []byte)([]byte,error)}
@@ -861,7 +921,7 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
  // Validate even error diagnostics before making them visible on the wire.
  r:=&reader{buf:frame};r.ws();if _,e:=r.decodeOAServiceReply();e!=nil{return nil,e};return frame,nil
 }
-`)
+`))
 	}
 	if hasReplies(s) {
 		b.WriteString(goHandlerPanic)
@@ -870,19 +930,21 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
 	}
 	b.WriteString(goRemoteProfile)
 	b.WriteString(goContextTransport)
-	if goParkedInventory(s) || goHasParkedHold(s) || goHasParkedMessagesWait(s) || goHasParkedResponderWait(s) || goHasParkedApplicationsObserve(s) || goHasParkedSetupReceive(s) {
-		b.WriteString(goParkedClientTransport)
+	if goHasCallWait(s) {
+		b.WriteString(goCallWaitTransport)
+	}
+	goListTypes(b, s)
+	if goHasParkedEnvelope(s) {
+		b.WriteString(secretService(s, goParkedClientTransport))
 	}
 	if hasServiceExtension(s) {
 		b.WriteString(goDescriptionCapabilities)
 	}
+	if hasReplies(s) && hasRequestStream(s) {
+		b.WriteString(goRequestStreamHelpers)
+	}
 	for _, svc := range s.Services {
-		if svc.WireName == parkedApplicationsV2 || svc.WireName == parkedApplicationsV3 {
-			goApplicationsSessionClient(b)
-		}
-		if svc.WireName == parkedApplicationsV2 || svc.WireName == parkedResponderWait || svc.WireName == parkedLeasesContract || svc.WireName == parkedConfigObserver {
-			b.WriteString(goParkedApplicationRoute)
-		}
+		goParkedServiceHelpers(b, svc)
 		fmt.Fprintf(b, "type %s interface{\n", svc.Name)
 		for _, m := range svc.Methods {
 			fmt.Fprintf(b, "%s(%s)%s\n", goName(m.Name), goArgs(s, legacyServiceMethod(m), false), goReturn(s, m, false))
@@ -901,8 +963,8 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
 			b.WriteString(";describedArguments map[string]bool")
 		}
 		parkHook := ""
-		if o, ok := goParkedObservationOf(svc); ok {
-			parkHook = fmt.Sprintf("\n// Parked%[1]s joins a validated local parked observation to its call.\nParked%[1]s func(context.Context,*int64)(%[2]s,error)\n", goName(o.method), svc.Name)
+		if o, ok := goParkedHook(svc); ok {
+			parkHook = fmt.Sprintf("\n// Parked%[1]s joins a validated local parked observation to its call.\nParked%[1]s func(context.Context,*int64)(%[2]s,error)\n", goName(o.Name), svc.Name)
 		}
 		fmt.Fprintf(b, "}\nfunc New%sClient(t %sTransport)*%sClient{return &%sClient{transport:t}}\ntype %sDispatcher struct{Handler %s\n// HandlerFor, when set, makes the handler of each call, under a context that\n// ends when the caller's connection closes or its timeout_ms runs out\n// (CallContext). It answers in place of Handler.\nHandlerFor func(ctx context.Context)%s%s}\n", svc.Name, svc.Name, svc.Name, svc.Name, svc.Name, svc.Name, svc.Name, parkHook)
 		fmt.Fprintf(b, "func(d *%sDispatcher)handler(ctx context.Context,v *OAServiceFrame)(%s,context.CancelFunc){if d.HandlerFor==nil{return d.Handler,func(){}};ctx,cancel:=callContext(ctx,v);return d.HandlerFor(ctx),cancel}\n", svc.Name, svc.Name)
@@ -930,64 +992,60 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
 		b.WriteString("};return \"local\",false}\n")
 		for _, m := range svc.Methods {
 			legacy := legacyServiceMethod(m)
-			messagesLimit := goParkedMessagesWait(svc, m)
-			observeLimit := goParkedApplicationsObserve(svc, m)
-			if observeLimit != "" {
-				goApplicationsObserveClient(b, s, svc, m, observeLimit)
-			}
-			if messagesLimit != "" {
-				goMessagesHeadersClient(b, s, svc, m, messagesLimit)
-			}
-			fmt.Fprintf(b, "func(c *%sClient)%s(%s)%s{\n", svc.Name, goName(m.Name), goArgs(s, legacy, true), goReturn(s, m, true))
-			if messagesLimit != "" {
-				goServiceClientArguments(b, svc, m)
-				b.WriteString("page,_,err:=c.sendWait(args,nil);return page,err\n}\n")
-				fmt.Fprintf(b, "func(c *%sClient)sendWait(args %s,previous *%s)(result %s,parked bool,err error){\n", svc.Name, argsName(svc, m), goType(s, m.Result), goType(s, m.Result))
-				b.WriteString("defer func(){if p:=recover();p!=nil{if e,ok:=p.(*Refusal);ok{err=e}else{panic(p)}}}()\n")
-			} else if observeLimit != "" {
-				method, result := goName(m.Name), goType(s, m.Result)
-				goServiceClientArguments(b, svc, m)
-				fmt.Fprintf(b, "return c.send%s(args,nil)\n}\nfunc(c *%sClient)send%s(args %s,previous *%s)(result %s,err error){\n", method, svc.Name, method, argsName(svc, m), result, result)
-				b.WriteString("defer func(){if p:=recover();p!=nil{if e,ok:=p.(*Refusal);ok{err=e}else{panic(p)}}}()\n")
+			if goParkedClientHead(b, s, svc, m) {
 			} else if f, ok := serviceOptionalTail(m); ok {
+				fmt.Fprintf(b, "func(c *%sClient)%s(%s)%s{\n", svc.Name, goName(m.Name), goArgs(s, legacy, true), goReturn(s, m, true))
 				goExtendedClient(b, s, svc, m, f)
 				b.WriteString("defer func(){if p:=recover();p!=nil{if e,ok:=p.(*Refusal);ok{err=e}else{panic(p)}}}()\n")
 			} else {
+				fmt.Fprintf(b, "func(c *%sClient)%s(%s)%s{\n", svc.Name, goName(m.Name), goArgs(s, legacy, true), goReturn(s, m, true))
 				b.WriteString("defer func(){if p:=recover();p!=nil{if e,ok:=p.(*Refusal);ok{err=e}else{panic(p)}}}()\n")
 				goServiceClientArguments(b, svc, m)
 			}
-			fmt.Fprintf(b, "v:=OAServiceFrame{Version:1,Service:%q,Method:%q,Arguments:Raw(enc%s(nil,&args,%s))};frame:=encOAServiceFrame(nil,&v,0);if _,err=servicePayload(frame);err!=nil{return}\n", svc.WireName, m.Name, argsName(svc, m), "1")
+			secret := !m.Oneway && s.methodCarriesSecret(m)
+			if secret {
+				fmt.Fprintf(b, "secret:=&secretFrames{transport:c.transport};defer secret.clear();defer func(){err=secretError(err)}();buf:=secret.buffer(secretSize(reflect.ValueOf(args),1));arguments:=secret.encoded(buf,enc%s(buf,&args,1));v:=OAServiceFrame{Version:1,Service:%q,Method:%q,Arguments:secretRaw(arguments)};buf=secretFrameBuffer(secret,&v);frame:=secret.encoded(buf,encOAServiceFrame(buf,&v,0));if _,err=secretPayload(frame,false,secret);err!=nil{return}\n", argsName(svc, m), svc.WireName, m.Name)
+			} else {
+				fmt.Fprintf(b, "v:=OAServiceFrame{Version:1,Service:%q,Method:%q,Arguments:Raw(enc%s(nil,&args,%s))};frame:=encOAServiceFrame(nil,&v,0);if _,err=servicePayload(frame);err!=nil{return}\n", svc.WireName, m.Name, argsName(svc, m), "1")
+			}
 			if m.Oneway {
 				b.WriteString("err=c.transport.WriteFrame(frame);return\n}\n")
 				continue
 			}
-			if limit := goParkedResponderWait(svc, m); limit != "" {
-				b.WriteString("var response []byte\n")
-				fmt.Fprintf(b, "if args.WaitMs==%s{var expired bool;response,expired,err=exchangeParkedWait(c.transport,frame,v);if expired&&err==nil{return WaitingChange{Outcome:OutcomePage,Next:args.Cursor},nil}}else{response,err=exchangeTimed(c.transport,frame,v)}\n", limit)
-			} else if limit := goParkedInventoryWait(svc, m); limit != "" {
-				b.WriteString("var response []byte\n")
-				fmt.Fprintf(b, "if args.WaitMs==%s%s{var expired bool;response,expired,err=exchangeParkedWait(c.transport,frame,v);if expired&&err==nil{return %s,nil}}else{response,err=exchangeTimed(c.transport,frame,v)}\n", limit, goParkedObservations[svc.WireName].valid, goParkedObservations[svc.WireName].unchanged)
-			} else if limit := goParkedHoldWait(svc, m); limit != "" {
-				b.WriteString("var response []byte\n")
-				fmt.Fprintf(b, "if args.WaitMs==%s{var expired bool;response,expired,err=exchangeParkedWait(c.transport,frame,v);if expired{if err==nil{err=context.DeadlineExceeded}else{err=errors.Join(context.DeadlineExceeded,err)};return}}else{response,err=exchangeTimed(c.transport,frame,v)}\n", limit)
-			} else if goParkedSetupReceive(svc, m) {
-				b.WriteString("var response []byte;var expired bool;response,expired,err=exchangeParkedWait(c.transport,frame,v);if expired{if args.After==\"\"&&err==nil{return SetupRequestRead{Outcome:OutcomePage},nil};err=errors.Join(context.DeadlineExceeded,err);return}\n")
-			} else if messagesLimit != "" {
-				b.WriteString("var response []byte\n")
-				fmt.Fprintf(b, "if previous!=nil{var expired bool;args.WaitMs=%s;parkedArgs:=Raw(enc%s(nil,&args,1));response,expired,parked,err=exchangeMessagesWait(c.transport,frame,v,parkedArgs);if expired&&(args.View==ViewHeaders||err==nil){return *previous,parked,err}}else{response,err=exchangeTimed(c.transport,frame,v)}\n", messagesLimit, argsName(svc, m))
-			} else if observeLimit != "" {
-				b.WriteString("var response []byte; if previous!=nil{var expired bool;response,expired,err=exchangeParkedWait(c.transport,frame,v);if expired&&err==nil{return *previous,nil}}else{response,err=exchangeTimed(c.transport,frame,v)}\n")
+			var call strings.Builder
+			if goParkedClientCall(&call, s, svc, m) {
 			} else {
-				b.WriteString("var response []byte;response,err=exchangeTimed(c.transport,frame,v);")
+				call.WriteString("var response []byte;response,err=exchangeTimed(c.transport,frame,v);")
 			}
-			b.WriteString("if err!=nil{return};var payload Raw;payload,err=serviceResponse(response,v.Service,v.Method);if err!=nil{return};r:=&reader{buf:[]byte(payload),depth:1};r.ws();\n")
+			text := call.String()
+			if wait, ok := goCallWait(m); ok {
+				text = strings.ReplaceAll(text, "(c.transport,", "(withCallWait(c.transport,"+wait+"),")
+			}
+			if secret {
+				text = clearSecretFrames(text)
+			}
+			b.WriteString(text)
+			older := ""
+			if o, ok := olderMethod(svc, m); ok {
+				// An earlier receiver answers unknown_method before it acts; it serves the older method once.
+				older = fmt.Sprintf("if e,ok:=err.(*ServiceError);ok&&e.Code==ServiceErrorCodeUnknownMethod{return c.%s(%s)};", goName(o.Name), olderArgs(m, o, func(f Field) string { return "args." + goFieldName(f) }))
+			}
+			if secret {
+				b.WriteString("if err!=nil{return};var payload Raw;payload,err=secretResponse(response,v.Service,v.Method,secret);" + older + "if err!=nil{return};r:=&reader{buf:secretBytes(payload),depth:1,secret:secret};r.ws();\n")
+			} else {
+				b.WriteString("if err!=nil{return};var payload Raw;payload,err=serviceResponse(response,v.Service,v.Method);" + older + "if err!=nil{return};r:=&reader{buf:[]byte(payload),depth:1};r.ws();\n")
+			}
 			fmt.Fprintf(b, "var decoded *%s;decoded,err=r.decode%s();if err!=nil{return};_ = decoded;r.ws();if r.pos!=len(r.buf){err=r.refuse(\"trailing_bytes\");return}\n", resultName(svc, m), resultName(svc, m))
 			if m.Result.Type != "void" {
 				emitClientResultPostcondition(b, m, "go", "decoded.Value")
 				b.WriteString("result=decoded.Value\n")
 			}
+			if secret {
+				b.WriteString("secret.answered=true\n")
+			}
 			b.WriteString("return\n}\n")
 			goObserve(b, s, svc, m)
+			goList(b, s, svc, m)
 		}
 		goCrashHook(b, s, svc)
 		if hasReplies(s) {
@@ -1019,9 +1077,9 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
 		fmt.Fprintf(b, "// ExchangeFrame answers one request frame outside any transport call.\nfunc(d *%sDispatcher)ExchangeFrame(frame []byte)([]byte,error){return d.ExchangeFrameContext(context.Background(),frame)}\n", svc.Name)
 		decode := "servicePayload(frame)"
 		guardPark := ""
-		if o, ok := goParkedObservationOf(svc); ok {
-			decode = "servicePayloadMode(frame,d.Parked" + goName(o.method) + "!=nil)"
-			guardPark = "if v.Park!=nil&&(v.Service!=" + strconv.Quote(svc.WireName) + "||v.Method!=" + strconv.Quote(o.method) + "){return nil,DispatchError(\"unknown_field\")};"
+		if o, ok := goParkedHook(svc); ok {
+			decode = "servicePayloadMode(frame,d.Parked" + goName(o.Name) + "!=nil)"
+			guardPark = "if v.Park!=nil&&(v.Service!=" + strconv.Quote(svc.WireName) + "||v.Method!=" + strconv.Quote(o.Name) + "){return nil,DispatchError(\"unknown_field\")};"
 		}
 		fmt.Fprintf(b, "// ExchangeFrameContext answers one request frame. ctx is the transport's call\n// context, which ends when the caller's connection closes; HandlerFor's handler\n// runs under it, ending also at the caller's timeout_ms.\nfunc(d *%sDispatcher)ExchangeFrameContext(ctx context.Context,frame []byte)([]byte,error){v,err:=%s;if err!=nil{return nil,err};%s%sif v.Service!=%q{return serviceReply(v,\"\",DispatchError(\"unknown_service\"))};switch v.Method{\n", svc.Name, decode, guardPark, describe, svc.WireName)
 		for _, m := range svc.Methods {
@@ -1031,8 +1089,9 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
 				continue
 			}
 			fmt.Fprintf(b, "r:=&reader{buf:[]byte(v.Arguments),depth:1};r.ws();args,err:=r.decode%s();if err!=nil{return serviceReply(v,\"\",err)};r.ws();if r.pos!=len(r.buf){return serviceReply(v,\"\",r.refuse(\"trailing_bytes\"))};", argsName(svc, m))
-			if limit := goParkedInventoryWait(svc, m); limit != "" {
-				fmt.Fprintf(b, "if v.Park!=nil{if args.WaitMs!=%[1]s%[2]s{return serviceReply(v,\"\",DispatchError(\"bad_value\"))};h,e:=d.Parked%[3]s(ctx,v.TimeoutMs);if e!=nil{return serviceReply(v,\"\",e)};payload,err:=d.invoke%[3]s(h,args);return serviceReply(v,payload,err)};", limit, goParkedObservations[svc.WireName].invalid, goName(m.Name))
+			if p, ok := goParkOf(m); ok && p.receiver == "hook" {
+				_, invalid := goParkedHookChecks(s, svc, m)
+				fmt.Fprintf(b, "if v.Park!=nil{if args.WaitMs!=%[1]s%[2]s{return serviceReply(v,\"\",DispatchError(\"bad_value\"))};h,e:=d.Parked%[3]s(ctx,v.TimeoutMs);if e!=nil{return serviceReply(v,\"\",e)};payload,err:=d.invoke%[3]s(h,args);return serviceReply(v,payload,err)};", goParkedWait(s, svc, m), invalid, goName(m.Name))
 			}
 			if limit, ok := goDeclaredWait(m); ok {
 				fmt.Fprintf(b, "if w,ok:=ctx.Value(\"openabstractions.declared-wait\").(interface{DeclaredWait(time.Duration,func(bool)error)error});ok{var payload Raw;err=w.DeclaredWait(%s,func(expired bool)error{%sh,done:=d.handler(ctx,v);defer done();var e error;payload,e=d.invoke%s(h,args);return e});return serviceReply(v,payload,err)};", limit.duration, limit.expire, goName(m.Name))
@@ -1040,8 +1099,8 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
 			fmt.Fprintf(b, "h,done:=d.handler(ctx,v);defer done();payload,err:=d.invoke%s(h,args);return serviceReply(v,payload,err)\n", goName(m.Name))
 		}
 		b.WriteString("default:return serviceReply(v,\"\",DispatchError(\"unknown_method\"))}\n}\n")
-		if goParkedApplicationService(svc) {
-			goParkedApplicationPreflight(b, svc)
+		if goParkedPreflightService(svc) {
+			goParkedPreflight(b, s, svc)
 		}
 		for _, m := range svc.Methods {
 			if m.Oneway {
@@ -1059,6 +1118,7 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
 			b.WriteString("}\n")
 			fmt.Fprintf(b, "payload=Raw(enc%s(nil,&value,%s));r:=&reader{buf:[]byte(payload),depth:1};r.ws();if _,e:=r.decode%s();e!=nil{payload=\"\";err=&ServiceError{Code:ServiceErrorCodeInvalidResult};return};r.ws();if r.pos!=len(r.buf){payload=\"\";err=&ServiceError{Code:ServiceErrorCodeInvalidResult}};return\n}\n", resultName(svc, m), "1", resultName(svc, m))
 		}
+		goRequestStreamDispatch(b, s, svc)
 	}
 }
 
@@ -1207,6 +1267,37 @@ func(c contextTransport)WriteFrame(frame []byte)error{
  t,ok:=c.transport.(interface{WriteFrame([]byte)error});if !ok{return DispatchError("wrong_mode")};return t.WriteFrame(frame)
 }
 `
+
+// goCallWaitTransport widens a transport's own time limit by the wait a call
+// declares, as a resolver widens it by the longest (resolve_go.go).
+const goCallWaitTransport = `
+// withCallWait is t with its own time limit widened by wait, the time the
+// receiver may hold this call's reply: a transport offering WithCallWait, as
+// listen.FrameClient does, gains the wait; any other is unchanged, and the
+// caller's context deadline stays the whole budget.
+func withCallWait(t interface{},wait time.Duration)interface{}{if w,ok:=t.(interface{WithCallWait(time.Duration)any});ok&&wait>0{return w.WithCallWait(wait)};return t}
+func(c contextTransport)WithCallWait(wait time.Duration)any{return contextTransport{transport:withCallWait(c.transport,wait),ctx:c.ctx}}
+`
+
+// goCallWait is the Go expression of the wait m declares: its i64 wait_ms
+// argument, the argument a resolver widens a service's limit by (resolve.go).
+func goCallWait(m Method) (string, bool) {
+	if callWaitField(m) == nil {
+		return "", false
+	}
+	return "time.Duration(args.WaitMs)*time.Millisecond", true
+}
+
+func goHasCallWait(s *Definition) bool {
+	for _, svc := range s.Services {
+		for _, m := range svc.Methods {
+			if callWaitField(m) != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // endpointWireName is the base-protocol service every generated dispatcher
 // answers beside its own (idl/LANGUAGE.md DEF-S2).
@@ -1370,19 +1461,34 @@ inline OAServiceFrame service_payload(std::string_view frame){Reader r{frame};r.
 struct FrameExchanger{virtual ~FrameExchanger()=default;virtual std::string exchange_frame(std::string_view frame)=0;};
 struct ServiceError:std::runtime_error{std::string code,message;ServiceError(std::string c,std::string m):std::runtime_error(m.empty()?c:m),code(c),message(m){}};
 namespace detail {
+// The bytes the encoder writes in place of a request's closing LF and } when
+// it carries timeout_ms, up to the value, and the closing bytes: the
+// depth-zero envelope writes timeout_ms last.
+inline const std::pair<std::string,std::string>& service_timed(){
+ static const std::pair<std::string,std::string> parts=[]{
+  OAServiceFrame v;v.version=1;v.service="a.b/c@1";v.method="M";v.arguments="{}";
+  std::string plain,timed;enc_oa_service_frame(plain,v,0);v.timeout_ms=0;enc_oa_service_frame(timed,v,0);
+  const auto cut=plain.size()-2;
+  if(plain.size()<2||plain.compare(cut,2,"\n}")!=0||timed.compare(0,cut,plain,0,cut)!=0||timed.size()<cut+3||timed.compare(timed.size()-3,3,"0\n}")!=0)throw DispatchError("malformed");
+  return std::pair<std::string,std::string>(timed.substr(cut,timed.size()-3-cut),timed.substr(timed.size()-2));
+ }();
+ return parts;
+}
+// Rebuilds the one encoded request with the remaining milliseconds when the
+// transport writes it to a peer that reads timeout_ms.
 struct ServiceRetime {
- OAServiceFrame& request;
+ std::string_view frame;
  void operator()(std::uint32_t remaining_ms,std::string& rebuilt) const {
-  request.timeout_ms=remaining_ms;
-  rebuilt.clear();
-  enc_oa_service_frame(rebuilt,request,0);
-  service_payload(rebuilt);
+  const auto& [insert,tail]=service_timed();
+  if(frame.size()<tail.size()||frame.substr(frame.size()-tail.size())!=tail)throw DispatchError("malformed");
+  rebuilt.assign(frame.data(),frame.size()-tail.size());
+  rebuilt+=insert;rebuilt+=std::to_string(remaining_ms);rebuilt+=tail;
  }
 };
 template<class Transport,class Access=::abstraction::ipc::detail::GeneratedFrameCall>
-auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame& request,int)
- -> decltype(Access::exchange(transport,frame,ServiceRetime{request})) {
- return Access::exchange(transport,frame,ServiceRetime{request});
+auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,int)
+ -> decltype(Access::exchange(transport,frame,ServiceRetime{frame})) {
+ return Access::exchange(transport,frame,ServiceRetime{frame});
 }
 template<class Transport>
 decltype(auto) exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,long) {
@@ -1426,6 +1532,20 @@ inline CallContext call_context(){return detail::current_call?*detail::current_c
 	if hasServiceExtension(s) {
 		b.WriteString(cppDescriptionCapabilities)
 	}
+	if goHasCallWait(s) {
+		b.WriteString(`
+namespace detail {
+// The transport with its own time limit widened by wait_ms, the time the
+// receiver may hold this call's reply, when it offers with_call_wait as
+// ipc::FrameTransport does; any other transport is used as it is.
+template<class Transport>
+auto with_call_wait(Transport& transport,std::int64_t wait_ms,int)->decltype(transport.with_call_wait(std::uint32_t{})){return transport.with_call_wait(wait_ms<=0?0u:wait_ms>std::int64_t(UINT32_MAX)?UINT32_MAX:std::uint32_t(wait_ms));}
+template<class Transport>
+Transport& with_call_wait(Transport& transport,std::int64_t,long){return transport;}
+}  // namespace detail
+`)
+	}
+	cppListTypes(b, s)
 	for _, svc := range s.Services {
 		cppServiceInterface(b, s, svc)
 		fmt.Fprintf(b, "template<class Transport>struct %sClient:%s{Transport& transport_;explicit %sClient(Transport&t):transport_(t){}\n", svc.Name, svc.Name, svc.Name)
@@ -1440,12 +1560,21 @@ inline CallContext call_context(){return detail::current_call?*detail::current_c
 			if optional {
 				cppExtendedClient(b, s, svc, m, f)
 			}
-			fmt.Fprintf(b, "detail::OAServiceFrame v;v.version=1;v.service=%s;v.method=%s;detail::enc_%s(v.arguments,args,%s);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);\n", strconv.Quote(svc.WireName), strconv.Quote(m.Name), cppFn(argsName(svc, m)), "1")
+			fmt.Fprintf(b, "detail::OAServiceFrame v;v.version=1;v.service=%s;v.method=%s;detail::enc_%s(v.arguments,args,%s);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);\n", strconv.Quote(svc.WireName), strconv.Quote(m.Name), cppFn(argsName(svc, m)), "1")
 			if m.Oneway {
 				b.WriteString("transport_.write_frame(frame);}\n")
 				continue
 			}
-			fmt.Fprintf(b, "auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_%s(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse(\"trailing_bytes\");\n", cppFn(resultName(svc, m)))
+			exchange := "auto response=detail::exchange_service_frame(transport_,frame,v,0);"
+			if f := callWaitField(m); f != nil {
+				exchange = "auto&& waiting=detail::with_call_wait(transport_,args." + f.Ident("cpp") + ",0);auto response=detail::exchange_service_frame(waiting,frame,v,0);"
+			}
+			payload := "auto payload=detail::service_response(response,v.service,v.method);"
+			if older, ok := olderMethod(svc, m); ok {
+				// An earlier receiver answers before it acts; it serves the older method once.
+				payload = fmt.Sprintf("Raw payload;try{payload=detail::service_response(response,v.service,v.method);}catch(const ServiceError& older){if(older.code!=\"unknown_method\")throw;return %s(%s);}", cppMethod(older), olderArgs(m, older, func(f Field) string { return "std::move(args." + f.Ident("cpp") + ")" }))
+			}
+			fmt.Fprintf(b, "%s%sdetail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_%s(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse(\"trailing_bytes\");\n", exchange, payload, cppFn(resultName(svc, m)))
 			if m.Result.Type != "void" {
 				emitClientResultPostcondition(b, m, "cpp", "result.value")
 				b.WriteString("return result.value;\n")
@@ -1456,6 +1585,7 @@ inline CallContext call_context(){return detail::current_call?*detail::current_c
 			}
 		}
 		cppObserve(b, s, svc)
+		cppList(b, s, svc)
 		b.WriteString("};\n")
 		cppCrashHook(b, s, svc)
 		capability := ""

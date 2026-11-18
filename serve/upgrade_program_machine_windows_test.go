@@ -58,10 +58,7 @@ func newMachineAsideFixture(t *testing.T) *machineAsideFixture {
 			t.Logf("test folder %s left: %v", home, err)
 		}
 	})
-	source, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	source := testProgram(t)
 	body, err := os.ReadFile(source)
 	if err != nil {
 		t.Fatal(err)

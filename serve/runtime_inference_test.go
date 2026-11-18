@@ -185,6 +185,7 @@ func composeChat3FixtureWithLog(t *testing.T, legacy bool, productHome string, s
 	writeStateFile(t, filepath.Join(options.stateDir, "inference", inferenceHostsFile),
 		fmt.Sprintf(`{"local":[],"declared":%t}`, productHome != ""))
 	rights, err := composeRights(options)
+	closeRightsAtCleanup(t, rights)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,10 +378,7 @@ func checkChat3NativeInputSizeRecord(t *testing.T, attributed bool) {
 	if current, known := f.rights.policy.CurrentHostBinding("lmstudio"); current == "" || !known {
 		t.Fatal("native log fixture requires a checked host binding")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	program := identity.NormalizeSubjectProgram(self)
 	setCompleteRule(t, f.options.endpoint, program, "lmstudio", true)
 	binding, resolved := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeLocal)
@@ -800,10 +798,7 @@ func (f *chat3ComposedFixture) modelLeafBodies(t *testing.T) (*chat3Leaf, chan c
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	self = identity.NormalizeSubjectProgram(self)
 	endpoint := mustProviderEndpoint(t, name)
 	leafRelease, err := listen.UseTestRuntimeLeaf(endpoint)
@@ -811,7 +806,7 @@ func (f *chat3ComposedFixture) modelLeafBodies(t *testing.T) (*chat3Leaf, chan c
 		t.Fatal(err)
 	}
 	t.Cleanup(leafRelease)
-	served, err := inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionLocal, self)
+	served, err := inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionThisComputer, self)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -888,10 +883,7 @@ func (f *chat3ComposedFixture) openCode(t *testing.T, mode, model string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	provider := stageOpenCodeProvider(t)
 	modules := os.Getenv("OA_AI_SDK_PROVIDER_MODULES")
 	if modules == "" {
@@ -951,10 +943,7 @@ func TestChat3OpenCodeRealLeafTitleAndSessionScopes(t *testing.T) {
 	if replayed.scope != turn.scope || !replayed.affinity {
 		t.Fatal("frozen replay changed session scope", replayed, turn)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	setCompleteRule(t, f.options.endpoint, identity.NormalizeSubjectProgram(self), name, true)
 	binding, _ := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeLocal)
 	chat := iwire.NewChatV3Client(binding.WithDefaults(10*time.Second, 1<<20))
@@ -1173,6 +1162,7 @@ func TestRuntimeInferenceDiagnosticSinkFailureDoesNotDuplicateWork(t *testing.T)
 		t.Fatal(err)
 	}
 	rightsState, err := composeRights(options)
+	closeRightsAtCleanup(t, rightsState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1350,12 +1340,20 @@ func seedHostedCredentialRegistration(t *testing.T, options runtimeFlags) {
 // holds. The credentials tool's output goes to transcript.
 func startHostedRuntime(t *testing.T, base string, transcript *strings.Builder) (runtimeFlags, string) {
 	t.Helper()
+	return startHostedRuntimeWithBudget(t, base, transcript, 100000)
+}
+
+// startHostedRuntimeWithBudget is startHostedRuntime whose openrouter key has
+// a daily budget of tokensPerDay.
+func startHostedRuntimeWithBudget(t *testing.T, base string, transcript *strings.Builder, tokensPerDay int64) (runtimeFlags, string) {
+	t.Helper()
 	options, _ := isolatedRuntime(t)
 	// Give the fresh private state to the Rights owner before publishing the
 	// test registration, which creates evidence of prior provider use. A
 	// first start saves its policy before it publishes anything; a marker
 	// without that policy reads as missing permission state.
 	fixtureRights, err := composeRightsBeforeLoad(t.Context(), options)
+	closeRightsAtCleanup(t, fixtureRights)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1366,7 +1364,7 @@ func startHostedRuntime(t *testing.T, base string, transcript *strings.Builder) 
 	if fixtureRights.automaticReceipts.adoptionPending.Load() {
 		t.Fatal("fresh private state did not complete Rights adoption")
 	}
-	config := fmt.Sprintf(`{"local":[],"hosted":[{"name":"openrouter","base":%q,"wire":"openai-compatible","credential":"openrouter"}],"ceilings":{"openrouter":{"tokens_per_day":100000}}}`, base)
+	config := fmt.Sprintf(`{"local":[],"hosted":[{"name":"openrouter","base":%q,"wire":"openai-compatible","credential":"openrouter"}],"ceilings":{"openrouter":{"tokens_per_day":%d}}}`, base, tokensPerDay)
 	for _, file := range []struct{ path, body string }{
 		{filepath.Join(options.stateDir, "credentials", credentialsBackendFile), "file-0600\n"},
 		{filepath.Join(options.stateDir, "inference", inferenceHostsFile), config},
@@ -1403,10 +1401,7 @@ func startHostedRuntime(t *testing.T, base string, transcript *strings.Builder) 
 			t.Error(err)
 		}
 	})
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	exe = filepath.Clean(exe)
 	out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "127.0.0.1",
 		"--for", inference.Contract, "--for", "abstraction.router/router@1", "--from-stdin", "--use-by", exe, "--endpoint", options.endpoint, "--timeout", "30s")

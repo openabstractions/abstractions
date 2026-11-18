@@ -1,7 +1,6 @@
 // Run with node monitor/integrations_page_test.js. Catalog lists every
 // integration (OpenCode, Claude, Codex) as one row of the same
-// shape in each state; Apps lists the ones on this computer and connected,
-// in that shape (setup_integrations.go, owner report 2026-11-22).
+// shape in each state (setup_integrations.go).
 require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), assert = require('assert'), vm = require('./panel_record_test_helper.js').vm;
 const h = require('./testdata/setup_page_test_helper.js');
@@ -20,15 +19,10 @@ function integration(id, state) {
   row.registrations = ['oa-' + id + '-integration'];
   return row;
 }
-// desktopFor is OpenCode's desktop facts for the same state: its
-// integration package installed and current (Repair).
-const desktopFor = state => state === 'get'
-  ? {app: 'opencode', coding: true, installed: false, reason: 'Get opens opencode.ai, where you download and install OpenCode yourself. Then Connect links it to OpenAbstractions.'}
-  : {app: 'opencode', coding: true, installed: true, action: 'repair'};
 const visibleButtons = row => row.children[0].children.filter(n => n.tagName === 'BUTTON' && !n.hidden);
 
 async function catalogPage(states, extra = {}, reply = () => undefined) {
-  const over = h.ownerOverview({desktop_integration: desktopFor(states.opencode),
+  const over = h.ownerOverview({
     integrations: ids.map(id => integration(id, states[id])), ...extra});
   const opened = [];
   const p = await h.page(path => {
@@ -38,7 +32,7 @@ async function catalogPage(states, extra = {}, reply = () => undefined) {
     if (path === '/setup/modelhost/coding') return {status: {plan: over.coding_model, assets: []}};
     if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};
     if (path === '/setup/install') return {current_catalog: true, approved: false, install: {}};
-    if (path === '/setup/plan') return h.planFor({selected: []}, ['pytorch-engine', 'thenoise-engine']);
+    if (path === '/setup/plan') return h.planFor({selected: []}, ['pytorch-engine', 'example-engine']);
     return reply(path);
   }, {open: (url, target) => opened.push([url, target])});
   return {p, opened};
@@ -83,9 +77,9 @@ const states4 = ['get', 'connect', 'open', 'manage'];
     assert(!p.posts('/setup/plan').some(r => (r.body.selected || []).some(x => ['claude', 'codex', 'opencode'].includes(x))), 'an integration row never enters a package plan');
     assertPanelRules({tagName: 'MAIN', children: [{tagName: 'SECTION', children: [p.get('setup-app-rows')]}]}, 'Catalog ' + state, {naming: true, allowClasses: allowlistedClasses('setup')});
   }
-  // A build without OpenCode's desktop integration still lists OpenCode.
+  // OpenCode is one integration row like the others.
   {
-    const {p} = await catalogPage({comfyui: 'get', opencode: 'get', claude: 'connect', codex: 'manage'}, {desktop_integration: {}});
+    const {p} = await catalogPage({comfyui: 'get', opencode: 'get', claude: 'connect', codex: 'manage'});
     assert.deepStrictEqual(p.rowIDs('setup-app-rows'), ids.map(id => 'setup-row-' + id));
     assert.strictEqual(p.parts('opencode').line, 'Not installed');
     assert.deepStrictEqual(visibleButtons(p.parts('opencode').details).map(b => b.textContent), ['Get OpenCode']);
@@ -93,24 +87,6 @@ const states4 = ['get', 'connect', 'open', 'manage'];
     const link = p.parts('codex').body.children[0].children[1].children[0];
     assert.strictEqual(link.textContent, 'Connection settings');
     assert.strictEqual(link.href, '/connections/codex?k=panel-key');
-  }
-  // OpenCode's own flow: with OpenCode on this computer and its integration
-  // package missing, Connect runs the package step (an OA download, then the
-  // MSI); a current package's Repair sits in the details.
-  {
-    const step = 'desktop-integration';
-    let outcome;
-    const {p} = await catalogPage({comfyui: 'get', opencode: 'connect', claude: 'connect', codex: 'connect'}, {desktop_integration: {app: 'opencode', coding: true, installed: true, action: 'install'}},
-      path => path.startsWith('/setup/desktop-integration?action=') ? (outcome = {step_id: 'step-1', kind: 'install', failure: 'Downloads are unavailable.'}, {step_id: 'step-1', actions: {}, outcomes: {[step]: outcome}}) : undefined);
-    const button = visibleButtons(p.parts('opencode').details);
-    assert.deepStrictEqual(button.map(b => b.textContent), ['Connect']);
-    assert.strictEqual(button[0].id, 'setup-action-opencode', 'Connect is the integration package step');
-    await button[0].onclick({preventDefault() {}});
-    await h.settled();
-    assert.deepStrictEqual(p.posts('/setup/desktop-integration?action=install').map(r => r.body), [{confirm: true}]);
-    const {p: current} = await catalogPage({comfyui: 'get', opencode: 'connect', claude: 'connect', codex: 'connect'});
-    const repair = current.parts('opencode').body.children.flatMap(row => (row.children || []).flatMap(part => part.children || [])).find(node => node.id === 'setup-desktop-repair-opencode');
-    assert.strictEqual(repair.textContent, 'Repair', 'a current package offers Repair in the details');
   }
   // A failed connection attempt shows on the Catalog row as Needs attention
   // with its reason, in place of a plain Not connected (agent-ux 2026-11-22).
@@ -123,83 +99,12 @@ const states4 = ['get', 'connect', 'open', 'manage'];
   }
   console.log('PASS: Catalog lists OpenCode, Claude and Codex in one row shape in every state');
 
-  // --- Apps: the integrations on this computer and connected. ---
-  const source = (file, name) => { const s = fs.readFileSync(__dirname + '/' + file, 'utf8'), m = 'const ' + name + ' = `', i = s.indexOf(m) + m.length; assert(i >= m.length, name); return s.slice(i, s.indexOf('`', i)); };
-  const fields = new Map();
-  const node = (tag = 'div') => ({tagName: String(tag).toUpperCase(), textContent: '', className: '', hidden: false, disabled: false, attrs: {}, children: [], dataset: {},
-    replaceChildren(...v) { this.children = [...v]; }, append(...v) { this.children.push(...v); }, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
-    addEventListener() {}, removeEventListener() {}});
-  const el = id => { if (!fields.has(id)) fields.set(id, node()); return fields.get(id); };
-  const registeredTitles = {comfyui: 'ComfyUI', 'oa-claude-integration': 'Claude', notes: 'Notes'};
-  async function appsPage(list) {
-    fields.clear();
-    const posts = [];
-    const context = {console, URLSearchParams, AbortController, location: {search: '?k=key'}, setTimeout: () => 0, clearTimeout() {},
-      document: {getElementById: el, createElement: node, documentElement: {dataset: {}}, visibilityState: 'visible', addEventListener() {}},
-      fetch: async (path, opts = {}) => {
-        if (opts.method === 'POST') posts.push([path, JSON.parse(opts.body)]);
-        if (path === '/runtime') return {ok: true, json: async () => ({capabilities: []})};
-        if (path === '/setup/desktop-integration') return {ok: true, json: async () => ({})};
-        if (path === '/setup/integrations') return list instanceof Error ? {ok: false, text: async () => list.message} : {ok: true, json: async () => ({integrations: list})};
-        if (path === '/apps/pending') return {ok: true, json: async () => ({outcome: 'page', entries: []})};
-        if (path.startsWith('/apps/registrations?')) {
-          const q = new URLSearchParams(path.split('?')[1]); if (q.get('wait_ms') !== '0') return new Promise(() => {});
-          const entries = q.get('source') === 'providers' ? [] : ['comfyui', 'oa-claude-integration', 'notes'].map(name => ({name, role: 'application', title: registeredTitles[name], application: {Descriptor: {Name: name, Title: registeredTitles[name]}, Instances: []}}));
-          return {ok: true, json: async () => ({outcome: 'page', cursor: 'c', entries})};
-        }
-        throw Error('unexpected ' + path);
-      }};
-    context.window = context; vm.createContext(context);
-    vm.runInContext(source('panel_shell.go', 'plainScript').split('<script>')[1].split('</script>')[0], context);
-    vm.runInContext(source('service_page.go', 'serviceCommonScript') + source('service_page.go', 'appsPageScript'), context);
-    await context.appsArrived;
-    return {context, rows: () => el('apps-integrations').children, posts};
-  }
-  for (const state of states4) {
-    const states = {};
-    for (const id of ids) states[id] = wantCatalog[id][state] ? state : 'manage';
-    const {context, rows, posts} = await appsPage(ids.map(id => integration(id, states[id])));
-    const connected = ids.filter(id => ['open', 'manage'].includes(states[id]));
-    const registered = el('apps').children.map(r => r.label.textContent);
-    assert.deepStrictEqual(registered, ['comfyui', 'oa-claude-integration', 'notes'].filter(name => !(name === 'oa-claude-integration' && connected.includes('claude'))).map(name => registeredTitles[name]).sort(),
-      state + ': the row of a connected integration stands in for its registered entries');
-    if (!connected.length) assert.strictEqual(rows().length, 0, state + ': nothing connected shows no integration row');
-    else assert.deepStrictEqual(rows().map(r => r.label.textContent), connected.map(id => titles[id]), state + ': Apps lists the connected integrations only');
-    for (const row of rows().filter(r => r.integration)) {
-      const id = row.integration.id;
-      assert.ok(row.caption.textContent, id + ' has a caption');
-      // The state reads in the Catalog's words (agent-ux 2026-11-22).
-      assert.ok(row.caption.textContent.endsWith(' · Connected to OpenAbstractions'), id + ': ' + row.caption.textContent);
-      assert.strictEqual(row.button.textContent, states[id] === 'open' ? 'Open' : 'Manage');
-      assert.strictEqual(row.button.disabled, false, id + ': the state button acts');
-      assert.strictEqual(row.link.href, '/connections/' + id + '?k=key');
-      if (states[id] === 'manage') {
-        await row.button.onclick();
-        assert.strictEqual(context.location.href, row.link.href, id + ': Manage opens its page');
-      }
-    }
-    assertPanelRules({tagName: 'MAIN', children: [{tagName: 'SECTION', children: [el('apps-integrations'), el('apps')]}]}, 'Apps ' + state, {naming: true, allowClasses: allowlistedClasses('status')});
-    context.appsRun.abort();
-  }
-  {
-    const {context} = await appsPage(new Error('unavailable'));
-    assert.strictEqual(el('apps-integrations').children[0].textContent, 'Connected integrations are unknown right now.', 'a failed read says so');
-    assert.deepStrictEqual(el('apps').children.map(r => r.label.textContent), ['Claude', 'ComfyUI', 'Notes'], 'a failed read hides no registered app');
-    context.appsRun.abort();
-  }
-  // A failed connection shows on Apps too, in the Catalog's words, with
-  // Connect to its page.
+  // A failed connection shows in the Catalog's words.
   {
     const sentence = 'Connecting Claude needs the installed OpenAbstractions.';
     const list = ids.map(id => id === 'claude' ? {...integration(id, 'connect'), attention: sentence} : integration(id, 'manage'));
-    const {context, rows} = await appsPage(list);
-    const claude = rows().find(r => r.integration && r.integration.id === 'claude');
-    assert(claude, 'a connection that needs attention is listed');
-    assert.strictEqual(claude.caption.textContent, 'Coding assistant · Needs attention · ' + sentence);
-    assert.strictEqual(claude.button.textContent, 'Connect');
     const {p} = await catalogPage({comfyui: 'get', opencode: 'get', claude: 'connect', codex: 'connect'}, {integrations: list});
-    assert.strictEqual(p.parts('claude').line, 'Needs attention · ' + sentence, 'Catalog and Apps say the same state');
-    context.appsRun.abort();
+    assert.strictEqual(p.parts('claude').line, 'Needs attention · ' + sentence);
   }
-  console.log('PASS: Apps lists the connected integrations in the Catalog row shape');
+  console.log('PASS: Catalog says a failed connection in its own words');
 })().catch(error => { console.error(error); process.exitCode = 1; });

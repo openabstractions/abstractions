@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,28 +34,28 @@ func TestSupervisorStartsPresenterBesideAnotherAccountsClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if (presenterClaims{endpoint: endpoint}).alive() {
+	if (oasetup.PresenterClaims{Endpoint: endpoint}).Alive() {
 		t.Fatal("no claim exists, yet a presenter counts as running")
 	}
 	holdPresenterObject(t, clicommand.EarlierQuestionPresenterClaim(endpoint))
-	if !(presenterClaims{endpoint: endpoint}).alive() {
+	if !(oasetup.PresenterClaims{Endpoint: endpoint}).Alive() {
 		t.Fatal("this account's earlier presenter claim does not count")
 	}
 	holdPresenterObject(t, clicommand.QuestionPresenterClaim(account, endpoint))
 	for _, owner := range []clicommand.ClaimOwner{clicommand.ClaimForeign, clicommand.ClaimUnreadable} {
 		var lines []string
-		claims := presenterClaims{
-			endpoint: endpoint,
-			owner:    func(string) clicommand.ClaimOwner { return owner },
-			logf:     func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) },
-			logged:   map[string]clicommand.ClaimOwner{},
+		claims := oasetup.PresenterClaims{
+			Endpoint: endpoint,
+			Owner:    func(string) clicommand.ClaimOwner { return owner },
+			Logf:     func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) },
+			Logged:   map[string]clicommand.ClaimOwner{},
 		}
 		f := &presenterFake{}
-		claims.running = func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.running }
-		image := filepath.Join(t.TempDir(), presenterImage)
+		claims.Running = func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.running }
+		image := filepath.Join(t.TempDir(), oasetup.PresenterImage)
 		ctx, cancel := context.WithCancel(t.Context())
 		s := f.supervision(t, image, 6, cancel, nil)
-		s.alive = claims.alive
+		s.alive = claims.Alive
 		s.run(ctx)
 		cancel()
 		// Over several checks with the claim still taken, the program
@@ -110,11 +111,11 @@ func TestSupervisorStartsOnePresenterBesideAClaimNameHeldBySomethingElse(t *test
 		t.Cleanup(func() { windows.CloseHandle(event) })
 	}
 	f := &presenterFake{}
-	claims := presenterClaims{endpoint: endpoint, running: func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.running }}
+	claims := oasetup.PresenterClaims{Endpoint: endpoint, Running: func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.running }}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s := f.supervision(t, filepath.Join(t.TempDir(), presenterImage), 6, cancel, nil)
-	s.alive = claims.alive
+	s := f.supervision(t, filepath.Join(t.TempDir(), oasetup.PresenterImage), 6, cancel, nil)
+	s.alive = claims.Alive
 	s.run(ctx)
 	if len(f.launches) != 1 {
 		t.Fatalf("%d starts, want 1", len(f.launches))

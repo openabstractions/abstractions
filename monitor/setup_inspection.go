@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -60,7 +61,8 @@ func inspectInstalledSetup(ctx context.Context, out io.Writer, p *servicePanel, 
 		// Apps lists the integration rows and then the registered apps; an
 		// app an earlier release registered shows through the second read
 		// (ruling 2026-11-28 adopters-declared-only 1.6).
-		routes = []string{"/setup/catalog", "/setup/integrations", appsRegistrationsInspection, appsRowsInspection, integrationReleasesInspection}
+		routes = []string{"/setup/catalog", "/setup/integrations", appsRegistrationsInspection, appsRowsInspection, integrationReleasesInspection, "/activity/elevated"}
+		mux.HandleFunc("/activity/elevated", guard(key, p.activityElevated))
 		mux.HandleFunc(integrationReleasesInspection, guard(key, p.setupIntegrationReleases))
 		mux.HandleFunc("/setup/catalog", guard(key, p.setupCatalog))
 		mux.HandleFunc("/setup/integrations", guard(key, p.setupIntegrationsView))
@@ -84,6 +86,13 @@ func inspectInstalledSetup(ctx context.Context, out io.Writer, p *servicePanel, 
 			return err
 		}
 		reply := window.serve(ctx, panelResourceRequest{Method: http.MethodGet, URL: panelResourceOriginWindows + route, Header: headers})
+		if route == "/activity/elevated" && (reply.Status != http.StatusOK || !json.Valid(reply.Body)) {
+			// Activity is read beside the Setup views; a history that
+			// cannot be read now leaves them standing.
+			slog.Warn("Setup readback could not read Activity", "component", "setup", "status", reply.Status)
+			replies[route] = json.RawMessage(`{"outcome":"unread"}`)
+			continue
+		}
 		if reply.Status != http.StatusOK || !json.Valid(reply.Body) {
 			return fmt.Errorf("Setup readback for %s returned status %d", route, reply.Status)
 		}

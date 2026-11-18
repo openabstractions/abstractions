@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"runtime"
 	"sync/atomic"
@@ -12,30 +13,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-)
-
-const (
-	wmQueryEndSession      = 0x0011
-	wmEndSession           = 0x0016
-	wmClose                = 0x0010
-	wmDestroy              = 0x0002
-	wmDisposeSessionWindow = 0x8001
-)
-
-var (
-	user32                    = windows.NewLazySystemDLL("user32.dll")
-	getModuleHandle           = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
-	registerWindowClass       = user32.NewProc("RegisterClassExW")
-	unregisterWindowClass     = user32.NewProc("UnregisterClassW")
-	createWindow              = user32.NewProc("CreateWindowExW")
-	defaultWindowProc         = user32.NewProc("DefWindowProcW")
-	destroyWindow             = user32.NewProc("DestroyWindow")
-	getMessage                = user32.NewProc("GetMessageW")
-	dispatchMessage           = user32.NewProc("DispatchMessageW")
-	postMessage               = user32.NewProc("PostMessageW")
-	postQuitMessage           = user32.NewProc("PostQuitMessage")
-	windowSequence            atomic.Uint64
-	errSessionShutdownTimeout = errors.New("session shutdown exceeded its waiting budget")
 )
 
 type windowClass struct {
@@ -67,7 +44,7 @@ type sessionWindow struct {
 // shutdown. A message-only window would not receive these notifications.
 func startSessionWindow(cancel context.CancelFunc, completed <-chan struct{}, budget time.Duration) (*sessionWindow, error) {
 	return startSessionWindowWithMessages(cancel, completed, budget, func(message *windowMessage) (int32, error) {
-		result, _, err := getMessage.Call(uintptr(unsafe.Pointer(message)), 0, 0, 0)
+		result, _, err := oasetup.GetMessage.Call(uintptr(unsafe.Pointer(message)), 0, 0, 0)
 		return int32(result), err
 	})
 }
@@ -81,8 +58,8 @@ func startSessionWindowWithMessages(cancel context.CancelFunc, completed <-chan 
 		defer runtime.UnlockOSThread()
 		defer func() { cancel(); close(w.done) }()
 		//unchecked: UTF16PtrFromString only fails on an embedded NUL, and this source string is built entirely from decimal digits
-		name, _ := windows.UTF16PtrFromString(fmt.Sprintf("OpenAbstractionsHost-%d-%d", os.Getpid(), windowSequence.Add(1)))
-		instance, _, err := getModuleHandle.Call(0)
+		name, _ := windows.UTF16PtrFromString(fmt.Sprintf("OpenAbstractionsHost-%d-%d", os.Getpid(), oasetup.WindowSequence.Add(1)))
+		instance, _, err := oasetup.GetModuleHandle.Call(0)
 		if instance == 0 {
 			ready <- err
 			return
@@ -99,40 +76,40 @@ func startSessionWindowWithMessages(cancel context.CancelFunc, completed <-chan 
 		}
 		callback := syscall.NewCallback(func(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 			switch message {
-			case wmQueryEndSession:
+			case oasetup.WmQueryEndSession:
 				return 1
-			case wmEndSession:
+			case oasetup.WmEndSession:
 				if wp != 0 {
 					stop()
 				}
 				return 0
-			case wmClose:
+			case oasetup.WmClose:
 				stop()
 				return 0
-			case wmDisposeSessionWindow:
-				destroyWindow.Call(hwnd)
+			case oasetup.WmDisposeSessionWindow:
+				oasetup.DestroyWindow.Call(hwnd)
 				return 0
-			case wmDestroy:
-				postQuitMessage.Call(0)
+			case oasetup.WmDestroy:
+				oasetup.PostQuitMessage.Call(0)
 				return 0
 			}
-			result, _, _ := defaultWindowProc.Call(hwnd, uintptr(message), wp, lp)
+			result, _, _ := oasetup.DefaultWindowProc.Call(hwnd, uintptr(message), wp, lp)
 			return result
 		})
 		class := windowClass{Proc: callback, Instance: uintptr(instance), Name: name}
 		class.Size = uint32(unsafe.Sizeof(class))
-		if result, _, err := registerWindowClass.Call(uintptr(unsafe.Pointer(&class))); result == 0 {
+		if result, _, err := oasetup.RegisterWindowClass.Call(uintptr(unsafe.Pointer(&class))); result == 0 {
 			ready <- fmt.Errorf("register session window: %w", err)
 			return
 		}
-		defer unregisterWindowClass.Call(uintptr(unsafe.Pointer(name)), uintptr(instance))
-		hwnd, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 0, 0, 0, uintptr(instance), 0)
+		defer oasetup.UnregisterWindowClass.Call(uintptr(unsafe.Pointer(name)), uintptr(instance))
+		hwnd, _, err := oasetup.CreateWindow.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 0, 0, 0, uintptr(instance), 0)
 		if hwnd == 0 {
 			ready <- fmt.Errorf("create session window: %w", err)
 			return
 		}
 		w.handle = hwnd
-		defer destroyWindow.Call(hwnd)
+		defer oasetup.DestroyWindow.Call(hwnd)
 		ready <- nil
 		var message windowMessage
 		for {
@@ -144,7 +121,7 @@ func startSessionWindowWithMessages(cancel context.CancelFunc, completed <-chan 
 			if result == 0 {
 				return
 			}
-			dispatchMessage.Call(uintptr(unsafe.Pointer(&message)))
+			oasetup.DispatchMessage.Call(uintptr(unsafe.Pointer(&message)))
 		}
 	}()
 	if err := <-ready; err != nil {
@@ -156,7 +133,7 @@ func startSessionWindowWithMessages(cancel context.CancelFunc, completed <-chan 
 func (w *sessionWindow) Close() error {
 	resultError := func() error {
 		if w.timedOut.Load() {
-			return errors.Join(w.loopErr, errSessionShutdownTimeout)
+			return errors.Join(w.loopErr, oasetup.ErrSessionShutdownTimeout)
 		}
 		return w.loopErr
 	}
@@ -166,7 +143,7 @@ func (w *sessionWindow) Close() error {
 	default:
 	}
 	var postErr error
-	if result, _, err := postMessage.Call(w.handle, wmDisposeSessionWindow, 0, 0); result == 0 {
+	if result, _, err := oasetup.PostMessage.Call(w.handle, oasetup.WmDisposeSessionWindow, 0, 0); result == 0 {
 		postErr = fmt.Errorf("close session window: %w", err)
 	}
 	select {

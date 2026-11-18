@@ -98,7 +98,7 @@ func TestMessagesNativeConvenienceSerializedPrepareSendReply(t *testing.T) {
 			t.Fatal(output)
 		}
 		if tc.outcome == wire.OutcomeConflict && (len(output.Choices) != 0 || output.SendArguments != nil ||
-			!strings.Contains(output.Guidance, "authorized inbox discovery") || strings.Contains(output.Guidance, "rename")) {
+			!strings.Contains(output.Guidance, "Read oa_messages_inboxes_list") || strings.Contains(output.Guidance, "rename")) {
 			t.Fatal("application ambiguity must request application clarification", output)
 		}
 	}

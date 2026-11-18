@@ -25,7 +25,7 @@ func TestPictureEnginePagesReadAsRecorded(t *testing.T) {
 		t.Skip("not run: the recorded picture engine pages are Windows plans")
 	}
 	var out strings.Builder
-	for _, engine := range []setup.AppID{setup.SelectionEngine, setup.TheNoise, setup.PyTorch} {
+	for _, engine := range []setup.AppID{setup.SelectionEngine, setup.PyTorch} {
 		out.WriteString(engineModelPage(t, engine))
 		out.WriteString(engineJournalPages(t, engine))
 		for _, phase := range []setup.Phase{setup.Pending, setup.Staged, setup.Checked, setup.Installed} {
@@ -73,10 +73,8 @@ func engineModelPage(t *testing.T, engine setup.AppID) string {
 	for _, asset := range model.Assets {
 		controller.status.Assets = append(controller.status.Assets, setup.ModelAssetStatus{ID: asset.ID, Phase: setup.Verified})
 	}
+	// Setup writes no picture default.
 	var defaults []string
-	previous := setupImageDefault
-	setupImageDefault = func(_ context.Context, name string) error { defaults = append(defaults, name); return nil }
-	t.Cleanup(func() { setupImageDefault = previous })
 	panel := &servicePanel{setupJournal: &j, modelController: controller, engineControllers: map[setup.AppID]setupModelController{engine: controller},
 		setupFeatureCheck: func() (setup.FeatureStatus, error) { return setup.FeatureStatus{Installed: true, Available: true}, nil }}
 	h := panel.handler("setup-test-key")

@@ -224,6 +224,7 @@ export const ConnectionState = Object.freeze({
   TurnedOff: "turned_off",
   NotTurnedOn: "not_turned_on",
   AppMissing: "app_missing",
+  WaitingForYou: "waiting_for_you",
 });
 
 export const ConnectedBy = Object.freeze({
@@ -1294,10 +1295,12 @@ function writeOwnRegistrationKeep(out, v, depth) {
 }
 
 function writeOwnRegistration(out, v, depth) {
+  const encodedCounter = new CompactEncodedCounter(out.b.length);
   { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
   { const n = ENC.encode(v.revision).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw new Refusal("bad_value",0);
+  { const n = v.providers.length; if (n > 16) throw new Refusal("bad_value",0); }
     if (typeof v.state !== "string") throw new Refusal("wrong_type",0);
     if (v.state !== "pending" && v.state !== "kept" && v.state !== "disabled") { throw new Refusal("bad_enum",0); }
   out.byte(0x7b);
@@ -1306,18 +1309,21 @@ function writeOwnRegistration(out, v, depth) {
   esc(out, "name");
   out.ascii(": ");
   esc(out, v.name);
+  encodedCounter.check(out.b, 1048576);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "revision");
   out.ascii(": ");
   esc(out, v.revision);
+  encodedCounter.check(out.b, 1048576);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "state");
   out.ascii(": ");
   esc(out, v.state);
+  encodedCounter.check(out.b, 1048576);
   if (v.keep !== undefined && v.keep !== null) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1326,12 +1332,24 @@ function writeOwnRegistration(out, v, depth) {
     out.ascii(": ");
     writeOwnRegistrationKeep(out, v.keep, depth + 1);
   }
+  encodedCounter.check(out.b, 1048576);
+  if (v.providers.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "providers");
+    out.ascii(": ");
+    writeList(out, v.providers, depth + 1, writeOAImported2);
+  }
+  encodedCounter.check(out.b, 1048576);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
+  encodedCounter.check(out.b, 1048576);
 }
 
 function writeOwnRegistrationPage(out, v, depth) {
+  const encodedCounter = new CompactEncodedCounter(out.b.length);
   { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
   { const n = v.registrations.length; if (n > 64) throw new Refusal("bad_value",0); }
@@ -1344,27 +1362,32 @@ function writeOwnRegistrationPage(out, v, depth) {
   esc(out, "outcome");
   out.ascii(": ");
   esc(out, v.outcome);
+  encodedCounter.check(out.b, 1048576);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "cursor");
   out.ascii(": ");
   esc(out, v.cursor);
+  encodedCounter.check(out.b, 1048576);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "registrations");
   out.ascii(": ");
   writeList(out, v.registrations, depth + 1, writeOwnRegistration);
+  encodedCounter.check(out.b, 1048576);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "reason");
   out.ascii(": ");
   esc(out, v.reason);
+  encodedCounter.check(out.b, 1048576);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
+  encodedCounter.check(out.b, 1048576);
 }
 
 function writeActivationResult(out, v, depth) {
@@ -1484,7 +1507,7 @@ function writeDescribeResult(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "answer");
     out.ascii(": ");
-    writeOAImported2(out, v.answer, depth + 1);
+    writeOAImported3(out, v.answer, depth + 1);
   }
   out.byte(0x2c);
   out.byte(0x0a);
@@ -1513,7 +1536,7 @@ function writeCommandsResult(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "answer");
     out.ascii(": ");
-    writeOAImported3(out, v.answer, depth + 1);
+    writeOAImported4(out, v.answer, depth + 1);
   }
   out.byte(0x2c);
   out.byte(0x0a);
@@ -1542,7 +1565,7 @@ function writeCallResult(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "answer");
     out.ascii(": ");
-    writeOAImported4(out, v.answer, depth + 1);
+    writeOAImported5(out, v.answer, depth + 1);
   }
   out.byte(0x2c);
   out.byte(0x0a);
@@ -1573,7 +1596,7 @@ function writeCallWithDetailResult(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "answer");
     out.ascii(": ");
-    writeOAImported4(out, v.answer, depth + 1);
+    writeOAImported5(out, v.answer, depth + 1);
   }
   out.byte(0x2c);
   out.byte(0x0a);
@@ -1600,14 +1623,14 @@ function writeActivationConfiguration(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "expected");
   out.ascii(": ");
-  writeOAImported5(out, v.expected, depth + 1);
+  writeOAImported6(out, v.expected, depth + 1);
   if (v.activation !== undefined && v.activation !== null) {
     out.byte(0x2c);
     out.byte(0x0a);
     pad(out, depth + 1);
     esc(out, "activation");
     out.ascii(": ");
-    writeOAImported6(out, v.activation, depth + 1);
+    writeOAImported7(out, v.activation, depth + 1);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -1778,56 +1801,13 @@ function writeLocalHostObservation(out, v, depth) {
   out.byte(0x7d);
 }
 
-function writeFormerStartProfile(out, v, depth) {
-  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
-  out.byte(0x7b);
-  out.byte(0x0a);
-  pad(out, depth + 1);
-  esc(out, "name");
-  out.ascii(": ");
-  esc(out, v.name);
-  if (v.chatSettingsWake) {
-    out.byte(0x2c);
-    out.byte(0x0a);
-    pad(out, depth + 1);
-    esc(out, "chat_settings_wake");
-    out.ascii(": ");
-    out.ascii(v.chatSettingsWake ? "true" : "false");
-  }
-  if (v.receivesBeforeChatNamed) {
-    out.byte(0x2c);
-    out.byte(0x0a);
-    pad(out, depth + 1);
-    esc(out, "receives_before_chat_named");
-    out.ascii(": ");
-    out.ascii(v.receivesBeforeChatNamed ? "true" : "false");
-  }
-  out.byte(0x0a);
-  pad(out, depth);
-  out.byte(0x7d);
-}
-
 function writeIntegration(out, v, depth) {
   { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
   { const n = ENC.encode(v.title).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw new Refusal("bad_value",0);
-  { const n = ENC.encode(v.signer).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.signer).length; if (n > 256) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.signer)) throw new Refusal("bad_value",0);
-  { const n = Object.keys(v.helperImages).length; if (n < 1 || n > 8) throw new Refusal("bad_value",0); }
-  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.keys(v.helperImages)) { if (typeof oaElement === "string") {
-  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 16) throw new Refusal("bad_value",0); }
-  } } }
-  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.keys(v.helperImages)) { if (typeof oaElement === "string") {
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
-  } } }
-  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.values(v.helperImages)) { if (typeof oaElement === "string") {
-  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
-  } } }
-  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.values(v.helperImages)) { if (typeof oaElement === "string") {
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
-  } } }
   { const n = ENC.encode(v.download).length; if (n > 512) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.download)) throw new Refusal("bad_value",0);
   { const n = ENC.encode(v.coreMin).length; if (n > 64) throw new Refusal("bad_value",0); }
@@ -1839,6 +1819,15 @@ function writeIntegration(out, v, depth) {
   { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
   } } }
   if (Array.isArray(v.labels)) { for (const oaElement of v.labels) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = ENC.encode(v.application).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = v.replaces.length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.replaces)) { for (const oaElement of v.replaces) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.replaces)) { for (const oaElement of v.replaces) { if (typeof oaElement === "string") {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
   } } }
   out.byte(0x7b);
@@ -1853,12 +1842,14 @@ function writeIntegration(out, v, depth) {
   esc(out, "title");
   out.ascii(": ");
   esc(out, v.title);
-  out.byte(0x2c);
-  out.byte(0x0a);
-  pad(out, depth + 1);
-  esc(out, "signer");
-  out.ascii(": ");
-  esc(out, v.signer);
+  if (v.signer !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "signer");
+    out.ascii(": ");
+    esc(out, v.signer);
+  }
   if (v.selfRegisters) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1867,12 +1858,6 @@ function writeIntegration(out, v, depth) {
     out.ascii(": ");
     out.ascii(v.selfRegisters ? "true" : "false");
   }
-  out.byte(0x2c);
-  out.byte(0x0a);
-  pad(out, depth + 1);
-  esc(out, "helper_images");
-  out.ascii(": ");
-  strmap(out, v.helperImages, depth + 1);
   if (v.download !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1905,13 +1890,21 @@ function writeIntegration(out, v, depth) {
     out.ascii(": ");
     strs(out, v.labels, depth + 1);
   }
-  if (v.formerStartProfile !== undefined && v.formerStartProfile !== null) {
+  if (v.application !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
     pad(out, depth + 1);
-    esc(out, "former_start_profile");
+    esc(out, "application");
     out.ascii(": ");
-    writeFormerStartProfile(out, v.formerStartProfile, depth + 1);
+    esc(out, v.application);
+  }
+  if (v.replaces.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "replaces");
+    out.ascii(": ");
+    strs(out, v.replaces, depth + 1);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -1961,7 +1954,7 @@ function writeModelOfferDownloadPlan(out, v, depth) {
     pad(out, depth + 1);
     esc(out, "offer");
     out.ascii(": ");
-    writeOAImported7(out, v.offer, depth + 1);
+    writeOAImported8(out, v.offer, depth + 1);
   }
   if (v.totalSize !== undefined) {
     out.byte(0x2c);
@@ -2049,6 +2042,8 @@ function writeApplicationConnection(out, v, depth) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.integrationVersion)) throw new Refusal("bad_value",0);
   { const n = ENC.encode(v.appVersion).length; if (n > 64) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.appVersion)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.host).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.host)) throw new Refusal("bad_value",0);
     if (typeof v.state !== "string") throw new Refusal("wrong_type",0);
     if (v.connectedBy !== null) {
     if (typeof v.connectedBy !== "string") throw new Refusal("wrong_type",0);
@@ -2148,6 +2143,14 @@ function writeApplicationConnection(out, v, depth) {
     esc(out, "app_version");
     out.ascii(": ");
     esc(out, v.appVersion);
+  }
+  if (v.host !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "host");
+    out.ascii(": ");
+    esc(out, v.host);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -2447,7 +2450,7 @@ function writeOAApplicationsReconcileActivationArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "expected");
   out.ascii(": ");
-  writeOAImported5(out, v.expected, depth + 1);
+  writeOAImported6(out, v.expected, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2545,7 +2548,7 @@ function writeOAApplicationsAnnounceArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "presence");
   out.ascii(": ");
-  writeOAImported9(out, v.presence, depth + 1);
+  writeOAImported10(out, v.presence, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2660,7 +2663,7 @@ function writeOAApplicationsDescribeArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "query");
   out.ascii(": ");
-  writeOAImported10(out, v.query, depth + 1);
+  writeOAImported11(out, v.query, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2692,7 +2695,7 @@ function writeOAApplicationsDescribeOpenArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "query");
   out.ascii(": ");
-  writeOAImported11(out, v.query, depth + 1);
+  writeOAImported12(out, v.query, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2704,7 +2707,7 @@ function writeOAApplicationsCommandsArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "query");
   out.ascii(": ");
-  writeOAImported12(out, v.query, depth + 1);
+  writeOAImported13(out, v.query, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2724,7 +2727,7 @@ function writeOAApplicationsCallArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "call");
   out.ascii(": ");
-  writeOAImported13(out, v.call, depth + 1);
+  writeOAImported14(out, v.call, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2744,7 +2747,7 @@ function writeOAApplicationsCallWithDetailArguments(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "call");
   out.ascii(": ");
-  writeOAImported13(out, v.call, depth + 1);
+  writeOAImported14(out, v.call, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3236,7 +3239,7 @@ function writeOAApplicationsSetActivationResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported8(out, v.value, depth + 1);
+  writeOAImported9(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3248,7 +3251,7 @@ function writeOAApplicationsReconcileActivationResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported8(out, v.value, depth + 1);
+  writeOAImported9(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3260,7 +3263,7 @@ function writeOAApplicationsConfirmReceiverStartResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported8(out, v.value, depth + 1);
+  writeOAImported9(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3308,7 +3311,7 @@ function writeOAApplicationsAskConfirmationResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported8(out, v.value, depth + 1);
+  writeOAImported9(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3332,7 +3335,7 @@ function writeOAApplicationsAnnounceResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported8(out, v.value, depth + 1);
+  writeOAImported9(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3344,7 +3347,7 @@ function writeOAApplicationsWithdrawResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported8(out, v.value, depth + 1);
+  writeOAImported9(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3356,7 +3359,7 @@ function writeOAApplicationsHoldResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported8(out, v.value, depth + 1);
+  writeOAImported9(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3572,7 +3575,7 @@ function writeOAApplicationsOperatorReserveOfferDownloadResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported14(out, v.value, depth + 1);
+  writeOAImported15(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3584,7 +3587,7 @@ function writeOAApplicationsOperatorExpectConnectResult(out, v, depth) {
   pad(out, depth + 1);
   esc(out, "value");
   out.ascii(": ");
-  writeOAImported8(out, v.value, depth + 1);
+  writeOAImported9(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -4346,6 +4349,52 @@ export function newQuery() {
   return { application: "", cursor: "", limit: 0, waitMs: 0 };
 }
 
+// Register, Update and Remove answer an outcome, the registration's revision
+// and a reason. An empty reason comes with applied, and with a refusal whose
+// authority check answered it. One of these words. asks: The question service
+// is not running; register again once OpenAbstractions has started fully.
+// capacity: The account holds the most registrations it keeps; the person
+// removes an app before this one registers. changed: The program's image,
+// manifest or name changed while the person was asked; register again from the
+// current copy. declaration: The new manifest drops a declaration that limited
+// who may call a command; the person keeps this revision in the Panel.
+// identity: The program's signer, image or title differs from the copy the
+// person kept; the person connects the new copy in the Panel. image_unread: The
+// program's image could not be read before the call ended; register again with
+// more time. installer_expectation_expired: The installer's expected revision
+// is past its time; run the installer again. manifest: The embedded manifest
+// does not decode or breaks its rules; fix it with openabstractions app check.
+// manifest:request:looser: The manifest asks for wider requests than its
+// earlier revision; ask for the same or narrower requests. manifest_owner: The
+// registration store is not open yet; register again once OpenAbstractions has
+// started fully. message_binding: The app's message inbox could not be bound;
+// register again. name: Another app holds the name, or the person blocked it
+// for this app; pick another name. name_pending: The person is asked whether to
+// connect this app; register again after the person allows it. name_unread: The
+// installed integration's name is not read yet; register again shortly. panel:
+// The embedded Panel manifest does not decode or names another app; fix the
+// Panel manifest. persistence: The registration could not be saved; register
+// again. program: Another copy of the program holds this registration; register
+// from that copy or let the person move it. protected_name: The name belongs to
+// an OpenAbstractions integration and the program is not its trusted image;
+// pick another name. removed: The person removed this app; it registers again
+// after the person connects it in the Panel. removing: The registration is
+// being removed; register again after the removal finishes. revision: The
+// expected revision is stale; read the registration again and send its current
+// revision. revision_or_persistence: The registration changed or could not be
+// saved; read it again and repeat the call. script_host: The program is a
+// shared script host such as an interpreter; register the app's own program.
+// shared_gateway: The program is OpenAbstractions' shared gateway, which
+// registers as no app; register the app's own program. signed_source: The
+// program image has no trusted signature or changed after it was read; sign the
+// program and register from its installed copy. source: The caller may not
+// register or change this app; the app registers itself, or an operator program
+// does it. state: The requested state is not one the call accepts or the
+// entry's state does not allow the change; read the registration and send a
+// valid state. unconfirmed: Another registration of the same program waits for
+// the person's answer; register again after the person answers.
+// unsigned_source: An operator program may not register an unsigned program;
+// the unsigned program registers itself.
 export function newChange() {
   return { outcome: "", revision: "", reason: "" };
 }
@@ -4370,9 +4419,11 @@ export function newOwnRegistrationKeep() {
 }
 
 // A caller's own registration. Keep is present only for the exact committed
-// Keep revision. A legacy record may have no recoverable receipt.
+// Keep revision. A legacy record may have no recoverable receipt. providers are
+// the caller's own provider facets as recorded, with the models and recipes the
+// person hosts with it.
 export function newOwnRegistration() {
-  return { name: "", revision: "", state: "", keep: null };
+  return { name: "", revision: "", state: "", keep: null, providers: [] };
 }
 
 // Complete bounded snapshot of registrations belonging to the native caller's
@@ -4458,7 +4509,7 @@ export function newCallWithDetailResult() {
 // exact-image enrollment are independently checked. Signed-manifest entries
 // refuse. No launch, enrollment answer or permission is created.
 export function newActivationConfiguration() {
-  return { expected: newOAImported5(), activation: null };
+  return { expected: newOAImported6(), activation: null };
 }
 
 // A kept app's loopback HTTP listener and profiles. job is a handle value in
@@ -4466,9 +4517,11 @@ export function newActivationConfiguration() {
 // alone. Owner, generation and epoch come from the native binding and its kept
 // registration. wire names the protocol the listener speaks. Empty means the
 // protocol of the server kind named after the calling app. models_wire names
-// the protocol its model list and loaded models are read through, one of
-// abstraction.router models_wires; empty means that kind's, or the wire's own
-// model list. job is a Windows job handle; elsewhere omit it.
+// the protocol its model list and loaded models are read through: one of
+// abstraction.router models_wires, or empty for that kind's, or the wire's own
+// model list. The runtime reads a value outside models_wires as empty; a server
+// read another way is reached through its package's provider. job is a Windows
+// job handle; elsewhere omit it.
 export function newLocalHostDeclaration() {
   return { base: "", profiles: [], job: undefined, wire: "", modelsWire: "" };
 }
@@ -4498,32 +4551,25 @@ export function newLocalHostObservation() {
   return { outcome: "", cursor: "", host: null, reason: "" };
 }
 
-// The start profile an earlier release stored for the integration's app. name
-// is the profile's name in the stored start recipe. chat_settings_wake says
-// that release ran the app's woken turns with the chat's own settings; a start
-// permit carried from such a recipe keeps that wake. receives_before_chat_named
-// says that release's helper received messages through an open inbox before its
-// chat was named; without it, such an inbox counts as a receiver only while it
-// watches the addressed context. It grants no right on its own.
-export function newFormerStartProfile() {
-  return { name: "", chatSettingsWake: false, receivesBeforeChatNamed: false };
-}
-
 // One integration OpenAbstractions knows (ruling 2026-12-13 agent-roster 4).
 // name is the app name its declaration registers. title names the agent to the
-// person. signer is the helper image's signer: openabstractions-release for the
-// current OA release signer, or authenticode-dn-sha256: followed by 64
-// lowercase hex digits. self_registers lets the entry's own helper image,
-// carrying signer, register the name; otherwise only the operator path with the
-// person's Keep registers it. helper_images maps an operating system (windows,
-// darwin, linux) to the helper image's file name. download is the publisher's
-// page. core_min and core_below bound the runtime versions the integration
-// supports. labels are further words a person may use for the agent; they
-// translate a receiver label only. former_start_profile names the start profile
-// an earlier release stored for the app, which carries that release's start
-// permits. An entry protects its name and grants no right, enrollment or Keep.
+// person. signer is read by no runtime: the runtime proves a helper image by
+// its own release signer. self_registers lets the entry's own helper image,
+// carrying the release signature, register the name; otherwise only the
+// operator path with the person's Keep registers it. application is the app
+// name the entry's package registers; only an image that package placed holds
+// it, and its helper image file is that name, with .exe on Windows. An entry
+// without application names no agent helper. download is the publisher's page.
+// core_min and core_below bound the runtime versions the integration supports.
+// labels is read by no runtime: a person's other words for an agent come from
+// its application manifest. replaces lists the UpgradeCodes of earlier Windows
+// packages the integration's package takes over; when that package is installed
+// for the machine, each account's runtime removes a per-user product of a
+// listed UpgradeCode in the account's own context as an upgrade, after the app
+// connected. An entry protects its name and grants no right, enrollment or
+// Keep.
 export function newIntegration() {
-  return { name: "", title: "", signer: "", selfRegisters: false, helperImages: {}, download: "", coreMin: "", coreBelow: "", labels: [], formerStartProfile: null };
+  return { name: "", title: "", signer: "", selfRegisters: false, download: "", coreMin: "", coreBelow: "", labels: [], application: "", replaces: [] };
 }
 
 // The signed integration catalogue integrations.json, shipped from
@@ -4552,18 +4598,22 @@ export function newModelOfferRow() {
 
 // One app of this account on the Apps page. title is the app's name from its
 // manifest. revision is the registration revision Connect and RemoveForPerson
-// take, empty for app_missing. reason is the failing call's one sentence, for
-// failed and couldnt_check. running says whether the app runs now. chats counts
-// the open chats attached to the helper; it is absent when none is attached or
-// the count is not known. connected_at is the last successful connection as an
-// RFC 3339 time. publisher is the verified publisher, empty for an unknown one.
+// take, or the revision of a registration that waits for the person's answer,
+// empty for app_missing. reason is the failing call's one sentence, for failed
+// and couldnt_check. running says whether the app runs now. chats counts the
+// open chats attached to the helper; it is absent when none is attached or the
+// count is not known. connected_at is the last successful connection as an RFC
+// 3339 time. publisher is the verified publisher, empty for an unknown one.
 // installed_at is when the current install first appeared, as an RFC 3339 time.
 // connected_by says what made the connection. integration_version is the
 // installed integration's version from its manifest, and app_version the
-// version the app reports, empty when unread. Every field is display data and
-// carries no authority.
+// version the app reports, empty when unread. host is the registered name of
+// the app this app's helper serves: its declared agent host, when the runtime
+// holds that host's image at the declared place under the declared signer and
+// the host's registration names the same program. The Panel shows the two apps
+// as one. Every field is display data and carries no authority.
 export function newApplicationConnection() {
-  return { application: "", title: "", state: "", revision: "", reason: "", running: false, chats: 0, connectedAt: "", publisher: "", installedAt: "", connectedBy: null, integrationVersion: "", appVersion: "" };
+  return { application: "", title: "", state: "", revision: "", reason: "", running: false, chats: 0, connectedAt: "", publisher: "", installedAt: "", connectedBy: null, integrationVersion: "", appVersion: "", host: "" };
 }
 
 // Every app of this account, ordered by name, in pages of at most 64. next is
@@ -4640,7 +4690,7 @@ function newOAApplicationsSetActivationArguments() {
 }
 
 function newOAApplicationsReconcileActivationArguments() {
-  return { expected: newOAImported5() };
+  return { expected: newOAImported6() };
 }
 
 function newOAApplicationsConfirmReceiverStartArguments() {
@@ -4668,7 +4718,7 @@ function newOAApplicationsRemoveArguments() {
 }
 
 function newOAApplicationsAnnounceArguments() {
-  return { key: "", presence: newOAImported9() };
+  return { key: "", presence: newOAImported10() };
 }
 
 function newOAApplicationsWithdrawArguments() {
@@ -4692,7 +4742,7 @@ function newOAApplicationsActivateArguments() {
 }
 
 function newOAApplicationsDescribeArguments() {
-  return { query: newOAImported10() };
+  return { query: newOAImported11() };
 }
 
 function newOAApplicationsOpenArguments() {
@@ -4700,19 +4750,19 @@ function newOAApplicationsOpenArguments() {
 }
 
 function newOAApplicationsDescribeOpenArguments() {
-  return { query: newOAImported11() };
-}
-
-function newOAApplicationsCommandsArguments() {
   return { query: newOAImported12() };
 }
 
+function newOAApplicationsCommandsArguments() {
+  return { query: newOAImported13() };
+}
+
 function newOAApplicationsCallArguments() {
-  return { key: "", call: newOAImported13() };
+  return { key: "", call: newOAImported14() };
 }
 
 function newOAApplicationsCallWithDetailArguments() {
-  return { key: "", call: newOAImported13() };
+  return { key: "", call: newOAImported14() };
 }
 
 function newOAApplicationsReadSignInStartArguments() {
@@ -4820,15 +4870,15 @@ function newOAApplicationsCommitAgentUpdateResult() {
 }
 
 function newOAApplicationsSetActivationResult() {
-  return { value: newOAImported8() };
+  return { value: newOAImported9() };
 }
 
 function newOAApplicationsReconcileActivationResult() {
-  return { value: newOAImported8() };
+  return { value: newOAImported9() };
 }
 
 function newOAApplicationsConfirmReceiverStartResult() {
-  return { value: newOAImported8() };
+  return { value: newOAImported9() };
 }
 
 function newOAApplicationsReadAgentEnrollmentResult() {
@@ -4844,7 +4894,7 @@ function newOAApplicationsRegisterResult() {
 }
 
 function newOAApplicationsAskConfirmationResult() {
-  return { value: newOAImported8() };
+  return { value: newOAImported9() };
 }
 
 function newOAApplicationsRemoveResult() {
@@ -4852,15 +4902,15 @@ function newOAApplicationsRemoveResult() {
 }
 
 function newOAApplicationsAnnounceResult() {
-  return { value: newOAImported8() };
+  return { value: newOAImported9() };
 }
 
 function newOAApplicationsWithdrawResult() {
-  return { value: newOAImported8() };
+  return { value: newOAImported9() };
 }
 
 function newOAApplicationsHoldResult() {
-  return { value: newOAImported8() };
+  return { value: newOAImported9() };
 }
 
 function newOAApplicationsObserveResult() {
@@ -4932,11 +4982,11 @@ function newOAApplicationsOperatorReadModelOfferResult() {
 }
 
 function newOAApplicationsOperatorReserveOfferDownloadResult() {
-  return { value: newOAImported14() };
+  return { value: newOAImported15() };
 }
 
 function newOAApplicationsOperatorExpectConnectResult() {
-  return { value: newOAImported8() };
+  return { value: newOAImported9() };
 }
 
 function newOAApplicationsOperatorConnectResult() {
@@ -6583,6 +6633,7 @@ function readOwnRegistrationKeep(r) {
 
 function readOwnRegistration(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  checkEncodedSize(r, 1048576);
   r.enter();
   r.pos++;
   const v = newOwnRegistration();
@@ -6614,6 +6665,10 @@ function readOwnRegistration(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.keep = readOwnRegistrationKeep(r);
+      } else if (key === "providers") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.providers = readList(r, readOAImported2);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -6632,12 +6687,14 @@ function readOwnRegistration(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.revision).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw r.refuse("bad_value");
+  { const n = v.providers.length; if (n > 16) throw r.refuse("bad_value"); }
     if (v.state !== "pending" && v.state !== "kept" && v.state !== "disabled") { throw r.refuse("bad_enum"); }
   return v;
 }
 
 function readOwnRegistrationPage(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  checkEncodedSize(r, 1048576);
   r.enter();
   r.pos++;
   const v = newOwnRegistrationPage();
@@ -6862,7 +6919,7 @@ function readDescribeResult(r) {
       } else if (key === "answer") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.answer = readOAImported2(r);
+        v.answer = readOAImported3(r);
       } else if (key === "reason") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
@@ -6907,7 +6964,7 @@ function readCommandsResult(r) {
       } else if (key === "answer") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.answer = readOAImported3(r);
+        v.answer = readOAImported4(r);
       } else if (key === "reason") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
@@ -6952,7 +7009,7 @@ function readCallResult(r) {
       } else if (key === "answer") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.answer = readOAImported4(r);
+        v.answer = readOAImported5(r);
       } else if (key === "reason") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
@@ -6998,7 +7055,7 @@ function readCallWithDetailResult(r) {
       } else if (key === "answer") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.answer = readOAImported4(r);
+        v.answer = readOAImported5(r);
       } else if (key === "reason") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
@@ -7047,11 +7104,11 @@ function readActivationConfiguration(r) {
       if (key === "expected") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.expected = readOAImported5(r);
+        v.expected = readOAImported6(r);
       } else if (key === "activation") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.activation = readOAImported6(r);
+        v.activation = readOAImported7(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -7293,54 +7350,6 @@ function readLocalHostObservation(r) {
   return v;
 }
 
-function readFormerStartProfile(r) {
-  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
-  r.enter();
-  r.pos++;
-  const v = newFormerStartProfile();
-  let seen = 0;
-  r.ws();
-  const unknownKeys = new Set();
-  if (r.at() !== 0x7d) {
-    for (;;) {
-      r.ws();
-      if (r.at() !== 0x22) throw r.refuse("malformed");
-      const key = r.string();
-      r.ws();
-      if (r.at() !== 0x3a) throw r.refuse("malformed");
-      r.pos++;
-      r.ws();
-      if (key === "name") {
-        if (seen & 1) throw r.refuse("duplicate_field");
-        seen |= 1;
-        v.name = r.string();
-      } else if (key === "chat_settings_wake") {
-        if (seen & 2) throw r.refuse("duplicate_field");
-        seen |= 2;
-        v.chatSettingsWake = r.boolean();
-      } else if (key === "receives_before_chat_named") {
-        if (seen & 4) throw r.refuse("duplicate_field");
-        seen |= 4;
-        v.receivesBeforeChatNamed = r.boolean();
-      } else {
-        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
-        unknownKeys.add(key);
-        r.skipValue();
-      }
-      r.ws();
-      if (r.at() !== 0x2c) break;
-      r.pos++;
-    }
-  }
-  if (r.at() !== 0x7d) throw r.refuse("malformed");
-  r.pos++;
-  r.depth--;
-  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
-  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
-  return v;
-}
-
 function readIntegration(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -7374,30 +7383,30 @@ function readIntegration(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.selfRegisters = r.boolean();
-      } else if (key === "helper_images") {
+      } else if (key === "download") {
         if (seen & 16) throw r.refuse("duplicate_field");
         seen |= 16;
-        v.helperImages = strMap(r);
-      } else if (key === "download") {
-        if (seen & 32) throw r.refuse("duplicate_field");
-        seen |= 32;
         v.download = r.string();
       } else if (key === "core_min") {
-        if (seen & 64) throw r.refuse("duplicate_field");
-        seen |= 64;
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
         v.coreMin = r.string();
       } else if (key === "core_below") {
-        if (seen & 128) throw r.refuse("duplicate_field");
-        seen |= 128;
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
         v.coreBelow = r.string();
       } else if (key === "labels") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.labels = r.strList();
+      } else if (key === "application") {
         if (seen & 256) throw r.refuse("duplicate_field");
         seen |= 256;
-        v.labels = r.strList();
-      } else if (key === "former_start_profile") {
+        v.application = r.string();
+      } else if (key === "replaces") {
         if (seen & 512) throw r.refuse("duplicate_field");
         seen |= 512;
-        v.formerStartProfile = readFormerStartProfile(r);
+        v.replaces = r.strList();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -7411,26 +7420,13 @@ function readIntegration(r) {
   if (r.at() !== 0x7d) throw r.refuse("malformed");
   r.pos++;
   r.depth--;
-  if (((seen & 23) >>> 0) !== 23) throw r.refuse("missing_field");
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
   { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.title).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
-  { const n = ENC.encode(v.signer).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.signer).length; if (n > 256) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.signer)) throw r.refuse("bad_value");
-  { const n = Object.keys(v.helperImages).length; if (n < 1 || n > 8) throw r.refuse("bad_value"); }
-  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.keys(v.helperImages)) { if (typeof oaElement === "string") {
-  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 16) throw r.refuse("bad_value"); }
-  } } }
-  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.keys(v.helperImages)) { if (typeof oaElement === "string") {
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
-  } } }
-  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.values(v.helperImages)) { if (typeof oaElement === "string") {
-  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
-  } } }
-  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.values(v.helperImages)) { if (typeof oaElement === "string") {
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
-  } } }
   { const n = ENC.encode(v.download).length; if (n > 512) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.download)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.coreMin).length; if (n > 64) throw r.refuse("bad_value"); }
@@ -7442,6 +7438,15 @@ function readIntegration(r) {
   { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
   } } }
   if (Array.isArray(v.labels)) { for (const oaElement of v.labels) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = ENC.encode(v.application).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = v.replaces.length; if (n > 8) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.replaces)) { for (const oaElement of v.replaces) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.replaces)) { for (const oaElement of v.replaces) { if (typeof oaElement === "string") {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
   } } }
   return v;
@@ -7513,7 +7518,7 @@ function readModelOfferDownloadPlan(r) {
       } else if (key === "offer") {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
-        v.offer = readOAImported7(r);
+        v.offer = readOAImported8(r);
       } else if (key === "total_size") {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
@@ -7674,6 +7679,10 @@ function readApplicationConnection(r) {
         if (seen & 4096) throw r.refuse("duplicate_field");
         seen |= 4096;
         v.appVersion = r.string();
+      } else if (key === "host") {
+        if (seen & 8192) throw r.refuse("duplicate_field");
+        seen |= 8192;
+        v.host = r.string();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -7707,6 +7716,8 @@ function readApplicationConnection(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.integrationVersion)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.appVersion).length; if (n > 64) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.appVersion)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.host).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.host)) throw r.refuse("bad_value");
   return v;
 }
 
@@ -8206,7 +8217,7 @@ function readOAApplicationsReconcileActivationArguments(r) {
       if (key === "expected") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.expected = readOAImported5(r);
+        v.expected = readOAImported6(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -8461,7 +8472,7 @@ function readOAApplicationsAnnounceArguments(r) {
       } else if (key === "presence") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.presence = readOAImported9(r);
+        v.presence = readOAImported10(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -8706,7 +8717,7 @@ function readOAApplicationsDescribeArguments(r) {
       if (key === "query") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.query = readOAImported10(r);
+        v.query = readOAImported11(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -8782,7 +8793,7 @@ function readOAApplicationsDescribeOpenArguments(r) {
       if (key === "query") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.query = readOAImported11(r);
+        v.query = readOAImported12(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -8817,7 +8828,7 @@ function readOAApplicationsCommandsArguments(r) {
       if (key === "query") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.query = readOAImported12(r);
+        v.query = readOAImported13(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -8856,7 +8867,7 @@ function readOAApplicationsCallArguments(r) {
       } else if (key === "call") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.call = readOAImported13(r);
+        v.call = readOAImported14(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -8897,7 +8908,7 @@ function readOAApplicationsCallWithDetailArguments(r) {
       } else if (key === "call") {
         if (seen & 2) throw r.refuse("duplicate_field");
         seen |= 2;
-        v.call = readOAImported13(r);
+        v.call = readOAImported14(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -9969,7 +9980,7 @@ function readOAApplicationsSetActivationResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported8(r);
+        v.value = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -10004,7 +10015,7 @@ function readOAApplicationsReconcileActivationResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported8(r);
+        v.value = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -10039,7 +10050,7 @@ function readOAApplicationsConfirmReceiverStartResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported8(r);
+        v.value = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -10179,7 +10190,7 @@ function readOAApplicationsAskConfirmationResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported8(r);
+        v.value = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -10249,7 +10260,7 @@ function readOAApplicationsAnnounceResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported8(r);
+        v.value = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -10284,7 +10295,7 @@ function readOAApplicationsWithdrawResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported8(r);
+        v.value = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -10319,7 +10330,7 @@ function readOAApplicationsHoldResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported8(r);
+        v.value = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -10949,7 +10960,7 @@ function readOAApplicationsOperatorReserveOfferDownloadResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported14(r);
+        v.value = readOAImported15(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -10984,7 +10995,7 @@ function readOAApplicationsOperatorExpectConnectResult(r) {
       if (key === "value") {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
-        v.value = readOAImported8(r);
+        v.value = readOAImported9(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -11406,7 +11417,6 @@ const JSON_RECORDS = Object.freeze({
   DeclareLocalHostResult: [writeDeclareLocalHostResult, readDeclareLocalHostResult],
   LocalHost: [writeLocalHost, readLocalHost],
   LocalHostObservation: [writeLocalHostObservation, readLocalHostObservation],
-  FormerStartProfile: [writeFormerStartProfile, readFormerStartProfile],
   Integration: [writeIntegration, readIntegration],
   Integrations: [writeIntegrations, readIntegrations],
   ModelOfferDownloadPlan: [writeModelOfferDownloadPlan, readModelOfferDownloadPlan],
@@ -11539,26 +11549,25 @@ _serviceRecords["Query"] = [["application","string","never"],["cursor","string",
 _serviceRecords["Change"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],];
 _serviceRecords["Page"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OAImported1>","never"],["reason","string","never"],];
 _serviceRecords["OwnRegistrationKeep"] = [["question","string","never"],["requestedRevision","string","never"],["committedRevision","string","never"],];
-_serviceRecords["OwnRegistration"] = [["name","string","never"],["revision","string","never"],["state","string","never"],["keep","OwnRegistrationKeep","absent"],];
+_serviceRecords["OwnRegistration"] = [["name","string","never"],["revision","string","never"],["state","string","never"],["keep","OwnRegistrationKeep","absent"],["providers","list<OAImported2>","zero"],];
 _serviceRecords["OwnRegistrationPage"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OwnRegistration>","never"],["reason","string","never"],];
 _serviceRecords["ActivationResult"] = [["outcome","string","never"],["instance","string","never"],["started","bool","never"],["reason","string","never"],["title","string","absent"],];
 _serviceRecords["OpenRequest"] = [["request","ActivateRequest","never"],["waitMs","i64","absent"],];
 _serviceRecords["OpenResult"] = [["result","ActivationResult","never"],["question","string","absent"],["handle","string","absent"],];
-_serviceRecords["DescribeResult"] = [["outcome","string","never"],["answer","OAImported2","absent"],["reason","string","never"],];
-_serviceRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImported3","absent"],["reason","string","never"],];
-_serviceRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],];
-_serviceRecords["CallWithDetailResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],["detail","string","zero"],];
-_serviceRecords["ActivationConfiguration"] = [["expected","OAImported5","never"],["activation","OAImported6","absent"],];
+_serviceRecords["DescribeResult"] = [["outcome","string","never"],["answer","OAImported3","absent"],["reason","string","never"],];
+_serviceRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],];
+_serviceRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported5","absent"],["reason","string","never"],];
+_serviceRecords["CallWithDetailResult"] = [["outcome","string","never"],["answer","OAImported5","absent"],["reason","string","never"],["detail","string","zero"],];
+_serviceRecords["ActivationConfiguration"] = [["expected","OAImported6","never"],["activation","OAImported7","absent"],];
 _serviceRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","list<string>","never"],["job","i64","absent"],["wire","string","zero"],["modelsWire","string","zero"],];
 _serviceRecords["DeclareLocalHostResult"] = [["outcome","string","never"],["reason","string","never"],];
 _serviceRecords["LocalHost"] = [["base","string","never"],["profiles","list<string>","never"],["wire","string","zero"],["pid","i64","never"],];
 _serviceRecords["LocalHostObservation"] = [["outcome","string","never"],["cursor","string","never"],["host","LocalHost","absent"],["reason","string","never"],];
-_serviceRecords["FormerStartProfile"] = [["name","string","never"],["chatSettingsWake","bool","zero"],["receivesBeforeChatNamed","bool","zero"],];
-_serviceRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","never"],["selfRegisters","bool","zero"],["helperImages","map<string,string>","never"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],["formerStartProfile","FormerStartProfile","absent"],];
+_serviceRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","zero"],["selfRegisters","bool","zero"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],["application","string","zero"],["replaces","list<string>","zero"],];
 _serviceRecords["Integrations"] = [["integrations","list<Integration>","never"],];
-_serviceRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported7","absent"],["totalSize","i64","absent"],["token","string","absent"],];
+_serviceRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported8","absent"],["totalSize","i64","absent"],["token","string","absent"],];
 _serviceRecords["ModelOfferRow"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],["title","string","never"],["totalSize","i64","never"],];
-_serviceRecords["ApplicationConnection"] = [["application","string","never"],["title","string","never"],["state","string","never"],["revision","string","never"],["reason","string","zero"],["running","bool","zero"],["chats","i32","zero"],["connectedAt","string","zero"],["publisher","string","zero"],["installedAt","string","zero"],["connectedBy","string","absent"],["integrationVersion","string","zero"],["appVersion","string","zero"],];
+_serviceRecords["ApplicationConnection"] = [["application","string","never"],["title","string","never"],["state","string","never"],["revision","string","never"],["reason","string","zero"],["running","bool","zero"],["chats","i32","zero"],["connectedAt","string","zero"],["publisher","string","zero"],["installedAt","string","zero"],["connectedBy","string","absent"],["integrationVersion","string","zero"],["appVersion","string","zero"],["host","string","zero"],];
 _serviceRecords["ApplicationConnectionPage"] = [["outcome","string","never"],["cursor","string","never"],["applications","list<ApplicationConnection>","never"],["reason","string","never"],["next","string","zero"],];
 _serviceRecords["Removal"] = [["application","string","never"],["title","string","never"],["program","string","never"],["revision","string","never"],["removedAt","string","never"],["publisher","string","never"],];
 _serviceRecords["RemovalPage"] = [["outcome","string","never"],["cursor","string","never"],["removals","list<Removal>","never"],["reason","string","never"],];
@@ -11569,25 +11578,25 @@ _serviceRecords["OAApplicationsFindAgentUpdateArguments"] = [["request","AgentUp
 _serviceRecords["OAApplicationsPrepareAgentUpdateArguments"] = [["request","AgentUpdateRequest","never"],];
 _serviceRecords["OAApplicationsCommitAgentUpdateArguments"] = [["intent","string","never"],];
 _serviceRecords["OAApplicationsSetActivationArguments"] = [["request","ActivationConfiguration","never"],];
-_serviceRecords["OAApplicationsReconcileActivationArguments"] = [["expected","OAImported5","never"],];
+_serviceRecords["OAApplicationsReconcileActivationArguments"] = [["expected","OAImported6","never"],];
 _serviceRecords["OAApplicationsConfirmReceiverStartArguments"] = [["recipeDigest","string","never"],];
 _serviceRecords["OAApplicationsReadAgentEnrollmentArguments"] = [["application","string","never"],];
 _serviceRecords["OAApplicationsSetAgentEnrollmentArguments"] = [["request","AgentEnrollmentRequest","never"],];
 _serviceRecords["OAApplicationsRegisterArguments"] = [["request","RegisterRequest","never"],];
 _serviceRecords["OAApplicationsAskConfirmationArguments"] = [["application","string","never"],];
 _serviceRecords["OAApplicationsRemoveArguments"] = [["request","ChangeRequest","never"],];
-_serviceRecords["OAApplicationsAnnounceArguments"] = [["key","string","never"],["presence","OAImported9","never"],];
+_serviceRecords["OAApplicationsAnnounceArguments"] = [["key","string","never"],["presence","OAImported10","never"],];
 _serviceRecords["OAApplicationsWithdrawArguments"] = [["application","string","never"],["instance","string","never"],];
 _serviceRecords["OAApplicationsHoldArguments"] = [["application","string","never"],["instance","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAApplicationsObserveArguments"] = [["query","Query","never"],];
 _serviceRecords["OAApplicationsObserveOwnArguments"] = [["cursor","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAApplicationsActivateArguments"] = [["key","string","never"],["request","ActivateRequest","never"],];
-_serviceRecords["OAApplicationsDescribeArguments"] = [["query","OAImported10","never"],];
+_serviceRecords["OAApplicationsDescribeArguments"] = [["query","OAImported11","never"],];
 _serviceRecords["OAApplicationsOpenArguments"] = [["key","string","never"],["request","OpenRequest","never"],];
-_serviceRecords["OAApplicationsDescribeOpenArguments"] = [["query","OAImported11","never"],];
-_serviceRecords["OAApplicationsCommandsArguments"] = [["query","OAImported12","never"],];
-_serviceRecords["OAApplicationsCallArguments"] = [["key","string","never"],["call","OAImported13","never"],];
-_serviceRecords["OAApplicationsCallWithDetailArguments"] = [["key","string","never"],["call","OAImported13","never"],];
+_serviceRecords["OAApplicationsDescribeOpenArguments"] = [["query","OAImported12","never"],];
+_serviceRecords["OAApplicationsCommandsArguments"] = [["query","OAImported13","never"],];
+_serviceRecords["OAApplicationsCallArguments"] = [["key","string","never"],["call","OAImported14","never"],];
+_serviceRecords["OAApplicationsCallWithDetailArguments"] = [["key","string","never"],["call","OAImported14","never"],];
 _serviceRecords["OAApplicationsReadSignInStartArguments"] = [];
 _serviceRecords["OAApplicationsRequestSetupArguments"] = [["use","string","never"],];
 _serviceRecords["OAApplicationsReceiveSetupRequestArguments"] = [["after","string","never"],];
@@ -11614,17 +11623,17 @@ _serviceRecords["OAServiceError"] = [["code","string","never"],["message","strin
 _serviceRecords["OAApplicationsFindAgentUpdateResult"] = [["value","AgentUpdateResult","never"],];
 _serviceRecords["OAApplicationsPrepareAgentUpdateResult"] = [["value","AgentUpdateResult","never"],];
 _serviceRecords["OAApplicationsCommitAgentUpdateResult"] = [["value","AgentUpdateResult","never"],];
-_serviceRecords["OAApplicationsSetActivationResult"] = [["value","OAImported8","never"],];
-_serviceRecords["OAApplicationsReconcileActivationResult"] = [["value","OAImported8","never"],];
-_serviceRecords["OAApplicationsConfirmReceiverStartResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsSetActivationResult"] = [["value","OAImported9","never"],];
+_serviceRecords["OAApplicationsReconcileActivationResult"] = [["value","OAImported9","never"],];
+_serviceRecords["OAApplicationsConfirmReceiverStartResult"] = [["value","OAImported9","never"],];
 _serviceRecords["OAApplicationsReadAgentEnrollmentResult"] = [["value","AgentEnrollmentResult","never"],];
 _serviceRecords["OAApplicationsSetAgentEnrollmentResult"] = [["value","AgentEnrollmentResult","never"],];
 _serviceRecords["OAApplicationsRegisterResult"] = [["value","Change","never"],];
-_serviceRecords["OAApplicationsAskConfirmationResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsAskConfirmationResult"] = [["value","OAImported9","never"],];
 _serviceRecords["OAApplicationsRemoveResult"] = [["value","Change","never"],];
-_serviceRecords["OAApplicationsAnnounceResult"] = [["value","OAImported8","never"],];
-_serviceRecords["OAApplicationsWithdrawResult"] = [["value","OAImported8","never"],];
-_serviceRecords["OAApplicationsHoldResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsAnnounceResult"] = [["value","OAImported9","never"],];
+_serviceRecords["OAApplicationsWithdrawResult"] = [["value","OAImported9","never"],];
+_serviceRecords["OAApplicationsHoldResult"] = [["value","OAImported9","never"],];
 _serviceRecords["OAApplicationsObserveResult"] = [["value","Page","never"],];
 _serviceRecords["OAApplicationsObserveOwnResult"] = [["value","OwnRegistrationPage","never"],];
 _serviceRecords["OAApplicationsActivateResult"] = [["value","ActivationResult","never"],];
@@ -11642,8 +11651,8 @@ _serviceRecords["OAApplicationsDeclareLocalHostResult"] = [["value","DeclareLoca
 _serviceRecords["OAApplicationsObserveLocalHostResult"] = [["value","LocalHostObservation","never"],];
 _serviceRecords["OAApplicationsOperatorListModelOffersResult"] = [["value","ModelOfferPage","never"],];
 _serviceRecords["OAApplicationsOperatorReadModelOfferResult"] = [["value","ModelOfferDownloadPlan","never"],];
-_serviceRecords["OAApplicationsOperatorReserveOfferDownloadResult"] = [["value","OAImported14","never"],];
-_serviceRecords["OAApplicationsOperatorExpectConnectResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsOperatorReserveOfferDownloadResult"] = [["value","OAImported15","never"],];
+_serviceRecords["OAApplicationsOperatorExpectConnectResult"] = [["value","OAImported9","never"],];
 _serviceRecords["OAApplicationsOperatorConnectResult"] = [["value","ConnectResult","never"],];
 _serviceRecords["OAApplicationsOperatorRemoveForPersonResult"] = [["value","Change","never"],];
 _serviceRecords["OAApplicationsOperatorRemovalsForPersonResult"] = [["value","RemovalPage","never"],];
@@ -11661,19 +11670,44 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-// The frame is encoded once. Its arguments were checked before encoding;
-// the receiver decodes them.
+// identity's ipc_client_max_frame: no client binding sends a larger request in
+// one frame, and a request in parts never carries timeout_ms.
+const _serviceClientMaxFrame = 2097152;
+let _serviceTimed;
+// The bytes the depth-zero writer puts in place of a request's closing LF and }
+// when it carries timeout_ms, up to the value, and the closing bytes. The
+// writer puts timeout_ms last and ends it with 0, LF, and }.
+function _serviceTimedParts() {
+  if (_serviceTimed === undefined) {
+    const empty = new TextEncoder().encode("{}");
+    const plain = _serviceRequest("a.b/c@1", "M", empty);
+    const timed = _serviceRequest("a.b/c@1", "M", empty, 0n);
+    const cut = plain.length - 2, at = timed.length - 3;
+    let same = cut >= 0 && plain[cut] === 0x0a && plain[cut+1] === 0x7d &&
+      timed[at] === 0x30 && timed[at+1] === 0x0a && timed[at+2] === 0x7d;
+    for (let i = 0; same && i < cut; i++) same = plain[i] === timed[i];
+    if (!same) throw new Refusal("malformed", Math.max(0,at));
+    _serviceTimed = [timed.slice(cut, at), timed.slice(at+1)];
+  }
+  return _serviceTimed;
+}
+// The frame is encoded once and is the frame that is sent. Its arguments were
+// checked before encoding; the receiver decodes them. A transport that reads
+// timeout_ms gets the timed form only for a request that fits one frame.
 function _serviceExchange(transport, service, method, argumentsBytes) {
   const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
-  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  // The generated depth-zero writer ends its last member with 0, LF, and }.
-  const at = timed.length - 3;
-  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
-    throw new Refusal("malformed", Math.max(0,at));
-  }
-  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+  const [insert, tail] = _serviceTimedParts();
+  const max = transport.maxFrame;
+  const limit = Number.isInteger(max) && max > 0 && max <= _serviceClientMaxFrame ? max : _serviceClientMaxFrame;
+  if (frame.length + insert.length + 10 > limit) return transport.exchangeFrame(frame);
+  const cut = frame.length - tail.length;
+  if (cut < 0 || frame[cut] !== tail[0] || frame[cut+1] !== tail[1]) throw new Refusal("malformed", Math.max(0,cut));
+  const head = new Uint8Array(cut + insert.length);
+  head.set(frame.subarray(0,cut));
+  head.set(insert, cut);
+  return timedExchange.call(transport, frame, head, tail);
 }
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
@@ -11688,8 +11722,18 @@ function _serviceResponse(frame, service, method) {
   return reply.payload;
 }
 
+// The transport with its own time limit widened by waitMs, the time the
+// receiver may hold this call's reply, when it offers withCallWait as a facade
+// Binding does; any other transport is unchanged.
+function _withCallWait(transport, waitMs) {
+  const widen = transport?.withCallWait;
+  return typeof widen === "function" && waitMs > 0 ? widen.call(transport, waitMs) : transport;
+}
+
 export class ApplicationsClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async findAgentUpdate(request) {
     const _args = newOAApplicationsFindAgentUpdateArguments();
@@ -11843,7 +11887,7 @@ export class ApplicationsClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsHoldArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsHoldArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Hold", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.facade/applications@3", "Hold", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Hold");
     const _result = _serviceDecode(readOAApplicationsHoldResult, _reply, 1);
     return _result.value;
@@ -11866,7 +11910,7 @@ export class ApplicationsClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsObserveOwnArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsObserveOwnArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ObserveOwn", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.facade/applications@3", "ObserveOwn", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ObserveOwn");
     const _result = _serviceDecode(readOAApplicationsObserveOwnResult, _reply, 1);
     return _result.value;
@@ -12014,7 +12058,7 @@ export class ApplicationsClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsObserveLocalHostArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsObserveLocalHostArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ObserveLocalHost", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.facade/applications@3", "ObserveLocalHost", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ObserveLocalHost");
     const _result = _serviceDecode(readOAApplicationsObserveLocalHostResult, _reply, 1);
     return _result.value;
@@ -12032,6 +12076,8 @@ export const ApplicationsService = Object.freeze({wireName:"abstraction.facade/a
 
 export class ApplicationsOperatorClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async listModelOffers(cursor) {
     const _args = newOAApplicationsOperatorListModelOffersArguments();
@@ -12119,7 +12165,7 @@ export class ApplicationsOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsOperatorObserveConnectionsArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorObserveConnectionsArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ObserveConnections", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.applications/operator@1", "ObserveConnections", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ObserveConnections");
     const _result = _serviceDecode(readOAApplicationsOperatorObserveConnectionsResult, _reply, 1);
     return _result.value;
@@ -12298,405 +12344,9 @@ function checkImportedOAImported1(v, depth, limit) {
   }
 }
 
-function newOAImported10() { return dependencyAppmodel.newApplicationsQuery(); }
+function newOAImported10() { return dependencyFacade.newApplicationPresence(); }
 
 function writeOAImported10(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeApplicationsQueryAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported10(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeApplicationsQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported10(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkApplicationsQuery(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported11() { return dependencyAppmodel.newOpenHandleQuery(); }
-
-function writeOAImported11(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeOpenHandleQueryAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported11(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeOpenHandleQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported11(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkOpenHandleQuery(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported12() { return dependencyAppmodel.newCommandsQuery(); }
-
-function writeOAImported12(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeCommandsQueryAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported12(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeCommandsQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported12(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkCommandsQuery(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported13() { return dependencyAppmodel.newGatewayCall(); }
-
-function writeOAImported13(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeGatewayCallAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported13(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeGatewayCallAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported13(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkGatewayCall(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported14() { return dependencyAcceptance.newSetAcceptance(); }
-
-function writeOAImported14(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAcceptance.encodeSetAcceptanceAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported14(r) {
-  try {
-    const [v, n] = dependencyAcceptance.decodeSetAcceptanceAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported14(v, depth, limit) {
-  try {
-    dependencyAcceptance.checkSetAcceptance(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported2() { return dependencyAppmodel.newApplicationListing(); }
-
-function writeOAImported2(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeApplicationListingAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported2(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeApplicationListingAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported2(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkApplicationListing(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported3() { return dependencyAppmodel.newCommandListing(); }
-
-function writeOAImported3(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeCommandListingAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported3(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeCommandListingAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported3(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkCommandListing(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported4() { return dependencyAppmodel.newEnvelope(); }
-
-function writeOAImported4(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyAppmodel.encodeEnvelopeAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported4(r) {
-  try {
-    const [v, n] = dependencyAppmodel.decodeEnvelopeAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported4(v, depth, limit) {
-  try {
-    dependencyAppmodel.checkEnvelope(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported5() { return dependencyFacade.newApplicationDescriptor(); }
-
-function writeOAImported5(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyFacade.encodeApplicationDescriptorAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported5(r) {
-  try {
-    const [v, n] = dependencyFacade.decodeApplicationDescriptorAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported5(v, depth, limit) {
-  try {
-    dependencyFacade.checkApplicationDescriptor(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported6() { return dependencyFacade.newApplicationActivationRecipe(); }
-
-function writeOAImported6(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyFacade.encodeApplicationActivationRecipeAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported6(r) {
-  try {
-    const [v, n] = dependencyFacade.decodeApplicationActivationRecipeAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported6(v, depth, limit) {
-  try {
-    dependencyFacade.checkApplicationActivationRecipe(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported7() { return dependencyRegistration.newModelOffer(); }
-
-function writeOAImported7(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyRegistration.encodeModelOfferAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported7(r) {
-  try {
-    const [v, n] = dependencyRegistration.decodeModelOfferAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported7(v, depth, limit) {
-  try {
-    dependencyRegistration.checkModelOffer(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported8() { return dependencyFacade.newApplicationChange(); }
-
-function writeOAImported8(out, v, depth) {
-  let bytes;
-  try {
-    bytes = dependencyFacade.encodeApplicationChangeAt(v, depth);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-  for (const c of bytes) out.byte(c);
-}
-
-function readOAImported8(r) {
-  try {
-    const [v, n] = dependencyFacade.decodeApplicationChangeAt(r.buf.subarray(r.pos), r.depth, r.limit);
-    r.pos += n;
-    return v;
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
-    throw e;
-  }
-}
-
-function checkImportedOAImported8(v, depth, limit) {
-  try {
-    dependencyFacade.checkApplicationChange(v, depth, limit);
-  } catch (e) {
-    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
-    throw e;
-  }
-}
-
-function newOAImported9() { return dependencyFacade.newApplicationPresence(); }
-
-function writeOAImported9(out, v, depth) {
   let bytes;
   try {
     bytes = dependencyFacade.encodeApplicationPresenceAt(v, depth);
@@ -12707,7 +12357,7 @@ function writeOAImported9(out, v, depth) {
   for (const c of bytes) out.byte(c);
 }
 
-function readOAImported9(r) {
+function readOAImported10(r) {
   try {
     const [v, n] = dependencyFacade.decodeApplicationPresenceAt(r.buf.subarray(r.pos), r.depth, r.limit);
     r.pos += n;
@@ -12718,9 +12368,438 @@ function readOAImported9(r) {
   }
 }
 
-function checkImportedOAImported9(v, depth, limit) {
+function checkImportedOAImported10(v, depth, limit) {
   try {
     dependencyFacade.checkApplicationPresence(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported11() { return dependencyAppmodel.newApplicationsQuery(); }
+
+function writeOAImported11(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeApplicationsQueryAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported11(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeApplicationsQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported11(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkApplicationsQuery(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported12() { return dependencyAppmodel.newOpenHandleQuery(); }
+
+function writeOAImported12(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeOpenHandleQueryAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported12(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeOpenHandleQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported12(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkOpenHandleQuery(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported13() { return dependencyAppmodel.newCommandsQuery(); }
+
+function writeOAImported13(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeCommandsQueryAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported13(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeCommandsQueryAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported13(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkCommandsQuery(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported14() { return dependencyAppmodel.newGatewayCall(); }
+
+function writeOAImported14(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeGatewayCallAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported14(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeGatewayCallAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported14(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkGatewayCall(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported15() { return dependencyAcceptance.newSetAcceptance(); }
+
+function writeOAImported15(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAcceptance.encodeSetAcceptanceAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported15(r) {
+  try {
+    const [v, n] = dependencyAcceptance.decodeSetAcceptanceAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported15(v, depth, limit) {
+  try {
+    dependencyAcceptance.checkSetAcceptance(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAcceptance.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported2() { return dependencyRegistration.newProviderFacet(); }
+
+function writeOAImported2(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyRegistration.encodeProviderFacetAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported2(r) {
+  try {
+    const [v, n] = dependencyRegistration.decodeProviderFacetAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported2(v, depth, limit) {
+  try {
+    dependencyRegistration.checkProviderFacet(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported3() { return dependencyAppmodel.newApplicationListing(); }
+
+function writeOAImported3(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeApplicationListingAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported3(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeApplicationListingAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported3(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkApplicationListing(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported4() { return dependencyAppmodel.newCommandListing(); }
+
+function writeOAImported4(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeCommandListingAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported4(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeCommandListingAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported4(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkCommandListing(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported5() { return dependencyAppmodel.newEnvelope(); }
+
+function writeOAImported5(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyAppmodel.encodeEnvelopeAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported5(r) {
+  try {
+    const [v, n] = dependencyAppmodel.decodeEnvelopeAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported5(v, depth, limit) {
+  try {
+    dependencyAppmodel.checkEnvelope(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyAppmodel.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported6() { return dependencyFacade.newApplicationDescriptor(); }
+
+function writeOAImported6(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyFacade.encodeApplicationDescriptorAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported6(r) {
+  try {
+    const [v, n] = dependencyFacade.decodeApplicationDescriptorAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported6(v, depth, limit) {
+  try {
+    dependencyFacade.checkApplicationDescriptor(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported7() { return dependencyFacade.newApplicationActivationRecipe(); }
+
+function writeOAImported7(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyFacade.encodeApplicationActivationRecipeAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported7(r) {
+  try {
+    const [v, n] = dependencyFacade.decodeApplicationActivationRecipeAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported7(v, depth, limit) {
+  try {
+    dependencyFacade.checkApplicationActivationRecipe(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported8() { return dependencyRegistration.newModelOffer(); }
+
+function writeOAImported8(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyRegistration.encodeModelOfferAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported8(r) {
+  try {
+    const [v, n] = dependencyRegistration.decodeModelOfferAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported8(v, depth, limit) {
+  try {
+    dependencyRegistration.checkModelOffer(v, depth, limit);
+  } catch (e) {
+    if (e instanceof dependencyRegistration.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+}
+
+function newOAImported9() { return dependencyFacade.newApplicationChange(); }
+
+function writeOAImported9(out, v, depth) {
+  let bytes;
+  try {
+    bytes = dependencyFacade.encodeApplicationChangeAt(v, depth);
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
+    throw e;
+  }
+  for (const c of bytes) out.byte(c);
+}
+
+function readOAImported9(r) {
+  try {
+    const [v, n] = dependencyFacade.decodeApplicationChangeAt(r.buf.subarray(r.pos), r.depth, r.limit);
+    r.pos += n;
+    return v;
+  } catch (e) {
+    if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, r.pos + e.offset);
+    throw e;
+  }
+}
+
+function checkImportedOAImported9(v, depth, limit) {
+  try {
+    dependencyFacade.checkApplicationChange(v, depth, limit);
   } catch (e) {
     if (e instanceof dependencyFacade.Refusal) throw new Refusal(e.word, e.offset);
     throw e;
@@ -12735,6 +12814,7 @@ _importedChecks["OAImported11"] = checkImportedOAImported11;
 _importedChecks["OAImported12"] = checkImportedOAImported12;
 _importedChecks["OAImported13"] = checkImportedOAImported13;
 _importedChecks["OAImported14"] = checkImportedOAImported14;
+_importedChecks["OAImported15"] = checkImportedOAImported15;
 _importedChecks["OAImported2"] = checkImportedOAImported2;
 _importedChecks["OAImported3"] = checkImportedOAImported3;
 _importedChecks["OAImported4"] = checkImportedOAImported4;
@@ -12777,26 +12857,25 @@ _namedRecords["Query"] = [["application","string","never"],["cursor","string","n
 _namedRecords["Change"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],];
 _namedRecords["Page"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OAImported1>","never"],["reason","string","never"],];
 _namedRecords["OwnRegistrationKeep"] = [["question","string","never"],["requestedRevision","string","never"],["committedRevision","string","never"],];
-_namedRecords["OwnRegistration"] = [["name","string","never"],["revision","string","never"],["state","string","never"],["keep","OwnRegistrationKeep","absent"],];
+_namedRecords["OwnRegistration"] = [["name","string","never"],["revision","string","never"],["state","string","never"],["keep","OwnRegistrationKeep","absent"],["providers","list<OAImported2>","zero"],];
 _namedRecords["OwnRegistrationPage"] = [["outcome","string","never"],["cursor","string","never"],["registrations","list<OwnRegistration>","never"],["reason","string","never"],];
 _namedRecords["ActivationResult"] = [["outcome","string","never"],["instance","string","never"],["started","bool","never"],["reason","string","never"],["title","string","absent"],];
 _namedRecords["OpenRequest"] = [["request","ActivateRequest","never"],["waitMs","i64","absent"],];
 _namedRecords["OpenResult"] = [["result","ActivationResult","never"],["question","string","absent"],["handle","string","absent"],];
-_namedRecords["DescribeResult"] = [["outcome","string","never"],["answer","OAImported2","absent"],["reason","string","never"],];
-_namedRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImported3","absent"],["reason","string","never"],];
-_namedRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],];
-_namedRecords["CallWithDetailResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],["detail","string","zero"],];
-_namedRecords["ActivationConfiguration"] = [["expected","OAImported5","never"],["activation","OAImported6","absent"],];
+_namedRecords["DescribeResult"] = [["outcome","string","never"],["answer","OAImported3","absent"],["reason","string","never"],];
+_namedRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],];
+_namedRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported5","absent"],["reason","string","never"],];
+_namedRecords["CallWithDetailResult"] = [["outcome","string","never"],["answer","OAImported5","absent"],["reason","string","never"],["detail","string","zero"],];
+_namedRecords["ActivationConfiguration"] = [["expected","OAImported6","never"],["activation","OAImported7","absent"],];
 _namedRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","list<string>","never"],["job","i64","absent"],["wire","string","zero"],["modelsWire","string","zero"],];
 _namedRecords["DeclareLocalHostResult"] = [["outcome","string","never"],["reason","string","never"],];
 _namedRecords["LocalHost"] = [["base","string","never"],["profiles","list<string>","never"],["wire","string","zero"],["pid","i64","never"],];
 _namedRecords["LocalHostObservation"] = [["outcome","string","never"],["cursor","string","never"],["host","LocalHost","absent"],["reason","string","never"],];
-_namedRecords["FormerStartProfile"] = [["name","string","never"],["chatSettingsWake","bool","zero"],["receivesBeforeChatNamed","bool","zero"],];
-_namedRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","never"],["selfRegisters","bool","zero"],["helperImages","map<string,string>","never"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],["formerStartProfile","FormerStartProfile","absent"],];
+_namedRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","zero"],["selfRegisters","bool","zero"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],["application","string","zero"],["replaces","list<string>","zero"],];
 _namedRecords["Integrations"] = [["integrations","list<Integration>","never"],];
-_namedRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported7","absent"],["totalSize","i64","absent"],["token","string","absent"],];
+_namedRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported8","absent"],["totalSize","i64","absent"],["token","string","absent"],];
 _namedRecords["ModelOfferRow"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],["title","string","never"],["totalSize","i64","never"],];
-_namedRecords["ApplicationConnection"] = [["application","string","never"],["title","string","never"],["state","string","never"],["revision","string","never"],["reason","string","zero"],["running","bool","zero"],["chats","i32","zero"],["connectedAt","string","zero"],["publisher","string","zero"],["installedAt","string","zero"],["connectedBy","string","absent"],["integrationVersion","string","zero"],["appVersion","string","zero"],];
+_namedRecords["ApplicationConnection"] = [["application","string","never"],["title","string","never"],["state","string","never"],["revision","string","never"],["reason","string","zero"],["running","bool","zero"],["chats","i32","zero"],["connectedAt","string","zero"],["publisher","string","zero"],["installedAt","string","zero"],["connectedBy","string","absent"],["integrationVersion","string","zero"],["appVersion","string","zero"],["host","string","zero"],];
 _namedRecords["ApplicationConnectionPage"] = [["outcome","string","never"],["cursor","string","never"],["applications","list<ApplicationConnection>","never"],["reason","string","never"],["next","string","zero"],];
 _namedRecords["Removal"] = [["application","string","never"],["title","string","never"],["program","string","never"],["revision","string","never"],["removedAt","string","never"],["publisher","string","never"],];
 _namedRecords["RemovalPage"] = [["outcome","string","never"],["cursor","string","never"],["removals","list<Removal>","never"],["reason","string","never"],];
@@ -13026,10 +13105,6 @@ export function checkLocalHost(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkLocalHostObservation(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("LocalHostObservation", v, depth, Math.min(limit, DEPTH_LIMIT));
-}
-
-export function checkFormerStartProfile(v, depth = 0, limit = DEPTH_LIMIT) {
-  _namedCheck("FormerStartProfile", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkIntegration(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -14679,41 +14754,6 @@ export function encodeLocalHostObservation(v) {
 
 export function decodeLocalHostObservation(data) {
   const [v, n] = decodeLocalHostObservationAt(data, 0, DEPTH_LIMIT);
-  const r = new Reader(data);
-  r.pos = n;
-  r.ws();
-  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
-  return v;
-}
-
-export function decodeFormerStartProfileAt(data, depth, limit) {
-  const r = new Reader(data);
-  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
-  r.depth = depth;
-  r.limit = Math.min(limit, DEPTH_LIMIT);
-  r.ws();
-  const v = readFormerStartProfile(r);
-  return [v, r.pos];
-}
-
-export function encodeFormerStartProfileAt(v, depth) {
-  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
-  checkFormerStartProfile(v, depth, DEPTH_LIMIT);
-  const out = new Out();
-  writeFormerStartProfile(out, v, depth);
-  return out.bytes();
-}
-
-export function encodeFormerStartProfile(v) {
-  const bytes = encodeFormerStartProfileAt(v, 0);
-  const out = new Uint8Array(bytes.length + 1);
-  out.set(bytes);
-  out[bytes.length] = 0x0a;
-  return out;
-}
-
-export function decodeFormerStartProfile(data) {
-  const [v, n] = decodeFormerStartProfileAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

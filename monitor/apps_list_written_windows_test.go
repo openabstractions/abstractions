@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,7 @@ func TestAppsRowsReadTheWrittenListBesideTheInstalledPanel(t *testing.T) {
 	root := t.TempDir()
 	exe := filepath.Join(root, "OpenAbstractions", "tools", "Abstraction Panel.exe")
 	listPath := appCatalogFor(exe)
-	if want := filepath.Join(root, "OpenAbstractions", "catalog", "apps.json"); listPath != want {
+	if want := filepath.Join(root, "OpenAbstractions", "catalog", releases.InstalledTableName); listPath != want {
 		t.Fatalf("the Panel reads %s, Setup installs %s", listPath, want)
 	}
 	python, err := exec.LookPath("py")
@@ -35,9 +36,9 @@ func TestAppsRowsReadTheWrittenListBesideTheInstalledPanel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var written appCatalog
-	if err := json.Unmarshal(raw, &written); err != nil || len(written.Entries) == 0 {
-		t.Fatalf("written list %v: %s", err, raw)
+	written, ok := releasesCatalog(raw)
+	if !ok {
+		t.Fatalf("written table carries no list: %s", raw)
 	}
 	savedPath, savedStates := appCatalogPath, appStates
 	t.Cleanup(func() { appCatalogPath, appStates = savedPath, savedStates })

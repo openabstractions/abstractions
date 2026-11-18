@@ -44,10 +44,6 @@ func TestPerUserPanelFolderVouchesOnlyForSameSignerPrograms(t *testing.T) {
 	if titler.isOwn(launcher) || titler.name(launcher) == oaProductTitle || (*programTitler)(nil).oaOwnProgram(launcher) {
 		t.Errorf("an unsigned launcher beside the per-user Panel reads %q as an own program", titler.name(launcher))
 	}
-	records := &applicationRequestRecords{publisher: func(string) string { return "Publisher: not verified." }}
-	if got := records.ownApplicationPublisher(launcher); got != "Publisher: not verified." {
-		t.Errorf("the replaced launcher lost its Publisher line: %q", got)
-	}
 
 	// The same files signed by this Panel's signer behave as before.
 	signedByPanelSigner(t, launcher)

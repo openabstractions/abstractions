@@ -281,6 +281,18 @@ wire shapes such as ConfigObserver's `cursor` reply field. It preserves the
 records, outcomes, method meaning and receiving authority. IPC-O1's `next` describes the continuation
 role; the explicit mapping may name an existing field carrying that role.
 
+Two more compiler-only names say how a follower reads the answers, as `list`
+and `parked` do. `observe_on` lists the members of the closed `outcome` enum
+after which it asks again from the answer's cursor, such as `changed,unchanged`
+or `page`. `observe_gap` names the member after which it asks again from an
+empty cursor, a fresh snapshot. With them `<Method>Pages` follows the list
+helpers' restart rule in Go, Python, C++, JavaScript and Rust
+(`idl/gen/observe.go`): a gap after answers reports `ListRestart`, a gap
+directly after a fresh snapshot ends it with `ListRefusal` "stalled", and any
+other outcome ends it with `ListRefusal`. The shared cases are
+`idl/gen/testdata/observe/scenarios.json`. The names change no wire shape and
+no definition hash.
+
 ### C7. Lists
 
 **[CONV-L1] Every list is paged.** A list MUST be cursor-paged with a limit.
@@ -289,6 +301,26 @@ MUST filter by the caller's own visibility before it cuts the page. A list
 takes a typed filter where a consumer filters. An operator listing that spans
 programs is its own method under its own rights. Untestable here: each
 service's version carries the rule.
+
+Compiler-only list metadata marks a method that follows this rule. `list`
+names its required string cursor argument. `list_next` names its required
+string continuation field and defaults to `next`. `list_items` names the list
+field whose elements the helpers give and defaults to the reply's only list
+field; a page of several lists without it is read whole. `list_page` names
+the outcome member of a page with items and defaults
+to `page`; the closed `outcome` enum also has `gap`. `list_end`, when present,
+names a required bool field that is true on the last page; an empty
+continuation is the last page as well. The metadata changes no wire shape and
+no definition hash. From it the generator emits `<Method>Pages`, and for a
+page of one list `<Method>Items` and `<Method>All`, in Go, Python, C++,
+JavaScript and Rust (`idl/gen/list*.go`). The pages and items helpers hold one
+page. A gap before anything was given restarts the list from an empty cursor;
+a gap after that reports `ListRestart`, and the next step gives the list again
+from its first page or item. A page whose continuation is the cursor just
+asked for, or a gap directly after a restart, ends the list with
+`ListRefusal` "stalled". Any other outcome ends the list with
+`ListRefusal`. The all helper discards what it read at a gap and starts again.
+Neither adds a time or a limit; the caller's deadline and cancel apply.
 
 ### C9. Admission, the envelope and the actor chain
 

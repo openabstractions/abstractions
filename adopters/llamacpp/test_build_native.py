@@ -24,14 +24,22 @@ from unittest import mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from personfolders import setUpModule, tearDownModule  # noqa: E402,F401 (per-user folders in a stand-in)
+from pathlib import Path as _Path  # noqa: E402
+for _root in _Path(__file__).resolve().parents:  # the repository's identity package; else an installed one
+    if (_root / "openabstractions-flat/abstraction-identity/py").is_dir():
+        sys.path.insert(1, str(_root / "openabstractions-flat/abstraction-identity/py"))
+        break
+from abstraction.identity.testisolation.personfolders import setUpModule, tearDownModule  # noqa: E402,F401 (per-user folders in a stand-in)
 
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("llamacpp_build_native", HERE / "build_native.py")
 B = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(B)
-CHECKOUT = HERE.parent.parent
+CHECKOUT = B.CHECKOUT
+# The native build stages OpenAbstractions headers from the source tree or
+# the repository's .installer/core; without them the tests that read them skip.
+IN_SOURCE = all((CHECKOUT / e["source"]).is_file() for e in B.inputs()["oa_inputs"])
 
 
 def tar_bytes(entries):
@@ -66,19 +74,35 @@ class Recipe(unittest.TestCase):
     def test_the_recipe_pins_the_release_oa_ships(self):
         up = self.pin["upstream"]
         self.assertEqual(up["commit"], "88405c1afe4557e6e90e078650d94d61a3a568aa")
-        engine = (CHECKOUT / "installer" / "modelhost_engine.py").read_text(encoding="utf-8")
-        self.assertIn('SOURCE_COMMIT = "%s"' % up["commit"], engine)
         self.assertEqual(up["source_archive"]["url"], "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13171.tar.gz")
 
-    def test_the_patch_is_the_pinned_one_and_touches_only_its_files(self):
-        self.assertEqual(B.measured(B.PATCH)[1], self.pin["oa_delta"]["sha256"])
-        text = B.PATCH.read_text(encoding="utf-8")
-        files = re.findall(r"^diff --git a/(\S+) b/\1$", text, re.M)
+    def test_each_patch_is_pinned_and_the_series_touches_only_its_files(self):
+        files = set()
+        for entry in self.pin["oa_delta"]["series"]:
+            patch = B.UPSTREAM / entry["file"]
+            self.assertEqual(B.measured(patch)[1], entry["sha256"], entry["file"])
+            text = patch.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("From 0000000000000000000000000000000000000000 "), entry["file"])
+            self.assertIn("\nSubject: [PATCH ", text)
+            self.assertNotIn("GIT binary patch", text)
+            self.assertNotIn("\r\n", text)
+            files |= set(re.findall(r"^diff --git a/(\S+) b/\1$", text, re.M))
         self.assertEqual(len(files), self.pin["oa_delta"]["files_changed"])
         self.assertTrue(all(f.startswith("src/") or f in ("common/arg.cpp", "common/common.cpp", "common/common.h", "tools/server/server-context.cpp", "include/llama.h", "ggml/include/ggml-backend.h", "ggml/src/ggml-backend.cpp", "ggml/src/ggml-vulkan/ggml-vulkan.cpp", "ggml/src/ggml-vulkan/ggml-vulkan-types.h", "vendor/cpp-httplib/httplib.cpp", "vendor/cpp-httplib/httplib.h") for f in files), files)
-        self.assertNotIn("GIT binary patch", text)
-        self.assertNotIn("\r\n", text)
+        self.assertEqual(sorted(p.name for p in B.UPSTREAM.glob("*.patch")), [e["file"] for e in self.pin["oa_delta"]["series"]])
 
+    def test_a_patch_out_of_order_or_unpinned_is_refused(self):
+        source = json.loads(B.SOURCE.read_text(encoding="utf-8"))
+        for change in (lambda s: s["patches"].reverse(), lambda s: s["patches"][0].update(sha256="0" * 63),
+                       lambda s: s["patches"][0].update(file="table-read-ahead.patch")):
+            broken = json.loads(json.dumps(source))
+            change(broken)
+            path = self.tmp / "SOURCE.json"
+            path.write_text(json.dumps(broken), encoding="utf-8")
+            with self.assertRaises(B.Refused):
+                B.source_pins(path)
+
+    @unittest.skipUnless(IN_SOURCE, "the OpenAbstractions source tree holds the staged headers")
     def test_the_oa_inputs_are_this_checkouts_generated_receiver_and_primitives(self):
         for entry in self.pin["oa_inputs"]:
             source = CHECKOUT / entry["source"]
@@ -165,6 +189,8 @@ class Recipe(unittest.TestCase):
             B.build_script(work, self.pin, vcvars, cmake, Path(r"C:\VulkanSDK\1.3.0.0"))
 
     def posix_fixture(self, target):
+        if not IN_SOURCE:
+            self.skipTest("the OpenAbstractions source tree holds the staged headers")
         work = self.tmp / target / "build with spaces"
         (work / "src").mkdir(parents=True)
         (work / "src" / "CMakeLists.txt").touch()
@@ -356,58 +382,6 @@ class Recipe(unittest.TestCase):
         self.assertIs(written["profile"]["prefill_share"], True)
         self.assertNotIn("excluded", build)
 
-    def test_the_engine_builds_from_the_patched_tree_for_vulkan_and_hip(self):
-        engine = self.pin["oa_engine"]
-        for entry in engine["inputs"]:
-            self.assertTrue((CHECKOUT / entry["source"]).is_file(), entry["source"])
-        self.assertIn(engine["program"], engine["outputs"])
-        work = self.tmp / "work"
-        vcvars, cmake = Path(r"C:\VS\VC\Auxiliary\Build\vcvars64.bat"), Path(r"C:\VS\cmake.exe")
-        vulkan = B.engine_script(work, self.pin, "vulkan", vcvars, cmake, Path(r"C:\VulkanSDK\1.4.357.0"), None)
-        self.assertIn('-S "%s"' % (work / "oa-engine"), vulkan)
-        self.assertIn('"-DLLAMA_SOURCE=%s"' % (work / "src").as_posix(), vulkan)
-        self.assertIn('"-DGGML_VULKAN=ON"', vulkan)
-        self.assertIn("--target llama-oa-engine ", vulkan)
-        self.assertIn("ggml-vulkan llama-oa-engine-prompt-check || exit /b 1", vulkan)
-        self.assertTrue(vulkan.rstrip().endswith("ggml-vocab-qwen35.gguf\" || exit /b 1\r\nexit /b 0"))
-        hip_sdk = Path(r"C:\AMD\ROCm\7.1")
-        hip = B.engine_script(work, self.pin, "hip", vcvars, cmake, None, hip_sdk)
-        self.assertIn('"-DGGML_VULKAN=OFF"', hip)
-        self.assertNotIn('"-DGGML_VULKAN=ON"', hip)
-        for flag in ("-DGGML_HIP=ON", "-DAMDGPU_TARGETS=gfx1151", "-DGGML_CPU=OFF",
-                     "-DCMAKE_HIP_COMPILER=" + (hip_sdk / "lib" / "llvm" / "bin" / "clang.exe").as_posix()):
-            self.assertIn('"%s"' % flag, hip)
-        self.assertIn('-S "%s"' % (work / "src"), hip)
-        self.assertIn("--target ggml-hip ", hip)
-        self.assertIn('set "HIP_PATH=%s"' % hip_sdk, hip)
-        with self.assertRaises(B.Refused):
-            B.engine_script(work, self.pin, "hip", vcvars, cmake, None, Path("rocm"))
-        with self.assertRaises(B.Refused):
-            B.engine_script(work, self.pin, "vulkan", vcvars, cmake, Path(r"C:\VulkanSDK\1.3.0.0"), None)
-
-    def test_the_hip_build_carries_its_rocm_runtime_and_only_its_target_kernels(self):
-        runtime = self.pin["oa_engine"]["backends"]["hip"]["runtime"]
-        self.assertIn("amdhip64_7.dll", runtime["files"])
-        sdk = self.tmp / "rocm"
-        (sdk / "bin").mkdir(parents=True)
-        for name in runtime["files"]:
-            (sdk / "bin" / name).write_bytes(b"dll")
-        for folder in runtime["kernel_folders"]:
-            root = sdk / "bin" / folder
-            root.mkdir(parents=True)
-            (root / "TensileLibrary_gfx1151.dat").write_bytes(b"k")
-            (root / "TensileLibrary_gfx1100.dat").write_bytes(b"k")
-        picked = sorted(relative for _, relative in B.hip_runtime(sdk, runtime))
-        self.assertEqual(picked, sorted(runtime["files"] + [f + "/TensileLibrary_gfx1151.dat" for f in runtime["kernel_folders"]]))
-        (sdk / "bin" / runtime["files"][0]).unlink()
-        with self.assertRaises(B.Refused):
-            B.hip_runtime(sdk, runtime)
-
-    def test_the_hip_backend_is_an_engine_build(self):
-        with self.assertRaises(SystemExit):
-            B.main(["build", "--work", str(self.tmp), "--cmake", r"C:\VS\cmake.exe", "--vcvars", r"C:\VS\vcvars64.bat",
-                    "--backend", "hip", "--hip-sdk", r"C:\AMD\ROCm"])
-
     @unittest.skipUnless(os.environ.get("OA_LLAMACPP_ARCHIVE"), "OA_LLAMACPP_ARCHIVE names the pinned source archive")
     def test_materialize_proves_the_source_and_the_patched_tree(self):
         git = Path(os.environ.get("OA_LLAMACPP_GIT") or shutil.which("git"))
@@ -424,29 +398,8 @@ class BuildInfo(unittest.TestCase):
         flags = B.cmake_arguments(Path("work"), pin)
         self.assertIn("-DLLAMA_BUILD_NUMBER=" + pin["upstream"]["release"][1:], flags)
         self.assertIn("-DLLAMA_BUILD_COMMIT=" + B.PACKAGE_VERSION, flags)
-        self.assertIn('"-DLLAMA_BUILD_COMMIT=%s"' % B.PACKAGE_VERSION,
-                      B.engine_script(Path("C:/w"), pin, "vulkan", Path("C:/v.bat"), Path("C:/c.exe"), Path("C:/VulkanSDK/" + pin["build"]["vulkan_sdk"]), None))
         B.check_flags(B.build_info(pin))
 
-
-class PromptCheck(unittest.TestCase):
-    def test_every_engine_build_runs_the_prompt_check(self):
-        pin = B.inputs()
-        check = pin["oa_engine"]["check"]
-        work = Path("C:/w")
-        script = B.engine_script(work, pin, "vulkan", Path("C:/v.bat"), Path("C:/c.exe"), Path("C:/VulkanSDK/" + pin["build"]["vulkan_sdk"]), None)
-        lines = script.split("\r\n")
-        build = next(i for i, line in enumerate(lines) if " --build " in line and check["target"] in line)
-        run = lines.index('"%s" "%s" || exit /b 1' % (B.engine_build_dir(work, "vulkan") / "bin" / check["program"], work / "src" / check["vocabulary"]))
-        self.assertGreater(run, build)
-        staged = {entry["dest"] for entry in pin["oa_engine"]["inputs"]}
-        self.assertTrue({"oa-engine/prompt_tokens.h", "oa-engine/prompt_check.cpp"} <= staged)
-
-    def test_a_check_outside_the_tree_is_refused(self):
-        engine = json.loads(json.dumps(B.inputs()["oa_engine"]))
-        engine["check"]["vocabulary"] = "../model.gguf"
-        with self.assertRaises(B.Refused):
-            B.check_engine(engine)
 
 if __name__ == "__main__":
     unittest.main()

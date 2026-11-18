@@ -20,7 +20,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	iclient "github.com/openabstractions/abstraction-inference/go/client"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	router "github.com/openabstractions/abstraction-router/go"
 )
@@ -206,12 +205,12 @@ func measure(t *testing.T, pass string, runs, tokens int, interval time.Duration
 	done := make(chan error, 1)
 	go func() { done <- svc.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
-	chat := iclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	chat := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint}.WithWait(30 * time.Second))
 	request := iwire.Request{Model: model, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly},
 		Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "Count to fifty."}}}}}
-	if a, err := chat.Start(ctx, request); err != nil || a.Outcome != iwire.StartOutcomeAccepted {
+	if a, err := chat.WithContext(ctx).Start(request); err != nil || a.Outcome != iwire.StartOutcomeAccepted {
 		t.Fatalf("warm-up start: %+v %v", a, err)
-	} else if _, err := chat.Cancel(ctx, a.Operation); err != nil {
+	} else if _, err := chat.WithContext(ctx).Cancel(a.Operation); err != nil {
 		t.Fatal(err)
 	}
 	var start, firstToken, firstAfterEmit, perToken, observeRTT, emptyRTT samples
@@ -219,7 +218,7 @@ func measure(t *testing.T, pass string, runs, tokens int, interval time.Duration
 	pages := 0
 	for run := 0; run < runs; run++ {
 		began := stamp()
-		a, err := chat.Start(ctx, request)
+		a, err := chat.WithContext(ctx).Start(request)
 		if err != nil || a.Outcome != iwire.StartOutcomeAccepted {
 			t.Fatalf("start: %+v %v", a, err)
 		}
@@ -227,7 +226,7 @@ func measure(t *testing.T, pass string, runs, tokens int, interval time.Duration
 		var arrivals []time.Duration
 		cursor, observes := int64(0), 0
 		for {
-			page, err := chat.Observe(ctx, a.Operation, cursor, iclient.PageDeltas, iclient.PageBytes, iclient.PageWait.Milliseconds())
+			page, err := chat.WithContext(ctx).Observe(a.Operation, cursor, 256, 65536, 25000)
 			returned := stamp()
 			if err != nil || page.Outcome != iwire.PageOutcomePage {
 				t.Fatalf("observe: %+v %v", page, err)
@@ -256,12 +255,12 @@ func measure(t *testing.T, pass string, runs, tokens int, interval time.Duration
 		// A retained page read with no wait: the round trip of one Observe.
 		for i := 0; i < 5; i++ {
 			called := stamp()
-			if _, err := chat.Observe(ctx, a.Operation, 0, 1, 65536, 0); err != nil {
+			if _, err := chat.WithContext(ctx).Observe(a.Operation, 0, 1, 65536, 0); err != nil {
 				t.Fatal(err)
 			}
 			observeRTT = append(observeRTT, stamp()-called)
 			called = stamp()
-			if _, err := chat.Observe(ctx, a.Operation, cursor, 1, 65536, 0); err != nil {
+			if _, err := chat.WithContext(ctx).Observe(a.Operation, cursor, 1, 65536, 0); err != nil {
 				t.Fatal(err)
 			}
 			emptyRTT = append(emptyRTT, stamp()-called)

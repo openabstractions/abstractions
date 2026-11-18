@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,10 +16,10 @@ import (
 // declares nothing.
 func TestAUserWritableIntegrationManifestDeclaresNoHost(t *testing.T) {
 	root := t.TempDir()
-	machine, check := integrationMachineRoot, integrationMachineCheck
-	integrationMachineRoot = func() string { return root }
+	machine, check := oasetup.IntegrationMachineRoot, integrationMachineCheck
+	oasetup.IntegrationMachineRoot = func() string { return root }
 	integrationMachineCheck = func(string) error { return nil }
-	t.Cleanup(func() { integrationMachineRoot, integrationMachineCheck = machine, check })
+	t.Cleanup(func() { oasetup.IntegrationMachineRoot, integrationMachineCheck = machine, check })
 	dir := filepath.Join(root, "oa-drafts-integration")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

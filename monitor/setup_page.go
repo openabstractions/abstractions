@@ -1,6 +1,12 @@
 package main
 
-import _ "embed"
+import (
+	_ "embed"
+	"encoding/json"
+	"html"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
+)
 
 // setupPublishersJSON are the publisher titles the page shows, by the
 // publisher ID a model or package names.
@@ -8,13 +14,32 @@ import _ "embed"
 //go:embed setup_publishers.json
 var setupPublishersJSON string
 
+// setupUpstreamJSON is the Setup engines' upstream facts by choice ID.
+func setupUpstreamJSON() string {
+	b, err := json.Marshal(product.SetupUpstreams())
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
 // Setup is one page of ticks (architect ruling 2026-11-09, owner-approved,
 // done/hp4-hp5-adopter-updates.md): Apps, Models (chat and coding,
 // pictures), Engines (a heading like Apps and Models, owner 2026-11-09, with
 // the choice OA made as its caption), the OpenAbstractions row and a sticky
 // summary row that holds the page's only button. A tick arrives showing what
 // is installed; clearing a tick removes; the button applies every change.
-var setupPage = oaPageHead("setup", "Set up engines", "Install the engines that run AI models on this computer.") + setupPageBody +
+// setupStagedComponentsJSON is the components of the Setup engines whose
+// install runs through their provider after staging.
+func setupStagedComponentsJSON() string {
+	b, err := json.Marshal(product.SetupStagedComponents())
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+var setupPage = oaPageHead("inference", "Set up engines", "Install the engines that run AI models on this PC.") + setupPageBody +
 	// An app's setup sections join its card (app_sections.go).
 	`<script>` + appSectionsScript + `</script>`
 
@@ -24,20 +49,19 @@ var setupPage = oaPageHead("setup", "Set up engines", "Install the engines that 
 // #setup-modelhost are the anchors other pages link to.
 var setupPageBody = `<section id="setup-choices" class="oa-group" hidden><h2>Apps</h2><div id="setup-app-rows"></div></section>
 <section id="setup-models" class="oa-group"><h2>Models</h2><p id="setup-archive" class="oa-row-caption" hidden></p><h3 id="setup-chat-head">Chat and coding</h3><div id="setup-chat-rows"></div><h3 id="setup-picture-head" hidden>Pictures</h3><div id="setup-picture-rows"></div></section>
-<section id="setup-engines" class="oa-group"><h2>Engines</h2><p id="setup-engine-choice" class="oa-caption">Chosen for this computer: llama.cpp for chat.</p><div id="setup-engine-rows"></div></section>
+<section id="setup-engines" class="oa-group"><h2>Engines</h2><p id="setup-engine-choice" class="oa-caption">Chosen for this PC: ` + html.EscapeString(chatEngineTitle) + ` for chat.</p><div id="setup-engine-rows"></div></section>
 <div id="setup-dropped-kept-files" class="oa-group" hidden></div>
 <section id="setup-oa" class="oa-group"><div id="setup-oa-rows"></div></section>
 <div id="setup-summary-row" class="oa-row oa-footer"><div class="oa-row-text"><span id="setup-status" class="oa-row-label" role="status" aria-live="polite" data-state="loading">Checking what is installed…</span><span id="setup-facts" class="oa-row-caption"></span></div><div class="oa-row-control"><button id="setup-install" class="oa-primary" type="button" disabled>Install</button></div></div>
 <div data-ready-owner="page" hidden></div>
-<script>` + serviceCommonScript + `
+<script>` + serviceCommonScript + appTileScript + `
+const oaChatEngine=` + chatEngineJS + `;
 // ---- Words. Apps keep their own words; every engine row comes from the
 // overview under its upstream name with the capabilities it serves for OA
 // (architect ruling 2026-11-09, option c). A runtime an engine or app needs
-// has no row of its own. The checked engine's package counts as installed
-// only once its engine registration is ready (setup.CheckedEngine).
-const setupEngines=()=>(setupOverview&&setupOverview.engines)||[{id:'modelhost',title:'llama.cpp',caption:'Chat and embeddings',kind:'included'}];
+// has no row of its own.
+const setupEngines=()=>(setupOverview&&setupOverview.engines)||[{id:'modelhost',title:oaChatEngine,caption:'Chat and embeddings',kind:'included'}];
 const setupEngine=id=>setupEngines().find(e=>e.id===id)||null;
-const setupChecked=()=>(setupOverview&&setupOverview.checked_engine)||{id:'',component:'',title:''};
 function setupEnginePackages(){
  return setupEngines().filter(e=>{
   const choice=setupChoice(e.id);
@@ -52,12 +76,12 @@ const setupPublishers=` + setupPublishersJSON + `;
 function setupPageEngines(state){return (state&&state.engines)||(setupLastState&&setupLastState.engines)||{features:[],pictures:[],starter:''}}
 const setupLicenceLinks={'Apache-2.0':'https://www.apache.org/licenses/LICENSE-2.0','MIT':'https://opensource.org/license/mit','GPL-3.0':'https://www.gnu.org/licenses/gpl-3.0.html'};
 const setupReleasePage='https://github.com/openabstractions/redist/releases/latest';
-// setupWindowsApps opens Windows Settings at Apps to remove a desktop app.
-const setupWindowsApps='ms-settings:appsfeatures';
 // setupUpstream are an adopted engine's own facts where its catalogue
-// package is the runtime it runs on: the details name the engine, not the
-// runtime (architect review 2026-11-09).
-const setupUpstream={pytorch:{publisher:'Hugging Face',license:'Apache-2.0',source:'https://github.com/huggingface/diffusers'}};
+// package is the runtime it runs on: the details name the engine.
+const setupUpstream=` + setupUpstreamJSON() + `;
+// setupStagedComponents are the components whose install runs through
+// their provider after the download is staged.
+const setupStagedComponents=` + setupStagedComponentsJSON() + `;
 function setupText(node,value){node.textContent=value==null?'':String(value)}
 // Sizes read in the Panel's one format (oaBytes, oaBytesOf).
 const setupBytes=oaBytes,setupBytesOf=oaBytesOf;
@@ -98,14 +122,13 @@ const setupOffers=()=>(setupOverview&&setupOverview.picture_models)||[];
 const setupOffer=id=>setupOffers().find(o=>'model:'+o.id===id)||null;
 const setupCodingModel=()=>(setupOverview&&setupOverview.coding_model)||null;
 // setupOffered is whether the release carries a catalogue row and it fits
-// this computer: a row the release does not carry is never shown or sent.
+// this PC: a row the release does not carry is never shown or sent.
 function setupOffered(id){if(setupOverview)return (setupOverview.offered||[]).includes(id);const own=setupChoiceComponents(id);return own.length>0&&own.every(c=>setupCatalogComponent(c).artifact)&&!(setupChoice(id)||{}).application}
 // setupMode is "current" when the saved plan is this release's and approved,
 // "earlier" when it is an earlier release's, else "none".
 function setupMode(){const s=setupLastState;if(!s)return 'none';if(s.approved&&s.current_catalog)return 'current';if(!s.current_catalog&&s.plan&&s.plan.id)return 'earlier';return 'none'}
 function setupInstalled(id){
  if(setupIntegrationRow(id))return !!setupIntegration(id).installed;
- if(setupDesktopIntegrationRow(id))return !!setupDesktopIntegrationFacts().installed;
  if(id==='coding')return !!(setupCodingModel()&&setupCodingModel().installed);
  if(id.startsWith('model:'))return !!(setupOffer(id)||{}).prepared;
  // An engine whose own program is present is installed, a Setup plan or
@@ -153,22 +176,18 @@ const setupLocked=id=>setupInstalled(id)&&setupTicked(id)&&!setupClearable(id);
 // needs it, or the page that removes it. An earlier release's package says
 // "Update available" instead, and its details say to update it first.
 function setupLockReason(id){const by=setupNeededBy(id);if(by.length)return 'needed by '+setupJoin(by);
- if(setupDesktopIntegrationRow(id))return 'remove in Windows Settings';
  if(setupEnginePackage(id)&&!setupEngine(id).can_remove)return 'managed by OpenAbstractions';
  if(id==='coding'){const used=(setupCodingModel()||{}).used_by||[];return used.length?'needed by '+setupJoin(used):'remove it in Models'}
  if(id.startsWith('model:'))return 'remove it in Models';
  return ''}
-function setupRowIDs(){const ids=[];const desktop=setupDesktopApp();if(desktop)ids.push(desktop);for(const g of setupIntegrations())if(g.id&&!ids.includes(g.id))ids.push(g.id);ids.push('coding');for(const o of setupOffers())ids.push('model:'+o.id);return ids.concat(setupEnginePackages())}
-function setupRowTitle(id){if(setupDesktopIntegrationRow(id)){const choice=setupChoice(id);return choice.title||id}if(setupIntegrationRow(id))return setupIntegration(id).title||id;const engine=setupEngine(id);if(engine)return engine.title;if(id==='coding')return (setupCodingModel()||{}).title||'Coding model';if(id.startsWith('model:')){const o=setupOffer(id)||{};return o.title||'The picture model'}return id==='oa'?'OpenAbstractions':id}
+function setupRowIDs(){const ids=[];for(const g of setupIntegrations())if(g.id&&!ids.includes(g.id))ids.push(g.id);ids.push('coding');for(const o of setupOffers())ids.push('model:'+o.id);return ids.concat(setupEnginePackages())}
+function setupRowTitle(id){if(setupIntegrationRow(id))return setupIntegration(id).title||id;const engine=setupEngine(id);if(engine)return engine.title;if(id==='coding')return (setupCodingModel()||{}).title||'Coding model';if(id.startsWith('model:')){const o=setupOffer(id)||{};return o.title||'The picture model'}return id==='oa'?'OpenAbstractions':id}
 // Desktop integration has a separate Catalog action and never enters a package plan.
-function setupPackageChanges(){const adds=[],updates=[],removals=[];for(const id of setupRowIDs()){if(setupDesktopIntegrationRow(id)||setupIntegrationRow(id))continue;const ticked=setupTicked(id),installed=setupInstalled(id);if(ticked&&!installed)adds.push(id);else if(ticked&&installed&&setupUpdate(id))updates.push(id);else if(!ticked&&installed&&setupClearable(id))removals.push(id)}return {adds,updates,removals}}
-const setupDesktopIntegrationFacts=()=>((setupOverview||{}).desktop_integration||{});
-function setupDesktopApp(){const id=setupDesktopIntegrationFacts().app;return id&&(setupChoice(id)||{}).application?id:''}
-const setupDesktopIntegrationRow=id=>!!id&&id===setupDesktopApp();
+function setupPackageChanges(){const adds=[],updates=[],removals=[];for(const id of setupRowIDs()){if(setupIntegrationRow(id))continue;const ticked=setupTicked(id),installed=setupInstalled(id);if(ticked&&!installed)adds.push(id);else if(ticked&&installed&&setupUpdate(id))updates.push(id);else if(!ticked&&installed&&setupClearable(id))removals.push(id)}return {adds,updates,removals}}
 // ---- Integrations: every app and agent OpenAbstractions can add or connect
 // (the overview's integrations, setup_integrations.go). Each reads in the
 // Apps rows' shape: name, caption, state line and one state button: Get
-// when it is not on this computer, Connect when it is and is not connected,
+// when it is not on this PC, Connect when it is and is not connected,
 // Open when connected and OpenAbstractions can open it, else Manage. The
 // line says the state; no button is a disabled state. The declared desktop
 // app's integration package keeps its own row and flow; another
@@ -176,7 +195,7 @@ const setupDesktopIntegrationRow=id=>!!id&&id===setupDesktopApp();
 // publisher's download page when OpenAbstractions installs nothing itself.
 const setupIntegrations=()=>((setupOverview||{}).integrations)||[];
 const setupIntegration=id=>setupIntegrations().find(g=>g.id===id)||null;
-const setupIntegrationRow=id=>!!setupIntegration(id)&&!setupDesktopIntegrationRow(id);
+const setupIntegrationRow=id=>!!setupIntegration(id);
 const setupIntegrationPagePath=path=>/^\/(connections|app)\/[a-z0-9-]+$/.test(path||'')?path:'';
 const setupIntegrationVerbs={connect:'Connect',manage:'Manage'};
 const setupIntegrationHref=path=>{const [page,hash]=String(path||'').split('#');return page+'?k='+encodeURIComponent(key||'')+(hash?'#'+hash:'')};
@@ -186,11 +205,13 @@ async function setupIntegrationAct(id){const g=setupIntegration(id);if(!g)return
  if(g.state==='get'&&g.download){if(typeof open==='function')open(g.download,'_blank');return}
  if((g.state==='connect'||g.state==='manage')&&setupIntegrationPagePath(g.page)){location.href=setupIntegrationHref(g.page);return}
  if(g.state==='open'&&g.open){try{await call(g.open,{confirm:true})}catch(e){setupRowError.set(id,oaPlain(e&&e.message||e).line);setupDraw()}}}
+// setupIntegrationTile puts the app's tile where an engine row has its tick.
+function setupIntegrationTile(row,id,g){if(row.tile)return;const summary=row.title&&row.title.parentNode&&row.title.parentNode.parentNode,space=summary&&summary.querySelector&&summary.querySelector('.oa-check-space');if(!space||typeof oaAppTile!=='function')return;row.tile=oaAppTile(((g&&g.registrations)||[])[0]||id,setupRowTitle(id));row.tile.style.marginRight='8px';space.replaceWith(row.tile)}
 // setupIntegrationPage is the details row that opens an agent's connection page.
 function setupIntegrationPage(g){if(!g||!/^\/connections\/[a-z]+$/.test(g.page||''))return null;const row=setupNode('div',null,'oa-row'),text=setupNode('span',null,'oa-row-text'),control=setupNode('span',null,'oa-row-control'),link=setupNode('a','Connection settings');link.href=setupIntegrationHref(g.page);text.append(setupNode('span','Connection','oa-row-label'));control.append(link);row.append(text,control);row.spec=JSON.stringify(['Connection',g.page]);return row}
-function setupDrawIntegration(id){const row=setupRow(id,false),g=setupIntegration(id),failure=setupRowError.get(id),attention=oaIntegrationNeedsAttention(g);setupText(row.title,setupRowTitle(id));setupText(row.caption,g.caption||'');
+function setupDrawIntegration(id){const row=setupRow(id,false),g=setupIntegration(id),failure=setupRowError.get(id),attention=oaIntegrationNeedsAttention(g);setupIntegrationTile(row,id,g);setupText(row.title,setupRowTitle(id));setupText(row.caption,g.caption||'');
  setupLine(row,failure||(setupOverviewRead?oaIntegrationLine(g):''),failure||attention?'error':'');setupBar(row,0,0,false);setupIntegrationState(row,id);setupDetails(row,[setupIntegrationPage(g)]);return row}
-function setupCodingDesktop(){const f=setupDesktopIntegrationFacts();return f.coding&&f.installed?setupDesktopApp():''}
+function setupCodingDesktop(){return setupJoin((setupOverview||{}).coding_needed_by||[])}
 function setupAddedOf(id){if(!setupPlanNow||!setupPlanNow.added)return null;const own=setupLineCounted(id),rows=setupPlanNow.added.filter(a=>own.includes(a.component_id));if(!rows.length)return null;return {download:rows.reduce((n,a)=>n+Number(a.download_bytes||0),0),disk:rows.reduce((n,a)=>n+Number(a.disk_bytes||0),0),update:rows.some(a=>a.update)}}
 function setupUpdate(id){return setupEnginePackage(id)&&setupStale(id)}
 function setupInstalledBytes(id){if(id==='coding')return Number((setupCodingModel()||{}).download_bytes||0);if(id.startsWith('model:'))return Number((setupOffer(id)||{}).download_bytes||0);let n=0;for(const c of setupChoiceComponents(id)){const p=((setupOverview||{}).installed||{})[c];if(p)n+=Number(p.bytes||0)}return n}
@@ -199,7 +220,7 @@ function setupInstalledBytes(id){if(id==='coding')return Number((setupCodingMode
 function setupLineCounted(id){return setupLineComponents(id).filter(c=>setupChoiceComponents(id).includes(c)||!setupComponentInstalled(c))}
 // An installed or uncertain package whose removal no step runs reads
 // installed: Install settles the removal (setupSettleRemovals).
-function setupComponentInstalled(c){const row=setupComponentState(c),e=(row&&row.effect)||{};if(setupChecked().component&&c===setupChecked().component&&e.removing)return false;return setupMode()!=='none'&&(e.phase==='installed'&&!(e.removing&&setupComponentRunning(c))||e.phase==='uncertain'&&e.removing&&!setupComponentRunning(c))}
+function setupComponentInstalled(c){const row=setupComponentState(c),e=(row&&row.effect)||{};return setupMode()!=='none'&&(e.phase==='installed'&&!(e.removing&&setupComponentRunning(c))||e.phase==='uncertain'&&e.removing&&!setupComponentRunning(c))}
 function setupCatalogDownload(id){let n=0;for(const c of setupLineCounted(id)){const a=setupCatalogComponent(c).artifact||{};n+=Number(a.bytes||0)+Number((((a.native_resources||{}).backend||{}).archive||{}).bytes||0)}return n}
 // setupPlanModels are the picture models the plan prepares and its coding
 // model: their sizes join the packages' in the one total.
@@ -215,7 +236,7 @@ function setupRow(id,tick){let row=setupRowNodes.get(id);if(row&&!!row.box===tic
  const details=setupNode('details',null,'oa-expander'),summary=setupNode('summary'),text=setupNode('span',null,'oa-row-text'),title=setupNode('span',setupRowTitle(id),'oa-row-label'),caption=setupNode('span','','oa-row-caption'),line=setupNode('span','','oa-status'),bar=setupNode('progress'),body=setupNode('div',null,'oa-expander-body'),chevron=setupNode('span',null,'oa-row-chevron');
  const key=id.replace(/[^a-z0-9-]/gi,'-');details.id='setup-row-'+key;title.id='setup-title-'+key;line.id='setup-line-'+key;line.setAttribute('role','status');chevron.setAttribute('aria-hidden','true');bar.hidden=true;
  let box=null;if(tick){box=setupNode('input');box.type='checkbox';box.id='setup-tick-'+key;box.setAttribute('aria-labelledby',title.id);box.setAttribute('aria-label',setupRowTitle(id));box.setAttribute('aria-describedby',line.id);box.onchange=()=>setupTick(id,box.checked);summary.append(box)}else{const space=setupNode('span',null,'oa-check-space');space.setAttribute('aria-hidden','true');summary.append(space)}
- // llama.cpp's row carries Set up while the engine needs preparation.
+ // The chat engine's row carries Set up while the engine needs preparation.
  const prepare=id==='modelhost'?setupNode('button','Set up'):null;if(prepare){prepare.type='button';prepare.id='setup-modelhost-prepare';prepare.hidden=true;prepare.setAttribute('data-status',line.id);prepare.onclick=e=>{if(e&&e.preventDefault)e.preventDefault();return setupPrepareEngine()}}
  text.append(title,caption,line,bar);summary.append(text,...(prepare?[prepare]:[]),chevron);details.append(summary,body);
  row={id,details,summary,chevron,box,title,caption,line,bar,body,prepare,facts:''};setupRowNodes.set(id,row);return row}
@@ -319,9 +340,7 @@ const setupEngineRemovalSelected=id=>setupClearable(id)&&!setupTicked(id);
 function setupIdle(id){
  // A package a step runs on now says so with its progress.
  for(const c of setupChoiceComponents(id)){const a=((setupLastState||{}).actions||{})[c];if(a&&setupComponentRunning(c))return (a.kind==='repair'?'Repairing':'Installing')+(a.total?' · '+setupCount(a)+' files checked':'')}
- const fix=setupFix(id);if(fix)return setupFixLine(fix);
  const installed=setupInstalled(id),ticked=setupTicked(id),by=setupNeededBy(id);
- if(setupDesktopIntegrationRow(id)){const f=setupDesktopIntegrationFacts();if(f.reason)return f.reason;if(!installed)return 'Not installed';const coding=setupCodingModel()||{},parts=['Installed'];if(id===setupCodingDesktop()&&(coding.used_by||[]).includes(setupRowTitle(id)))parts.push('uses '+coding.title);parts.push(setupLockReason(id));return parts.join(' · ')}
  if(installed&&!ticked){const frees=setupInstalledBytes(id);return 'Will be removed'+(frees?' · frees '+setupBytes(frees):'')}
  if(installed){const added=setupAddedOf(id);if(setupUpdate(id))return 'Update available'+(added&&added.download?' · '+setupBytes(added.download)+' download':'');const parts=['Installed'];
   // A locked row says why; a picture model also names the apps that
@@ -343,8 +362,8 @@ function setupIdle(id){
  return size}
 
 // setupDrawRow writes one row: tick, caption, state line, bar and details.
-function setupDrawRow(id){if(setupIntegrationRow(id))return setupDrawIntegration(id);const kind=(setupEngine(id)||{}).kind,tick=id!=='oa'&&kind!=='included'&&kind!=='provider'&&!setupDesktopIntegrationRow(id),row=setupRow(id,tick);if(row.desktopAction)row.desktopAction.hidden=true;setupText(row.title,setupRowTitle(id));
- const offer=id.startsWith('model:')?setupOffer(id):null;const engine=setupEngine(id);setupText(row.caption,id==='coding'?'Recommended for this computer':offer?offer.caption:engine?engine.caption:(setupDesktopIntegrationRow(id)&&setupDesktopIntegrationFacts().coding?'Coding assistant':id==='oa'?'Version '+((setupOverview||{}).version||''):''));
+function setupDrawRow(id){if(setupIntegrationRow(id))return setupDrawIntegration(id);const kind=(setupEngine(id)||{}).kind,tick=id!=='oa'&&kind!=='included'&&kind!=='provider',row=setupRow(id,tick);setupText(row.title,setupRowTitle(id));
+ const offer=id.startsWith('model:')?setupOffer(id):null;const engine=setupEngine(id);setupText(row.caption,id==='coding'?'Recommended for this PC':offer?offer.caption:engine?engine.caption:(id==='oa'?'Version '+((setupOverview||{}).version||''):''));
  if(row.box){const by=setupNeededBy(id);row.box.checked=setupTicked(id);row.box.disabled=setupWorking||!setupStateRead||setupStateError||by.length>0||setupLocked(id)}
  const adapter=setupEngineAdapterMissing(id),diagnosis=setupEngineReadiness(id),readiness=diagnosis.reason,live=setupLive(id),turnOn=setupTurnOnTarget(id);
  const modelOff=id.startsWith('model:')&&(setupModelRowStatus(id)||{}).readiness_state==='turned_off';
@@ -359,7 +378,7 @@ function setupDrawRow(id){if(setupIntegrationRow(id))return setupDrawIntegration
  }else if(id==='oa')setupLine(row,'');else if(id==='modelhost')setupDrawHost(row);else if(adapter&&(!live||readiness)){setupLine(row,adapter.reason);setupBar(row,0,0,false)}else if(readiness){setupLine(row,readiness);setupBar(row,0,0,false)}else if(kind==='provider')setupLine(row,setupEngine(id).ready?'Installed · Model in place':'Installed · No picture model yet');else if(live){setupLine(row,live.text,live.state);setupBar(row,live.done||0,live.total||0,live.busy)}else{setupLine(row,setupStateRead&&!setupStateError?setupIdle(id):'');setupBar(row,0,0,false)}
  const engineDownload=setupEngineDownload(id);
  if(engineDownload||row.getEngine){const button=setupRowAction(row,'setup-get-engine-',setupGetEngine,'getEngine');setupText(button,'Get engine');button.hidden=!engineDownload;button.disabled=false}
- setupDrawRepair(id,row);if(setupDesktopIntegrationRow(id))setupIntegrationState(row,id);setupDrawDetails(id,row);return row}
+ setupDrawDetails(id,row);return row}
 let setupTurningOn=false;
 async function setupTurnOnEngine(id){
  const target=setupTurnOnTarget(id);
@@ -422,74 +441,17 @@ function setupDrawDetails(id,row){const items=setupKeptFileDetails(id);
   if(/^https:\/\/huggingface\.co\//.test(m.source||''))items.push(setupFact('Source',null,m.source,'Read the model card'));
   if(setupInstalled(id))items.push(setupFact('Remove','Models lists every copy and can remove it.','/inference?k='+encodeURIComponent(key),'Open Models'));
   items.push(setupTechnical([m.repository?'Repository: '+m.repository:'',m.revision?'Pinned revision: '+m.revision:'',setupRowFault(id)]))}
- const fixed=setupFix(id);if(fixed&&fixed.detail)items.push(setupFact('OpenAbstractions fix',fixed.detail));
- if(setupDesktopIntegrationRow(id)){items.push(setupIntegrationPage(setupIntegration(id)),setupDesktopRepair(id));if(setupInstalled(id))items.push(setupFact('Remove',null,setupWindowsApps,'Open Windows Settings'))}
  else if(id==='oa')items.push(setupFact('Updates',null,setupReleasePage,'Check for updates'));
  else if((setupEngine(id)||{}).kind==='provider')items.push(setupFact('Installed by','OpenAbstractions'));
  if(!setupEnginePackage(id)&&id!=='coding'&&!id.startsWith('model:')&&setupRowFault(id))items.push(setupTechnical([setupRowFault(id)]));
  if(id!=='modelhost')setupDetails(row,items)}
 
-const setupDesktopIntegrationStep='desktop-integration';
-let setupDesktopIntegrationBusy=false;
-// The integration package's own step owns the row while it installs or
-// updates the package, runs or has just ended; an installed, current
-// package leaves the row to its connection's state button, with Repair in
-// its details.
-function setupHasDesktopAction(id){if(!setupDesktopIntegrationRow(id))return false;const f=setupDesktopIntegrationFacts();return (f.installed&&f.action&&f.action!=='repair')||f.blocked||setupComponentRunning(setupDesktopIntegrationStep)||setupStepEnded(setupDesktopIntegrationStep)}
-// setupDesktopRepair is the details row that repairs an installed, current
-// integration package.
-function setupDesktopRepair(id){const f=setupDesktopIntegrationFacts();if(!setupDesktopIntegrationRow(id)||!f.installed||f.action!=='repair')return null;const busy=setupDesktopIntegrationBusy||setupComponentRunning(setupDesktopIntegrationStep)||setupWorking||setupActionsRunning();
- const row=setupNode('div',null,'oa-row'),text=setupNode('span',null,'oa-row-text'),control=setupNode('span',null,'oa-row-control'),button=setupNode('button','Repair');let status;button.type='button';button.id='setup-desktop-repair-'+id.replace(/[^a-z0-9-]/gi,'-');status=setupNode('span','','oa-status');status.id='setup-desktop-repair-status-'+id.replace(/[^a-z0-9-]/gi,'-');status.setAttribute('role','status');button.setAttribute('data-status',status.id);button.disabled=busy;button.onclick=e=>{if(e&&e.preventDefault)e.preventDefault();return setupApplyDesktopIntegration(id)};
- text.append(setupNode('span','Integration files','oa-row-label'),setupNode('span','Close '+setupRowTitle(id)+' before repairing them.','oa-row-caption'),status);control.append(button);row.append(text,control);row.spec=JSON.stringify(['repair',id,busy]);return row}
-function setupDrawDesktopIntegration(id){const row=setupRow(id,false),f=setupDesktopIntegrationFacts(),busy=setupDesktopIntegrationBusy||setupComponentRunning(setupDesktopIntegrationStep),done=setupStepEnded(setupDesktopIntegrationStep);
- const title=setupRowTitle(id),update=f.action==='update';
- setupText(row.title,title);setupText(row.caption,f.coding?'Coding assistant':'');
- const failure=busy?'':setupPlainRowError(setupRowError.get(id)||(done&&done.failure),!setupRowError.has(id)&&done&&done.cause);
- const line=failure||(busy?'Applying the integration…':f.reason||(update?'Close '+title+' before updating its connection.':done&&!done.cancelled?(done.kind==='update'?'Update finished':done.kind==='install'?'Integration installed':'Repair finished')+'. Open '+title+' to use the integration.':f.action==='install'?'Installed · close '+title+' before connecting it':f.action?'Close '+title+' before repairing its connection.':''));
- setupLine(row,setupOverviewRead?line:'',failure||(f.blocked&&!busy)?'error':'');setupBar(row,0,0,busy);
- if(row.repair)row.repair.hidden=true;
- // The package step's button installs (Connect) or updates the package, or
- // retries a failed step; a current package shows the connection's state.
- // Windows Smart App Control blocked the official installer: Retry reads
- // the Catalog again once the person has installed it.
- const own=!!failure||f.action==='install'||update||!!f.blocked;
- const button=setupRowAction(row,'setup-action-',setupApplyDesktopIntegration,'desktopAction');
- button.hidden=!setupOverviewRead||!own||!(f.blocked||(f.installed&&f.action));button.disabled=busy||setupWorking||setupActionsRunning();setupText(button,failure||f.blocked?'Retry':update?'Update':'Connect');
- if(own){if(row.stateButton)row.stateButton.hidden=true}else setupIntegrationState(row,id);
- setupDetails(row,[setupIntegrationPage(setupIntegration(id)),setupDesktopRepair(id),setupTechnical([failure&&(setupRowFault(id)||(done&&done.detail)||''),f.blocked?f.detail||'':''])]);return row}
-async function setupApplyDesktopIntegration(id){if(setupDesktopIntegrationRow(id)&&setupDesktopIntegrationFacts().blocked&&!setupWorking&&!setupActionsRunning())return setupReload();
- if(!setupDesktopIntegrationRow(id)||!setupInstalled(id)||!setupDesktopIntegrationFacts().action||setupDesktopIntegrationBusy||setupWorking||setupActionsRunning())return;
- const action=setupDesktopIntegrationFacts().action;
- setupRowError.delete(id);setupRowDetail.delete(id);setupDesktopIntegrationBusy=true;setupDraw();
- try{const reply=await call('/setup/desktop-integration?action='+encodeURIComponent(action),{confirm:true});setupLastState={...(setupLastState||{}),actions:reply.actions||{},outcomes:reply.outcomes||{}};
-  const outcome=setupStepEnded(setupDesktopIntegrationStep,null,reply.step_id);if(outcome&&outcome.failure)return setupDesktopIntegrationFailed(outcome);
-  if(setupComponentRunning(setupDesktopIntegrationStep))setupWatchStep();else return setupReload()}
- catch(e){const busy=setupBusy(e);if(busy){setupLastState={...(setupLastState||{}),actions:busy.actions||{},outcomes:busy.outcomes||{}};setupWatchStep()}
-  else return setupDesktopIntegrationFailed({failure:setupRowTitle(id)+(action==='update'?' could not be updated.':' could not be repaired.'),detail:String(e&&e.message||e)})}
- finally{setupDesktopIntegrationBusy=false;setupDraw()}}
-function setupDesktopIntegrationFailed(o){const app=setupDesktopApp();if(app){setupRowError.set(app,o.failure);if(o.detail)setupRowDetail.set(app,o.detail)}return setupReload()}
 // setupConnectionFailed shows a Connect that did not finish on the app's row and
 // reads the rows again.
 function setupConnectionFailed(id,o){const title=setupRowTitle(id),update=o.kind==='update',reason=setupReason(o.failure,o.cause);setupRowError.set(id,reason||(update?'Update':'Connect')+' did not finish. Try again.');if(o.detail||o.failure)setupRowDetail.set(id,String(o.detail||o.failure));setupNotice('failed',update?'The '+title+' integration was not updated.':title+' was not connected.',String(o.detail||o.failure||''));return setupReload()}
 
-// ---- Repair. An installed app whose adopter fix-up is gone (the overview's
-// fixes, setup.Fixup) says so on its row with one Repair button and never
-// reads Installed. Repair runs as a Setup step; the app must be closed.
-const setupFix=id=>(((setupOverview||{}).fixes)||[]).find(f=>f.app===id&&f.state!=='current')||null;
+// setupRowAction is a row's button, made once and kept in row[member].
 function setupRowAction(row,prefix,activate,member='repair'){if(!row[member]){const button=setupNode('button','Repair');button.type='button';button.id=prefix+row.id.replace(/[^a-z0-9-]/gi,'-');button.setAttribute('data-status',row.line.id);button.onclick=e=>{if(e&&e.preventDefault)e.preventDefault();return activate(row.id)};if(row.summary.insertBefore)row.summary.insertBefore(button,row.chevron);else row.summary.append(button);row[member]=button}return row[member]}
-// setupFixLine is the row's state line: what is wrong and what to do, in the
-// sibling rows' compact form.
-function setupFixLine(fix){if(fix.state==='needs_repair')return fix.sentence+(fix.repair&&fix.running?' · Close '+fix.name+' to repair':'');if(fix.supported)return fix.sentence+' · Reinstall '+fix.name+' with OpenAbstractions';return fix.sentence+((fix.versions||[]).length?' · Supports '+setupJoin(fix.versions):'')}
-function setupDrawRepair(id,row){const fix=setupFix(id);if(!fix||!fix.repair){if(row.repair)row.repair.hidden=true;return}
- setupRowAction(row,'setup-repair-',setupRepair);
- row.repair.hidden=false;row.repair.disabled=setupWorking||setupActionsRunning()||!setupStateRead}
-async function setupRepair(id){const fix=setupFix(id),row=setupRowNodes.get(id);if(!fix||!row||setupActionsRunning())return;setupRowError.delete(id);setupRowDetail.delete(id);row.repair.disabled=true;setupLine(row,'Repairing','loading');setupBar(row,0,0,true);
- try{const reply=await call('/setup/repair',{component_id:fix.component,confirm:true});setupLastState={...(setupLastState||{}),actions:reply.actions||{},outcomes:reply.outcomes||{}};setupDraw();setupWatchStep()}
- catch(e){const text=String(e&&e.message||e),busy=setupBusy(e);let said='';if(busy){said=String(busy.error||text);setupLastState={...(setupLastState||{}),actions:busy.actions||{},outcomes:busy.outcomes||{}}}
-  if(!said){const line=text.trim().split('\n')[0];said=line.length<=160&&/\.$/.test(line)?line:'Repair did not start. Try again.'}
-  setupRowError.set(id,said);setupNotice('failed',said,text);setupBar(row,0,0,false);setupDraw();if(setupActionsRunning())setupWatchStep()}}
-// setupRepairFailed shows a Repair's failure on its row and reads the rows again.
-function setupRepairFailed(c,o){const id=setupComponentRow(c);setupRowError.set(id,String(o.failure||'Repair did not finish.'));if(o.detail)setupRowDetail.set(id,String(o.detail));setupNotice('failed',String(o.failure||''),'repair');return setupReload()}
 
 // ---- The model host row: included with OpenAbstractions, no tick. Its
 // pinned-ZIP recovery (linked from Models as #setup-modelhost) sits in its
@@ -509,11 +471,11 @@ function setupDrawHost(row){const engine=(setupHost||{}).engine||{},known=setupH
  }
  if(row.prepare){row.prepare.hidden=!prepare;row.prepare.disabled=setupHostBusy}
  if(!row.recovery)setupBuildRecovery(row);setupHostRecoveryState()}
-// setupPrepareEngine is Set up on llama.cpp's row. It stages the engine.
+// setupPrepareEngine is Set up on the chat engine's row. It stages the engine.
 let setupHostSaid='',setupHostSaidState='idle';
-async function setupPrepareEngine(){const row=setupRowNodes.get('modelhost');if(setupHostBusy||!row||!setupHostCanPrepare())return;const h=setupHost,bundled=h.engine.bundled;setupHostBusy=true;setupHostSaid='';setupLine(row,'Setting up llama.cpp…','loading');setupBar(row,0,0,true);row.prepare.disabled=true;
- try{const r=await call('/setup/modelhost/engine/bundled',{plan_id:h.plan_id||'',approval_digest:bundled.approval_digest,confirm:true});if(!r.staged){setupHostSaid='llama.cpp could not be set up. Try again.';setupHostSaidState='error'}}
- catch(e){setupHostSaid=oaPlain(e&&e.message||e).line;setupHostSaidState='error';setupNotice('failed','llama.cpp could not be set up.',String(e&&e.message||e))}
+async function setupPrepareEngine(){const row=setupRowNodes.get('modelhost');if(setupHostBusy||!row||!setupHostCanPrepare())return;const h=setupHost,bundled=h.engine.bundled;setupHostBusy=true;setupHostSaid='';setupLine(row,'Setting up '+oaChatEngine+'…','loading');setupBar(row,0,0,true);row.prepare.disabled=true;
+ try{const r=await call('/setup/modelhost/engine/bundled',{plan_id:h.plan_id||'',approval_digest:bundled.approval_digest,confirm:true});if(!r.staged){setupHostSaid=oaChatEngine+' could not be set up. Try again.';setupHostSaidState='error'}}
+ catch(e){setupHostSaid=oaPlain(e&&e.message||e).line;setupHostSaidState='error';setupNotice('failed',oaChatEngine+' could not be set up.',String(e&&e.message||e))}
  setupHostBusy=false;setupBar(row,0,0,false);await setupReadHost()}
 function setupBuildRecovery(row){const pin=setupFact('Pinned release',''),file=setupNode('input'),consentRow=setupNode('label'),consent=setupNode('input'),stage=setupNode('button','Verify and stage'),status=setupNode('p','','oa-status'),choose=setupNode('div',null,'oa-row'),chooseText=setupNode('span',null,'oa-row-text'),chooseControl=setupNode('span',null,'oa-row-control'),technical=setupNode('div');
  file.type='file';file.id='setup-modelhost-archive';file.accept='.zip,application/zip';file.setAttribute('aria-label','Choose the engine ZIP…');consent.type='checkbox';consent.id='setup-modelhost-engine-consent';consentRow.append(consent,setupNode('span','I approve staging this exact ZIP.'));stage.id='setup-modelhost-engine-stage';stage.type='button';status.id='setup-modelhost-engine-status';status.setAttribute('role','status');technical.id='setup-modelhost-pin';
@@ -522,7 +484,7 @@ function setupBuildRecovery(row){const pin=setupFact('Pinned release',''),file=s
  file.onchange=setupHostRecoveryState;consent.onchange=setupHostRecoveryState;stage.onclick=setupStageEngine}
 let setupHostBusy=false;
 function setupHostRecoveryState(){const row=setupRowNodes.get('modelhost');if(!row||!row.recovery)return;const r=row.recovery,h=setupHost||{},pin=h.pin||{},engine=h.engine||{},feature=h.feature||{},file=(r.file.files||[])[0],matches=!!file&&file.name===pin.archive&&Number(file.size)===Number(pin.size),eligible=!!(setupHostKnown()&&feature.installed&&pin.archive&&!pin.archive_refused&&!engine.staged);
- const control=r.pin.children&&r.pin.children[1];r.pin.hidden=!pin.archive;if(control)control.replaceChildren(setupNode('span',pin.archive?'llama.cpp '+String(pin.release||'')+' · '+setupBytes(pin.size):''));
+ const control=r.pin.children&&r.pin.children[1];r.pin.hidden=!pin.archive;if(control)control.replaceChildren(setupNode('span',pin.archive?oaChatEngine+' '+String(pin.release||'')+' · '+setupBytes(pin.size):''));
  r.choose.hidden=!eligible;r.consentRow.hidden=!eligible||!engine.approval;r.stage.disabled=setupHostBusy||!eligible||!matches||!pin.sha256||!engine.approval||!engine.approval_digest||!r.consent.checked;
  if(file&&eligible&&!setupHostBusy)setupText(r.status,matches?'This file matches the pinned ZIP; Setup checks it again before staging.':'This file is not the pinned ZIP.');
  const url=/^https:\/\/github\.com\/ggml-org\/llama\.cpp\/releases\/download\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(pin.url||'')?pin.url:'';const technical=setupTechnical([pin.archive?'Archive: '+pin.archive:'',pin.sha256?'SHA-256: '+pin.sha256:'',pin.engine_dir?'Destination: '+pin.engine_dir:'',url?'Publisher download: '+url:'',engine.approval?'Approval: '+engine.approval:'']),spec=technical?technical.spec:'';if(spec!==r.techSpec){r.techSpec=spec;r.technical.replaceChildren(...(technical?[technical]:[]))}}
@@ -535,12 +497,23 @@ async function setupReadHost(){
 }
 function setupShowRecovery(){if(location.hash!=='#setup-modelhost')return;const row=setupRowNodes.get('modelhost');if(row){row.details.open=true;if(row.details.scrollIntoView)row.details.scrollIntoView()}}
 
+// ---- Other coding models: each catalogue coding model beside the
+// recommended one has its own row with a Get button.
+let setupOtherCoding=null;
+async function setupReadOtherCoding(){try{setupOtherCoding=(await call('/setup/modelhost/coding-other')).models||[]}catch(e){setupOtherCoding=[]}setupDraw()}
+function setupOtherCodingRow(m){const p=m.plan,st=m.status||{},a=(st.assets||[])[0]||{},t=a.transfer||{},done=a.phase==='verified',busy=!done&&!!st.approved;
+ const b=document.createElement('button');b.type='button';b.textContent=busy?'Try again':'Get';b.hidden=done;b.onclick=()=>setupGetOtherCoding(p,busy?'check':'start',b);
+ const row=document.createElement('div');row.className='oa-row';row.id='setup-row-coding-'+p.id.slice(0,16);const text=document.createElement('div');text.className='oa-row-text';const l=document.createElement('span');l.className='oa-row-label';l.textContent=p.title||p.model;const c=document.createElement('span');c.className='oa-row-caption';
+ c.textContent=done?'Installed':busy&&t.total>0?'Downloading · '+setupBytesOf(t.done||0,t.total):'Coding model'+(p.download_bytes>0?' · '+setupBytes(p.download_bytes):'')+((p.licenses||[]).length?' · '+p.licenses.join(', '):'');
+ text.append(l,c);const box=document.createElement('div');box.className='oa-row-control';box.append(b);row.append(text,box);return row}
+function setupOtherCodingRows(){if(setupOtherCoding===null){setupOtherCoding=[];setupReadOtherCoding()}return setupOtherCoding.map(setupOtherCodingRow)}
+async function setupGetOtherCoding(p,action,button){button.disabled=true;try{await call('/setup/modelhost/coding-other',{action,confirm:true,approval:{plan_id:p.id,download_bytes:p.download_bytes,peak_bytes:p.peak_bytes,licenses:p.licenses||[]}})}catch(e){oaShowError('setup-status',e)}button.disabled=false;await setupReadOtherCoding()}
 // ---- The page.
 function setupDraw(){setupPlanNow=setupPlan&&!setupPlanError&&setupPlanKey===setupRequestKey()?setupPlan:null;if(!setupCatalog)return setupDrawSummary();
- const apps=[],chat=[],pictures=[],engines=[];for(const id of setupRowIDs()){const node=(setupHasDesktopAction(id)?setupDrawDesktopIntegration(id):setupDrawRow(id)).details;if(id==='coding')chat.push(node);else if(id.startsWith('model:'))pictures.push(node);else if(setupEnginePackage(id))engines.push(node);else apps.push(node)}
+ const apps=[],chat=[],pictures=[],engines=[];for(const id of setupRowIDs()){const node=setupDrawRow(id).details;if(id==='coding')chat.push(node);else if(id.startsWith('model:'))pictures.push(node);else if(setupEnginePackage(id))engines.push(node);else apps.push(node)}
  const placed=[];for(const e of setupEngines()){const node=e.kind==='package'?engines.find(n=>n.id==='setup-row-'+e.id):setupDrawRow(e.id).details;if(node)placed.push(node)}engines.splice(0,engines.length,...placed);
  el('setup-choices').hidden=!apps.length;
- oaPlaceRows(el('setup-app-rows'),apps);oaPlaceRows(el('setup-chat-rows'),chat);oaPlaceRows(el('setup-picture-rows'),pictures);oaPlaceRows(el('setup-engine-rows'),engines);oaPlaceRows(el('setup-oa-rows'),[setupDrawRow('oa').details]);
+ oaPlaceRows(el('setup-app-rows'),apps);oaPlaceRows(el('setup-chat-rows'),[...chat,...setupOtherCodingRows()]);oaPlaceRows(el('setup-picture-rows'),pictures);oaPlaceRows(el('setup-engine-rows'),engines);oaPlaceRows(el('setup-oa-rows'),[setupDrawRow('oa').details]);
  const kept=el('setup-dropped-kept-files'), notes=(setupLastState||{}).dropped_kept_files||[];
  if(kept){
   const shown=JSON.stringify(notes);
@@ -548,7 +521,7 @@ function setupDraw(){setupPlanNow=setupPlan&&!setupPlanError&&setupPlanKey===set
   if(kept.shown!==shown){kept.shown=shown;oaPlaceRows(kept,notes.map(note=>setupFact(note)))}
  }
  el('setup-picture-head').hidden=!pictures.length;
- const picture=setupEngine(setupOverview&&setupOverview.picture_engine),host=setupEngine('modelhost');setupText(el('setup-engine-choice'),'Chosen for this computer: '+(picture?picture.title+' for pictures, ':'')+(host?host.title:'llama.cpp')+' for chat.');
+ const picture=setupEngine(setupOverview&&setupOverview.picture_engine),host=setupEngine('modelhost');setupText(el('setup-engine-choice'),'Chosen for this PC: '+(picture?picture.title+' for pictures, ':'')+(host?host.title:oaChatEngine)+' for chat.');
  setupDrawSummary();if(typeof setupAppSections==='function')setupAppSections()}
 // setupSay writes the summary row: one sentence, its facts, the button.
 function setupSay(sentence,facts,state,button){const status=el('setup-status'),install=el('setup-install');setupText(status,sentence);status.dataset.state=state||'idle';setupText(el('setup-facts'),facts||'');install.hidden=!button;if(button){setupText(install,button.label);install.disabled=!!button.disabled;install.dataset.action=button.action||''}}
@@ -600,7 +573,7 @@ function setupPackageChange(ch){return [...ch.adds,...ch.updates].some(id=>setup
 function setupRequest(){const ch=setupPackageChanges();if(!setupNeedsPlan(ch))return null;
  const coding=ch.adds.includes('coding')?(setupCodingModel()||{}).id||'':'';
  if(!setupPackageChange(ch))return {selected:[],coding_model_plan_id:coding};
- const selected=setupEnginePackages().filter(id=>!setupDesktopIntegrationRow(id)&&setupTicked(id));
+ const selected=setupEnginePackages().filter(id=>setupTicked(id));
  return {selected,coding_model_plan_id:coding,picture_model_plan_ids:setupOffers().filter(o=>!o.prepared&&setupTicked('model:'+o.id)).map(o=>o.id)}}
 const setupRequestKey=()=>JSON.stringify(setupRequest());
 function setupSignature(plan){if(!plan)return '';return JSON.stringify({id:plan.id,added:plan.added||[],models:setupPlanModels(plan).map(m=>m.id),permissions:(plan.permissions||[]).map(p=>p.id),preparable:plan.preparable,blockers:plan.blockers||[]})}
@@ -636,7 +609,7 @@ const setupComponentRunning=(c,state)=>{const a=(((state||setupLastState)||{}).a
 // setupRunningStep is the package step the Panel runs now, in words: what
 // it does to which row, how far it is, for the summary with Cancel.
 function setupRunningStep(){const actions=(setupLastState||{}).actions||{};for(const c of Object.keys(actions)){if(!setupComponentRunning(c))continue;const a=actions[c],id=setupComponentRow(c),title=setupRowTitle(id);
- const sentence=c===setupDesktopIntegrationStep?(a.kind==='update'?'Updating the ':'Repairing the ')+setupRowTitle(setupDesktopIntegrationFacts().app)+' connection…':a.kind==='connect'?'Connecting '+title+'…':a.kind==='update'?'Updating the '+title+' integration…':(a.kind==='repair'?'Repairing ':'Installing ')+title+'…',facts=a.total?setupCount(a)+' files checked.':'';return {component:c,sentence,facts,cancellable:!!a.cancellable}}return null}
+ const sentence=a.kind==='connect'?'Connecting '+title+'…':a.kind==='update'?'Updating the '+title+' integration…':(a.kind==='repair'?'Repairing ':'Installing ')+title+'…',facts=a.total?setupCount(a)+' files checked.':'';return {component:c,sentence,facts,cancellable:!!a.cancellable}}return null}
 const setupCount=a=>Number(a.done||0).toLocaleString()+' of '+Number(a.total).toLocaleString();
 // setupWatchStep rereads the state every three seconds while a step runs.
 // When it ends, the work that waited for it (setupAfterStep) continues, or
@@ -645,8 +618,6 @@ const setupCount=a=>Number(a.done||0).toLocaleString()+' of '+Number(a.total).to
 // result with Try again; a cancelled one reloads the rows.
 let setupStepTimer=0,setupAfterStep=null,setupBusyApply=false;function setupWatchStep(){if(setupStepTimer)return;const watched=Object.entries((setupLastState||{}).actions||{}).map(([c,a])=>[c,(a||{}).step_id]);setupStepTimer=setTimeout(async()=>{setupStepTimer=0;try{setupLastState=await call('/setup/state')}catch(e){}if(setupRunningStep()){setupDraw();setupWatchStep();return}const next=setupAfterStep;setupAfterStep=null;
  for(const [c,id] of watched){const o=setupStepEnded(c,null,id);if(o&&o.failure){
-  if(c===setupDesktopIntegrationStep)return setupDesktopIntegrationFailed(o);
-  if(o.kind==='repair')return setupRepairFailed(c,o);
   if(o.kind==='connect'||o.kind==='update')return setupConnectionFailed(setupComponentRow(c),o);
   return setupStepFailed(c,o)}if(o&&o.cancelled)return setupReload()}if(next)next();else setupReload()},3000)}
 // setupStepEnded is how component c's step ended (setup_actions.go): the
@@ -670,7 +641,7 @@ function setupEndWork(){setupWorking=false;setupWork=null;if(setupInstallTimer)c
 // could not be reached in one plain sentence, from the cause word a step
 // outcome or a failed call carries (X-Panel-Cause); the resolution chain
 // stays in Technical details. The Go owner is serviceFailureSentence.
-function setupServiceSentence(cause){return ({runtime_twice:'OpenAbstractions is installed twice on this PC. Remove one copy in Windows Settings, then retry.',runtime_unavailable:'OpenAbstractions isn\'t running right now. Retry in a moment.'})[cause]||''}
+function setupServiceSentence(cause){return ({runtime_twice:'OpenAbstractions is installed twice on this PC. Remove one copy in Windows Settings, then retry.',runtime_unavailable:'OpenAbstractions isn\'t running right now. Try again in a moment.'})[cause]||''}
 function setupPlainRowError(text,cause){return setupServiceSentence(cause)||text||''}
 function setupReason(detail,cause){const plain=setupServiceSentence(cause);if(plain)return plain;const t=String(detail||'').replace(/^(step [a-z]+|continue)(?: showed no change)?: /,'').split(/; |\n/)[0].trim().replace(/\.$/,'');if(!t||/^downloads are unavailable/i.test(t)||t.length>160||/[:{}\\\/<>=]|https?|\b[0-9]{3}\b/.test(t))return '';return t[0].toUpperCase()+t.slice(1)+'.'}
 const setupReuseRefusal=text=>text.startsWith('The files in ')&&text.endsWith(" can't be safely reused, so nothing was changed.");
@@ -716,7 +687,6 @@ async function setupWatching(work,modelURL){let watching=true;const watch=async(
 function setupProgress(){const rows=((setupLastState&&setupLastState.components)||[]).map(row=>[row.id,(row.effect||{}).phase,row.transfer&&row.transfer.done,row.transfer&&row.transfer.state]);const models=JSON.stringify(setupModelState&&[setupModelState.status,setupModelState.choice_status,setupModelState.progress]);const coding=JSON.stringify(setupCoding&&setupCoding.status);return JSON.stringify([rows,models,coding])}
 // setupInstallSteps are the steps a record approves, in order.
 function setupInstallSteps(record,state){const plan=state&&state.plan,engines=setupPageEngines(state),selected=(plan&&plan.selected)||[],steps=[];if(record.coding_model_plan_id)steps.push('coding');if(selected.some(id=>engines.features.includes(id)))steps.push('feature');if(selected.length)steps.push('apps');if(record.model_plan_id||(record.picture_model_plan_ids||[]).length)steps.push('model');return steps}
-function setupCheckedBlocked(state){const component=setupChecked().component,row=component&&((state||{}).components||[]).find(c=>c.id===component);return !!(row&&(!row.effect||row.effect.phase!=='installed'||row.effect.removing))}
 // setupStepRow is the row a failed step names.
 function setupStepRow(step,state){if(step==='coding')return 'coding';if(step==='model'){const record=setupInstallRecord||{},ids=[record.model_plan_id,...(record.picture_model_plan_ids||[])].filter(Boolean);const open=ids.find(id=>!setupModelReady(setupModelStatus(id)));return 'model:'+(open||ids[0]||'')}if(step==='feature'){const engine=setupOverview&&setupOverview.picture_engine;return engine||''}const rows=(state&&state.components)||(setupLastState&&setupLastState.components)||[],installed=r=>!!(r&&r.effect&&r.effect.phase==='installed'),plan=((state&&state.plan)||(setupLastState&&setupLastState.plan)||{}).components||[],deps=id=>((plan.find(c=>c.id===id)||{}).dependencies)||[],
   // With nothing failed, the stuck component is the first one whose
@@ -738,23 +708,22 @@ async function setupInstallStep(step,record,state,epoch){const planID=record.pla
 case 'coding':{let reply=await setupInstallRequest(epoch,'/setup/modelhost/coding');const model=reply.status&&reply.status.plan;if(!model||model.id!==record.coding_model_plan_id)throw Error('The approved coding model changed.');const approval={plan_id:model.id,download_bytes:model.download_bytes,peak_bytes:model.peak_bytes,licenses:model.licenses};if(!reply.status.approved)reply=await setupInstallRequest(epoch,'/setup/modelhost/coding',{action:'start',setup_plan_id:planID,confirm:true,approval});setupCoding=reply;let asset=(reply.status.assets||[])[0]||{},t=asset.transfer||{};if(asset.phase==='verified')return 'done';if(asset.phase==='failed'||t.state==='failed'||t.state==='cancelled'){reply=await setupInstallRequest(epoch,'/setup/modelhost/coding',{action:'retry',setup_plan_id:planID,confirm:true,approval});setupCoding=reply;asset=(reply.status.assets||[])[0]||{};t=asset.transfer||{};if(asset.phase==='verified')return 'done';if(asset.phase==='failed'||t.state==='failed'||t.state==='cancelled')throw Error('coding download: '+String(t.failure||asset.reason||t.state||asset.phase))}if(t.state==='complete'){setupCoding=await setupInstallRequest(epoch,'/setup/modelhost/coding',{action:'check',confirm:true,approval});const checked=((setupCoding.status||{}).assets||[])[0]||{};if(checked.phase==='verified')return 'done'}return 'waiting'}
 case 'feature':{
  const selected=(state.plan&&state.plan.selected)||[],engines=setupPageEngines(state).pictures.filter(e=>selected.includes(e));
- if(setupInstallModelEngine&&setupInstallModelEngine!==setupChecked().id&&!engines.includes(setupInstallModelEngine))engines.push(setupInstallModelEngine);
+ if(setupInstallModelEngine&&!engines.includes(setupInstallModelEngine))engines.push(setupInstallModelEngine);
  for(const engine of engines){
   const feature=await setupInstallRequest(epoch,'/setup/feature?engine='+engine);
   if(feature.installed)continue;
   if(!feature.available){
    const adapter=setupEngineAdapterMissing(engine);
    if(adapter&&adapter.reason===feature.reason)return {notReady:feature.reason};
-   throw Error(feature.reason||'the engine feature cannot be added on this computer')
+   throw Error(feature.reason||'the engine feature cannot be added on this PC')
   }
   const added=await setupInstallRequest(epoch,'/setup/feature/add',{plan_id:planID,confirm:true,engine});
   if(!added.installed)throw Error(added.reason||'the engine feature was not confirmed')
  }
  return 'done'
 }
-case 'apps':{let current=await setupInstallRequest(epoch,'/setup/state');setupRenderStateReply(current);await setupWatching(()=>setupDriveApproved(current,true));current=await setupInstallRequest(epoch,'/setup/state');setupRenderStateReply(current);const components=current.components||[],rows=components.filter(row=>row.id!==setupChecked().component);const stuck=rows.find(row=>row.effect&&['failed','uncertain'].includes(row.effect.phase));if(stuck)throw Error('package '+stuck.id+' stopped: '+String(stuck.effect.reason||stuck.effect.phase));if(components.length&&rows.every(row=>row.effect&&(row.effect.phase==='installed'||row.effect.phase==='removed'||row.effect.removing)))return 'done';return 'waiting'}
+case 'apps':{let current=await setupInstallRequest(epoch,'/setup/state');setupRenderStateReply(current);await setupWatching(()=>setupDriveApproved(current,true));current=await setupInstallRequest(epoch,'/setup/state');setupRenderStateReply(current);const components=current.components||[],rows=components;const stuck=rows.find(row=>row.effect&&['failed','uncertain'].includes(row.effect.phase));if(stuck)throw Error('package '+stuck.id+' stopped: '+String(stuck.effect.reason||stuck.effect.phase));if(components.length&&rows.every(row=>row.effect&&(row.effect.phase==='installed'||row.effect.phase==='removed'||row.effect.removing)))return 'done';return 'waiting'}
 case 'model':{const starter=setupPageEngines(state).starter,engine=setupInstallModelEngine||starter,bound=engine===starter?{}:{engine},url=setupPictureModelURL(bound.engine),targets=setupPictureTargets(record);
- if(engine===setupChecked().id&&setupCheckedBlocked(setupLastState||state))return 'done';
  let reply=await setupInstallRequest(epoch,url);setupModelState=reply;let waiting=false;
  const st=id=>{
   const status=setupModelStatus(id,reply)||{};
@@ -804,7 +773,6 @@ async function setupInstallDrive(){if(setupInstallBusy||!setupInstallRecord)retu
  if(stepOutcome.notReady){setupEndWork();setupResult={sentence:stepOutcome.notReady,state:'idle'};setupDraw();return}
  if(stepOutcome.checkFailed){setupFailed('model:'+stepOutcome.model,setupCheckLine,stepOutcome.checkFailed,'picture-check');return}
  setupDraw();if(stepOutcome!=='done'){try{setupLastState=await setupInstallRequest(epoch,'/setup/state')}catch(e){if(e===setupInstallCancelled)throw e}const progress=setupProgress();if(setupInstallWaiting.step!==step||setupInstallWaiting.progress!==progress||setupActionsRunning())setupInstallWaiting={step,since:Date.now(),progress};if(Date.now()-setupInstallWaiting.since>=setupStallMs){setupFailed(setupStepRow(step,setupLastState),setupStallSentence(step),'step '+step+' showed no change: '+progress,'stalled');return}setupDraw();if(!setupInstallTimer)setupInstallTimer=setTimeout(()=>{setupInstallTimer=0;setupInstallDrive()},3000);return}}
- if(setupCheckedBlocked(setupLastState||state)){setupEndWork();setupResult={sentence:setupChecked().title+" isn't ready.",state:'idle'};setupDraw();return}
  await setupSucceeded()}catch(e){if(e===setupInstallCancelled||epoch!==setupInstallEpoch)return;setupFailed(setupStepRow(failedStep,setupLastState),setupStepSentences[failedStep]||setupStepSentences.apps,'step '+failedStep+': '+String(e&&e.message||e),undefined,e&&e.cause)}finally{setupInstallBusy=false}}
 // setupReadStopped finds an approved, uncancelled install that has not
 // finished, approved under this release's catalogue or an earlier one. Opening the page starts nothing (owner, 2026-11-09): its rows
@@ -842,15 +810,17 @@ function setupReadUnrecorded(reply,earlier){const plan=reply.plan||{},selected=p
 // continue.
 // setupRecoverRows resumes each package from its recorded phase: a failed
 // download or an uncertain install is retried, an interrupted one
-// recovered. False when downloads are unavailable; the row then says so.
+// recovered. A row whose package the catalogue does not list is left alone.
+// False when downloads are unavailable; the row then says so.
 async function setupRecoverRows(){
  await setupSettleRemovals();
  const state=await call('/setup/state');
+ const listed=new Set(((state.catalog||{}).components||[]).map(c=>c.id));
  for(const row of state.components||[]){
-  if(row.id===setupChecked().component)continue;
+  if(!listed.has(row.id))continue;
   const effect=row.effect||{}, phase=effect.phase;
   const earlier=!state.current_catalog&&['requested','installing','uncertain','staged','checked'].includes(phase);
-  const retry=phase==='failed'||phase==='uncertain'||(row.id==='pytorch-engine'&&phase==='staged'&&effect.component_root_key);
+  const retry=phase==='failed'||phase==='uncertain'||(setupStagedComponents.includes(row.id)&&phase==='staged'&&effect.component_root_key);
   const path=earlier||phase==='installing'?'/setup/recover':retry?'/setup/retry':'';
   setupReuseRefusals.delete(row.id);
   if(!path||!state.plan||!(state.approved||earlier))continue;

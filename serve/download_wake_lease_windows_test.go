@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-identity/listen"
-	resclient "github.com/openabstractions/abstraction-resource/go/client"
+	resclient "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 )
 
@@ -18,8 +18,7 @@ import (
 const awakeClientEnv = "OA_TEST_AWAKE_CLIENT"
 
 func awakeClientMain(endpoint string) int {
-	table := resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
-	got, err := table.Acquire(resourceservice.ResourceAwake, 1, 0)
+	got, err := resclient.NewLeasesClient(listen.FrameClient{Endpoint: endpoint}).Acquire(resourceservice.ResourceAwake, 1, 0)
 	if err != nil {
 		fmt.Println("error", err)
 		return 0

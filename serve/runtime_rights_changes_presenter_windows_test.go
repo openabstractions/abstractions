@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -17,10 +16,7 @@ import (
 // completes the effect of the person's answer, and makes no other edit.
 func TestPresenterOnlyAnswersAndCompletes(t *testing.T) {
 	c, r := changeGateUnit(t, true)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	held, err := openPanelImage(context.Background(), fileid.Self, exe, fileid.FollowLocalLinks)
 	if err != nil {
 		t.Fatal(err)

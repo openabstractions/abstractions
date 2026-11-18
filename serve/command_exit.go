@@ -8,9 +8,6 @@ import (
 	"strings"
 )
 
-// The runtime (main.go) and the setup program (setup_main.go) are two links
-// of this one package and end a command the same way.
-
 // complain writes a last diagnostic ahead of an exit status that already
 // reports the failure; it is where a failed diagnostic write ends. Inside a
 // runtime whose store is open it is a WARN record of the runtime

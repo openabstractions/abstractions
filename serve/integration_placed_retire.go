@@ -19,6 +19,7 @@ func (h *applicationsHost) retirePlacedCopy(ctx context.Context, name string) {
 	if !ok {
 		return
 	}
+	h.retireReplacedProducts(ctx, entry)
 	err := retirePlaced(ctx, entry.Name, h.directory.placedEnrollment)
 	if err != nil {
 		log.Printf("applications: %s: the earlier helper copy stays: %v", name, err)

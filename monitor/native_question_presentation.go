@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"errors"
 	"strings"
 
@@ -26,7 +28,7 @@ func catalogueQuestionFamily(key string) nativeQuestionFamily {
 
 // Retained catalogue bodies enter the same family selection as every native
 // question. Missing content leaves no prompt or options to present.
-func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher trayPublisher, retained *askclient.CatalogueContent) (trayQuestionPresentation, bool) {
+func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher trayPublisher, retained *asksapi.CatalogueContent) (trayQuestionPresentation, bool) {
 	if record.Key == asks.ProgramReviewKey {
 		if retained == nil || catalogueQuestionFamily(record.Key) != nativeQuestionConsent {
 			return trayQuestionPresentation{}, true
@@ -37,6 +39,7 @@ func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher tr
 		}
 		title, instruction, details, err := asks.ProgramReviewPresentation(retained.Slots)
 		unsigned := len(facts.Targets) == 1 && facts.Targets[0].Cause == asks.ProgramReviewUnsignedChanged
+		first := asks.ProgramReviewFirstOnly(facts)
 		// A queued unsigned review may still have the previous catalogue body.
 		legacyUnsignedBody := unsigned && record.Text == "Use it only if you updated it yourself."
 		if err != nil || instruction != record.Text && !legacyUnsignedBody {
@@ -77,6 +80,9 @@ func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher tr
 				case "repair":
 					choice.Label = "Repair"
 				}
+				if first && want == "keep" {
+					choice.Label = "Allow"
+				}
 				if unsigned {
 					switch want {
 					case "keep":
@@ -109,6 +115,9 @@ func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher tr
 		}
 		view := consentDisplayView(trayQuestionPresentation{presentation: nativeQuestionConsent, panelOnly: panelOnly, Title: popupTitle, Instruction: title, Content: instruction, Details: details, Choices: ordered, Default: "not_now", Dismiss: "not_now", Level: promptLevelBlue}, publisher)
 		view.Permission.Publisher = ""
+		if first && len(facts.Targets) == 1 && facts.Targets[0].Title != "" {
+			view = firstProgramQuestionSender(view, facts.Targets[0])
+		}
 		return view, true
 	}
 	if record.Key != asks.SetupModelsKey {
@@ -158,4 +167,21 @@ func selectNativeQuestionPresentation(prompt trayQuestionPresentation) (nativeQu
 	default:
 		return nativeQuestionSelection{}, errors.New("native question: presentation family is missing or invalid")
 	}
+}
+
+// firstProgramQuestionSender makes the program a first question asks about
+// its sender: its title and icon head the window, and the publisher line is
+// its own: "Publisher not verified." inline for an unverified program, the
+// verified signer in the details.
+func firstProgramQuestionSender(view trayQuestionPresentation, target asks.ProgramReviewTarget) trayQuestionPresentation {
+	publisher := trayPublisher{Subject: target.Publisher, Trusted: target.Publisher != ""}
+	view.Level = promptLevelFor(promptEvidence{Program: target.Program, Publisher: publisher})
+	view.Title = target.Title
+	view.Permission.Requester = target.Title
+	view.Permission.RequesterProgram = permissionIconProgram("", target.Program, publisher)
+	view.IconProgram = view.Permission.RequesterProgram
+	view.Permission.Publisher = promptPublisherSummary(publisher)
+	view.Details = promptPublisherDetail(publisher) + "\n" + view.Details
+	view.Permission.Details = view.Details
+	return view
 }

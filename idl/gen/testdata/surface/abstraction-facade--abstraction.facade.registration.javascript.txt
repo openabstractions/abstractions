@@ -24,6 +24,8 @@ enum IdentityEvidence
   None
   Program
   Remote
+class ListRefusal
+class ListRestart
 enum Outcome
   Applied
   Page
@@ -64,6 +66,9 @@ class RegistryV3Client
   observe(cursor, waitMs)
   declareOffers(provider, offers)
   listOffers(cursor)
+  listOffersPages()
+  listOffersItems()
+  listOffersAll()
 object RegistryV3Service {wireName, Client}
 class ServiceError
 enum ServiceErrorCode
@@ -122,6 +127,7 @@ function decodeNetworkRequirement(data)
 function decodeOfferFile(data)
 function decodeOfferOption(data)
 function decodeOfferResources(data)
+function decodeOfferTiming(data)
 function decodeOffersPage(data)
 function decodePage(data)
 function decodePanelDeclaration(data)
@@ -130,6 +136,7 @@ function decodePanelManifest(data)
 function decodePanelPane(data)
 function decodePanelSection(data)
 function decodeProducerCheck(data)
+function decodeProgramDownload(data)
 function decodeProviderFacet(data)
 function decodeProviderOffers(data)
 function decodePublisher(data)
@@ -171,6 +178,7 @@ function encodeNetworkRequirement(v)
 function encodeOfferFile(v)
 function encodeOfferOption(v)
 function encodeOfferResources(v)
+function encodeOfferTiming(v)
 function encodeOffersPage(v)
 function encodePage(v)
 function encodePanelDeclaration(v)
@@ -179,6 +187,7 @@ function encodePanelManifest(v)
 function encodePanelPane(v)
 function encodePanelSection(v)
 function encodeProducerCheck(v)
+function encodeProgramDownload(v)
 function encodeProviderFacet(v)
 function encodeProviderOffers(v)
 function encodePublisher(v)
@@ -207,8 +216,11 @@ function newAgentHost()
   packageFamily
   bundleId
   programs
+  otherNames
 function newAgentWake()
   limitsHostTools
+  statesTurnStart
+  stopsTurn
 function newApplicationFacet()
   name
   manifest
@@ -220,6 +232,7 @@ function newApplicationReading()
 function newBoxDeclaration()
   widenings
   host
+  hostDownload
 function newBoxWidening()
   kind
   reason
@@ -289,6 +302,9 @@ function newModelOffer()
   sizes
   resources
   options
+  maxContext
+  baseModel
+  timings
 function newModelOffers()
   offers
 function newModelRecipe()
@@ -313,6 +329,12 @@ function newOfferOption()
 function newOfferResources()
   base
   peak
+  kvBytesPerToken
+  conversationSlots
+function newOfferTiming()
+  size
+  frames
+  seconds
 function newOffersPage()
   outcome
   providers
@@ -359,6 +381,11 @@ function newProducerCheck()
   state
   reason
   checked
+function newProgramDownload()
+  url
+  sha256
+  size
+  member
 function newProviderFacet()
   name
   arguments

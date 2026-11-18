@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -54,8 +55,8 @@ func TestStorageHelpAndArguments(t *testing.T) {
 	// request: it names what is missing and exits usage, not help's exit 0.
 	var out, diagnostics bytes.Buffer
 	err := storageCommand(nil, &out, &diagnostics)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUsage {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 		t.Fatalf("no arguments: err = %v, want *exitError{exitUsage}", err)
 	}
 	if out.Len() != 0 {

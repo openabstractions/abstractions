@@ -13,7 +13,7 @@ import "net/http"
 // says so when that question is open. The page has no popup of its own.
 // With a download archive set, a model row also offers Copy to archive and,
 // once the archive's copy is verified, Remove from this PC (m-2).
-var storagePage = oaPageHead("storage", "Storage", "Space apps and models use on this device.") +
+var storagePage = oaPageHead("storage", "Storage", "Space apps and models use on this PC.") +
 	runtimeGroup(oaGroup("storage-disk", "This disk", "",
 		oaStatus("storage-disk-status"),
 		`<div class="oa-row"><div class="oa-row-text"><span class="oa-row-label">Free space</span><span class="oa-row-caption" id="storage-volume"></span></div><span class="oa-row-control" id="storage-free-size">…</span></div>`,

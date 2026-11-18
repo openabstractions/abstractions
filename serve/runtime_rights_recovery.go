@@ -68,6 +68,9 @@ func startInferenceRightsRecovery(rights *runtimeRights, bindings *runtimeHostBi
 					r.signal()
 					if readable {
 						bindings.requestRightsRecovery()
+						if bindings != nil {
+							bindings.signalRules()
+						}
 					}
 				}
 			}
@@ -184,6 +187,10 @@ func (r *inferenceRightsRecovery) decide(ctx context.Context, c *runtimeCredenti
 			wait = r.selectedDecision(ctx, host)
 		}
 	}
+	if wait != nil {
+		// The request waits for Rights and binding changes itself.
+		ctx = context.WithValue(ctx, rightsWaitOwnedKey{}, struct{}{})
+	}
 	word, err := c.decideInference(ctx, subject, action, resource)
 	if wait != nil && err == nil && word == rwire.DecisionOutcomeUnavailable.String() {
 		if r.bindings != nil && r.bindings.damagePending(host) {
@@ -207,6 +214,9 @@ func (r *inferenceRightsRecovery) standing(ctx context.Context, c *runtimeCreden
 	var wait *inferenceRightsWait
 	if credential == "" {
 		wait = r.selectedDecision(ctx, host)
+	}
+	if wait != nil {
+		ctx = context.WithValue(ctx, rightsWaitOwnedKey{}, struct{}{})
 	}
 	refusal, err := c.standingInference(ctx, subject, host, credential)
 	if wait != nil && err != nil {

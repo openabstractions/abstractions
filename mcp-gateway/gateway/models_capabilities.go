@@ -12,7 +12,7 @@ import (
 // capabilities), prefixed by its host: "local" on this machine, else the
 // hosted provider's name. A fact no source states is left out.
 //
-//	local qwen3.6-35b-a3b: chat · in text+image · tools · 256k (served 32k) · reasoning none, low, medium, high (budget, default medium) · ext llama.cpp/enable_thinking
+//	local tiny-7b: chat · in text+image · tools · 256k (served 32k) · reasoning none, low, medium, high (budget, default medium) · ext <engine>/enable_thinking
 func capabilityLine(a routerwire.Alias) string {
 	host := "local"
 	if a.Hosted {

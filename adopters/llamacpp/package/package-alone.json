@@ -1,0 +1,38 @@
+{
+  "comment": "What this engine package ships, for release/preview.py --package: the provider source and manifest, which package/pack.py builds into the package root. The installed core's engine catalogue pins some files by SHA-256; a repair to one of them takes the whole update. The lane's check is one chat turn with a small staged model, answered before and after the package goes in.",
+  "package": "llamacpp",
+  "short": "llamacpp",
+  "build": "engine-root",
+  "engine": "llamacpp",
+  "ships": [
+    {
+      "source": "adopters/llamacpp/go.mod"
+    },
+    {
+      "source": "adopters/llamacpp/cmd/"
+    },
+    {
+      "source": "adopters/llamacpp/manifest/"
+    },
+    {
+      "source": "adopters/llamacpp/manifest.go"
+    },
+    {
+      "source": "adopters/llamacpp/words.go"
+    },
+    {
+      "source": "adopters/llamacpp/engineargs.go"
+    },
+    {
+      "source": "adopters/llamacpp/engineprofile.json"
+    }
+  ],
+  "pinned_by": [
+    "openabstractions-flat/abstraction-provider-modelhost/go/reviewed/engine_catalog.json"
+  ],
+  "lane": {
+    "start": [],
+    "check": "chat-turn",
+    "engine": "llamacpp"
+  }
+}

@@ -172,7 +172,7 @@ func TestApplicationV3GatewayCommandCallSimpleShape(t *testing.T) {
 		t.Fatalf("commit in a named context: %+v sent %+v", got, inv)
 	}
 
-	got = a.call(t, next(), appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`, Context: "gone"})
+	got = a.call(t, next(), appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`, Context: "gone", ExpectedRevision: "r4"})
 	if got.Outcome != appmodel.CommandOutcomeNotFound || got.Reason != "context:gone" {
 		t.Fatalf("unknown context: %+v", got)
 	}
@@ -198,7 +198,7 @@ func TestApplicationV3GatewayCommandCallNamesTheField(t *testing.T) {
 		{"workflow.run", `{"workflow":"w","inputs":{"seed":"x"}}`, "field:inputs.seed:type"},
 		{"workflow.list", `[]`, "field:$:type"},
 	} {
-		got := a.call(t, receiptKey(400+i, time.Now()), appmodel.GatewayCall{Tool: c.tool, Arguments: appmodel.Raw(c.arguments), IdempotencyKey: "k"})
+		got := a.call(t, receiptKey(400+i, time.Now()), appmodel.GatewayCall{Tool: c.tool, Arguments: appmodel.Raw(c.arguments), IdempotencyKey: "k", ExpectedRevision: "r1"})
 		if got.Outcome != appmodel.CommandOutcomeInvalid || got.Reason != c.reason || got.IdempotencyKey != "k" {
 			t.Errorf("%s %s: %+v, want invalid %s", c.tool, c.arguments, got, c.reason)
 		}
@@ -220,7 +220,7 @@ func TestApplicationV3GatewayDispatchesHostConnect(t *testing.T) {
 			Name: "host.connect", Class: appmodel.CommandClassCommit, Title: "Connect", InputSchema: hostInput, OutputSchema: `{}`, Targets: []string{"host"},
 		})
 	}
-	connect := appmodel.GatewayCall{Tool: "host.connect", Arguments: `{"host":"host-0123456789abcdef"}`, IdempotencyKey: "connect-first"}
+	connect := appmodel.GatewayCall{Tool: "host.connect", Arguments: `{"host":"host-0123456789abcdef"}`, IdempotencyKey: "connect-first", ExpectedRevision: "r1"}
 
 	t.Run("agent with Commit", func(t *testing.T) {
 		a := newCommandCallApp(t)
@@ -255,31 +255,54 @@ func TestApplicationV3GatewayDispatchesHostConnect(t *testing.T) {
 	})
 }
 
-// [FAC-M32] A stale answer applied nothing: the gateway reads the context's
-// new epoch once and resends with the same key; a second stale answer stands.
-func TestApplicationV3GatewayCommandCallRefreshesStaleOnce(t *testing.T) {
+// [FAC-M32] A stale answer applied nothing, and it is the call's answer: the
+// gateway sends the call once and never again at a revision it read itself.
+func TestApplicationV3GatewayCommandCallSendsStaleOnce(t *testing.T) {
 	a := newCommandCallApp(t)
 	a.mu.Lock()
 	a.stale = 1
 	a.mu.Unlock()
-	call := appmodel.GatewayCall{Tool: "workflow.list", Arguments: `{"source":"saved"}`}
+	call := appmodel.GatewayCall{Tool: "workflow.list", Arguments: `{"source":"saved"}`, IdempotencyKey: "list-1"}
 	got := a.call(t, receiptKey(500, time.Now()), call)
 	sent := a.sent()
-	if got.Outcome != appmodel.CommandOutcomeApplied || len(sent) != 2 ||
-		sent[0].invocation.Context.Context != "view" || sent[1].invocation.Context.Context != "view" ||
-		sent[0].invocation.Context.Epoch != "e1" || sent[1].invocation.Context.Epoch != "e3" ||
-		sent[0].invocation.ExpectedRevision != "r1" || sent[1].invocation.ExpectedRevision != "r2" ||
-		sent[0].tool != call.Tool || sent[1].tool != call.Tool ||
-		sent[0].invocation.Arguments != call.Arguments || sent[1].invocation.Arguments != call.Arguments ||
-		sent[0].invocation.IdempotencyKey != sent[1].invocation.IdempotencyKey || got.IdempotencyKey != sent[0].invocation.IdempotencyKey {
-		t.Fatalf("stale refresh: %+v sent %+v", got, sent)
+	if got.Outcome != appmodel.CommandOutcomeStale || len(sent) != 1 || got.IdempotencyKey != "list-1" ||
+		sent[0].invocation.ExpectedRevision != "r1" || sent[0].invocation.Context.Context != "view" {
+		t.Fatalf("stale answer: %+v sent %+v", got, sent)
+	}
+}
+
+// [FAC-M32] A change filled at the gateway's revision is sent once, and a
+// kept agent's change at the revision it read reads stale once: its stale
+// answer stands and nothing is applied at a revision the caller never read.
+// A fresh read then applies it, and an applied answer replays without a
+// second effect.
+func TestApplicationV3GatewayCommandCallSendsAStaleCommitOnce(t *testing.T) {
+	a := newCommandCallApp(t)
+	// Every change class takes the commit's path, which the calls below
+	// follow end to end.
+	for class, once := range map[appmodel.CommandClass]bool{appmodel.CommandClassCommit: true, appmodel.CommandClassDestroy: true, appmodel.CommandClassEdit: true,
+		appmodel.CommandClassSpend: true, appmodel.CommandClassSend: true, appmodel.CommandClassRead: false, appmodel.CommandClassPropose: false} {
+		if got := applicationV3SentOnce(applicationV3Invocation{class: class, mode: appmodel.InvokeModeApply}, appmodel.GatewayCall{}); got != once {
+			t.Fatalf("%s sent once: %v", class, got)
+		}
 	}
 	a.mu.Lock()
-	a.stale = 2
+	a.stale = 1
 	a.mu.Unlock()
-	got = a.call(t, receiptKey(501, time.Now()), appmodel.GatewayCall{Tool: "workflow.list", Arguments: `{}`, IdempotencyKey: "list-2"})
-	if sent = a.sent(); got.Outcome != appmodel.CommandOutcomeStale || len(sent) != 4 || got.IdempotencyKey != "list-2" {
-		t.Fatalf("second stale answer: %+v sent %d", got, len(sent))
+	call := appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`, IdempotencyKey: "workflow.run-1", ExpectedRevision: "r1"}
+	got := a.call(t, receiptKey(503, time.Now()), call)
+	if sent := a.sent(); got.Outcome != appmodel.CommandOutcomeStale || len(sent) != 1 {
+		t.Fatalf("workflow.run stale: %+v sent %+v", got, sent)
+	}
+	call.ExpectedRevision, call.IdempotencyKey = "r2", "workflow.run-2"
+	outer := receiptKey(504, time.Now())
+	again := a.call(t, outer, call)
+	sent := a.sent()
+	if again.Outcome != appmodel.CommandOutcomeApplied || len(sent) != 2 || sent[1].invocation.ExpectedRevision != "r2" {
+		t.Fatalf("workflow.run after a fresh read: %+v sent %+v", again, sent)
+	}
+	if replay := a.call(t, outer, call); replay.Outcome != appmodel.CommandOutcomeApplied || len(a.sent()) != 2 {
+		t.Fatalf("workflow.run replay: %+v sent %d", replay, len(a.sent()))
 	}
 }
 
@@ -309,13 +332,13 @@ func TestApplicationV3GatewayCommandCallKeysReplay(t *testing.T) {
 		t.Fatalf("supplied key replay: %+v %+v sent %d", first, again, len(a.sent()))
 	}
 	outer = receiptKey(601, time.Now())
-	first = a.call(t, outer, appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`})
-	again = a.call(t, outer, appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`})
+	first = a.call(t, outer, appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`, ExpectedRevision: "r1"})
+	again = a.call(t, outer, appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`, ExpectedRevision: "r1"})
 	if !generatedKey.MatchString(first.IdempotencyKey) || again.IdempotencyKey != first.IdempotencyKey || len(a.sent()) != 2 {
 		t.Fatalf("generated key replay: %q %q sent %d", first.IdempotencyKey, again.IdempotencyKey, len(a.sent()))
 	}
 	// Two identical calls under different outer keys are two calls.
-	other := a.call(t, receiptKey(602, time.Now()), appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`})
+	other := a.call(t, receiptKey(602, time.Now()), appmodel.GatewayCall{Tool: "workflow.run", Arguments: `{"workflow":"w"}`, ExpectedRevision: "r1"})
 	if other.IdempotencyKey == first.IdempotencyKey || len(a.sent()) != 3 {
 		t.Fatalf("identical arguments shared a key: %q", other.IdempotencyKey)
 	}

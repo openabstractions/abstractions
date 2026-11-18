@@ -52,7 +52,8 @@ function Read-Owned {
 function Matching-Process($Item) {
     $native = Get-CimInstance Win32_Process -Filter "ProcessId=$($Item.pid)" -ErrorAction SilentlyContinue
     if (-not $native) { return $null }
-    if ($native.ExecutablePath -ne $Item.exe -or $native.CreationDate.ToUniversalTime().ToString('o') -ne $Item.created) {
+    # The record holds this same WMI ExecutablePath, byte for byte.
+    if ($native.ExecutablePath -cne $Item.exe -or $native.CreationDate.ToUniversalTime().ToString('o') -ne $Item.created) {
         throw "PID $($Item.pid) has different ownership; preserved."
     }
     return $native

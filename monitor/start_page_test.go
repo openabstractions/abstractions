@@ -141,7 +141,7 @@ func TestLandingWithNoSetupChosenIsApps(t *testing.T) {
 // an application registered (SPEC §4).
 func TestLandingWithUnfinishedSetupIsGetStarted(t *testing.T) {
 	journal := emptyJournal(t)
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.OpenCode})
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,13 +221,13 @@ func TestAgentStartPageRefusesAnUnknownApplicationBeforeBinding(t *testing.T) {
 	}
 	server.Close()
 	listener.Close()
-	if u, err := url.Parse(rawURL); err != nil || u.Path != "/app/opencode/agent" {
+	if u, err := url.Parse(rawURL); err != nil || u.Path != "/app/opencode" {
 		t.Fatalf("registered application start URL %q: %v", rawURL, err)
 	}
 
 	directory.outcome = fwire.ApplicationOutcomeUnavailable
 	run, err := newPanelRun(t.Context(), "agent:not-registered")
-	if err != nil || run.start.path != "/app/not-registered/agent" {
+	if err != nil || run.start.path != "/app/not-registered" {
 		t.Fatalf("an unavailable directory refused the page: %v", err)
 	}
 }

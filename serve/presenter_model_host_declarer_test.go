@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -57,7 +60,7 @@ func newPresenterFixtureFrom(t *testing.T, place func(path string) error) presen
 	f.p.admittedOperator = func(component, program string) bool {
 		switch component {
 		case "oa:panel":
-			return samePrograms(program, panel)
+			return oasetup.SamePrograms(program, panel)
 		case "oa:presenter":
 			return f.r.matchesPresenter(context.Background(), fileid.Self, program, fileid.RefuseLinks)
 		}
@@ -74,7 +77,29 @@ func newPresenterFixtureFrom(t *testing.T, place func(path string) error) presen
 	if err := f.r.policy.Set(rwire.Subject{Account: f.r.owner, Program: presenter}, ActionProviderManage, "account", true); err != nil {
 		t.Fatal(err)
 	}
-	return presenterFixture{declarerFixture: f, changes: changes, presenter: presenter}
+	pf := presenterFixture{declarerFixture: f, changes: changes, presenter: presenter}
+	pf.earlierResidencyLine(t)
+	return pf
+}
+
+// earlierResidencyLine writes the registry line model residency carries
+// from an earlier release, declared from the command line. residencyd sits
+// in the tools folder, where the installation declares residency itself
+// while no registry line shadows it; the Presenter's edits replace this line.
+func (f presenterFixture) earlierResidencyLine(t *testing.T) {
+	t.Helper()
+	if err := os.MkdirAll(f.p.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := providerFile{Version: providerFileVersion, Declaration: declarationOf(presenterResidency(f)), DeclaredBy: f.r.operators[0]}
+	line.Declaration.Arguments = []string{"serve", "--endpoint", "{endpoint}", "--earlier"}
+	raw, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.p.dir, product.Residency+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // edit declares d as the Presenter, replacing a declaration of its name.
@@ -109,31 +134,27 @@ func presenterResidency(f presenterFixture) wire.Declaration {
 		Contracts: []string{storageLoan}, Resources: []string{"card:0"}, Models: []string{}, Activation: wire.ActivationOnDemand}
 }
 
-// RULING-2026-12-06-presenter-declarer item 1: the Presenter's start duty
-// declares the hosted chat models again after an upgrade, residency first,
-// then modelhost. Preview 0.9.0-preview.20261206.2's upgrade from 0.8.1 got
-// "forbidden pending:<id>" for residency, because only oa:panel could
-// declare it. The admitted Presenter now declares both at once with product
-// standing; its pytorch-image still waits for the person, and that question
-// names it "OpenAbstractions" (item 4).
-func TestPresenterRedeclaresTheModelHostWithStanding(t *testing.T) {
+// The Presenter's start duty declares residency with product standing. The
+// model host program and pytorch-image from the Presenter wait for the
+// person, and that question names it "OpenAbstractions".
+func TestPresenterRedeclaresResidencyWithStanding(t *testing.T) {
 	f := newPresenterFixture(t)
-	modelhost := setupDeclaration(product.ModelHost, f.program("modelhostd.exe"), t.TempDir())
-	modelhost.Contracts = []string{inference.Contract}
-	for _, d := range []wire.Declaration{presenterResidency(f), modelhost} {
-		if change := f.edit(t, d); change.Outcome != wire.DeclarationEditOutcomeApplied {
-			t.Fatalf("the Presenter's %s: %+v", d.Name, change)
-		}
-		standing, file := f.listed(t, d.Name)
-		if standing != wire.ProductStandingProduct || f.p.declarerComponent(file) != "oa:presenter" {
-			t.Fatalf("the Presenter's %s reads %v, declarer %q", d.Name, standing, f.p.declarerComponent(file))
-		}
+	residency := presenterResidency(f)
+	if change := f.edit(t, residency); change.Outcome != wire.DeclarationEditOutcomeApplied {
+		t.Fatalf("the Presenter's residency: %+v", change)
+	}
+	standing, file := f.listed(t, residency.Name)
+	if standing != wire.ProductStandingProduct || f.p.declarerComponent(file) != "oa:presenter" {
+		t.Fatalf("the Presenter's residency reads %v, declarer %q", standing, f.p.declarerComponent(file))
 	}
 
 	_, revision, err := f.p.read()
 	if err != nil {
 		t.Fatal(err)
 	}
+	modelhost := setupDeclaration(product.ModelHost, f.program("modelhostd.exe"), t.TempDir())
+	modelhost.Contracts = []string{inference.Contract}
+	f.waits(t, "the Presenter's modelhost", f.edit(t, modelhost), revision)
 	pytorch := setupDeclaration(product.Diffusers, f.program("pytorchd.exe"), t.TempDir())
 	f.waits(t, "the Presenter's pytorch-image", f.edit(t, pytorch), revision)
 	by := rwire.Subject{Account: f.r.owner, Program: f.presenter}

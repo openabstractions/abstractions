@@ -2,13 +2,12 @@ package main
 
 import (
 	"context"
-	"errors"
-	"log"
+	"log/slog"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
-	"sync"
+
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 
@@ -19,19 +18,19 @@ import (
 
 // An integration is an agent OpenAbstractions connects: each agent of the
 // connector roster (nativecli.AgentApplicationBases). Catalog lists every one
-// it can offer and Apps lists the ones on this computer and connected, each
+// it can offer and Apps lists the ones on this PC and connected, each
 // as one row of the same shape: name, caption and a state button. Each
 // button runs the flow its integration already has: the declared desktop
 // app's integration package step, the agent connection pages, and the
 // publisher's download page where OpenAbstractions installs nothing itself.
 // An agent with no download page here is installed by its own installer
-// and has a row once it is on this computer (ruling 2026-11-28
+// and has a row once it is on this PC (ruling 2026-11-28
 // adopters-declared-only 1.6).
 type setupIntegration struct {
 	ID      string `json:"id"`
 	Title   string `json:"title"`
 	Caption string `json:"caption"`
-	// State names the button: "get" when it is not on this computer,
+	// State names the button: "get" when it is not on this PC,
 	// "connect" when it is and is not connected, "open" when connected and
 	// OpenAbstractions can open it, else "manage".
 	State     string `json:"state"`
@@ -54,57 +53,43 @@ type setupIntegration struct {
 	Attention string `json:"attention,omitempty"`
 }
 
-// integrationDownloads are the publishers' download pages. The Panel can
-// find the vendor programs and leaves installation to the publisher.
-var integrationDownloads = map[setup.AgentParty]string{
-	setup.AgentClaude: "https://claude.com/download",
-	setup.AgentCodex:  "https://chatgpt.com/download/",
-}
-
-var integrationAgentPresent = nativecli.AgentProgramPresent
-
-// integrationEnrolledImage holds the party's enrolled OpenAbstractions
-// connector, the connection the agent pages save; the caller closes it. A
-// read that fails counts as not connected and writes a log line.
-var integrationEnrolledImage = func(ctx context.Context, party setup.AgentParty) (agentImage, bool) {
-	image, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party)
+// integrationAgentPresent reports whether the party's agent program is on
+// this PC, from the agent_host its list entry copies from the
+// integration's Panel manifest. An unread list or an entry without one
+// finds nothing and writes one log line.
+var integrationAgentPresent = func(ctx context.Context, party string) bool {
+	list, _, err := readAppCatalog()
 	if err != nil {
-		noteIntegrationReadFailure(ctx, party, err)
-		return nil, false
+		slog.Warn("integrations: the list of apps is not read; {app} shows as not found: {cause}", "component", "setup", "app", party, "cause", err)
+		return false
 	}
-	agentReadBlocked.Delete(string(party))
-	return image, true
+	for _, e := range list.Entries {
+		if e.Application == party && e.AgentHost != nil {
+			return nativecli.AgentHostPresent(ctx, party, e.AgentHost.declaration())
+		}
+	}
+	slog.Info("integrations: the list of apps has no agent_host for {app}; it shows as not found", "component", "setup", "app", party)
+	return false
 }
-
-// noteIntegrationReadFailure keeps the setup sentence of a failed enrolled
-// connector read for the party's row. A party that was never connected on
-// this account reads as not connected with no attention: after an upgrade
-// the connector folder holds an earlier agent's image, and the other agents'
-// images are simply absent.
-func noteIntegrationReadFailure(ctx context.Context, party setup.AgentParty, err error) {
-	if ctx.Err() != nil {
-		return
-	}
-	if errors.Is(err, setup.ErrAgentNotConnected) {
-		agentReadBlocked.Delete(string(party))
-		return
-	}
-	agentReadBlocked.Store(string(party), agentSetupBlocker(err, product.AgentConnectionTitle(string(party))))
-	if !errors.Is(err, os.ErrNotExist) {
-		log.Printf("setup: %s connection could not be read: %v", product.AgentConnectionTitle(string(party)), err)
-	}
-}
-
-// agentReadBlocked keeps, by party, the setup sentence of the last failed
-// read of its enrolled connector: an isolated home or a missing helper.
-var agentReadBlocked sync.Map
 
 // setupIntegrations lists the roster agents' integrations in title order.
-// An app's own integration is the sections its Panel manifest declares.
-func setupIntegrations(ctx context.Context, desktop setupDesktopIntegrationFacts) []setupIntegration {
+// An app's own integration is the sections its Panel manifest declares. Each
+// row's connection is the runtime's answer for the apps the integration
+// registers: the runtime asks each helper whether its app's own settings
+// start it and keeps the answer (ruling 2026-12-19 apps-and-catalog A, I1).
+// Runtime states that do not read leave every installed agent's row reading
+// that it could not be checked, with one log line.
+func setupIntegrations(ctx context.Context) []setupIntegration {
 	var rows []setupIntegration
+	states, err := appStates(ctx)
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("integrations: the runtime's app states are unread; the rows read couldn't check: {cause}", "component", "setup", "cause", err)
+	}
 	for _, base := range integrations.Helpers() {
-		row := agentIntegration(ctx, setup.AgentParty(integrations.NameOf(base)), desktop)
+		row := agentIntegration(ctx, setup.AgentParty(integrations.NameOf(base)), states)
+		if err != nil && row.Installed && !row.Connected && row.Attention == "" {
+			row.Attention, _, _ = appWords(applications.ApplicationConnection{Title: row.Title, State: applications.ConnectionStateCouldntCheck})
+		}
 		if row.Installed || row.Connected || row.Download != "" {
 			rows = append(rows, row)
 		}
@@ -113,36 +98,46 @@ func setupIntegrations(ctx context.Context, desktop setupDesktopIntegrationFacts
 	return rows
 }
 
-// agentIntegration is an agent's row. Its registrations are the names the
-// connection writers use: agentConnectionSetup registers the enrolled
-// connector under agentImageApplication, and the installed desktop app's
-// manifest registers its stock program under the party's name
-// (holdInstalledConnectionHost refuses any other).
-func agentIntegration(ctx context.Context, party setup.AgentParty, desktop setupDesktopIntegrationFacts) setupIntegration {
+// agentIntegration is an agent's row, drawn from the runtime's states of the
+// apps its writers register: the helper under its base name or a versioned
+// name of that base, and the installed desktop app's manifest under the
+// party's name (holdInstalledConnectionHost refuses any other).
+func agentIntegration(ctx context.Context, party setup.AgentParty, states []applications.ApplicationConnection) setupIntegration {
 	base := integrations.HelperOf(string(party))
 	row := setupIntegration{ID: string(party), Title: product.AgentConnectionTitle(string(party)), Caption: "Coding assistant", Page: "/connections/" + string(party),
 		Registrations: []string{base}}
-	if party == setup.AgentClaude {
-		row.Title = "Claude Code"
+	self := party == installedConnection().party
+	if self {
+		row.Registrations = append(row.Registrations, string(party))
 	}
-	if image, ok := integrationEnrolledImage(ctx, party); ok {
-		row.Connected = true
-		if name := agentImageApplication(image, base); name != base {
-			row.Registrations = append(row.Registrations, name)
+	var helper, host []applications.ApplicationConnection
+	for _, state := range states {
+		switch {
+		case integrations.Family(state.Application) == base:
+			helper = append(helper, state)
+			if !slices.Contains(row.Registrations, state.Application) {
+				row.Registrations = append(row.Registrations, state.Application)
+			}
+		case self && state.Application == string(party):
+			host = append(host, state)
 		}
-		//unchecked: the held image was only read; closing it changes nothing
-		_ = image.Close()
 	}
-	if party == installedConnection().party {
-		row.Registrations = append(row.Registrations, string(installedConnection().party))
+	// The publisher's download page from the integration catalogue: the
+	// Panel finds the vendor program and leaves installing it to the
+	// publisher.
+	if e, ok := integrations.Named(string(party)); ok {
+		row.Download = e.Download
 	}
-	row.Download = integrationDownloads[party]
-	row.Installed = row.Connected || (desktop.App == setup.AppID(party) && desktop.Installed) || integrationAgentPresent(ctx, string(party))
-	if !row.Connected {
-		if value, ok := agentReadBlocked.Load(string(party)); ok {
-			row.Attention, _ = value.(string)
-		}
-		row.Attention = firstSentence(row.Attention)
+	// The helper answers whether its app's settings start it; a host that
+	// registered itself answers only while no helper is registered.
+	known := helper
+	if len(known) == 0 {
+		known = host
+	}
+	if state, ok := integrationState(known); ok {
+		followConnection(&row, state)
+	} else {
+		row.Installed = integrationAgentPresent(ctx, string(party))
 	}
 	switch {
 	case row.Connected:
@@ -155,8 +150,44 @@ func agentIntegration(ctx context.Context, party setup.AgentParty, desktop setup
 	return row
 }
 
+// integrationState is the state that speaks for an integration's registered
+// apps: one that needs attention, else a connected one, else the first.
+func integrationState(states []applications.ApplicationConnection) (applications.ApplicationConnection, bool) {
+	if len(states) == 0 {
+		return applications.ApplicationConnection{}, false
+	}
+	for _, state := range states {
+		switch state.State {
+		case applications.ConnectionStateFailed, applications.ConnectionStateCouldntCheck, applications.ConnectionStateNeedsRestart:
+			return state, true
+		}
+	}
+	for _, state := range states {
+		if state.State == applications.ConnectionStateConnected {
+			return state, true
+		}
+	}
+	return states[0], true
+}
+
+// followConnection sets the row to the runtime's state. Connected reads
+// connected. A failed, unchecked or restart-waiting connection reads Needs
+// attention with the Apps page's own line for that state. Connecting, turned
+// off, not turned on and a missing app read not connected; the app's own row
+// then shows the runtime's words for them.
+func followConnection(row *setupIntegration, state applications.ApplicationConnection) {
+	row.Installed = state.State != applications.ConnectionStateAppMissing
+	switch state.State {
+	case applications.ConnectionStateConnected:
+		row.Connected = true
+	case applications.ConnectionStateConnecting, applications.ConnectionStateTurnedOff, applications.ConnectionStateNotTurnedOn, applications.ConnectionStateAppMissing:
+	default:
+		row.Attention, _, _ = appWords(state)
+	}
+}
+
 // setupIntegrationsView is GET /setup/integrations, the Apps page's read.
-// It reads the agents' enrollments only.
+// It reads the runtime's app states.
 func (p *servicePanel) setupIntegrationsView(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET required", http.StatusMethodNotAllowed)
@@ -164,19 +195,7 @@ func (p *servicePanel) setupIntegrationsView(w http.ResponseWriter, r *http.Requ
 	}
 	ctx, cancel := panelCall(r)
 	defer cancel()
-	var desktop setupDesktopIntegrationFacts
-	if journal, err := p.setupJournalForPanel(); err != nil {
-		log.Printf("setup: integrations: the desktop app is unreadable: %v", err)
-	} else {
-		catalog := setupDeclaredCatalog(ctx, journal.Catalog())
-		for _, choice := range catalog.Choices {
-			if official, declared := catalog.OfficialProgram(choice.ID); declared {
-				desktop = setupDesktopIntegrationFacts{App: choice.ID, Installed: desktopProgramPresent(official)}
-				break
-			}
-		}
-	}
 	panelJSON(w, struct {
 		Integrations []setupIntegration `json:"integrations"`
-	}{setupIntegrations(ctx, desktop)})
+	}{setupIntegrations(ctx)})
 }

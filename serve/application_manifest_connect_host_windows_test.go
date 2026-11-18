@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -397,6 +399,66 @@ func TestADeferredChatRuleJoinsItsConnectReceipt(t *testing.T) {
 		if read := fx.r.policy.ReadRule(fx.run.subject, rule[0], rule[1]); read.Outcome != rwire.RuleReadOutcomeUnknown {
 			t.Fatalf("%s after taking the Connect back: %+v", rule[0], read)
 		}
+	}
+}
+
+// joinLineSink records activity lines and, at the line that joins rules to
+// an earlier Connect, whether the chat rule was already in force.
+type joinLineSink struct {
+	mu      sync.Mutex
+	before  func() bool
+	joined  int
+	written bool
+	count   string
+	digest  string
+}
+
+func (s *joinLineSink) Write(r logstore.Record) error {
+	if r.Attrs["oa_event"] != grants.ConnectActivityAddEvent {
+		return nil
+	}
+	written := s.before()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.joined++
+	s.written = s.written || written
+	s.count, s.digest = r.Attrs["count"], r.Attrs[grants.ConnectActivityDigest]
+	return nil
+}
+
+func (s *joinLineSink) Close() error { return nil }
+
+// The rules that join an earlier Connect are in its Undo record before they
+// are written: the joining line is in the activity history while the chat
+// rule is not yet in force.
+func TestRulesJoinTheConnectUndoBeforeTheyAreWritten(t *testing.T) {
+	fx := newDeferredConnect(t,
+		starterRequest(grants.NotificationPostAction, `"account"`),
+		starterRequest(grants.CompleteAction, `"host:modelhost"`),
+	)
+	fx.start(t)
+	app := fx.run.application()
+	ctx, cancel := testWaitContext(t, fx.run.ctx)
+	defer cancel()
+	sink := &joinLineSink{before: func() bool {
+		return fx.r.policy.ReadRule(fx.run.subject, grants.CompleteAction, "host:modelhost").Outcome == rwire.RuleReadOutcomeFound
+	}}
+	fx.r.elevated.mu.Lock()
+	fx.r.elevated.logs = sink
+	fx.r.elevated.mu.Unlock()
+	request := applications.ChangeRequest{Application: app, ExpectedRevision: fx.entry.Revision}
+	if result := fx.gateway.connectManifest(ctx, fx.run.f.panel, request, func() error { return nil }); result.Outcome != applications.ConnectOutcomeApplied {
+		t.Fatalf("Connect before the model host is declared: %+v", result)
+	}
+	fx.declare()
+	fx.awaitChat(t, ctx)
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if sink.joined != 1 || sink.written {
+		t.Fatalf("joining lines %d, the chat rule in force at the line: %v", sink.joined, sink.written)
+	}
+	if sink.count != "1" || sink.digest == "" {
+		t.Fatalf("the joining line counts %q rules with digest %q; want the one chat rule it writes and a digest", sink.count, sink.digest)
 	}
 }
 

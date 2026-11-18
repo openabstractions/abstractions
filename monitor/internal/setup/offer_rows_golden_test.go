@@ -50,7 +50,7 @@ func pyTorchRowsCapture(t *testing.T) []byte {
 	for i, argument := range declaration.Declaration.Arguments {
 		declaration.Declaration.Arguments[i] = filepath.ToSlash(argument)
 	}
-	written, _ := product.EngineDeclaration(string(PyTorch), "TOOLS")
+	written, _ := product.EngineDeclaration(t.Context(), string(PyTorch), "TOOLS")
 	written.Program = filepath.ToSlash(written.Program)
 	encoded, err := json.MarshalIndent(map[string]any{"rows": rows, "image_sets": pyTorchImageSets(),
 		"declaration": declaration, "declaration_written": written}, "", "  ")

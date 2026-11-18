@@ -6,7 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"runtime"
 	"strconv"
 	"strings"
@@ -70,9 +71,9 @@ func (r *runtimeRegistry) registerProgram(ctx context.Context, caller inference.
 	now := registrationTime(d.now())
 	candidate := registration.Registration{Spec: spec, Source: registration.SourceOperator, State: registration.StateEnabled, IdentityEvidence: registration.IdentityEvidenceNone, Accepted: now, Verified: now, Verification: registration.VerificationUnverified, VerificationReason: "identity:none", Applications: []registration.ApplicationReading{}, Described: []registration.ServiceState{}}
 	var image *applicationV3Source
-	var held *heldApplicationManifest
+	var held *oasetup.HeldApplicationManifest
 	if len(spec.Providers) > 0 {
-		if samePrograms(spec.Program, caller.Program) {
+		if oasetup.SamePrograms(spec.Program, caller.Program) {
 			return registration.Change{Outcome: registration.OutcomeInvalid, Reason: "program:self"}
 		}
 		if peer == nil {
@@ -80,7 +81,7 @@ func (r *runtimeRegistry) registerProgram(ctx context.Context, caller inference.
 		}
 		var err error
 		held, err = openRegistryProgramImage(ctx, peer, spec.Program)
-		if errors.Is(err, errApplicationManifestUnsupported) {
+		if errors.Is(err, oasetup.ErrApplicationManifestUnsupported) {
 			return registration.Change{Outcome: registration.OutcomeUnsupported, Reason: "unsupported:not_implemented"}
 		}
 		if err != nil {
@@ -124,7 +125,7 @@ func (r *runtimeRegistry) registerProgram(ctx context.Context, caller inference.
 		}
 	}
 	if image != nil && (takesOfferPin(ctx, candidate.Spec, held.Proof == identity.ProofUnsigned) || runtime.GOOS == "windows" && held.Proof == identity.ProofUnsigned) {
-		pin, err := registryHeldImageSHA256(ctx, held)
+		pin, err := oasetup.RegistryHeldImageSHA256(ctx, held)
 		if err != nil {
 			return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "identity:image"}
 		}
@@ -163,9 +164,63 @@ func (r *runtimeRegistry) registerProgram(ctx context.Context, caller inference.
 	if !open {
 		return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "registration_owner"}
 	}
+	var hostedBefore []hostedModel
+	var recipesBefore []string
+	kept, installed := d.programRecordContext(ctx, candidate.Key)
+	installed = installed && !create && installedRegistration(kept)
+	if installed {
+		hostedBefore = registrationHosted(kept.Spec)
+		recipesBefore = recipeModels(kept.Spec)
+	}
+	// An edit of an installed package's hosted models by the person's
+	// command, the Panel or Setup stands over the runtime's automatic
+	// hosting. Its record is written before the edit, so the inventory pass
+	// the edit wakes reads it; an edit that is not applied takes it back.
+	record := installed && ask && r.providers != nil
+	var prior []modelHostRemoval
+	if record {
+		prior, _, _ = r.providers.modelHostRemovals()
+		r.providers.recordHostingEdit(ctx, hostedBefore, registrationHosted(spec), recipesBefore, recipeModels(spec))
+	}
 	out := d.publishProgramRegistrationFromOperator(ctx, r.providers, release, expected, create, candidate, image, caller.Program, review)
+	if record && out.Outcome != registration.OutcomeApplied {
+		r.providers.restoreModelHostRemovals(context.WithoutCancel(ctx), prior)
+	}
 	if out.Outcome == registration.OutcomeApplied && r.providers != nil {
 		r.providers.refreshProgramRegistrations(ctx)
+	}
+	return out
+}
+
+// programRecordContext is the registration recorded under key, with its
+// whole spec.
+func (d *applicationDirectory) programRecordContext(ctx context.Context, key string) (registration.Registration, bool) {
+	if d == nil || key == "" || !d.lock(ctx) {
+		return registration.Registration{}, false
+	}
+	defer d.unlock()
+	if d.v3 == nil {
+		return registration.Registration{}, false
+	}
+	record, ok := d.v3.programRecord(key)
+	if _, legacy := d.v3.legacyPrograms[key]; ok && legacy {
+		// A record kept in the older form holds its facets in its
+		// compatibility files.
+		if spec, err := d.v3.programSpec(ctx, key, d.v3.entries); err == nil {
+			record.Spec = spec
+		}
+	}
+	return record, ok
+}
+
+// registrationHosted is every model a registration's chat facets host by a
+// store object.
+func registrationHosted(spec registration.RegistrationSpec) []hostedModel {
+	var out []hostedModel
+	for _, facet := range spec.Providers {
+		if servesModality(facet, packageHostModality) {
+			out = append(out, packageFacetHosted(facet)...)
+		}
 	}
 	return out
 }
@@ -266,18 +321,30 @@ func (r *runtimeRegistry) changeProgramAdmitted(ctx context.Context, caller infe
 	}
 	out := d.changeProgramFacetWithRetirement(ctx, r.providers, release, expected, facet, enabled, retirement, registryRevision, turnOn)
 	retirement.confirm()
-	if out.Outcome == registration.OutcomeApplied && enabled == nil && facet.Kind == registration.FacetKindProvider && facet.Name == modelHostName && r.providers != nil {
-		// Removing the model host keeps the runtime's standing model host
-		// out, as the declaration registry's Withdraw does.
-		if err := r.providers.recordModelHostWithdrawn(ctx, true); err != nil {
-			r.providers.report(fmt.Errorf("model host withdrawal: %w", err))
-		}
-	}
 	if out.Outcome == registration.OutcomeApplied && r.providers != nil {
 		r.providers.refreshProgramRegistrations(ctx)
 		if enabled != nil && *enabled {
 			r.providers.requestInstallationDiscovery()
 		}
+	}
+	if out.Outcome == registration.OutcomeApplied && enabled != nil {
+		if err := d.followFacetTurnOff(ctx, caller, facet, *enabled); err != nil && !*enabled {
+			// An unrecorded Turn off would ask again at the next
+			// registration: the provider turns on again and the person
+			// can press Turn off again.
+			on := true
+			back := r.changeProgramAdmitted(ctx, caller, out.Revision, facet, &on, nil)
+			if back.Outcome != registration.OutcomeApplied {
+				// The provider stays off with no record: the answer names
+				// the outcome of turning it on again, so the Panel reads it.
+				slog.Warn("applications: a provider's unrecorded Turn off could not be undone", "facet", facet.Name, "outcome", back.Outcome, "reason", back.Reason, "error", err)
+				return registration.Change{Outcome: back.Outcome, Revision: back.Revision, Refusal: back.Refusal, Reason: "turn_off_not_recorded"}
+			}
+			return registration.Change{Outcome: registration.OutcomeUnavailable, Revision: back.Revision, Reason: "turn_off_not_recorded"}
+		}
+	}
+	if out.Outcome == registration.OutcomeApplied && enabled == nil && facet.Kind == registration.FacetKindProvider {
+		d.dropWithdrawnFacetRecords(ctx)
 	}
 	if out.Outcome == registration.OutcomeApplied {
 		// A removed or turned-off integration no longer holds the card.

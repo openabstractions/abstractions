@@ -29,7 +29,7 @@ func placedOpenCode(t *testing.T, installed *bool) (Catalog, string, *int, *stri
 		t.Fatal(err)
 	}
 	entry, _ := integrations.Named("opencode")
-	path := filepath.Join(folder, entry.HelperImages["windows"])
+	path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

@@ -46,10 +46,7 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 	}
 	stop := startInferenceRuntime(t, options)
 	defer stop()
-	runtimeProgram, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtimeProgram := testProgram(t)
 	runtimeProgram = filepath.Clean(runtimeProgram)
 	first, second := "PK1_NATIVE_DUMMY_FIRST_4d1b", "PK1_NATIVE_DUMMY_SECOND_9a2c"
 	var transcript bytes.Buffer
@@ -87,12 +84,15 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 		app += ".exe"
 	}
 	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-buildvcs=false", "-o", app, "./cmd/private-release-download")
-	// Use current AppModel sources in the private workspace and the example's
-	// declared module dependencies in the standalone charter checkout.
+	// Use current AppModel sources in the private workspace, the workspace a
+	// published checkout's job names (its siblings at this commit), and the
+	// example's declared module dependencies in a standalone checkout.
 	workspace := filepath.Clean(filepath.Join(module, "..", "..", "go.work"))
 	switch _, err := os.Stat(workspace); {
 	case err == nil:
 		build.Env = append(os.Environ(), "GOWORK="+workspace)
+	case os.IsNotExist(err) && os.Getenv("GOWORK") != "" && os.Getenv("GOWORK") != "off":
+		build.Env = os.Environ()
 	case os.IsNotExist(err):
 		build.Env = append(os.Environ(), "GOWORK=off")
 	default:
@@ -101,6 +101,7 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build actual example: %v\n%s", err, out)
 	}
+	signBuilt(t, app)
 	// The example explicitly requests credentials@2. Grant its typed named Use
 	// through the actual native operator; the legacy --use-by grant is separate.
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
@@ -136,14 +137,20 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 	}
 	items := filepath.Join(options.stateDir, "credentials", "items")
 	entries, err := os.ReadDir(items)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("one owned credential file required: %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The runtime's pairing key item shares the store (heldItemFiles).
+	if held := heldItemFiles(t, options); held != 1 {
+		t.Fatalf("one owned credential file required, %d held", held)
 	}
 	var plainItems fileid.FileID
 	if wantStore == "file-0600" {
-		info, err := os.Stat(filepath.Join(items, entries[0].Name()))
-		if err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatal("Linux credential file must be mode0600")
+		for _, entry := range entries {
+			info, err := os.Stat(filepath.Join(items, entry.Name()))
+			if err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatal("Linux credential file must be mode0600")
+			}
 		}
 		plainItems, err = fileid.Resolve(ctx, fileid.Self, items, fileid.Options{Links: fileid.RefuseLinks})
 		if err != nil {
@@ -228,7 +235,9 @@ func TestPrivateReleaseExampleThroughNativeRuntime(t *testing.T) {
 				t.Fatal("native example did not save verified bytes")
 			}
 		} else {
-			if err == nil || !bytes.Contains(out, []byte("download admission: invalid")) {
+			// Revoking the key removes the permits that name it, so the
+			// admission refuses the program before it looks for the key.
+			if err == nil || !bytes.Contains(out, []byte("download admission: forbidden")) {
 				t.Fatalf("revoked native example lacked typed admission refusal: %v\n%s", err, out)
 			}
 			if _, err := os.Stat(output); !os.IsNotExist(err) {

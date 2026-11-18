@@ -304,7 +304,7 @@ func TestLogsPageReportsUnavailableWhenLogLockFails(t *testing.T) {
 // TestServeLogsForScreenshots serves the Panel against an isolated runtime
 // holding a few fixture records, for scripts/panel_screenshots.py
 // --panel-url: an app's info and warning, an error with the records before
-// it marked, a crash, and this computer's Event Log or journal rows of the
+// it marked, a crash, and this PC's Event Log or journal rows of the
 // last hour. It runs only when OA_PANEL_SHOT_DIR names a folder: it writes
 // the Panel's URL to url.txt there and serves until a file named stop
 // appears, or ten minutes pass.
@@ -334,7 +334,7 @@ func TestServeLogsForScreenshots(t *testing.T) {
 		{engine, logstore.Level(wire.CrashLevel), "crash", map[string]string{"crash.kind": "panic", "crash.value": "index out of range"}},
 	} {
 		if r.emitter.Program == "" {
-			// One row in this computer's own log, between the app's records.
+			// One row in this PC's own log, between the app's records.
 			reportNativeTestEvent(t, "OATestLogsPage", r.msg)
 			time.Sleep(time.Second)
 			continue

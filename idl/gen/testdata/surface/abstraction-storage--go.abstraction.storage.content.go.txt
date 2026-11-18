@@ -379,6 +379,22 @@ func (InventoryOutcome) UnmarshalJSON(data []byte) error
 func InventoryOutcomeValues() []InventoryOutcome
 func (InventoryOutcome) IsKnown() bool
 func (InventoryOutcome) Known() bool
+type DamageReportOutcome uint32
+const DamageReportOutcomeAccepted
+const DamageReportOutcomeNotFound
+const DamageReportOutcomeInvalid
+const DamageReportOutcomeForbidden
+const DamageReportOutcomeUnavailable
+func (DamageReportOutcome) String() string
+func (DamageReportOutcome) WireName() (string, bool)
+func ParseDamageReportOutcome(word string) (DamageReportOutcome, bool)
+func (DamageReportOutcome) MarshalText() ([]byte, error)
+func (DamageReportOutcome) UnmarshalText(text []byte) error
+func (DamageReportOutcome) MarshalJSON() ([]byte, error)
+func (DamageReportOutcome) UnmarshalJSON(data []byte) error
+func DamageReportOutcomeValues() []DamageReportOutcome
+func (DamageReportOutcome) IsKnown() bool
+func (DamageReportOutcome) Known() bool
 type RemoveOutcome uint32
 const RemoveOutcomeRemoved
 const RemoveOutcomeNotFound
@@ -730,6 +746,8 @@ type InventoryPage struct
   Cursor string
   GraceMs int64
   AuditRetentionMs int64
+type DamageReport struct
+  Outcome DamageReportOutcome
 type RemoveResult struct
   Outcome RemoveOutcome
   Holders []Holder
@@ -837,6 +855,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type ContentReader interface
   Open(digest string) (OpenResult, error)
   Read(handle string, offset, maxBytes int64) (ReadResult, error)
@@ -903,6 +931,9 @@ func (ContentChangesClient) WithContext(ctx context.Context) *ContentChangesClie
 func (ContentChangesDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ContentChangesClient) Observe(cursor string, maxChanges, waitMs int64) (result ChangePage, err error)
 func (ContentChangesClient) List(continuation string, limit int64) (result ListingPage, err error)
+func (ContentChangesClient) ListPages(limit int64) func(func(ListingPage, error) bool)
+func (ContentChangesClient) ListItems(limit int64) func(func(ListedObject, error) bool)
+func (ContentChangesClient) ListAll(limit int64) ([]ListedObject, error)
 func (ContentChangesDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ContentChangesDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ContentChangesDispatcher) ServiceContract() string
@@ -960,6 +991,7 @@ type Inventory interface
   Holders(target string) (InventoryPage, error)
   Unheld(continuation string, limit int64) (InventoryPage, error)
   Find(digest string) (InventoryPage, error)
+  ReportDamage(digest, target string) (DamageReport, error)
 type InventoryTransport interface
   FrameExchanger
 type InventoryClient struct
@@ -970,10 +1002,14 @@ type InventoryDispatcher struct
 func (InventoryClient) WithContext(ctx context.Context) *InventoryClient
 func (InventoryDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (InventoryClient) List(continuation string, limit int64) (result InventoryPage, err error)
+func (InventoryClient) ListPages(limit int64) func(func(InventoryPage, error) bool)
 func (InventoryClient) ListStore(store, continuation string, limit int64) (result InventoryPage, err error)
+func (InventoryClient) ListStorePages(store string, limit int64) func(func(InventoryPage, error) bool)
 func (InventoryClient) Holders(target string) (result InventoryPage, err error)
 func (InventoryClient) Unheld(continuation string, limit int64) (result InventoryPage, err error)
+func (InventoryClient) UnheldPages(limit int64) func(func(InventoryPage, error) bool)
 func (InventoryClient) Find(digest string) (result InventoryPage, err error)
+func (InventoryClient) ReportDamage(digest, target string) (result DamageReport, err error)
 func (InventoryDispatcher) DescribeService() (contract string, ready bool, why string)
 func (InventoryDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (InventoryDispatcher) ServiceContract() string
@@ -981,6 +1017,35 @@ func (InventoryDispatcher) DescribeServiceDefinitionHash() string
 func (InventoryDispatcher) WriteFrame(frame []byte) error
 func (InventoryDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 func (InventoryDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+type StorageOperator interface
+  List(continuation string, limit int64) (InventoryPage, error)
+  ListStore(store, continuation string, limit int64) (InventoryPage, error)
+  Holders(target string) (InventoryPage, error)
+  Unheld(continuation string, limit int64) (InventoryPage, error)
+  Find(digest string) (InventoryPage, error)
+type StorageOperatorTransport interface
+  FrameExchanger
+type StorageOperatorClient struct
+func NewStorageOperatorClient(t StorageOperatorTransport) *StorageOperatorClient
+type StorageOperatorDispatcher struct
+  Handler StorageOperator
+  HandlerFor func(ctx context.Context) StorageOperator
+func (StorageOperatorClient) WithContext(ctx context.Context) *StorageOperatorClient
+func (StorageOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (StorageOperatorClient) List(continuation string, limit int64) (result InventoryPage, err error)
+func (StorageOperatorClient) ListPages(limit int64) func(func(InventoryPage, error) bool)
+func (StorageOperatorClient) ListStore(store, continuation string, limit int64) (result InventoryPage, err error)
+func (StorageOperatorClient) ListStorePages(store string, limit int64) func(func(InventoryPage, error) bool)
+func (StorageOperatorClient) Holders(target string) (result InventoryPage, err error)
+func (StorageOperatorClient) Unheld(continuation string, limit int64) (result InventoryPage, err error)
+func (StorageOperatorClient) Find(digest string) (result InventoryPage, err error)
+func (StorageOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
+func (StorageOperatorDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
+func (StorageOperatorDispatcher) ServiceContract() string
+func (StorageOperatorDispatcher) DescribeServiceDefinitionHash() string
+func (StorageOperatorDispatcher) WriteFrame(frame []byte) error
+func (StorageOperatorDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (StorageOperatorDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type ContentRemover interface
   Remove(target string) (RemoveResult, error)
   Usage() (StoreUsageResult, error)
@@ -1007,6 +1072,7 @@ type InventorySource interface
   Snapshot(continuation string, limit int64) (SourcePage, error)
   Observe(cursor string, maxChanges, waitMs int64) (SourcePage, error)
   Verify(target string) (SourcePage, error)
+  Recheck(digest, target string) (SourcePage, error)
   Remove(target string) (RemoveResult, error)
 type InventorySourceTransport interface
   FrameExchanger
@@ -1022,6 +1088,7 @@ func (InventorySourceClient) Describe() (result SourceDescription, err error)
 func (InventorySourceClient) Snapshot(continuation string, limit int64) (result SourcePage, err error)
 func (InventorySourceClient) Observe(cursor string, maxChanges, waitMs int64) (result SourcePage, err error)
 func (InventorySourceClient) Verify(target string) (result SourcePage, err error)
+func (InventorySourceClient) Recheck(digest, target string) (result SourcePage, err error)
 func (InventorySourceClient) Remove(target string) (result RemoveResult, err error)
 func (InventorySourceDispatcher) DescribeService() (contract string, ready bool, why string)
 func (InventorySourceDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
@@ -1175,6 +1242,10 @@ func DecodeInventoryPageAt(in []byte, depth, limit int) (*InventoryPage, int, er
 func EncodeInventoryPageAt(v *InventoryPage, depth int) []byte
 func EncodeInventoryPage(v *InventoryPage) []byte
 func DecodeInventoryPage(in []byte) (*InventoryPage, error)
+func DecodeDamageReportAt(in []byte, depth, limit int) (*DamageReport, int, error)
+func EncodeDamageReportAt(v *DamageReport, depth int) []byte
+func EncodeDamageReport(v *DamageReport) []byte
+func DecodeDamageReport(in []byte) (*DamageReport, error)
 func DecodeRemoveResultAt(in []byte, depth, limit int) (*RemoveResult, int, error)
 func EncodeRemoveResultAt(v *RemoveResult, depth int) []byte
 func EncodeRemoveResult(v *RemoveResult) []byte

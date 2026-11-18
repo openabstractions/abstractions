@@ -103,7 +103,7 @@ func TestTheAppPageTurnsAnAppOnWithAConfirmedRequest(t *testing.T) {
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	for _, script := range []string{"app_state_page_test.js", "app_state_waits_page_test.js"} {
+	for _, script := range []string{"app_state_page_test.js", "app_state_waits_page_test.js", "app_state_reads_again_page_test.js"} {
 		if out, err := exec.CommandContext(t.Context(), node, script).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", script, err, out)
 		}
@@ -130,23 +130,11 @@ func TestTurnOnBringsBackATurnedOffApp(t *testing.T) {
 	if want := `{"outcome":"applied","message":"Example turns on the next time you open it.","later":true}`; strings.TrimSpace(rec.Body.String()) != want || !slices.Equal(f.connected, []string{"example"}) {
 		t.Fatalf("turn on: %d %s, connected %v", rec.Code, rec.Body, f.connected)
 	}
-	// A turned-off agent goes the same way, and its enrollment follows.
-	enrolled := make(chan setup.AgentParty, 1)
-	step := appConnectEnrollStep
-	appConnectEnrollStep = func(_ *servicePanel, _ context.Context, party setup.AgentParty) (string, error) {
-		enrolled <- party
-		return "enrolled", nil
-	}
-	t.Cleanup(func() { appConnectEnrollStep = step })
-	presentHost(t)
-	helper := integrations.HelperOf(string(setup.AgentClaude))
+	// A turned-off agent goes the same way; the runtime's Connect enrolls it.
+	helper := integrations.HelperOf(string(setup.AgentParty("claude")))
 	f.removals = []applications.Removal{{Application: helper, Title: "Claude", Revision: "r2"}}
 	if rec := appPagePost(t, p, "/app/"+helper+"/connect", `{"confirm":true}`); !strings.Contains(rec.Body.String(), `"applied"`) || !slices.Equal(f.connected, []string{"example", helper}) {
 		t.Fatalf("turn on an agent: %d %s, connected %v", rec.Code, rec.Body, f.connected)
-	}
-	appConnectEnrollments.Wait()
-	if party := <-enrolled; party != setup.AgentClaude {
-		t.Fatalf("enrolled %s", party)
 	}
 	f.connected = f.connected[:1]
 	if rec := appPagePost(t, p, "/app/example/connect", `{"confirm":true}`); !strings.Contains(rec.Body.String(), `"conflict"`) || len(f.connected) != 1 {

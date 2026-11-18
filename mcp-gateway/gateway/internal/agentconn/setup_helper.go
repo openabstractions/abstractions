@@ -7,7 +7,7 @@ import (
 	"syscall"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/setupio"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/setupio"
 )
 
 // starterContext is the context of a command run from a command line. The

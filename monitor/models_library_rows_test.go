@@ -1,7 +1,7 @@
 package main
 
 import (
-	rclient "github.com/openabstractions/abstraction-router/go/client"
+	rclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"testing"
 )

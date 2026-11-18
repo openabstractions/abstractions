@@ -9,6 +9,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -46,7 +47,7 @@ func (t *programTitler) sourceRegistrantLine(name string) string {
 			return "Registered by an unknown app \u00b7 Unknown publisher"
 		}
 		found = true
-		app, program := "", state.Declaration.Program
+		app, program, held := "", state.Declaration.Program, ""
 		if h := state.Declaration.Host; h != nil && h.Hosted {
 			declarer := t.hostDeclarer(state.DeclaredBy)
 			if declarer == "operator" || declarer == "openabstractions" {
@@ -56,11 +57,12 @@ func (t *programTitler) sourceRegistrantLine(name string) string {
 			if registered, ok := strings.CutPrefix(declarer, "app:"); ok {
 				app = t.registeredTitle(registered)
 				program = t.registeredProgram(registered)
+				held = registered
 			}
 		} else {
 			app = t.manifestTitle(program)
 		}
-		if appservice.ReservedApplicationTitle(app) {
+		if appservice.ReservedApplicationTitle(app) && !integrations.OwnTitle(held, program, app) {
 			app = ""
 		}
 		if app = product.CleanTitle(app); app == "" {

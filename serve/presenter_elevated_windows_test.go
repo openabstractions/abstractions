@@ -22,10 +22,7 @@ import (
 // withdrawn stays absent when the Presenter declares residency afresh. The
 // Presenter is a copy of this test's image, started and bound by the kernel.
 func TestElevatedPresenterKeepsARemovedRuleRemoved(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	// A copy: a second name for the running test image could not be
 	// removed at cleanup.
 	f := newPresenterFixtureFrom(t, func(path string) error {
@@ -60,6 +57,8 @@ func TestElevatedPresenterKeepsARemovedRuleRemoved(t *testing.T) {
 	if edit, err := f.r.policy.SetDefault(defaults, rights.DefaultElevatedCallers, true, f.r.self(), func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal(edit, err)
 	}
+	// The registry line an earlier release wrote, which the Presenter replaces.
+	f.earlierResidencyLine(t)
 	f.r.peerElevated = func(*identity.Peer) bool { return true }
 	ctx := inference.WithPeer(context.Background(), runtimeImagePeer(t, f.presenter))
 	if !f.changes.exempt(ctx, boundPeer(ctx, by), by) {
@@ -69,7 +68,7 @@ func TestElevatedPresenterKeepsARemovedRuleRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if change := f.registry.Declare(ctx, caller, revision, residency); change.Outcome != wire.DeclarationEditOutcomeApplied {
+	if change := f.registry.ReplacePinned(ctx, caller, revision, wire.PinnedDeclaration{Declaration: residency}); change.Outcome != wire.DeclarationEditOutcomeApplied {
 		t.Fatalf("the elevated Presenter's residency: %+v", change)
 	}
 	if read := f.r.policy.ReadRule(subject, resourceservice.LendAction, "card:0"); read.Outcome != rwire.RuleReadOutcomeUnknown {

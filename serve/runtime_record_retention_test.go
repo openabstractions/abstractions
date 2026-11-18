@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -68,6 +69,11 @@ func retentionTombstone(key, token, id string, expired time.Time, reported bool)
 func retentionPresent(t *testing.T, path string) bool {
 	t.Helper()
 	_, err := os.Lstat(path)
+	if runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) {
+		// Windows can deny a file whose removal is under way: it is still
+		// there, and the next look sees it go.
+		return true
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -82,6 +88,7 @@ func retentionPresent(t *testing.T, path string) bool {
 // keeps a recent tombstone, one still owed a delivery report, one a reachable
 // expiry page lists unsettled, a live record and a held lock.
 func TestRuntimeStartCollectsExpiredMessageRecordsAndKeepsLiveOnes(t *testing.T) {
+	skipWithoutScreenSession(t)
 	options, _ := isolatedRuntime(t)
 	store, err := openMessageStore(options.stateDir, time.Now)
 	if err != nil {
@@ -198,8 +205,9 @@ func TestRuntimeStartCollectsExpiredMessageRecordsAndKeepsLiveOnes(t *testing.T)
 		time.Sleep(100 * time.Millisecond)
 	}
 	for _, path := range kept {
-		if !retentionPresent(t, path) {
-			t.Errorf("retention removed %s", path)
+		// A record that stays reads without error.
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("retention removed %s: %v", path, err)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"reflect"
@@ -21,15 +22,12 @@ import (
 
 func activationReconcileNativeClient(t *testing.T, run *selfRegisteredRun, operators ...string) (*applications.ApplicationsClient, string, func()) {
 	t.Helper()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	operators = append(operators, program)
 	prior := run.d.operator
 	run.d.operator = func(candidate string) bool {
 		for _, p := range operators {
-			if samePrograms(candidate, p) {
+			if oasetup.SamePrograms(candidate, p) {
 				return true
 			}
 		}

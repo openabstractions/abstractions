@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"log/slog"
 	"net"
 	"strconv"
 	"strings"
@@ -37,6 +39,9 @@ type nativeInboxBook struct {
 	enrollment *watch.Recheck
 	// passes counts completed enrollment passes (tests).
 	passes atomic.Int64
+	// reinstalling holds the apps whose discovery runs after a pass.
+	reinstallMu  sync.Mutex
+	reinstalling map[string]bool
 }
 type nativeInbox struct {
 	instance, application, context, status, revision string
@@ -75,6 +80,18 @@ func (d *applicationDirectory) chatProcessLive(account, contextName, process str
 		}
 	}
 	return false
+}
+
+// openChats counts the chats of application whose inbox is open. The caller
+// holds the directory lock.
+func (b *nativeInboxBook) openChats(application string) int {
+	chats := map[string]bool{}
+	for _, row := range b.rows {
+		if row.application == application && row.chatID != "" {
+			chats[row.subject.Account+"\x00"+row.chatID] = true
+		}
+	}
+	return len(chats)
 }
 
 func (b *nativeInboxBook) chatOpen(application, account, chat string) bool {
@@ -396,7 +413,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 			return nil
 		}
 		if boxScope != "" && (!boxedConnector(l.application, boxScope) ||
-			!samePrograms(boxImage.Program, admission.Image.Program) || boxImage.Key != admission.Image.Key || boxImage.Binding != admission.Image.Binding) {
+			!oasetup.SamePrograms(boxImage.Program, admission.Image.Program) || boxImage.Key != admission.Image.Key || boxImage.Binding != admission.Image.Binding) {
 			return nil
 		}
 		if d.nativeInboxes != nil && d.nativeInboxes.sourceRetired(subject, proc, contextName) {
@@ -451,7 +468,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 				}
 				var source *nativeInbox
 				for _, row := range d.nativeInboxes.rows {
-					if row.instance == claim.SourceInstance && row.context == contextName && row.sourceOnly && row.application == l.application && sameInboxProcess(row.process, proc) && row.subject.Account == subject.Account && samePrograms(row.subject.Program, subject.Program) {
+					if row.instance == claim.SourceInstance && row.context == contextName && row.sourceOnly && row.application == l.application && sameInboxProcess(row.process, proc) && row.subject.Account == subject.Account && oasetup.SamePrograms(row.subject.Program, subject.Program) {
 						source = row
 						break
 					}
@@ -495,7 +512,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 					writeLocked = nil
 					write = func(ctx context.Context, claimed *msg.ChatBinding) (string, error) {
 						scope, image, err := (*boxed)(ctx, proc, account, session, claimed.ChatID)
-						if err != nil || scope != boxScope || !samePrograms(image.Program, boxImage.Program) ||
+						if err != nil || scope != boxScope || !oasetup.SamePrograms(image.Program, boxImage.Program) ||
 							image.Key != boxImage.Key || image.Binding != boxImage.Binding {
 							return "", errPresenceCallerRefused
 						}
@@ -529,7 +546,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 					book := d.nativeInboxes
 					key := l.application + "\x00" + original
 					if old := book.rows[key]; old != nil && old.subject.Account == account && (old.chatID == "" || old.chatID == claim.ChatID) &&
-						samePrograms(old.subject.Program, subject.Program) && old.launcherBox == boxScope {
+						oasetup.SamePrograms(old.subject.Program, subject.Program) && old.launcherBox == boxScope {
 						book.retireLocked(key, old)
 					}
 				}
@@ -585,12 +602,23 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 		}
 		if successor {
 			// A process of the current image takes the chat over from the moved
-			// helper, which otherwise holds it as another process.
-			previous.pin.Close()
+			// helper, which otherwise holds it as another process. The moved
+			// helper's row stays out of the way of the open and comes back when
+			// the open is refused.
 			delete(d.nativeInboxes.rows, key)
-			d.nativeInboxes.wakeWatchLocked()
 		}
 		view, keep = d.acquireNativeInboxLocked(pin, subject, session, proc, instance, targetContext, status, nativeChatClaim{claim, contextName})
+		if successor {
+			if view.outcome == "opened" {
+				previous.pin.Close()
+				d.nativeInboxes.wakeWatchLocked()
+			} else if d.nativeInboxes.rows[key] == nil {
+				d.nativeInboxes.rows[key] = previous
+			} else {
+				previous.pin.Close()
+				d.nativeInboxes.wakeWatchLocked()
+			}
+		}
 		if claim != nil && claim.ChatID != "" {
 			view.context = targetContext
 		}
@@ -677,7 +705,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 	}
 	d.expireLocked()
 	l, exists := d.instances[instance]
-	if !exists || l.owner.Account != subject.Account || !samePrograms(l.owner.Program, subject.Program) || l.session != session {
+	if !exists || l.owner.Account != subject.Account || !oasetup.SamePrograms(l.owner.Program, subject.Program) || l.session != session {
 		return nativeInboxView{outcome: "forbidden", rule: "instance_owner"}, false
 	}
 	found := false
@@ -714,7 +742,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 	key := l.application + "\x00" + contextName
 	var old *nativeInbox
 	for _, row := range b.rows {
-		if row.context == contextName && samePrograms(row.subject.Program, subject.Program) {
+		if row.context == contextName && oasetup.SamePrograms(row.subject.Program, subject.Program) {
 			old = row
 			break
 		}
@@ -725,8 +753,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		// instance's row would otherwise hold the context until that lease
 		// lapses, keeping the helper's tools unavailable for up to a minute
 		// (owner, R20c 2026-11-10). Another process still finds it held.
-		old.pin.Close()
-		delete(b.rows, old.application+"\x00"+old.context)
+		b.dropLocked(old.application+"\x00"+old.context, old)
 		b.wakeWatchLocked()
 		d.retireOwnInstanceLocked(old.instance, instance)
 		old = nil
@@ -765,8 +792,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 				}
 				b.retired[retiredKey] = retiredSource
 			}
-			old.pin.Close()
-			delete(b.rows, old.application+"\x00"+old.context)
+			b.dropLocked(old.application+"\x00"+old.context, old)
 			b.wakeWatchLocked()
 			if sameInboxProcess(old.process, proc) && old.session == session {
 				d.retireOwnInstanceLocked(old.instance, instance)
@@ -798,6 +824,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		renewed.pin = pin
 		b.rows[key] = &renewed
 		old.pin.Close()
+		d.reconnectOpenedLocked(l.application, contextName, proc)
 		b.wakeWatchLocked()
 		// A renewal answers with its own time: the chat's inbox opened once,
 		// and the helper's first open time read as stale to a resumed chat.
@@ -817,7 +844,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		row.sourceOnly = claim.ChatID == ""
 	}
 	b.rows[key] = row
-	d.reconnectReadmittedLocked(l.application, proc)
+	d.reconnectOpenedLocked(l.application, contextName, proc)
 	b.wakeWatchLocked()
 	return nativeInboxView{outcome: "opened", revision: revision, opened: row.opened}, true
 }
@@ -897,7 +924,7 @@ func (d *applicationDirectory) nativeMessageOwnerLocked(pin *identity.Binding, i
 	if err != nil {
 		return nil, err
 	}
-	if currentSubject.Account != subject.Account || !samePrograms(currentSubject.Program, subject.Program) ||
+	if currentSubject.Account != subject.Account || !oasetup.SamePrograms(currentSubject.Program, subject.Program) ||
 		currentSession != session || !sameInboxProcess(currentProcess, proc) {
 		return nil, nil
 	}
@@ -906,7 +933,7 @@ func (d *applicationDirectory) nativeMessageOwnerLocked(pin *identity.Binding, i
 		return nil, nil
 	}
 	row := b.rows[application+"\x00"+contextName]
-	if row == nil || row.instance != instance || row.subject.Account != owner.Account || !samePrograms(row.subject.Program, owner.Program) ||
+	if row == nil || row.instance != instance || row.subject.Account != owner.Account || !oasetup.SamePrograms(row.subject.Program, owner.Program) ||
 		row.session != session || !sameInboxProcess(row.process, proc) || !d.nativeInboxLiveLocked(row, now) {
 		return nil, nil
 	}
@@ -917,7 +944,7 @@ func (d *applicationDirectory) nativeMessageOwnerLocked(pin *identity.Binding, i
 // Both admission and the presence sweep use this check under directory custody.
 func (d *applicationDirectory) nativeInboxLiveLocked(row *nativeInbox, now time.Time) bool {
 	lease, ok := d.instances[row.instance]
-	if !ok || lease.expiredAt(now) || lease.application != row.application || lease.session != row.session || lease.owner.Account != row.subject.Account || !samePrograms(lease.owner.Program, row.subject.Program) {
+	if !ok || lease.expiredAt(now) || lease.application != row.application || lease.session != row.session || lease.owner.Account != row.subject.Account || !oasetup.SamePrograms(lease.owner.Program, row.subject.Program) {
 		return false
 	}
 	for _, context := range lease.value.Contexts {
@@ -942,8 +969,7 @@ func (d *applicationDirectory) expireNativeInboxesLocked() {
 	for key, row := range b.rows {
 		if !d.nativeInboxLiveLocked(row, now) {
 			d.reconnectLapsedLocked(row)
-			row.pin.Close()
-			delete(b.rows, key)
+			b.dropLocked(key, row)
 			d.recheckMessageReceiverLocked(row.application)
 		}
 	}
@@ -954,7 +980,7 @@ func (d *applicationDirectory) expireNativeInboxesLocked() {
 
 func (b *nativeInboxBook) sourceRetired(subject rights.Subject, proc identity.Process, contextName string) bool {
 	for _, source := range b.retired {
-		if source.context == contextName && source.subject.Account == subject.Account && samePrograms(source.subject.Program, subject.Program) && sameInboxProcess(source.process, proc) {
+		if source.context == contextName && source.subject.Account == subject.Account && oasetup.SamePrograms(source.subject.Program, subject.Program) && sameInboxProcess(source.process, proc) {
 			return true
 		}
 	}
@@ -1192,7 +1218,7 @@ func (b *nativeInboxBook) recheckEnrollment(ctx context.Context) error {
 			b.wakeWatchLocked()
 			return nil
 		}
-		if !sleepContext(ctx, nativeInboxLivenessTick) {
+		if !oasetup.SleepContext(ctx, nativeInboxLivenessTick) {
 			return ctx.Err()
 		}
 	}
@@ -1222,6 +1248,59 @@ func (d *applicationDirectory) awaitNativeInboxEnrollment(ctx context.Context) e
 	}
 }
 
+// inboxEnrollmentPassKey marks an admission made by the native inbox
+// enrollment pass. Enrollment writes wait for that pass, and an admission
+// inside it leaves them to the pass's end.
+type inboxEnrollmentPassKey struct{}
+
+func inboxEnrollmentPass(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inboxEnrollmentPassKey{}, true)
+}
+
+func inboxEnrollmentPassCall(ctx context.Context) bool {
+	marked, _ := ctx.Value(inboxEnrollmentPassKey{}).(bool)
+	return marked
+}
+
+// discoverReinstalled runs the discovery of each reinstalled app once the
+// pass has ended, one run per app at a time. Its enrollment write requests
+// the next pass. The app's reconnecting helpers end only when the new
+// install's connect.json names another account; a failed enrollment or
+// read leaves them waiting within their bound.
+func (b *nativeInboxBook) discoverReinstalled(ctx context.Context, apps map[string]bool) {
+	for name := range apps {
+		b.reinstallMu.Lock()
+		if b.reinstalling[name] {
+			b.reinstallMu.Unlock()
+			continue
+		}
+		if b.reinstalling == nil {
+			b.reinstalling = map[string]bool{}
+		}
+		b.reinstalling[name] = true
+		b.reinstallMu.Unlock()
+		go func() {
+			defer func() {
+				b.reinstallMu.Lock()
+				delete(b.reinstalling, name)
+				b.reinstallMu.Unlock()
+			}()
+			if b.d.enrollReinstalled(ctx, name) {
+				return
+			}
+			if !b.d.reinstallNamesAnotherAccount(name) {
+				slog.Warn("messages: a reinstalled app is not enrolled yet; its reconnecting chats keep waiting", "app", name)
+				return
+			}
+			if !b.d.lock(ctx) {
+				return
+			}
+			defer b.d.unlock()
+			b.d.reconnectsEndedLocked(name, "its app was reinstalled and the new install does not connect it")
+		}()
+	}
+}
+
 type nativeInboxAdmissionCheck struct {
 	admission applicationAgentAdmission
 	allowed   bool
@@ -1244,6 +1323,15 @@ func (b *nativeInboxBook) checkEnrollment(ctx context.Context) bool {
 		}
 	}
 	b.d.mu.RUnlock()
+	reinstalled := map[string]bool{}
+	defer b.discoverReinstalled(ctx, reinstalled)
+	// An app whose chats are held by running helpers whose rows already
+	// ended takes its install's discovery as its rows would: a reinstall
+	// that ended the rows before its connect.json and file both stood is
+	// found by a later pass.
+	for _, name := range b.d.heldReinstalledApps(ctx) {
+		reinstalled[name] = true
+	}
 	checks := map[string]nativeInboxAdmissionCheck{}
 	for key, row := range rows {
 		p, err := row.pin.Peer()
@@ -1257,9 +1345,12 @@ func (b *nativeInboxBook) checkEnrollment(ctx context.Context) bool {
 			}
 			var seen bool
 			if check, seen = checks[group]; !seen {
-				check.allowed, check.err = b.d.withApplicationAgentAdmissionLock(movedHelperPresence(ctx), p, row.application, nil, &check.admission, nil, false, b.d.tryBackgroundAgentAdmission, false)
+				check.allowed, check.err = b.d.withApplicationAgentAdmissionLock(inboxEnrollmentPass(movedHelperPresence(ctx)), p, row.application, nil, &check.admission, nil, false, b.d.tryBackgroundAgentAdmission, false)
 				if errors.Is(check.err, errNativeInboxEnrollmentDeferred) {
 					return false
+				}
+				if r := (agentReinstalled{}); errors.As(check.err, &r) {
+					reinstalled[r.application] = true
 				}
 				checks[group] = check
 			}
@@ -1279,17 +1370,35 @@ func (b *nativeInboxBook) checkEnrollment(ctx context.Context) bool {
 			return false
 		}
 		if !b.matchesEnrollmentLocked(row, check) {
-			// A check that could not be read, or an admission that changed
-			// while the app stays enrolled, keeps the running process as a
-			// candidate; a refusal ends the chat.
-			if _, exists := b.d.instances[row.instance]; check.err != nil || check.allowed && exists {
-				b.d.reconnectRetiredLocked(row)
+			// A check that could not be read, an admission that changed, or a
+			// refusal while the app stays enrolled or is being connected,
+			// keeps the running process as a candidate for its chat: the
+			// chat moves to the app's current helper. A refusal of an app
+			// that is no longer enrolled ends the chat.
+			if _, exists := b.d.instances[row.instance]; check.err != nil || check.allowed && exists || b.d.agentAppHeldLocked(row.application) {
+				b.d.reconnectRetiredLocked(row, errors.Is(check.err, errAgentImageFollowing), nativeInboxRetireCause(check))
 			}
 			b.retireLocked(key, row)
 		}
 		b.d.unlock()
 	}
 	return true
+}
+
+// nativeInboxRetireCause names why the enrollment pass retires a row whose
+// process keeps its chat: unreadable for a check that could not be read,
+// refused for an admission that refused it, retired for an admission that
+// changed or a new file the enrollment follows.
+func nativeInboxRetireCause(check nativeInboxAdmissionCheck) string {
+	switch {
+	case errors.Is(check.err, errAgentImageFollowing):
+		return "retired"
+	case check.err != nil:
+		return "unreadable"
+	case !check.allowed:
+		return "refused"
+	}
+	return "retired"
 }
 
 func (b *nativeInboxBook) matchesEnrollmentLocked(row *nativeInbox, check nativeInboxAdmissionCheck) bool {
@@ -1299,10 +1408,22 @@ func (b *nativeInboxBook) matchesEnrollmentLocked(row *nativeInbox, check native
 }
 
 // A late observer only retires the exact occurrence it checked.
+// dropLocked closes row's inbox: its pin closes, its row goes, and the
+// person's start it reported goes with it.
+func (b *nativeInboxBook) dropLocked(key string, row *nativeInbox) {
+	row.pin.Close()
+	delete(b.rows, key)
+	if b.d != nil {
+		// The app's row counts its open chats again.
+		b.d.connections.wake()
+		b.d.personTurns.endInstance(row.application, row.context, row.instance)
+		b.d.chatActivities.endInstance(row.application, row.context, row.instance)
+	}
+}
+
 func (b *nativeInboxBook) retireLocked(key string, row *nativeInbox) {
 	if b.rows[key] == row {
-		row.pin.Close()
-		delete(b.rows, key)
+		b.dropLocked(key, row)
 		b.wakeWatchLocked()
 		b.d.recheckMessageReceiverLocked(row.application)
 	}
@@ -1387,8 +1508,7 @@ func (d *applicationDirectory) closeNativeInboxes() {
 			delete(b.retired, key)
 		}
 		for key, row := range b.rows {
-			row.pin.Close()
-			delete(b.rows, key)
+			b.dropLocked(key, row)
 		}
 	}
 	d.unlock()

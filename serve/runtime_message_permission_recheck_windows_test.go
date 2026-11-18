@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -21,6 +20,7 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -65,7 +65,7 @@ func TestMessagePermissionRecheckSavesRecordedAllow(t *testing.T) {
 		t.Fatal("first prepare", out)
 	}
 	intent := messagePermissionIntent(receiver, "person-allowed")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -76,11 +76,11 @@ func TestMessagePermissionRecheckSavesRecordedAllow(t *testing.T) {
 	if out := prepare(); out.Outcome != msg.OutcomeForbidden {
 		t.Fatal("recorded Allow alone authorized Prepare", out)
 	}
-	recheck, err := client.RequestContext(ctx, intent)
+	recheck, err := client.WithContext(ctx).Request(intent)
 	if err != nil || recheck.Outcome != askswire.PermissionOutcomeAnswered || recheck.Answer == nil || recheck.Answer.ID != first.Answer.ID || recheck.Answer.Option != "allow" {
 		t.Fatal("same-key recheck lost the answer", recheck, err)
 	}
-	if observed, err := client.ObserveQuestionContext(ctx, first.Answer.ID, 0); err != nil || observed.Observation.Outcome != askswire.PermissionOutcomePermitted {
+	if observed, err := client.WithContext(ctx).ObserveQuestion(first.Answer.ID, 0); err != nil || observed.Observation.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal("recheck did not save the recorded Allow", observed, err)
 	}
 	// The saved rule records the person's Allow as its consent; Undo below
@@ -95,7 +95,7 @@ func TestMessagePermissionRecheckSavesRecordedAllow(t *testing.T) {
 		t.Fatal("prepare after saved Allow", out)
 	}
 	// A fresh key reads the saved permission directly.
-	if fresh, err := client.RequestContext(ctx, messagePermissionIntent(receiver, "fresh-key")); err != nil || fresh.Outcome != askswire.PermissionOutcomePermitted {
+	if fresh, err := client.WithContext(ctx).Request(messagePermissionIntent(receiver, "fresh-key")); err != nil || fresh.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal(fresh, err)
 	}
 	// Undo keeps the completion receipt: a later recheck never re-applies it.
@@ -108,7 +108,7 @@ func TestMessagePermissionRecheckSavesRecordedAllow(t *testing.T) {
 	if err != nil || undo.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal(undo, err)
 	}
-	if _, err := client.RequestContext(ctx, intent); err != nil {
+	if _, err := client.WithContext(ctx).Request(intent); err != nil {
 		t.Fatal(err)
 	}
 	if out := prepare(); out.Outcome != msg.OutcomeForbidden {
@@ -124,7 +124,7 @@ func TestMessagePermissionRecheckSavesEveryRecordedPair(t *testing.T) {
 	a := f.run.f.a
 	enrollExtraMessageAgent(t, f, "second-agent")
 	intent := messagePermissionIntent("other-agent", "recheck-both")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -142,7 +142,7 @@ func TestMessagePermissionRecheckSavesEveryRecordedPair(t *testing.T) {
 	if allowed("other-agent") || allowed("second-agent") {
 		t.Fatal("the recorded answer alone wrote a rule")
 	}
-	recheck, err := client.RequestContext(ctx, intent)
+	recheck, err := client.WithContext(ctx).Request(intent)
 	if err != nil || recheck.Answer == nil || recheck.Answer.ID != first.Answer.ID {
 		t.Fatal(recheck, err)
 	}
@@ -156,7 +156,7 @@ func TestMessagePermissionRecheckSavesEveryRecordedPair(t *testing.T) {
 	if undo, err := a.undoPermissionEffect(ctx, f.run.f.panel, revision, first.Answer.ID, func() error { return nil }); err != nil || undo.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal(undo, err)
 	}
-	if _, err := client.RequestContext(ctx, intent); err != nil {
+	if _, err := client.WithContext(ctx).Request(intent); err != nil {
 		t.Fatal(err)
 	}
 	if allowed("other-agent") || allowed("second-agent") {
@@ -171,7 +171,7 @@ func TestMessagePermissionLaterDontAllowWinsOverUnsavedAllow(t *testing.T) {
 	ctx := f.run.ctx
 	a := f.run.f.a
 	intent := messagePermissionIntent("other-agent", "earlier-allow")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -191,7 +191,7 @@ func TestMessagePermissionLaterDontAllowWinsOverUnsavedAllow(t *testing.T) {
 	if out, err := operator.AnswerPermissionIfPendingContext(ctx, later.ID, "refuse"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
 		t.Fatal(out, err)
 	}
-	if _, err := client.RequestContext(ctx, intent); err != nil {
+	if _, err := client.WithContext(ctx).Request(intent); err != nil {
 		t.Fatal(err)
 	}
 	if a.rights.decide(ctx, subject, grants.ApplicationMessageAction, "app:other-agent").Outcome == rwire.DecisionOutcomePermitted {
@@ -207,7 +207,7 @@ func TestMessagePermissionRecheckKeepsAllowOnPreflightFailure(t *testing.T) {
 	ctx := f.run.ctx
 	a := f.run.f.a
 	intent := messagePermissionIntent("other-agent", "failing-save")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -223,7 +223,7 @@ func TestMessagePermissionRecheckKeepsAllowOnPreflightFailure(t *testing.T) {
 		}
 		return refresh(ctx)
 	}
-	failed, err := client.RequestContext(ctx, intent)
+	failed, err := client.WithContext(ctx).Request(intent)
 	a.rights.policy.RefreshMetaHolder = refresh
 	if err != nil || failed.Outcome != askswire.PermissionOutcomeUnavailable || failed.Answer != nil {
 		t.Fatal("recheck with unavailable preparation", failed, err)
@@ -234,7 +234,7 @@ func TestMessagePermissionRecheckKeepsAllowOnPreflightFailure(t *testing.T) {
 	if applied, err := a.rights.policy.AppliedFirstUseAllow(first.Answer.ID); err != nil || applied {
 		t.Fatal("preflight failure wrote a receipt", applied, err)
 	}
-	again, err := client.RequestContext(ctx, intent)
+	again, err := client.WithContext(ctx).Request(intent)
 	if err != nil || again.Outcome != askswire.PermissionOutcomeAnswered || again.Answer == nil || again.Answer.ID != first.Answer.ID {
 		t.Fatal("recheck after preparation recovered", again, err)
 	}
@@ -243,59 +243,45 @@ func TestMessagePermissionRecheckKeepsAllowOnPreflightFailure(t *testing.T) {
 	}
 }
 
+// The runtime saves the person's Allow on its own lifetime after the answer.
+// A change report that fails after the save commits leaves the save
+// standing: one diagnostic, the receipt and the Allow stay, and the app's
+// requests read the saved answer with no second save.
 func TestMessagePermissionRecheckReportFailureKeepsTheSavedAllow(t *testing.T) {
 	f, client, operator := messagePermissionFixture(t)
 	ctx := f.run.ctx
 	a := f.run.f.a
 	reportFailure := errors.New("fixture checked Request report failed")
-	var diagnostic atomic.Pointer[string]
-	var diagnosticCount atomic.Int64
+	var diagnostics atomic.Int64
 	report := a.report
 	a.report = func(err error) {
 		if report != nil {
 			report(err)
 		}
-		message := err.Error()
-		if strings.Contains(message, reportFailure.Error()) {
-			diagnostic.Store(&message)
-			diagnosticCount.Add(1)
+		if strings.Contains(err.Error(), reportFailure.Error()) {
+			diagnostics.Add(1)
 		}
 	}
 	intent := messagePermissionIntent("other-agent", "recheck-report")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
 	id := first.Answer.ID
-	if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-		t.Fatal(out, err)
-	}
 	var reports atomic.Int64
 	remove := a.rights.policy.OnChangeChecked(func() error {
 		reports.Add(1)
-		check, cancel := context.WithCancel(ctx)
-		defer cancel()
-		found, err := a.book.WithApplicationRecordContext(check, id, func(record asks.Record, _ string, _ []string) error {
-			if record.Option != "allow" {
-				return errors.New("fixture report lost the Allow")
-			}
-			return nil
-		})
-		if err != nil || !found {
-			t.Errorf("the report could not take the released Book pin: found %t, %v", found, err)
-		}
 		return reportFailure
 	})
 	defer remove()
-	result, err := client.RequestContext(ctx, intent)
-	if err != nil || result.Outcome != askswire.PermissionOutcomeUnavailable || reports.Load() != 1 {
-		t.Fatal("recheck after a failed report", result, err, reports.Load())
+	if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
+		t.Fatal(out, err)
 	}
-	want := "asks: typed permission: recorded message Allow " + id + " on recheck: outcome=" + rwire.PolicyEditOutcomeApplied.String() + ": " + reportFailure.Error()
-	if got := diagnostic.Load(); got == nil {
-		t.Fatal("an applied Request with a failed report produced no diagnostic")
-	} else if *got != want || diagnosticCount.Load() != 1 {
-		t.Fatalf("expected one applied report diagnostic %q, got %q (%d)", want, *got, diagnosticCount.Load())
+	if flight := waitAllowFlight(t, a, id); flight.outcome != allowSaved {
+		t.Fatalf("completion %+v", flight)
+	}
+	if reports.Load() != 1 || diagnostics.Load() != 1 {
+		t.Fatal("reports and diagnostics of the one save", reports.Load(), diagnostics.Load())
 	}
 	if applied, err := a.rights.policy.AppliedFirstUseAllow(id); err != nil || !applied {
 		t.Fatal("the report failure changed the save receipt", applied, err)
@@ -303,11 +289,11 @@ func TestMessagePermissionRecheckReportFailureKeepsTheSavedAllow(t *testing.T) {
 	if record, found, err := a.book.ApplicationRecord(id); err != nil || !found || record.Option != "allow" {
 		t.Fatal("the report failure changed the recorded Allow", record, found, err)
 	}
-	if observed, err := client.ObserveQuestionContext(ctx, id, 0); err != nil || observed.Observation.Outcome != askswire.PermissionOutcomePermitted {
+	if observed, err := client.WithContext(ctx).ObserveQuestion(id, 0); err != nil || observed.Observation.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal("the report failure changed the saved permission", observed, err)
 	}
-	if again, err := client.RequestContext(ctx, intent); err != nil || again.Outcome != askswire.PermissionOutcomeAnswered || reports.Load() != 1 {
-		t.Fatal("recheck did not retain the existing save", again, err, reports.Load())
+	if again, err := client.WithContext(ctx).Request(intent); err != nil || again.Outcome != askswire.PermissionOutcomeAnswered || reports.Load() != 1 {
+		t.Fatal("the request did not keep the existing save", again, err, reports.Load())
 	}
 }
 
@@ -316,7 +302,7 @@ func TestMessagePermissionRecheckRetriesOldFactsOnce(t *testing.T) {
 	ctx := f.run.ctx
 	a, directory := f.run.f.a, f.run.d
 	intent := messagePermissionIntent("other-agent", "recheck-old-facts")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -360,7 +346,7 @@ func TestMessagePermissionRecheckRetriesOldFactsOnce(t *testing.T) {
 	var reports atomic.Int64
 	remove := a.rights.policy.OnChangeChecked(func() error { reports.Add(1); return nil })
 	defer remove()
-	result, err := client.RequestContext(ctx, intent)
+	result, err := client.WithContext(ctx).Request(intent)
 	if err != nil || result.Outcome != askswire.PermissionOutcomeAnswered || result.Answer == nil || result.Answer.ID != first.Answer.ID || !aged.Load() || prepared.Load() != 3 || reports.Load() != 1 {
 		t.Fatal("recheck did not refresh once and save once", result, err, aged.Load(), prepared.Load(), reports.Load())
 	}
@@ -369,174 +355,72 @@ func TestMessagePermissionRecheckRetriesOldFactsOnce(t *testing.T) {
 	}
 }
 
-func TestMessagePermissionRecheckReleasesOnlyWithReadableReceipts(t *testing.T) {
-	const receiverClass = "messages: current receiver unavailable"
-	for _, test := range []struct {
-		name       string
-		unreadable bool
-	}{
-		{"readable", false},
-		{"unreadable", true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			f, client, operator := messagePermissionFixture(t)
-			ctx, cancel := testWaitContext(t, f.run.ctx)
-			defer cancel()
-			a, directory := f.run.f.a, f.run.d
-			policy, path := a.rights.policy, a.rights.path
-			intent := messagePermissionIntent("other-agent", "recheck-receipt")
-			first, err := client.RequestContext(ctx, intent)
-			if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
-				t.Fatal(first, err)
-			}
-			id := first.Answer.ID
-			if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-				t.Fatal(out, err)
-			}
-			original, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var faulted atomic.Bool
-			restoreState := func() {
-				if faulted.Load() {
-					if err := os.WriteFile(path, original, 0o600); err != nil {
-						t.Error(err)
-						return
-					}
-					faulted.Store(false)
-					if err := policy.CheckState(context.WithoutCancel(ctx)); err != nil {
-						t.Error("the restored policy is not read", err)
-					}
-				}
-			}
-			t.Cleanup(restoreState)
-
-			refresh, readImage := policy.RefreshMetaHolder, directory.agentImage
-			defer func() { policy.RefreshMetaHolder, directory.agentImage = refresh, readImage }()
-			var prepares, reports atomic.Int64
-			var injected atomic.Bool
-			policy.RefreshMetaHolder = func(ctx context.Context) error {
-				if err := refresh(ctx); err != nil {
-					return err
-				}
-				prepares.Add(1)
-				return nil
-			}
-			read := readImage
-			if read == nil {
-				read = readApplicationAgentImage
-			}
-			directory.agentImage = func(ctx context.Context, program, binding string) (applicationAgentImage, error) {
-				image, err := read(ctx, program, binding)
-				if err != nil || program != f.otherProgram || prepares.Load() != 2 || !injected.CompareAndSwap(false, true) {
-					return image, err
-				}
-				// Make the pinned edit's bounded read fail after the real
-				// receiver proof, without changing its registration file.
-				roles := directory.roles.Load()
-				if roles == nil || roles.messaging == nil || len(roles.messaging.inputs) < 2 || len(roles.messaging.inputs[1].raw) < 2 {
-					return image, errors.New("fixture has no bounded receiver input")
-				}
-				updated, facts := *roles, *roles.messaging
-				facts.inputs = slices.Clone(facts.inputs)
-				facts.inputs[1].limit = 1
-				updated.messaging = &facts
-				directory.roles.Store(&updated)
-				return image, nil
-			}
-			remove := policy.OnChangeChecked(func() error { reports.Add(1); return nil })
-			defer remove()
-			logs := &capturedLogs{}
-			a.useLogs(logs)
-			const invalidState = "{"
-			var diagnosed atomic.Bool
-			diagnostic := make(chan error, 1)
-			want := "asks: typed permission: recorded message Allow " + id + " not saved on recheck: outcome=unavailable: " + receiverClass
-			report := a.report
-			a.report = func(err error) {
-				if report != nil {
-					report(err)
-				}
-				if err.Error() != want || !diagnosed.CompareAndSwap(false, true) {
-					return
-				}
-				// The save has returned from its Book pin. Fault only the
-				// following read of the fixture's receipts during release.
-				current, failure := os.ReadFile(path)
-				if failure == nil && !bytes.Equal(current, original) {
-					failure = errors.New("fixture decision file changed before release")
-				}
-				if failure == nil && test.unreadable {
-					faulted.Store(true)
-					failure = os.WriteFile(path, []byte(invalidState), 0o600)
-					// The notice of this change can come later than the
-					// release's read; CheckState reads the file now.
-					if failure == nil && policy.CheckState(ctx) == nil {
-						failure = errors.New("the damaged decision file still reads")
-					}
-				}
-				diagnostic <- failure
-			}
-
-			recheck, err := client.RequestContext(ctx, intent)
-			if err != nil || !injected.Load() || prepares.Load() != 2 || reports.Load() != 0 {
-				t.Fatal(recheck, err, injected.Load(), prepares.Load(), reports.Load())
-			}
-			select {
-			case err := <-diagnostic:
-				if err != nil {
-					t.Fatal(err)
-				}
-			default:
-				t.Fatal("Request did not reach the terminal receiver admission refusal")
-			}
-			record, found, err := a.book.ApplicationRecord(id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			logs.mu.Lock()
-			rows := slices.Clone(logs.records)
-			logs.mu.Unlock()
-			if test.unreadable {
-				if recheck.Outcome != askswire.PermissionOutcomeUnavailable || recheck.Answer != nil || !found || record.Option != "allow" || len(rows) != 0 {
-					t.Fatal("unreadable receipt released the Allow", recheck, found, record.Option, rows)
-				}
-				if current, err := os.ReadFile(path); err != nil || string(current) != invalidState {
-					t.Fatal("release replaced the unreadable receipt state", err)
-				}
-				if saved, err := policy.AppliedPermissionEffect(id); err == nil || saved {
-					t.Fatal("the fixture receipt remained readable", saved, err)
-				}
-				restoreState()
-			} else {
-				if recheck.Outcome != askswire.PermissionOutcomePending || recheck.Answer == nil || recheck.Answer.ID == id || found {
-					t.Fatal("proved-unsaved Allow did not ask afresh", recheck, found)
-				}
-				if len(rows) != 1 || rows[0].Attrs["question.id"] != id || rows[0].Attrs["question.outcome"] != "not_applied" || rows[0].Attrs["permission.error"] != receiverClass {
-					t.Fatal("proved-unsaved release did not record its actual reason", rows)
-				}
-			}
-
-			if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, original) {
-				t.Fatal("terminal refusal changed the original policy", err)
-			}
-			if saved, err := policy.AppliedFirstUseAllow(id); err != nil || saved {
-				t.Fatal("terminal refusal wrote a legacy receipt", saved, err)
-			}
-			if saved, err := policy.AppliedPermissionEffect(id); err != nil || saved {
-				t.Fatal("terminal refusal wrote a typed receipt", saved, err)
-			}
-			if test.unreadable {
-				again, err := client.RequestContext(ctx, intent)
-				if err != nil || again.Outcome != askswire.PermissionOutcomeAnswered || again.Answer == nil || again.Answer.ID != id || reports.Load() != 1 {
-					t.Fatal("readable state did not recover the original Allow", again, err, reports.Load())
-				}
-				if saved, err := policy.AppliedFirstUseAllow(id); err != nil || !saved {
-					t.Fatal("recovered Request did not save its original receipt", saved, err)
-				}
-			}
-		})
+// A save that cannot be evaluated keeps the Allow for the next change and
+// never releases it: while the decision file does not read, the Allow
+// waits with no receipt, no release row and no fresh question; once it
+// reads again, the next completion saves the same Allow.
+func TestMessagePermissionRecheckKeepsAllowWhileReceiptsDoNotRead(t *testing.T) {
+	f, client, operator := messagePermissionFixture(t)
+	ctx := f.run.ctx
+	a := f.run.f.a
+	policy, path := a.rights.policy, a.rights.path
+	intent := messagePermissionIntent("other-agent", "recheck-receipt")
+	first, err := client.WithContext(ctx).Request(intent)
+	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
+		t.Fatal(first, err)
+	}
+	id := first.Answer.ID
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
+		if err := os.WriteFile(path, original, 0o600); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := policy.CheckState(context.WithoutCancel(ctx)); err != nil {
+			t.Error("the restored policy is not read", err)
+		}
+	}
+	t.Cleanup(restore)
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if policy.CheckState(ctx) == nil {
+		t.Fatal("the damaged decision file still reads")
+	}
+	logs := &capturedLogs{}
+	a.useLogs(logs)
+	if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
+		t.Fatal(out, err)
+	}
+	if flight := waitAllowFlight(t, a, id); flight.outcome != allowWaiting {
+		t.Fatalf("completion while the receipts do not read %+v", flight)
+	}
+	if record, found, err := a.book.ApplicationRecord(id); err != nil || !found || record.Option != "allow" {
+		t.Fatal("an Allow that could not be evaluated was released", record, found, err)
+	}
+	if again, err := client.WithContext(ctx).Request(intent); err == nil && again.Answer != nil && again.Answer.ID != id {
+		t.Fatal("a fresh question while the Allow waits", again)
+	}
+	logs.mu.Lock()
+	rows := slices.Clone(logs.records)
+	logs.mu.Unlock()
+	if len(rows) != 0 {
+		t.Fatal("a waiting Allow wrote a release row", rows)
+	}
+	restore()
+	if flight := waitAllowFlight(t, a, id); flight.outcome != allowSaved {
+		t.Fatalf("completion once the receipts read %+v", flight)
+	}
+	if saved, err := policy.AppliedFirstUseAllow(id); err != nil || !saved {
+		t.Fatal("the kept Allow has no receipt", saved, err)
 	}
 }
 
@@ -557,7 +441,7 @@ func TestMessagePermissionSaveReceiverAdmission(t *testing.T) {
 			a, directory := f.run.f.a, f.run.d
 			policy := a.rights.policy
 			intent := messagePermissionIntent("other-agent", "receiver-admission")
-			first, err := client.RequestContext(f.run.ctx, intent)
+			first, err := client.WithContext(f.run.ctx).Request(intent)
 			if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 				t.Fatal(first, err)
 			}
@@ -663,21 +547,22 @@ func TestMessagePermissionSaveReceiverAdmission(t *testing.T) {
 	}
 }
 
-// Architect review of b17570889: a later Allow for the same pair that was
-// saved and then removed is the latest decision; the earlier unsaved Allow
-// is never written by a recheck.
+// A later Allow for the same pair, saved and then removed by the person, is
+// the latest decision: the earlier Allow never permits the pair again.
 func TestMessagePermissionRemovedLaterAllowWinsOverUnsavedAllow(t *testing.T) {
-	f, client, operator := messagePermissionFixture(t)
+	f, client, _ := messagePermissionFixture(t)
 	ctx := f.run.ctx
 	a := f.run.f.a
+	// The runtime's own program leads the operator list, as in an
+	// installation, where it differs from the Panel's.
+	runtimeExe := testProgram(t)
+	a.rights.operators = append([]string{runtimeExe}, a.rights.operators...)
 	intent := messagePermissionIntent("other-agent", "unsaved-allow")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
-	if out, err := operator.AnswerPermissionIfPendingContext(ctx, first.Answer.ID, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-		t.Fatal(out, err)
-	}
+	answerAsPanel(t, f, first.Answer.ID)
 	record, found, err := a.book.ApplicationRecord(first.Answer.ID)
 	if err != nil || !found {
 		t.Fatal(found, err)
@@ -687,9 +572,7 @@ func TestMessagePermissionRemovedLaterAllowWinsOverUnsavedAllow(t *testing.T) {
 	if err != nil || outcome != "pending" {
 		t.Fatal(outcome, err)
 	}
-	if out, err := operator.AnswerPermissionIfPendingContext(ctx, later.ID, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
-		t.Fatal(out, err)
-	}
+	answerAsPanel(t, f, later.ID)
 	revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -698,11 +581,18 @@ func TestMessagePermissionRemovedLaterAllowWinsOverUnsavedAllow(t *testing.T) {
 	if err != nil || saved.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal(saved, err)
 	}
-	removed, err := a.undoPermissionEffect(ctx, f.run.f.panel, saved.Revision, later.ID, func() error { return nil })
+	// The person removes the pair's permission in the Panel. A Remove the
+	// person made later always wins, also over the earlier Allow, saved or
+	// not.
+	snapshot, err := a.rights.policy.OperatorSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := a.rights.policy.ChangeRule(snapshot.Revision, subject, grants.ApplicationMessageAction, "app:other-agent", rights.RuleEdit{By: f.run.f.panel, Exact: true}, func() error { return nil })
 	if err != nil || removed.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal(removed, err)
 	}
-	if _, err := client.RequestContext(ctx, intent); err != nil {
+	if _, err := client.WithContext(ctx).Request(intent); err != nil {
 		t.Fatal(err)
 	}
 	if a.rights.decide(ctx, subject, grants.ApplicationMessageAction, "app:other-agent").Outcome == rwire.DecisionOutcomePermitted {
@@ -717,7 +607,7 @@ func TestMessagePermissionRecheckSavesAfterAHeldPolicyFile(t *testing.T) {
 	ctx := f.run.ctx
 	a, directory := f.run.f.a, f.run.d
 	intent := messagePermissionIntent("other-agent", "recheck-held-file")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -752,7 +642,7 @@ func TestMessagePermissionRecheckSavesAfterAHeldPolicyFile(t *testing.T) {
 	var reports atomic.Int64
 	remove := a.rights.policy.OnChangeChecked(func() error { reports.Add(1); return nil })
 	defer remove()
-	result, err := client.RequestContext(ctx, intent)
+	result, err := client.WithContext(ctx).Request(intent)
 	if !held.Load() {
 		t.Fatal("the recheck never read the receiver's image")
 	}
@@ -773,7 +663,7 @@ func TestMessagePermissionHeldPolicyFileEndsWithTheCall(t *testing.T) {
 	ctx := f.run.ctx
 	a, directory := f.run.f.a, f.run.d
 	intent := messagePermissionIntent("other-agent", "recheck-held-to-stop")
-	first, err := client.RequestContext(ctx, intent)
+	first, err := client.WithContext(ctx).Request(intent)
 	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
 		t.Fatal(first, err)
 	}
@@ -804,7 +694,7 @@ func TestMessagePermissionHeldPolicyFileEndsWithTheCall(t *testing.T) {
 	call, end := context.WithCancel(ctx)
 	answered := make(chan error, 1)
 	go func() {
-		_, err := client.RequestContext(call, intent)
+		_, err := client.WithContext(call).Request(intent)
 		answered <- err
 	}()
 	var unlock func()
@@ -958,4 +848,63 @@ func (c *lateDeadline) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.err
+}
+
+// The recheck's second save of the person's recorded message Allow names the
+// person's Panel as the setter, as the person's own save does.
+func TestMessagePermissionRecheckNamesThePersonAsSetter(t *testing.T) {
+	const receiver = "oa-opencode-integration"
+	f, client, operator := messagePermissionFixtureFor(t, messagesObserveFixtureNamed(t, receiver, receiver+".exe", true), "recheck-setter")
+	ctx := f.run.ctx
+	// The runtime's own program leads the operator list, as in an
+	// installation, where it differs from the Panel's.
+	runtimeExe := testProgram(t)
+	f.run.f.a.rights.operators = append([]string{runtimeExe}, f.run.f.a.rights.operators...)
+	f.run.f.a.rights.panels.imagePaths = []string{f.run.f.panel.Program}
+	intent := messagePermissionIntent(receiver, "person-allowed")
+	first, err := client.WithContext(ctx).Request(intent)
+	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
+		t.Fatal(first, err)
+	}
+	// The person answers in the Panel: the Book records the Panel as the
+	// operator program, as the operator door does in an installation.
+	_ = operator
+	answerAsPanel(t, f, first.Answer.ID)
+	if recheck, err := client.WithContext(ctx).Request(intent); err != nil || recheck.Outcome != askswire.PermissionOutcomeAnswered {
+		t.Fatal(recheck, err)
+	}
+	a := f.run.f.a
+	if applied, err := a.rights.policy.AppliedFirstUseAllow(first.Answer.ID); err != nil || !applied {
+		t.Fatal("the recheck did not save the Allow", applied, err)
+	}
+	snapshot, err := a.rights.policy.OperatorSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, saved := a.rights.self(), 0
+	for _, rule := range snapshot.Rules {
+		if rule.Action != ActionApplicationMessage || !rule.Permit {
+			continue
+		}
+		read, ok := a.rights.policy.ReadRuleForRestore(ctx, rule.Subject, rule.Action, rule.Resource)
+		if !ok || read.Record == nil {
+			t.Fatal("the saved rule was not read", rule)
+		}
+		saved++
+		if read.Record.SetBy == self || read.Record.SetBy != f.run.f.panel {
+			t.Fatal("the second save does not name the person's Panel as the setter of the person's Allow", read.Record)
+		}
+	}
+	if saved == 0 {
+		t.Fatal("no message permit saved", snapshot.Rules)
+	}
+}
+
+// answerAsPanel records the person's Allow for id as the installed Panel's
+// operator answer.
+func answerAsPanel(t *testing.T, f *messagesObserveRun, id string) {
+	t.Helper()
+	if _, outcome, err := f.run.f.a.book.AnswerTypedPermissionIfPendingAs(id, "allow", f.run.f.panel.Program, func(asks.Record, string) error { return nil }); err != nil || outcome != "answered" {
+		t.Fatal(outcome, err)
+	}
 }

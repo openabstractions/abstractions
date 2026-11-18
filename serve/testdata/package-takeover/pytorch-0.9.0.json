@@ -1,0 +1,251 @@
+{
+  "registration": {
+    "key": "{tools_json}\\pytorchd.exe",
+    "spec": {
+      "program": "{tools_json}\\pytorchd.exe",
+      "providers": [
+        {
+          "name": "pytorch",
+          "arguments": [
+            "serve",
+            "--endpoint",
+            "{endpoint}",
+            "--resource",
+            "card:0",
+            "--runtime-program",
+            "{tools_json}\\openabstractions.exe",
+            "--state",
+            "C:\\Users\\person\\AppData\\Local\\OpenAbstractions\\providers\\modelhost\\pytorch",
+            "--python",
+            "D:\\py\\python.exe",
+            "--source",
+            "D:\\py\\source",
+            "--video-model",
+            "hummingbird-xt-i2v",
+            "--video-model-option",
+            "decode-dtype=bf16"
+          ],
+          "endpoint": "pytorch",
+          "services": [
+            "abstraction.inference/video@1"
+          ],
+          "guarantees": [
+            "abstraction.inference/local-only@1"
+          ],
+          "activation": "on_demand",
+          "resources": [
+            "card:0"
+          ],
+          "models": [
+            {
+              "modality": "video",
+              "model": "hummingbird-xt-i2v"
+            }
+          ],
+          "required_extensions": [],
+          "engines": [],
+          "recipes": []
+        },
+        {
+          "name": "pytorch-image",
+          "arguments": [
+            "serve",
+            "--endpoint",
+            "{endpoint}",
+            "--runtime-program",
+            "{tools_json}\\openabstractions.exe",
+            "--root",
+            "C:\\Users\\person\\AppData\\Local\\OpenAbstractions\\engines\\pytorch\\root",
+            "--source",
+            "C:\\Users\\person\\AppData\\Local\\OpenAbstractions\\engines\\pytorch\\inputs\\source\\infer",
+            "--state",
+            "C:\\Users\\person\\AppData\\Local\\OpenAbstractions\\engines\\pytorch\\state",
+            "--image-model",
+            "flux2-klein-4b",
+            "--image-model",
+            "flux2-klein-4b-compact",
+            "--resource",
+            "card:0"
+          ],
+          "endpoint": "pytorch-image",
+          "services": [
+            "abstraction.inference/image@1",
+            "abstraction.storage/content-reader@1",
+            "abstraction.storage/content-writer@1"
+          ],
+          "guarantees": [],
+          "activation": "on_demand",
+          "resources": [
+            "card:0"
+          ],
+          "models": [
+            {
+              "modality": "image",
+              "model": "flux2-klein-4b"
+            },
+            {
+              "modality": "image",
+              "model": "flux2-klein-4b-compact"
+            }
+          ],
+          "required_extensions": [],
+          "engines": [],
+          "recipes": []
+        }
+      ],
+      "servers": [],
+      "remotes": [],
+      "applications": []
+    },
+    "revision": "2798df30234cd3273ba0e04c4491a88eb76a25bd35e120f1",
+    "epoch": "ab4e0fa355dcfc3724e14ab77174e01f2bc3bcde6bc6af64",
+    "source": "operator",
+    "product_name": "",
+    "state": "enabled",
+    "identity_evidence": "program",
+    "reason": "",
+    "applications": [],
+    "described": [],
+    "accepted": "1970-01-01T00:00:00.001000Z",
+    "verification": "unverified",
+    "verification_reason": "identity:unverified",
+    "verified": "2026-12-27T00:26:00.450560Z"
+  },
+  "image": {
+    "program": "{tools_json}\\pytorchd.exe",
+    "file_key": "0000000000000000-00000000000000000000000000000000",
+    "code": {
+      "Subject": "",
+      "Issuer": "",
+      "Trusted": false,
+      "Status": "no signature",
+      "Catalog": false,
+      "Description": "",
+      "OriginalName": "",
+      "Organization": "",
+      "CommonName": "",
+      "Country": "",
+      "SerialNumber": "",
+      "Jurisdiction": "",
+      "Product": "",
+      "TeamAnchored": false,
+      "TeamID": "",
+      "SharedInterpreter": false,
+      "RunsForeignCode": false,
+      "ForeignCode": ""
+    },
+    "proof": 3
+  },
+  "declared_by": "{tools_json}\\Abstraction Panel.exe",
+  "compatibility": [
+    {
+      "version": 2,
+      "declaration": {
+        "name": "pytorch",
+        "program": "{tools_json}\\pytorchd.exe",
+        "arguments": [
+          "serve",
+          "--endpoint",
+          "{endpoint}",
+          "--resource",
+          "card:0",
+          "--runtime-program",
+          "{tools_json}\\openabstractions.exe",
+          "--state",
+          "C:\\Users\\person\\AppData\\Local\\OpenAbstractions\\providers\\modelhost\\pytorch",
+          "--python",
+          "D:\\py\\python.exe",
+          "--source",
+          "D:\\py\\source",
+          "--video-model",
+          "hummingbird-xt-i2v",
+          "--video-model-option",
+          "decode-dtype=bf16"
+        ],
+        "endpoint": "pytorch",
+        "transport": "oa-native@1",
+        "contracts": [
+          "abstraction.inference/video@1"
+        ],
+        "guarantees": [
+          "abstraction.inference/local-only@1"
+        ],
+        "resources": [
+          "card:0",
+          "profile:video"
+        ],
+        "models": [
+          "video:hummingbird-xt-i2v"
+        ],
+        "activation": "on_demand",
+        "role": "provider"
+      },
+      "declared_by": "{tools_json}\\Abstraction Panel.exe",
+      "declared_unix_ms": 1
+    },
+    {
+      "version": 2,
+      "declaration": {
+        "name": "pytorch-image",
+        "program": "{tools_json}\\pytorchd.exe",
+        "arguments": [
+          "serve",
+          "--endpoint",
+          "{endpoint}",
+          "--runtime-program",
+          "{tools_json}\\openabstractions.exe",
+          "--root",
+          "C:\\Users\\person\\AppData\\Local\\OpenAbstractions\\engines\\pytorch\\root",
+          "--source",
+          "C:\\Users\\person\\AppData\\Local\\OpenAbstractions\\engines\\pytorch\\inputs\\source\\infer",
+          "--state",
+          "C:\\Users\\person\\AppData\\Local\\OpenAbstractions\\engines\\pytorch\\state",
+          "--image-model",
+          "flux2-klein-4b",
+          "--image-model",
+          "flux2-klein-4b-compact",
+          "--resource",
+          "card:0"
+        ],
+        "endpoint": "pytorch-image",
+        "transport": "oa-native@1",
+        "contracts": [
+          "abstraction.inference/image@1",
+          "abstraction.storage/content-reader@1",
+          "abstraction.storage/content-writer@1"
+        ],
+        "resources": [
+          "card:0",
+          "profile:image"
+        ],
+        "models": [
+          "image:flux2-klein-4b",
+          "image:flux2-klein-4b-compact"
+        ],
+        "activation": "on_demand",
+        "role": "provider"
+      },
+      "declared_by": "{tools_json}\\Abstraction Panel.exe",
+      "declared_unix_ms": 1
+    }
+  ],
+  "input_digest": "5b23a95484c26e0724d67810b3a3b671d78dca510e58bac1c33551e543b960e2",
+  "facet_sources": [
+    {
+      "facet": {
+        "Kind": "provider",
+        "Name": "pytorch"
+      },
+      "source": "operator",
+      "digest": "55a0829e0bc85478627134ef849d134ed85bb30deb6c3433bda70b93acfeadb7"
+    },
+    {
+      "facet": {
+        "Kind": "provider",
+        "Name": "pytorch-image"
+      },
+      "source": "operator",
+      "digest": "a07f72c418ecb68852d1d4eae448567cd26efcff252f5c54360e089165a6efcc"
+    }
+  ]
+}

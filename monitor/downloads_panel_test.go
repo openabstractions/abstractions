@@ -20,13 +20,17 @@ import (
 // makes ListDownloads, Pause, Resume and Raise answer unknown_method, as a
 // runtime from before the download operator does.
 type fakeDownloads struct {
-	older   bool
-	page    operators.DownloadPage
-	units   api.WorkUnitPage
-	intent  api.OperatorIntentOutcome
-	cancel  api.OperatorCancellationOutcome
-	called  []string
-	cursors []string
+	older bool
+	// noDetails makes ReadDownloadDetails alone answer unknown_method, as a
+	// runtime from before the details read does.
+	noDetails bool
+	details   map[string]operators.DownloadDetails
+	page      operators.DownloadPage
+	units     api.WorkUnitPage
+	intent    api.OperatorIntentOutcome
+	cancel    api.OperatorCancellationOutcome
+	called    []string
+	cursors   []string
 }
 
 func (f *fakeDownloads) unknown() error {
@@ -65,6 +69,19 @@ func (f *fakeDownloads) CancelOperation(_ context.Context, id string) (api.Opera
 	f.called = append(f.called, "cancel "+id)
 	return api.OperatorCancellation{Outcome: f.cancel}, nil
 }
+func (f *fakeDownloads) ReadDownloadDetails(_ context.Context, heads []string) (operators.DownloadDetailsPage, error) {
+	f.called = append(f.called, "details")
+	if f.older || f.noDetails {
+		return operators.DownloadDetailsPage{}, f.unknown()
+	}
+	page := operators.DownloadDetailsPage{Outcome: api.InventoryOutcomePage, Details: []operators.DownloadDetails{}}
+	for _, head := range heads {
+		if d, ok := f.details[head]; ok {
+			page.Details = append(page.Details, d)
+		}
+	}
+	return page, nil
+}
 func (f *fakeDownloads) RestartOperation(_ context.Context, id string) (operators.RestartResult, error) {
 	f.called = append(f.called, "restart "+id)
 	return operators.RestartResult{Outcome: operators.RestartOutcomeRestarted, Operation: "op-9", KeptBytes: 21 << 30}, nil
@@ -101,6 +118,32 @@ func downloadsRequest(t *testing.T, h http.Handler, method, path, body string) *
 	return w
 }
 
+// Each row carries the details ReadDownloadDetails reads for it; a runtime
+// that answers unknown_method for that read leaves the rows without them.
+func TestDownloadsRowsCarryTheirDetails(t *testing.T) {
+	own(t)
+	for _, older := range []bool{false, true} {
+		fake := &fakeDownloads{page: downloadRows(), noDetails: older, details: map[string]operators.DownloadDetails{
+			"op-4": {Head: "op-4", UpdatedAt: "2026-12-30T10:00:00.000000Z", PartialBytes: 5 << 20, Source: "internet"}}}
+		h := (&servicePanel{downloads: fake}).handler("test-key")
+		r := downloadsRequest(t, h, "GET", "/downloads/rows", "")
+		var view struct{ Rows []map[string]any }
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &view) != nil || len(view.Rows) != 4 {
+			t.Fatalf("listing (details read unknown: %v): %d %s", older, r.Code, r.Body.String())
+		}
+		failed := view.Rows[3]
+		want := map[string]any{"PartialBytes": float64(5 << 20), "Source": "internet", "UpdatedAt": "2026-12-30T10:00:00.000000Z", "Refusal": "local_network"}
+		if older {
+			want = map[string]any{"PartialBytes": float64(0), "Source": "", "UpdatedAt": "", "Refusal": "local_network"}
+		}
+		for k, v := range want {
+			if failed[k] != v {
+				t.Fatalf("details read unknown: %v; the failed row's %s is %v: %v", older, k, failed[k], failed)
+			}
+		}
+	}
+}
+
 func TestDownloadsListsTheOperatorsRows(t *testing.T) {
 	own(t)
 	fake := &fakeDownloads{page: downloadRows()}
@@ -128,6 +171,9 @@ func TestDownloadsListsTheOperatorsRows(t *testing.T) {
 	}
 	if view.Rows[1]["Reason"] != "2 downloads ahead" {
 		t.Fatalf("the waiting row carries no reason: %v", view.Rows[1])
+	}
+	if first["PartialBytes"] != float64(0) || first["Source"] != "" {
+		t.Fatalf("a row without details carries some: %v", first)
 	}
 	// The page itself renders at /downloads, in the main navigation.
 	page := downloadsRequest(t, h, "GET", "/downloads?k=test-key", "")

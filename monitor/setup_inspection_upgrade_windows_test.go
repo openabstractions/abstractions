@@ -23,7 +23,6 @@ import (
 func TestSetupInspectionShowsAppsAnEarlierReleaseRegistered(t *testing.T) {
 	own(t)
 	stubOverviewMachine(t)
-	stubEnrolled(t)
 	carried := fwire.ApplicationEntry{Scope: fwire.ScopeLocal, Instances: []fwire.ApplicationInstance{},
 		Descriptor: fwire.ApplicationDescriptor{Name: "opencode", Title: "OpenCode with OA",
 			Program: filepath.Join(t.TempDir(), "Programs", "@opencode-aidesktop", "OpenCode.exe")}}
@@ -43,7 +42,7 @@ func TestSetupInspectionShowsAppsAnEarlierReleaseRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reply map[string]json.RawMessage
-	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || len(reply) != 5 || reply[integrationReleasesInspection] == nil {
+	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || len(reply) != 6 || reply[integrationReleasesInspection] == nil {
 		t.Fatalf("integrations readback %s: %v", output.Bytes(), err)
 	}
 	var integrations struct {

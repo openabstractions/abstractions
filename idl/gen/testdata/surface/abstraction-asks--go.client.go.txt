@@ -1,10 +1,153 @@
+type ActionApproval wire.ActionApproval
+type ActionApprovalKind wire.ActionApprovalKind
+const ActionApprovalKindOutsideFolder
+const ActionApprovalKindRepeatedCall
+const ActionApprovalKindOther
+func ActionApprovalKindValues() []ActionApprovalKind
+func ParseActionApprovalKind(word string) (ActionApprovalKind, bool)
 type Answer wire.Answer
+type AnswerContent wire.AnswerContent
+type AnswerContentPage wire.AnswerContentPage
+type AnswerEntry wire.AnswerEntry
+type AnswerEntryPage wire.AnswerEntryPage
+type AnswerKind wire.AnswerKind
+const AnswerKindQuestion
+const AnswerKindChoice
+func AnswerKindValues() []AnswerKind
+func ParseAnswerKind(word string) (AnswerKind, bool)
+type AnswerableActionApproval wire.AnswerableActionApproval
+type AnswerableActionApprovalPage wire.AnswerableActionApprovalPage
+type AnswerableChoice wire.AnswerableChoice
+type AnswerableChoicePage wire.AnswerableChoicePage
 type Answerer wire.Answerer
 const AnswererOperator
 const AnswererResponder
 func AnswererValues() []Answerer
 func ParseAnswerer(word string) (Answerer, bool)
+type ApplicationQuestion wire.ApplicationQuestion
 type AttributedQuestion wire.AttributedQuestion
+type CatalogueContent wire.CatalogueContent
+type ChoiceAckOutcome wire.ChoiceAckOutcome
+const ChoiceAckOutcomeAcknowledged
+const ChoiceAckOutcomeConflict
+const ChoiceAckOutcomeUnknown
+const ChoiceAckOutcomeExpired
+const ChoiceAckOutcomeInvalid
+const ChoiceAckOutcomeForbidden
+const ChoiceAckOutcomeUnavailable
+func ChoiceAckOutcomeValues() []ChoiceAckOutcome
+func ParseChoiceAckOutcome(word string) (ChoiceAckOutcome, bool)
+type ChoiceAcknowledgement wire.ChoiceAcknowledgement
+type ChoiceAnswer wire.ChoiceAnswer
+type ChoiceDecision wire.ChoiceDecision
+type ChoiceDecisionOutcome wire.ChoiceDecisionOutcome
+const ChoiceDecisionOutcomeAnswered
+const ChoiceDecisionOutcomeDismissed
+const ChoiceDecisionOutcomeExpired
+const ChoiceDecisionOutcomeGone
+const ChoiceDecisionOutcomeUnknown
+const ChoiceDecisionOutcomeConflict
+const ChoiceDecisionOutcomeInvalid
+const ChoiceDecisionOutcomeForbidden
+const ChoiceDecisionOutcomeUnavailable
+func ChoiceDecisionOutcomeValues() []ChoiceDecisionOutcome
+func ParseChoiceDecisionOutcome(word string) (ChoiceDecisionOutcome, bool)
+type ChoiceDetails wire.ChoiceDetails
+type ChoiceObservation wire.ChoiceObservation
+type ChoiceOption wire.ChoiceOption
+type ChoiceOutcome wire.ChoiceOutcome
+const ChoiceOutcomePending
+const ChoiceOutcomeAnswered
+const ChoiceOutcomeDismissed
+const ChoiceOutcomeExpired
+const ChoiceOutcomeGone
+const ChoiceOutcomeUnknown
+const ChoiceOutcomeConflict
+const ChoiceOutcomeInvalid
+const ChoiceOutcomeExhausted
+const ChoiceOutcomeForbidden
+const ChoiceOutcomeUnavailable
+func ChoiceOutcomeValues() []ChoiceOutcome
+func ParseChoiceOutcome(word string) (ChoiceOutcome, bool)
+type ChoicePage wire.ChoicePage
+type ChoiceRead wire.ChoiceRead
+type ChoiceRecord wire.ChoiceRecord
+type ChoiceRequest wire.ChoiceRequest
+type ChoiceRoute wire.ChoiceRoute
+const ChoiceRouteRequester
+const ChoiceRouteOperator
+const ChoiceRouteResponder
+func ChoiceRouteValues() []ChoiceRoute
+func ParseChoiceRoute(word string) (ChoiceRoute, bool)
+type ChoiceState wire.ChoiceState
+const ChoiceStatePending
+const ChoiceStateAnswered
+const ChoiceStateDismissed
+const ChoiceStateExpired
+func ChoiceStateValues() []ChoiceState
+func ParseChoiceState(word string) (ChoiceState, bool)
+type NotificationAction wire.NotificationAction
+type NotificationActivation wire.NotificationActivation
+const NotificationActivationApp
+const NotificationActivationOpenActivity
+func NotificationActivationValues() []NotificationActivation
+func ParseNotificationActivation(word string) (NotificationActivation, bool)
+type NotificationChangePage wire.NotificationChangePage
+type NotificationDecision wire.NotificationDecision
+type NotificationDecisionOutcome wire.NotificationDecisionOutcome
+const NotificationDecisionOutcomeActed
+const NotificationDecisionOutcomeDismissed
+const NotificationDecisionOutcomeWithdrawn
+const NotificationDecisionOutcomeExpired
+const NotificationDecisionOutcomeGone
+const NotificationDecisionOutcomeUnknown
+const NotificationDecisionOutcomeConflict
+const NotificationDecisionOutcomeStale
+const NotificationDecisionOutcomeInvalid
+const NotificationDecisionOutcomeForbidden
+const NotificationDecisionOutcomeUnavailable
+func NotificationDecisionOutcomeValues() []NotificationDecisionOutcome
+func ParseNotificationDecisionOutcome(word string) (NotificationDecisionOutcome, bool)
+type NotificationDelivery wire.NotificationDelivery
+const NotificationDeliveryNow
+const NotificationDeliveryOperationEnd
+func NotificationDeliveryValues() []NotificationDelivery
+func ParseNotificationDelivery(word string) (NotificationDelivery, bool)
+type NotificationObservation wire.NotificationObservation
+type NotificationOutcome wire.NotificationOutcome
+const NotificationOutcomeScheduled
+const NotificationOutcomePosted
+const NotificationOutcomeActed
+const NotificationOutcomeDismissed
+const NotificationOutcomeWithdrawn
+const NotificationOutcomeExpired
+const NotificationOutcomeGone
+const NotificationOutcomeUnknown
+const NotificationOutcomeConflict
+const NotificationOutcomeInvalid
+const NotificationOutcomeSuppressed
+const NotificationOutcomeExhausted
+const NotificationOutcomeForbidden
+const NotificationOutcomeUnavailable
+func NotificationOutcomeValues() []NotificationOutcome
+func ParseNotificationOutcome(word string) (NotificationOutcome, bool)
+type NotificationPage wire.NotificationPage
+type NotificationRead wire.NotificationRead
+type NotificationRecord wire.NotificationRecord
+type NotificationRequest wire.NotificationRequest
+type NotificationResult wire.NotificationResult
+type NotificationState wire.NotificationState
+const NotificationStateScheduled
+const NotificationStatePosted
+const NotificationStateActed
+const NotificationStateDismissed
+const NotificationStateWithdrawn
+const NotificationStateExpired
+func NotificationStateValues() []NotificationState
+func ParseNotificationState(word string) (NotificationState, bool)
+type NotifierCount wire.NotifierCount
+type NotifierDay wire.NotifierDay
+type NotifierPage wire.NotifierPage
 type ObservationOutcome wire.ObservationOutcome
 const ObservationOutcomePending
 const ObservationOutcomeAnswered
@@ -16,6 +159,25 @@ const ObservationOutcomeForbidden
 const ObservationOutcomeUnavailable
 func ObservationOutcomeValues() []ObservationOutcome
 func ParseObservationOutcome(word string) (ObservationOutcome, bool)
+type OccurrenceChange wire.OccurrenceChange
+type OccurrenceChangePage wire.OccurrenceChangePage
+type OccurrenceKind wire.OccurrenceKind
+const OccurrenceKindQuestion
+const OccurrenceKindPermission
+const OccurrenceKindChoice
+const OccurrenceKindNotification
+const OccurrenceKindTerms
+const OccurrenceKindLink
+func OccurrenceKindValues() []OccurrenceKind
+func ParseOccurrenceKind(word string) (OccurrenceKind, bool)
+type OccurrenceState wire.OccurrenceState
+const OccurrenceStatePending
+const OccurrenceStateAnswered
+const OccurrenceStateEnforced
+const OccurrenceStateWithdrawn
+const OccurrenceStateExpired
+func OccurrenceStateValues() []OccurrenceState
+func ParseOccurrenceState(word string) (OccurrenceState, bool)
 type OperatorDecision wire.OperatorDecision
 type OperatorDecisionOutcome wire.OperatorDecisionOutcome
 const OperatorDecisionOutcomeAnswered
@@ -53,11 +215,32 @@ const OperatorRetirementOutcomeForbidden
 const OperatorRetirementOutcomeUnavailable
 func OperatorRetirementOutcomeValues() []OperatorRetirementOutcome
 func ParseOperatorRetirementOutcome(word string) (OperatorRetirementOutcome, bool)
+type PendingQuestion wire.PendingQuestion
+type PermissionDisplay wire.PermissionDisplay
+type PermissionDisplaySelection wire.PermissionDisplaySelection
+type PermissionIntent wire.PermissionIntent
+type PermissionObservation wire.PermissionObservation
+type PermissionOutcome wire.PermissionOutcome
+const PermissionOutcomePending
+const PermissionOutcomeAnswered
+const PermissionOutcomeUnknown
+const PermissionOutcomeGone
+const PermissionOutcomeInvalid
+const PermissionOutcomeConflict
+const PermissionOutcomeForbidden
+const PermissionOutcomeUnavailable
+const PermissionOutcomePermitted
+const PermissionOutcomeDenied
+func PermissionOutcomeValues() []PermissionOutcome
+func ParsePermissionOutcome(word string) (PermissionOutcome, bool)
 type PermissionRequest wire.PermissionRequest
 type PermissionTarget wire.PermissionTarget
 type QuestionAsker wire.QuestionAsker
+type QuestionContent wire.QuestionContent
 type QuestionDetails wire.QuestionDetails
+type QuestionObservation wire.QuestionObservation
 type RecordMetadata wire.RecordMetadata
+type RequestRef wire.RequestRef
 type ResponderDecision wire.ResponderDecision
 type ResponderEffectOutcome wire.ResponderEffectOutcome
 const ResponderEffectOutcomeNone
@@ -77,7 +260,9 @@ const ServiceErrorCodeUnknownMethod
 const ServiceErrorCodeWrongMode
 const ServiceErrorCodeInternal
 func ServiceErrorCodeValues() []ServiceErrorCode
+type TypedPermissionDetails wire.TypedPermissionDetails
 type FrameExchanger presenter.FrameExchanger
+type LeaseObservation presenter.LeaseObservation
 type LeaseOutcome presenter.LeaseOutcome
 const LeaseOutcomeHeld
 const LeaseOutcomeIdle
@@ -93,3 +278,34 @@ func LeaseOutcomeValues() []LeaseOutcome
 func ParseLeaseOutcome(word string) (LeaseOutcome, bool)
 type PresenterClient presenter.PresenterClient
 type PresenterTransport presenter.PresenterTransport
+type Outcome contract2.Outcome
+const OutcomePage
+const OutcomeGap
+const OutcomeInvalid
+const OutcomeForbidden
+const OutcomeUnavailable
+func OutcomeValues() []Outcome
+func ParseOutcome(word string) (Outcome, bool)
+type WaitingPage contract2.WaitingPage
+type BundleExpansion contract3.BundleExpansion
+type Decision contract3.Decision
+type DecisionOutcome contract3.DecisionOutcome
+const DecisionOutcomePermitted
+const DecisionOutcomeDenied
+const DecisionOutcomeNotGranted
+const DecisionOutcomeUnknownAction
+const DecisionOutcomeInvalid
+const DecisionOutcomeForbidden
+const DecisionOutcomeUnavailable
+func DecisionOutcomeValues() []DecisionOutcome
+func ParseDecisionOutcome(word string) (DecisionOutcome, bool)
+type PermissionEffect contract3.PermissionEffect
+type PermissionKey contract3.PermissionKey
+type PermissionSelection contract3.PermissionSelection
+type ResourceSelector contract3.ResourceSelector
+type ResourceSelectorKind contract3.ResourceSelectorKind
+const ResourceSelectorKindOne
+const ResourceSelectorKindAll
+func ResourceSelectorKindValues() []ResourceSelectorKind
+func ParseResourceSelectorKind(word string) (ResourceSelectorKind, bool)
+type Subject contract3.Subject

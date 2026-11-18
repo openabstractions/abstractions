@@ -27,10 +27,7 @@ func TestAnAttachedProviderThatIsDownIsProbedWithBackoff(t *testing.T) {
 		t.Skip("Program proof unavailable on current shared transport")
 	}
 	newInstallationDir(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	self = identity.CanonicalProgramPath(filepath.Clean(self))
 
 	state := t.TempDir()

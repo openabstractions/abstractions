@@ -54,15 +54,20 @@ pub struct DownloadRow
   label: ::std::string::String
   failure: ::std::option::Option<OAImported2>
   refusal: ::std::string::String
-  updated_at: ::std::string::String
-  digest: ::std::string::String
-  partial_bytes: i64
-  source: ::std::string::String
 pub struct DownloadPage
   outcome: OaImported3
   rows: ::std::vec::Vec<DownloadRow>
   next: ::std::string::String
   complete: bool
+pub struct DownloadDetails
+  head: ::std::string::String
+  updated_at: ::std::string::String
+  digest: ::std::string::String
+  partial_bytes: i64
+  source: ::std::string::String
+pub struct DownloadDetailsPage
+  outcome: OaImported3
+  details: ::std::vec::Vec<DownloadDetails>
 pub struct RestartResult
   outcome: ::std::string::String
   operation: ::std::string::String
@@ -89,19 +94,31 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait DownloadOperator
   type Error
   fn list_downloads(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<DownloadPage, Self::Error>
   fn raise_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<OAImported4, Self::Error>
+  fn read_download_details(&self, heads: ::std::vec::Vec<::std::string::String>) -> ::std::result::Result<DownloadDetailsPage, Self::Error>
   fn restart_operation(&self, operation_id: ::std::string::String) -> ::std::result::Result<RestartResult, Self::Error>
   fn delete_partial(&self, operation_id: ::std::string::String) -> ::std::result::Result<DeletePartialResult, Self::Error>
 pub struct DownloadOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn list_downloads_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_downloads_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_downloads_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<DownloadRow>, ListError<CallError<T::Error>, DownloadPage>>
 pub fn encode_download_row_document(v: &DownloadRow) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_download_row_document(data: &[u8]) -> ::std::result::Result<DownloadRow, Refusal>
 pub fn encode_download_page_document(v: &DownloadPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_download_page_document(data: &[u8]) -> ::std::result::Result<DownloadPage, Refusal>
+pub fn encode_download_details_document(v: &DownloadDetails) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_download_details_document(data: &[u8]) -> ::std::result::Result<DownloadDetails, Refusal>
+pub fn encode_download_details_page_document(v: &DownloadDetailsPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_download_details_page_document(data: &[u8]) -> ::std::result::Result<DownloadDetailsPage, Refusal>
 pub fn encode_restart_result_document(v: &RestartResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_restart_result_document(data: &[u8]) -> ::std::result::Result<RestartResult, Refusal>
 pub fn encode_delete_partial_result_document(v: &DeletePartialResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -115,6 +132,12 @@ pub mod internal
   pub fn decode_download_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DownloadPage, usize), super::Refusal>
   pub fn check_download_page(v: &super::DownloadPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_download_page_at(v: &super::DownloadPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_download_details_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DownloadDetails, usize), super::Refusal>
+  pub fn check_download_details(v: &super::DownloadDetails, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_download_details_at(v: &super::DownloadDetails, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_download_details_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DownloadDetailsPage, usize), super::Refusal>
+  pub fn check_download_details_page(v: &super::DownloadDetailsPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_download_details_page_at(v: &super::DownloadDetailsPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_restart_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RestartResult, usize), super::Refusal>
   pub fn check_restart_result(v: &super::RestartResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_restart_result_at(v: &super::RestartResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

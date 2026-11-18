@@ -84,7 +84,7 @@ func TestResetTakesBothBookFilesAndImportsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fresh.OpenAfterRights(func() (string, error) { return "epoch-after-reset", nil }, func(string) (bool, error) { return true, nil }); err != nil {
+	if _, err := fresh.OpenAfterRights(t.Context(), func() (string, error) { return "epoch-after-reset", nil }, func(string) (bool, error) { return true, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := fresh.ApplicationRecord(asked.ID); found || err != nil {
@@ -126,6 +126,7 @@ func TestStartRetiresAnswersAnOlderVersionMayHaveUndone(t *testing.T) {
 	start := func() *runtimeAsks {
 		t.Helper()
 		policy, err := composeRights(options)
+		closeRightsAtCleanup(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,6 +179,7 @@ func TestStartAfterAnOlderVersionsResetForgetsTheBook(t *testing.T) {
 	start := func() *runtimeAsks {
 		t.Helper()
 		policy, err := composeRights(options)
+		closeRightsAtCleanup(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -232,16 +234,14 @@ func TestStartKeepsTheAnswersOfANotifiedPreviewBook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(privateInput(t, "..", "openabstractions-flat", "abstraction-asks", "go", "testdata", "published", "0.9.1-preview.4", "notified.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	owner, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
-	resetWrite(t, filepath.Join(state, "asks", asks.PreviousBookFileName), strings.ReplaceAll(string(raw), "FIXTURE-ACCOUNT", owner.Uid))
+	raw := publishedBookFile(t, "0.9.1-preview.4", "notified.json", owner.Uid)
+	resetWrite(t, filepath.Join(state, "asks", asks.PreviousBookFileName), string(raw))
 	policy, err := composeRights(options)
+	closeRightsAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

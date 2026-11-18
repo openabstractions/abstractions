@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -14,7 +16,7 @@ import (
 	"time"
 
 	asksbook "github.com/openabstractions/abstraction-asks/go"
-	asks "github.com/openabstractions/abstraction-asks/go/client"
+
 	facade "github.com/openabstractions/abstraction-facade/go"
 )
 
@@ -51,8 +53,8 @@ func notificationRefFile(destination, requestKey string) string {
 
 // retainedRef reads the reference this download already posted under, or
 // creates and durably writes a fresh one: the replay deadline is fixed once.
-func retainedRef(path, requestKey string, create bool) (asks.RequestRef, error) {
-	var ref asks.RequestRef
+func retainedRef(path, requestKey string, create bool) (asksapi.RequestRef, error) {
+	var ref asksapi.RequestRef
 	data, err := os.ReadFile(path)
 	if err == nil {
 		if err = json.Unmarshal(data, &ref); err == nil && asksbook.ValidChoiceReference(ref) {
@@ -64,7 +66,7 @@ func retainedRef(path, requestKey string, create bool) (asks.RequestRef, error) 
 		return ref, err
 	}
 	sum := sha256.Sum256([]byte(requestKey))
-	ref = asks.RequestRef{Key: fmt.Sprintf("pretend-engine-done-%x", sum[:12]), ReplayUntilMs: time.Now().Add(7*24*time.Hour - time.Minute).UnixMilli()}
+	ref = asksapi.RequestRef{Key: fmt.Sprintf("pretend-engine-done-%x", sum[:12]), ReplayUntilMs: time.Now().Add(7*24*time.Hour - time.Minute).UnixMilli()}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return ref, err
 	}
@@ -76,7 +78,7 @@ func retainedRef(path, requestKey string, create bool) (asks.RequestRef, error) 
 }
 
 // postDone posts the held notification for an accepted download.
-func postDone(ctx context.Context, selected *facade.Machine, ref asks.RequestRef, operationID, name string, size int64, out io.Writer) error {
+func postDone(ctx context.Context, selected *facade.Machine, ref asksapi.RequestRef, operationID, name string, size int64, out io.Writer) error {
 	notifications, err := selected.ResolveAsksNotification(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return fmt.Errorf("notification service: %w", err)
@@ -85,24 +87,24 @@ func postDone(ctx context.Context, selected *facade.Machine, ref asks.RequestRef
 	if expires > ref.ReplayUntilMs {
 		expires = ref.ReplayUntilMs
 	}
-	q := asks.NotificationRequest{
+	q := asksapi.NotificationRequest{
 		RequestRef: ref,
 		Title:      "Download finished",
 		Body:       fmt.Sprintf("%s (%d bytes) is ready to copy.", name, size),
-		Actions: []asks.NotificationAction{
-			{ID: notifyCopy, Title: "Copy now", Activation: asks.NotificationActivationApp},
-			{ID: notifyActivity, Title: "Show in Activity", Activation: asks.NotificationActivationOpenActivity},
+		Actions: []asksapi.NotificationAction{
+			{ID: notifyCopy, Title: "Copy now", Activation: asksapi.NotificationActivationApp},
+			{ID: notifyActivity, Title: "Show in Activity", Activation: asksapi.NotificationActivationOpenActivity},
 		},
 		ExpiresMs:   expires,
 		OperationID: operationID,
-		Delivery:    asks.NotificationDeliveryOperationEnd,
+		Delivery:    asksapi.NotificationDeliveryOperationEnd,
 	}
-	posted, err := notifications.PostContext(ctx, q)
+	posted, err := notifications.WithContext(ctx).Post(q)
 	if err != nil {
 		return err
 	}
 	switch posted.Outcome {
-	case asks.NotificationOutcomeScheduled, asks.NotificationOutcomePosted, asks.NotificationOutcomeActed, asks.NotificationOutcomeDismissed, asks.NotificationOutcomeWithdrawn:
+	case asksapi.NotificationOutcomeScheduled, asksapi.NotificationOutcomePosted, asksapi.NotificationOutcomeActed, asksapi.NotificationOutcomeDismissed, asksapi.NotificationOutcomeWithdrawn:
 		_, err = fmt.Fprintf(out, "notification %s: %s; this app can exit\n", posted.ID, posted.Outcome)
 		return err
 	}
@@ -111,12 +113,12 @@ func postDone(ctx context.Context, selected *facade.Machine, ref asks.RequestRef
 
 // notificationOutcome reads the recorded choice. copy reports whether the
 // person chose Copy now; ack acknowledges the result once the caller acted on it.
-func notificationOutcome(ctx context.Context, selected *facade.Machine, ref asks.RequestRef, out io.Writer) (copy bool, ack func() error, err error) {
+func notificationOutcome(ctx context.Context, selected *facade.Machine, ref asksapi.RequestRef, out io.Writer) (copy bool, ack func() error, err error) {
 	notifications, err := selected.ResolveAsksNotification(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
 		return false, nil, fmt.Errorf("notification service: %w", err)
 	}
-	seen, err := notifications.ObserveContext(ctx, ref, 0)
+	seen, err := notifications.WithContext(ctx).Observe(ref, 0)
 	if err != nil {
 		return false, nil, err
 	}
@@ -132,8 +134,8 @@ func notificationOutcome(ctx context.Context, selected *facade.Machine, ref asks
 	}
 	result := *seen.Result
 	return result.Action == notifyCopy, func() error {
-		acked, err := notifications.AcknowledgeContext(ctx, ref, result)
-		if err == nil && acked.Outcome != asks.ChoiceAckOutcomeAcknowledged {
+		acked, err := notifications.WithContext(ctx).Acknowledge(ref, result)
+		if err == nil && acked.Outcome != asksapi.ChoiceAckOutcomeAcknowledged {
 			err = fmt.Errorf("notification acknowledgement: %s", acked.Outcome)
 		}
 		return err

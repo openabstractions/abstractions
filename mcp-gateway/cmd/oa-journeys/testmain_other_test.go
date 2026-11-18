@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain keeps every test's per-user folders in a temporary stand-in.

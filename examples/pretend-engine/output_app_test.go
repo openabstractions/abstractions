@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -93,73 +95,73 @@ func TestAppOwnedOutputChoiceRequiresNoOperatorGrant(t *testing.T) {
 // The app's selected option and the service's retained answer can differ when
 // another answer wins. Copies require observation of that retained answer.
 type appOutputChoice struct {
-	q                               asks.ChoiceRequest
-	winner                          *asks.ChoiceAnswer
+	q                               asksapi.ChoiceRequest
+	winner                          *asksapi.ChoiceAnswer
 	answer, reconcile, ack, observe int
 	lost                            string
 	observedWinner                  bool
 }
 
-func (c *appOutputChoice) AskContext(_ context.Context, q asks.ChoiceRequest) (asks.ChoiceObservation, error) {
+func (c *appOutputChoice) AskContext(_ context.Context, q asksapi.ChoiceRequest) (asksapi.ChoiceObservation, error) {
 	if !reflect.DeepEqual(q, c.q) {
-		return asks.ChoiceObservation{}, errors.New("changed app choice intent")
+		return asksapi.ChoiceObservation{}, errors.New("changed app choice intent")
 	}
-	return asks.ChoiceObservation{Outcome: asks.ChoiceOutcomePending, ID: "record"}, nil
+	return asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomePending, ID: "record"}, nil
 }
 
-func (c *appOutputChoice) ObserveContext(_ context.Context, ref asks.RequestRef, waitMS int64) (asks.ChoiceObservation, error) {
+func (c *appOutputChoice) ObserveContext(_ context.Context, ref asksapi.RequestRef, waitMS int64) (asksapi.ChoiceObservation, error) {
 	if ref != c.q.RequestRef || waitMS > 100 {
-		return asks.ChoiceObservation{}, errors.New("invalid app observation")
+		return asksapi.ChoiceObservation{}, errors.New("invalid app observation")
 	}
 	c.observe++
 	if c.winner != nil {
 		c.observedWinner = true
-		return asks.ChoiceObservation{Outcome: asks.ChoiceOutcomeAnswered, ID: c.winner.ID, Answer: c.winner}, nil
+		return asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomeAnswered, ID: c.winner.ID, Answer: c.winner}, nil
 	}
 	if time.Now().UnixMilli() >= c.q.PendingUntilMs {
-		return asks.ChoiceObservation{Outcome: asks.ChoiceOutcomeExpired}, nil
+		return asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomeExpired}, nil
 	}
-	return asks.ChoiceObservation{Outcome: asks.ChoiceOutcomePending, ID: "record"}, nil
+	return asksapi.ChoiceObservation{Outcome: asksapi.ChoiceOutcomePending, ID: "record"}, nil
 }
 
 func (c *appOutputChoice) record(option, actor string) {
-	c.winner = &asks.ChoiceAnswer{ID: "record", Option: option, AnsweredBy: actor, AnsweredMs: time.Now().UnixMilli()}
+	c.winner = &asksapi.ChoiceAnswer{ID: "record", Option: option, AnsweredBy: actor, AnsweredMs: time.Now().UnixMilli()}
 }
 
-func (c *appOutputChoice) AnswerContext(_ context.Context, ref asks.RequestRef, option string) (asks.ChoiceDecision, error) {
+func (c *appOutputChoice) AnswerContext(_ context.Context, ref asksapi.RequestRef, option string) (asksapi.ChoiceDecision, error) {
 	if ref != c.q.RequestRef {
-		return asks.ChoiceDecision{}, errors.New("changed app answer reference")
+		return asksapi.ChoiceDecision{}, errors.New("changed app answer reference")
 	}
 	c.answer++
 	if c.winner != nil {
-		return asks.ChoiceDecision{Outcome: asks.ChoiceDecisionOutcomeConflict}, nil
+		return asksapi.ChoiceDecision{Outcome: asksapi.ChoiceDecisionOutcomeConflict}, nil
 	}
 	if c.lost != "before" {
 		c.record(option, "requesting-app")
 	}
 	if c.lost != "" {
-		return asks.ChoiceDecision{}, errors.New("dropped app answer reply")
+		return asksapi.ChoiceDecision{}, errors.New("dropped app answer reply")
 	}
-	return asks.ChoiceDecision{Outcome: asks.ChoiceDecisionOutcomeAnswered}, nil
+	return asksapi.ChoiceDecision{Outcome: asksapi.ChoiceDecisionOutcomeAnswered}, nil
 }
 
-func (c *appOutputChoice) ReconcileAnswerContext(_ context.Context, ref asks.RequestRef, option string) (asks.ChoiceDecision, error) {
+func (c *appOutputChoice) ReconcileAnswerContext(_ context.Context, ref asksapi.RequestRef, option string) (asksapi.ChoiceDecision, error) {
 	if ref != c.q.RequestRef || c.answer != 1 {
-		return asks.ChoiceDecision{}, errors.New("invalid app answer reconciliation")
+		return asksapi.ChoiceDecision{}, errors.New("invalid app answer reconciliation")
 	}
 	c.reconcile++
 	if c.winner == nil {
 		c.record(option, "requesting-app")
 	}
-	return asks.ChoiceDecision{Outcome: asks.ChoiceDecisionOutcomeAnswered}, nil
+	return asksapi.ChoiceDecision{Outcome: asksapi.ChoiceDecisionOutcomeAnswered}, nil
 }
 
-func (c *appOutputChoice) AcknowledgeContext(_ context.Context, ref asks.RequestRef, answer asks.ChoiceAnswer) (asks.ChoiceAcknowledgement, error) {
+func (c *appOutputChoice) AcknowledgeContext(_ context.Context, ref asksapi.RequestRef, answer asksapi.ChoiceAnswer) (asksapi.ChoiceAcknowledgement, error) {
 	if ref != c.q.RequestRef || c.winner == nil || answer != *c.winner || !c.observedWinner {
-		return asks.ChoiceAcknowledgement{}, errors.New("acknowledgement did not retain the observed winner")
+		return asksapi.ChoiceAcknowledgement{}, errors.New("acknowledgement did not retain the observed winner")
 	}
 	c.ack++
-	return asks.ChoiceAcknowledgement{Outcome: asks.ChoiceAckOutcomeAcknowledged}, nil
+	return asksapi.ChoiceAcknowledgement{Outcome: asksapi.ChoiceAckOutcomeAcknowledged}, nil
 }
 
 func TestAppOutputChoiceUsesRetainedWinner(t *testing.T) {

@@ -43,16 +43,25 @@ type applicationsHost struct {
 	// again for that app; a page's ask sets it false until a real event.
 	connectionUnanswered map[string]bool
 	connectionRetried    map[string]string
+	// connectionRecheckPause is each unanswered app's pause before its next
+	// check; connectionRecheckTimer names the apps whose pause runs.
+	connectionRecheckPause map[string]time.Duration
+	connectionRecheckTimer map[string]bool
+	// connectionRepairing names the apps whose start check's repair runs.
+	connectionRepairing map[string]bool
 	// connectionPageAsked is the helper file each page ask was made for.
 	connectionPageAsked map[string]string
+	// repairReadiness replaces the helper's declared readiness deadline in
+	// tests.
+	repairReadiness func(name string) time.Duration
 	// helperPath replaces the registered program's path in tests.
 	helperPath func(name string) string
 	// integrationCalls replaces the integration instance in tests.
-	integrationCalls   integrationCalls
+	integrationCalls integrationCalls
 	// removals holds the apps whose entry removal after Turn off runs.
 	removals connectionRemovals
 	// connectionRemove replaces the installed image's removal run in tests.
-	connectionRemove func(ctx context.Context, name string) error
+	connectionRemove   func(ctx context.Context, name string) error
 	registrationRights *runtimeRights
 	messages           *messageStore
 	messageRights      *runtimeRights
@@ -101,8 +110,13 @@ type applicationsHost struct {
 	personStops  sync.WaitGroup
 	// fullToolsWaits are the chats waiting on each full-tools question.
 	fullToolsWaits fullToolsWaits
-	messageWatchMu sync.Mutex
-	messageWatches map[*nativeMessageWatch]struct{}
+	// wakeFullToolsWatches are the full-tools questions raised for a
+	// closed chat's waiting message whose answer is watched.
+	wakeFullToolsWatches sync.Map
+	messageWatchMu       sync.Mutex
+	messageWatches       map[*nativeMessageWatch]struct{}
+	// messageWatchMoved closes and is replaced when a watch starts or ends.
+	messageWatchMoved chan struct{}
 	// messageWatchEnds keeps when each program/context's last watch ended,
 	// so a waker between two watches still counts as watching.
 	messageWatchEnds map[string]time.Time
@@ -119,7 +133,7 @@ type applicationsHost struct {
 	// signIn is the installed runtime's sign-in read (ReadSignInStart).
 	signIn signInReader
 	// setup holds the one pending setup request (RequestSetup).
-	setup setupController
+	setup setupRequests
 	// offerDownload is the runtime Job owner's offer admission, stored once
 	// the runtime host listens (ReserveOfferDownload).
 	offerDownload atomic.Pointer[offerAdmission]
@@ -286,7 +300,7 @@ func (h *applicationsHost) Serve(ctx context.Context) error {
 					deadline, bounded := caller.Deadline()
 					left = caller.Err() != nil || bounded && !time.Now().Before(deadline)
 					if !left {
-						err = call.Reply(reply)
+						err = replyLogged(call.WaitContext(), call, reply)
 					}
 				}
 				done()

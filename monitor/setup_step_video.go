@@ -3,20 +3,16 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
-	"runtime"
+	"log/slog"
 	"slices"
 	"time"
 
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	facade "github.com/openabstractions/abstraction-facade/go"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
-
-// stepVideoSet is the video model set an app's request for video sets up.
-var stepVideoSet = modelhost.LTX25.Name
 
 // huggingFaceHost and downloadConsumer scope the credential the gated
 // Lightricks files are fetched with.
@@ -25,38 +21,33 @@ const (
 	downloadConsumer = "abstraction.download/http-execution@1"
 )
 
-// stepVideo is the step's video part: the reviewed set on this platform's
-// pinned engine, nil where either has no review.
+// stepVideo is the step's video part: the first video offer of the
+// installed engine packages, nil where none offers video.
 func (p *servicePanel) stepVideo() *setup.StepVideo {
-	set, ok := modelhost.ModelSetFor("video", stepVideoSet)
+	offer, ok := product.FirstInstalledOffer("video")
 	if !ok {
 		return nil
 	}
-	engine, ok := modelhost.PinnedVideoEngine(runtime.GOOS, runtime.GOARCH)
-	if !ok {
-		return nil
-	}
-	return &setup.StepVideo{Set: set, Engine: engine,
-		Served: func(ctx context.Context) (bool, error) { return stepVideoRouted(ctx, set.Name, true) },
+	return &setup.StepVideo{Offer: offer,
+		Served: func(ctx context.Context) (bool, error) { return stepVideoRouted(ctx, offer.Model, true) },
 		Get: func(ctx context.Context) error {
-			return p.modelHostDeclare(ctx, stepVideoArgs(set.Name, stepVideoCredential(ctx, listCredentials))...)
+			return p.modelHostDeclare(ctx, stepVideoArgs(offer.Model, stepVideoCredential(ctx, listCredentials))...)
 		},
-		AccountSelected: func(ctx context.Context) (bool, error) {
-			_, read, err := stepAccountDefault(ctx, videoPolicy)
-			return stepSelects(read, set.Name), err
-		},
+		// A served video set is the one apps get; Setup writes no
+		// default.
+		AccountSelected: func(context.Context) (bool, error) { return true, nil },
 		SelectAccount: func(ctx context.Context) error {
 			wait := stepRouteWait(ctx)
 			for {
-				served, err := stepVideoRouted(ctx, set.Name, true)
+				served, err := stepVideoRouted(ctx, offer.Model, true)
 				if err != nil {
 					return err
 				}
 				if served {
-					return writeSetupAccountDefault(ctx, videoPolicy, set.Name)
+					return nil
 				}
 				if err := wait(ctx); err != nil {
-					return fmt.Errorf("the runtime cannot route %s for video: %w", set.Name, err)
+					return fmt.Errorf("the runtime cannot route %s for video: %w", offer.Model, err)
 				}
 			}
 		},
@@ -75,7 +66,7 @@ func stepVideoArgs(set, credential string) []string {
 }
 
 // stepVideoRouted reports whether the runtime's router serves model for
-// video on this computer: a host here holds it or has it installed.
+// video on this PC: a host here holds it or has it installed.
 func stepVideoRouted(ctx context.Context, model string, fresh bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -83,7 +74,7 @@ func stepVideoRouted(ctx context.Context, model string, fresh bool) (bool, error
 	if err != nil {
 		return false, err
 	}
-	pick, err := router.PickContext(ctx, routerclient.PickRequest{Model: model, Profile: "video", Fresh: fresh})
+	pick, err := router.WithContext(ctx).Pick(routerclient.PickRequest{Model: model, Profile: "video", Fresh: fresh})
 	if err != nil {
 		return false, err
 	}
@@ -96,7 +87,7 @@ func listCredentials(ctx context.Context, cursor string) (cwire.MetadataPage, er
 	if err != nil {
 		return cwire.MetadataPage{}, err
 	}
-	return holder.List(ctx, cursor, 32)
+	return holder.WithContext(ctx).List(cursor, 32)
 }
 
 // stepVideoCredential is the name of the person's active credential for
@@ -109,7 +100,7 @@ func stepVideoCredential(ctx context.Context, list func(context.Context, string)
 	for range 16 {
 		page, err := list(ctx, cursor)
 		if err != nil || page.Outcome != cwire.PageOutcomePage {
-			log.Printf("setup video: the credential list: %v %v", err, page.Outcome)
+			slog.Warn("the credential list: {cause} {outcome}", "component", "setup video", "cause", err, "outcome", page.Outcome)
 			break
 		}
 		for _, r := range page.Records {
@@ -126,4 +117,11 @@ func stepVideoCredential(ctx context.Context, list func(context.Context, string)
 		return ""
 	}
 	return slices.Min(names)
+}
+
+// stepVideoSet is the model an app's request for video sets up: the first
+// video offer of the installed engine packages.
+func stepVideoSet() string {
+	offer, _ := product.FirstInstalledOffer("video")
+	return offer.Model
 }

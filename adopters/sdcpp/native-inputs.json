@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "status": "Build recipe of sd-server and sd-oa-engine master-843-462d675-oa.2 from the source upstream/SOURCE.json pins; built and pinned on Windows x64 Vulkan",
+  "oa_inputs": [
+    {
+      "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/receiver.hpp",
+      "dest": "oa-include/abstraction/ipc/receiver.hpp"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/frame.hpp",
+      "dest": "oa-include/abstraction/ipc/frame.hpp"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/client.hpp",
+      "dest": "oa-include/abstraction/ipc/client.hpp"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/client.h",
+      "dest": "oa-include/abstraction/ipc/client.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/process.hpp",
+      "dest": "oa-include/abstraction/ipc/process.hpp"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/creation_order.hpp",
+      "dest": "oa-include/abstraction/ipc/creation_order.hpp"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-identity/cpp/abstraction/ipc/constants/rec.h",
+      "dest": "oa-include/abstraction/ipc/constants/rec.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-inference/cpp/abstraction/inference/api/rec.h",
+      "dest": "oa-include/abstraction/inference/api/rec.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-job/cpp/abstraction/job/acceptance/rec.h",
+      "dest": "oa-include/abstraction/job/acceptance/rec.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-rights/cpp/abstraction/rights/api/rec.h",
+      "dest": "oa-include/abstraction/rights/api/rec.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-storage/cpp/abstraction/storage/content/rec.h",
+      "dest": "oa-include/abstraction/storage/content/rec.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-storage/c/abstraction/storage/lend2/rec.h",
+      "dest": "oa-c/abstraction/storage/lend2/rec.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-provider-kit/go/modelbytes/oa_model_bytes.h",
+      "dest": "oa-c/oa_model_bytes_base.h"
+    },
+    {
+      "source": "openabstractions-flat/abstraction-rights/c/abstraction/rights/api/rec.h",
+      "dest": "oa-c/abstraction/rights/api/rec.h"
+    },
+    {
+      "source": "adopters/engine-template/oa_model_bytes.h",
+      "dest": "oa-c/oa_model_bytes.h"
+    },
+    {
+      "source": "adopters/sdcpp/engine/CMakeLists.txt",
+      "dest": "oa-engine/CMakeLists.txt"
+    },
+    {
+      "source": "adopters/sdcpp/engine/engine.cpp",
+      "dest": "oa-engine/engine.cpp"
+    },
+    {
+      "source": "adopters/sdcpp/engine/loan.c",
+      "dest": "oa-engine/loan.c"
+    },
+    {
+      "source": "adopters/sdcpp/engine/media.hpp",
+      "dest": "oa-engine/media.hpp"
+    },
+    {
+      "source": "adopters/sdcpp/engine/parts.hpp",
+      "dest": "oa-engine/parts.hpp"
+    }
+  ],
+  "build": {
+    "platform": "windows-x64",
+    "vulkan_sdk": "1.4.357.0",
+    "msvc": "14.51.36231",
+    "cmake": [
+      "-DSD_VULKAN=ON",
+      "-DSD_BUILD_SHARED_LIBS=ON",
+      "-DGGML_NATIVE=OFF",
+      "-DSD_BUILD_SHARED_GGML_LIB=ON",
+      "-DGGML_BACKEND_DL=ON",
+      "-DGGML_CPU_ALL_VARIANTS=ON",
+      "-DSD_SERVER_BUILD_FRONTEND=OFF"
+    ],
+    "targets": [
+      "sd-server",
+      "sd-oa-engine",
+      "ggml-vulkan",
+      "ggml-cpu-x64",
+      "ggml-cpu-sse42",
+      "ggml-cpu-sandybridge",
+      "ggml-cpu-haswell",
+      "ggml-cpu-skylakex",
+      "ggml-cpu-icelake",
+      "ggml-cpu-alderlake",
+      "ggml-cpu-cannonlake",
+      "ggml-cpu-cascadelake"
+    ],
+    "outputs": [
+      "ggml-base.dll",
+      "ggml-cpu-alderlake.dll",
+      "ggml-cpu-cannonlake.dll",
+      "ggml-cpu-cascadelake.dll",
+      "ggml-cpu-haswell.dll",
+      "ggml-cpu-icelake.dll",
+      "ggml-cpu-sandybridge.dll",
+      "ggml-cpu-skylakex.dll",
+      "ggml-cpu-sse42.dll",
+      "ggml-cpu-x64.dll",
+      "ggml-vulkan.dll",
+      "ggml.dll",
+      "sd-oa-engine.exe",
+      "sd-server.exe",
+      "stable-diffusion.dll"
+    ],
+    "licences": [
+      {
+        "source": "ggml/LICENSE",
+        "name": "ggml.txt"
+      },
+      {
+        "source": "LICENSE",
+        "name": "stable-diffusion.cpp.txt"
+      }
+    ],
+    "bundle": "sd-master-462d675-oa.2-win-vulkan-x64.zip"
+  }
+}

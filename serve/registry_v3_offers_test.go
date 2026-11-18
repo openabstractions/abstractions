@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +64,14 @@ func fixturePersistKeptOfferHolder(t *testing.T, d *applicationDirectory, candid
 		t.Fatal(err)
 	}
 	return holder
+}
+
+// fixtureReplacedProvider is candidate with its provider's engine renamed:
+// a changed registration, which takes a new epoch.
+func fixtureReplacedProvider(candidate registration.Registration) registration.Registration {
+	candidate.Spec.Providers = slices.Clone(candidate.Spec.Providers)
+	candidate.Spec.Providers[0].Engines = []registration.EngineFact{{ID: "fixture-engine", Name: "Replaced Fixture Engine"}}
+	return candidate
 }
 
 func fixtureSaveOffer(t *testing.T, d *applicationDirectory, holder providerOfferHolder, title string) {
@@ -142,7 +151,7 @@ func TestRegistryOffersRetireBeforePublishAndRestoreOnKnownFailure(t *testing.T)
 		}
 		return errors.New("fixture stops the final Registry commit")
 	})
-	out := d.publishProgramRegistration(checked, holder.Revision, false, candidate, &holder.Source, "operator")
+	out := d.publishProgramRegistration(checked, holder.Revision, false, fixtureReplacedProvider(candidate), &holder.Source, "operator")
 	if !seen || out.Outcome != registration.OutcomeUnavailable {
 		t.Fatal(seen, out)
 	}
@@ -150,7 +159,7 @@ func TestRegistryOffersRetireBeforePublishAndRestoreOnKnownFailure(t *testing.T)
 	if err != nil || !bytes.Equal(restored.Data, before.Data) {
 		t.Fatal("known failure lost exact offer bytes", err)
 	}
-	out = d.publishProgramRegistration(ctx, holder.Revision, false, candidate, &holder.Source, "operator")
+	out = d.publishProgramRegistration(ctx, holder.Revision, false, fixtureReplacedProvider(candidate), &holder.Source, "operator")
 	if out.Outcome != registration.OutcomeApplied {
 		t.Fatal(out)
 	}
@@ -184,7 +193,7 @@ func TestRegistryOffersRestoreAfterCancellationAtIndexedCommit(t *testing.T) {
 		}
 		return ctx.Err()
 	})
-	out := d.publishProgramRegistration(checked, holder.Revision, false, candidate, &holder.Source, "operator")
+	out := d.publishProgramRegistration(checked, holder.Revision, false, fixtureReplacedProvider(candidate), &holder.Source, "operator")
 	if !errors.Is(ctx.Err(), context.Canceled) || out.Outcome != registration.OutcomeUnavailable {
 		t.Fatal(ctx.Err(), out)
 	}
@@ -229,7 +238,7 @@ func TestRegistryOffersRestoreWhenCutLandsBeforeReadback(t *testing.T) {
 			cancel()
 		}
 	}}
-	out := d.publishProgramRegistration(observed, holder.Revision, false, candidate, &holder.Source, "operator")
+	out := d.publishProgramRegistration(observed, holder.Revision, false, fixtureReplacedProvider(candidate), &holder.Source, "operator")
 	if !seenCut || out.Outcome != registration.OutcomeUnavailable {
 		t.Fatal("cut readback was not interrupted", seenCut, out)
 	}
@@ -298,8 +307,15 @@ func TestRegistryOffersRestoreOnlyStillStoredEpochOffers(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := d.readOfferRegistration(ctx, func(*applicationV3Registrations) error { return nil }); !errors.Is(err, errOffersUnreadable) {
-				t.Fatal("offers read restored or accepted an incomplete Registry", err)
+			// The set-aside record holds back its own provider's offers; the
+			// read restores nothing.
+			if err := d.readOfferRegistration(ctx, func(snapshot *applicationV3Registrations) error {
+				if _, facet := snapshot.keptOfferHolder(candidate.Key, holder.Identity.Facet.Name); facet != nil {
+					return errors.New("the set-aside provider still holds its offers")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal("offers read restored or served a set-aside record", err)
 			}
 			d = registration1459Directory(t, state)
 			if err := d.readOfferRegistration(ctx, func(snapshot *applicationV3Registrations) error {

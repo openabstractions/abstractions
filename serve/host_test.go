@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"github.com/openabstractions/abstractions/serve/internal/runtimehost"
 	"reflect"
 	"strings"
 	"sync"
@@ -110,6 +112,95 @@ func TestHostResetsBackoffAfterAHealthyRun(t *testing.T) {
 	}
 }
 
+// A child that exits 7 after it read ready, and one that exits 7 before,
+// each asked to start again: the host launches the next child at once,
+// counts no failure, keeps no crash report of their output and hears the new
+// child's readiness.
+func TestHostStartsAChildThatAsksToStartAgainAtOnce(t *testing.T) {
+	again := runtimehost.ExitError(oasetup.ExitStartAgain)
+	for _, c := range []struct {
+		name  string
+		ready []any
+	}{{"after ready", []any{1, 2}}, {"before ready", []any{2}}} {
+		t.Run(c.name, func(t *testing.T) {
+			clock := &fakeClock{at: time.Unix(1_800_000_000, 0)}
+			crash := newRuntimeCrashFiles(t.TempDir(), nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			starts := 0
+			var ready []any
+			plan := hostPlan{
+				start: func(context.Context) (runtimeChild, error) {
+					starts++
+					_, l := crash.launch()
+					l.close()
+					child := &fakeChild{pid: starts, exit: make(chan error, 1)}
+					if starts > 1 {
+						cancel()
+						child.exit <- nil
+						return child, nil
+					}
+					crash.output.WriteString("panic: output of a child that asked to start again\n")
+					if len(c.ready) == 1 {
+						return nil, fmt.Errorf("runtimehost: exited before readiness: %w", again)
+					}
+					child.exit <- again
+					return child, nil
+				},
+				crash: crash, delays: []time.Duration{time.Second}, now: clock.now, sleep: clock.sleep,
+				logf: func(format string, args ...any) {
+					if format == "runtime child %d ready" {
+						ready = append(ready, args...)
+					}
+				},
+			}
+			if err := plan.run(ctx); err != nil {
+				t.Fatalf("the host ended: %v", err)
+			}
+			if starts != 2 || len(clock.slept) != 0 || !reflect.DeepEqual(ready, c.ready) {
+				t.Fatalf("starts=%d delays=%v ready=%v, want ready %v", starts, clock.slept, ready, c.ready)
+			}
+			if crash.pending != nil {
+				t.Fatalf("a child that asked to start again left a crash report: %s", crash.pending)
+			}
+		})
+	}
+}
+
+// Repeated start-again exits before a healthy run wait a gap of 1 second
+// that doubles to at most a minute; a five-minute run resets it.
+func TestHostWaitsAGrowingGapForRepeatedStartAgain(t *testing.T) {
+	clock := &fakeClock{at: time.Unix(1_800_000_000, 0)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	starts := 0
+	plan := hostPlan{
+		start: func(context.Context) (runtimeChild, error) {
+			starts++
+			child := &fakeChild{pid: starts, exit: make(chan error, 1)}
+			switch starts {
+			case 10:
+				clock.advance(hostHealthyRun)
+			case 12:
+				cancel()
+				child.exit <- nil
+				return child, nil
+			}
+			child.exit <- runtimehost.ExitError(oasetup.ExitStartAgain)
+			return child, nil
+		},
+		now: clock.now, sleep: clock.sleep,
+	}
+	if err := plan.run(ctx); err != nil {
+		t.Fatalf("the host ended: %v", err)
+	}
+	s, m := time.Second, time.Minute
+	want := []time.Duration{s, 2 * s, 4 * s, 8 * s, 16 * s, 32 * s, m, m, s}
+	if starts != 12 || !reflect.DeepEqual(clock.slept, want) {
+		t.Fatalf("starts=%d gaps=%v, want %v", starts, clock.slept, want)
+	}
+}
+
 func TestHostLeavesAServedEndpointAlone(t *testing.T) {
 	started := false
 	plan := hostPlan{
@@ -139,7 +230,7 @@ func TestHostYieldsWhenAnotherRuntimeTakesTheEndpoint(t *testing.T) {
 }
 
 func TestHostGuardRefusesBeforeLaunch(t *testing.T) {
-	refused := &exitError{code: 3, err: errors.New("an upgrade of this installation is in progress")}
+	refused := &oasetup.ExitError{Code: 3, Err: errors.New("an upgrade of this installation is in progress")}
 	plan := hostPlan{
 		guard: func() error { return refused },
 		start: func(context.Context) (runtimeChild, error) { t.Fatal("launched during an upgrade"); return nil, nil },

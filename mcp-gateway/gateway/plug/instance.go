@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -121,6 +122,11 @@ type plugInstance struct {
 	read   *hostRead
 	// commandMu orders the connection commands.
 	commandMu sync.Mutex
+	// chatsNoticed is set while a chats list_changed notice waits for the
+	// runtime's next chats call; the plug sends at most one meanwhile.
+	chatsNoticed atomic.Bool
+	// watching is set once the Host's chat watch runs for this instance.
+	watching atomic.Bool
 }
 
 // serve reads OA length frames of JSON-RPC requests from in and writes the
@@ -251,6 +257,7 @@ func (i *plugInstance) serve(ctx context.Context, in io.Reader, out io.Writer) e
 				"_meta":         map[string]string{"io.modelcontextprotocol/subscriptionId": id}}}); err != nil {
 				return err
 			}
+			i.watchChats(ctx, write)
 			continue
 		case "tools/call":
 			// Each call runs on its own context beside the others: a slow
@@ -447,6 +454,11 @@ func (i *plugInstance) readHostProperties(ctx context.Context) []byte {
 	}
 	if c, err := hostCall(ctx, "Connection", i.host.Connection); err == nil {
 		properties["connected"], properties["detail"] = c.Connected, c.Detail
+	} else if properties["installed"] == true {
+		// An installed program whose settings did not read is unchecked,
+		// with its cause in the log.
+		slog.WarnContext(ctx, "agent plug could not check the program's settings", "error", err.Error())
+		properties["checked"] = false
 	}
 	raw, _ := json.Marshal(properties)
 	return raw
@@ -664,4 +676,11 @@ func renewInstance(ctx context.Context, k instanceKeeper) {
 			slog.WarnContext(ctx, "agent plug instance renewal", "error", err.Error())
 		}
 	}
+}
+
+// Description is the app_describe answer every agent integration's helper
+// publishes, as canonical JSON.
+func Description(ctx context.Context) []byte {
+	raw, _ := (&plugInstance{}).call(ctx, "app_describe", nil)
+	return raw
 }

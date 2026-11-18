@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,8 +20,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	resclient "github.com/openabstractions/abstraction-resource/go/client"
-	"github.com/openabstractions/abstraction-resource/go/wake"
+	resclient "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -48,70 +46,26 @@ func configuredDownloadExecutor(ctx context.Context, options runtimeFlags, manag
 			return nil, err
 		}
 	}
-	leases := &runtimeLeases{options: options, report: report}
-	return managedDownloadExecutorWaking(options.jobRoot, report, options.downloadBackend, leases)
+	return managedDownloadExecutorWaking(options.jobRoot, report, options.downloadBackend, runtimeLeases(options, report))
 }
 
-// downloadLeases is every lease ability wake.Holder uses: the plain calls,
-// the acquire for an enforcer's authenticated subject and the label.
-type downloadLeases interface {
-	wake.Leases
-	AcquireForContext(context.Context, rwire.Subject, string, int64, time.Duration) (resclient.AcquireResult, error)
-	LabelContext(context.Context, string, string) (resclient.LeaseChange, error)
-}
-
-var (
-	_ downloadLeases = (*runtimeLeases)(nil)
-	_ downloadLeases = (*resclient.Client)(nil)
-	_ downloadLeases = absentLeases{}
-)
-
-// runtimeLeases names this runtime's resource service at a download's first
-// lease call, so configuring downloads looks up no endpoint.
-type runtimeLeases struct {
-	options runtimeFlags
-	report  func(error)
-	once    sync.Once
-	leases  downloadLeases
-}
-
-func (r *runtimeLeases) bound() downloadLeases {
-	r.once.Do(func() {
-		endpoint, err := resourceTableEndpoint(r.options)
-		var transport listen.FrameClient
-		if err == nil {
-			transport, err = runtimeSelfTransport(endpoint)
+// runtimeLeases is the client of this runtime's own resource service. A
+// service it cannot name gives a client whose every call fails with that
+// cause, so a download holds nothing and never reaches another runtime's
+// service.
+func runtimeLeases(options runtimeFlags, report func(error)) *resclient.LeasesClient {
+	endpoint, err := resourceTableEndpoint(options)
+	var transport listen.FrameClient
+	if err == nil {
+		transport, err = runtimeSelfTransport(endpoint)
+	}
+	if err != nil {
+		if report != nil {
+			report(err)
 		}
-		if err != nil {
-			if r.report != nil {
-				r.report(err)
-			}
-			r.leases = absentLeases{err: err}
-			return
-		}
-		r.leases = resclient.NewWithTransport(transport)
-	})
-	return r.leases
-}
-
-func (r *runtimeLeases) AcquireContext(ctx context.Context, resource string, amount int64, d time.Duration) (resclient.AcquireResult, error) {
-	return r.bound().AcquireContext(ctx, resource, amount, d)
-}
-
-func (r *runtimeLeases) AcquireForContext(ctx context.Context, subject rwire.Subject, resource string, amount int64, d time.Duration) (resclient.AcquireResult, error) {
-	return r.bound().AcquireForContext(ctx, subject, resource, amount, d)
-}
-
-func (r *runtimeLeases) LabelContext(ctx context.Context, lease, text string) (resclient.LeaseChange, error) {
-	return r.bound().LabelContext(ctx, lease, text)
-}
-
-func (r *runtimeLeases) RenewContext(ctx context.Context, lease string) (resclient.LeaseChange, error) {
-	return r.bound().RenewContext(ctx, lease)
-}
-
-func (r *runtimeLeases) ReleaseContext(ctx context.Context, lease string) (resclient.LeaseChange, error) {
-	return r.bound().ReleaseContext(ctx, lease)
+		return resclient.NewLeasesClient(absentTransport{err: err})
+	}
+	return resclient.NewLeasesClient(transport)
 }
 
 // managedDownloadExecutor pins the selected provider beside the acceptance
@@ -123,7 +77,7 @@ func managedDownloadExecutor(root string, onError func(error), backend string) (
 
 // managedDownloadExecutorWaking is managedDownloadExecutor whose jobs hold
 // the machine awake through leases, this runtime's resource service.
-func managedDownloadExecutorWaking(root string, onError func(error), backend string, leases wake.Leases) (acceptanceprovider.Executor, error) {
+func managedDownloadExecutorWaking(root string, onError func(error), backend string, leases *resclient.LeasesClient) (acceptanceprovider.Executor, error) {
 	if root == "" {
 		return nil, errors.New("runtime: managed download root required")
 	}
@@ -294,7 +248,7 @@ func newDownloadExecutor(onError func(error)) acceptanceprovider.Executor {
 
 // newWakingDownloadExecutor's jobs hold the machine awake through leases,
 // the resource service of the runtime that runs them.
-func newWakingDownloadExecutor(onError func(error), leases wake.Leases) acceptanceprovider.Executor {
+func newWakingDownloadExecutor(onError func(error), leases *resclient.LeasesClient) acceptanceprovider.Executor {
 	return downloadserve.HTTPExecution{OnError: onError, Archive: archive.Service{}, Live: downloadLive, Raises: downloadRaises, AppTitle: downloadAppTitle, Confirm: downloadConfirm,
 		CheckWriteSpace: checkLocalDownloadSpace, SpaceAboveFloor: localSpaceAboveFloor, WakeLeases: leases}
 }
@@ -316,13 +270,16 @@ func (d *applicationDirectory) downloadTitle(program string) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
+	d.refreshMarkedPublishers(ctx, func(_, registered string) bool {
+		return identity.SameSubjectProgram(registered, program)
+	})
 	if !d.lock(ctx) {
 		return "", false
 	}
 	title, ok := "", false
 	for _, descriptor := range d.descriptors {
 		if identity.SameSubjectProgram(descriptor.Program, program) {
-			if t := strings.TrimSpace(descriptor.Title); t != "" {
+			if t := d.titledDisplayLocked(descriptor); t != "" {
 				title, ok = truncateTitle(t), true
 				break
 			}
@@ -342,27 +299,8 @@ type downloadTitleEntry struct {
 // downloadTitleCache keeps the directory's answers by program.
 var downloadTitleCache sync.Map
 
-// absentLeases stands in for a resource service this runtime could not name:
-// every lease call fails, so a download holds nothing and never reaches
-// another runtime's service.
-type absentLeases struct{ err error }
+// absentTransport stands in for a resource service this runtime could not
+// name: every exchange fails with err.
+type absentTransport struct{ err error }
 
-func (a absentLeases) AcquireContext(context.Context, string, int64, time.Duration) (resclient.AcquireResult, error) {
-	return resclient.AcquireResult{}, a.err
-}
-
-func (a absentLeases) AcquireForContext(context.Context, rwire.Subject, string, int64, time.Duration) (resclient.AcquireResult, error) {
-	return resclient.AcquireResult{}, a.err
-}
-
-func (a absentLeases) LabelContext(context.Context, string, string) (resclient.LeaseChange, error) {
-	return resclient.LeaseChange{}, a.err
-}
-
-func (a absentLeases) RenewContext(context.Context, string) (resclient.LeaseChange, error) {
-	return resclient.LeaseChange{}, a.err
-}
-
-func (a absentLeases) ReleaseContext(context.Context, string) (resclient.LeaseChange, error) {
-	return resclient.LeaseChange{}, a.err
-}
+func (a absentTransport) ExchangeFrame([]byte) ([]byte, error) { return nil, a.err }

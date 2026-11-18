@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,17 +19,15 @@ import (
 
 // The runtime's own instance runs from a program in a person's folder. Until
 // the instance runs, the image hold refuses a rename; once it runs, an update
-// can move the file aside, and a write to the file stays refused.
+// can move the file aside, and a write to the file stays refused at either
+// name. A new file at the old path is a replaced program.
 func TestAnOwnedInstancesFileCanBeMovedAsideOnceItRuns(t *testing.T) {
 	// The owned start runs the program in this account's desktop session,
 	// whose runtime refuses to start while that shell runs elevated.
 	if desktopShellElevated() {
 		t.Skip("not run: this account's desktop shell is elevated")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	raw, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +37,7 @@ func TestAnOwnedInstancesFileCanBeMovedAsideOnceItRuns(t *testing.T) {
 	if err := os.WriteFile(program, raw, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	held, err := openHeldApplicationImage(t.Context(), fileid.Self, program)
+	held, err := oasetup.OpenHeldApplicationImage(t.Context(), fileid.Self, program)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +56,7 @@ func TestAnOwnedInstancesFileCanBeMovedAsideOnceItRuns(t *testing.T) {
 	}
 	binding := ownedApplicationBinding{application: "fixture", account: user.User.Sid.String(), desktop: "windows:" + strconv.FormatUint(uint64(desktop), 10),
 		runtimeEpoch: "epoch", manifestRevision: "revision", imageCode: "code"}
-	session, err := startOwnedApplication(t.Context(), held.ownedImage(), binding, []string{"serve", "runtime", "--supervised", "owned-launcher-with-child", work},
+	session, err := startOwnedApplication(t.Context(), held.OwnedImage(), binding, []string{"serve", "runtime", "--supervised", "owned-launcher-with-child", work},
 		func(context.Context, ownedApplicationBinding) error { return nil })
 	if err != nil {
 		if strings.Contains(err.Error(), "virtualized") {
@@ -85,5 +84,17 @@ func TestAnOwnedInstancesFileCanBeMovedAsideOnceItRuns(t *testing.T) {
 	}
 	if err := os.Rename(program, aside); err != nil {
 		t.Fatalf("an update could not move the running instance's file aside: %v", err)
+	}
+	if _, err := os.OpenFile(aside, os.O_WRONLY, 0); err == nil {
+		t.Fatal("a write to the moved file of the running instance was allowed")
+	}
+	if err := held.Recheck(t.Context()); !heldProgramGone(err) {
+		t.Fatalf("the check of a program moved away with nothing at its path answered %v", err)
+	}
+	if err := os.WriteFile(program, raw, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Recheck(t.Context()); !errors.Is(err, oasetup.ErrHeldProgramReplaced) {
+		t.Fatalf("the check of a program with a new file at its path answered %v", err)
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -55,7 +55,7 @@ func claimQuestionPresenter(endpoint string) (release func(), acquired bool, err
 	case owner == clicommand.ClaimOwn:
 		return nil, false, nil
 	default:
-		log.Printf("question presenter object %s is %s; this account's questions are shown without it", current, owner)
+		slog.Info("question presenter object {current} is {owner}; this account's questions are shown without it", "component", "panel", "current", current, "owner", owner)
 	}
 	earlier := clicommand.EarlierQuestionPresenterClaim(endpoint)
 	waited := false
@@ -70,17 +70,17 @@ func claimQuestionPresenter(endpoint string) (release func(), acquired bool, err
 			break
 		}
 		if owner != clicommand.ClaimOwn {
-			log.Printf("earlier question presenter object %s is %s; this account's questions are shown beside it", earlier, owner)
+			slog.Info("earlier question presenter object {earlier} is {owner}; this account's questions are shown beside it", "component", "panel", "earlier", earlier, "owner", owner)
 			break
 		}
 		found := waitEarlierPresenter(func() {
 			if !waited {
-				log.Printf("an earlier question presenter of this account holds %s; this presenter starts when it exits", earlier)
+				slog.Info("an earlier question presenter of this account holds {earlier}; this presenter starts when it exits", "component", "panel", "earlier", earlier)
 				waited = true
 			}
 		})
 		if !found {
-			log.Printf("the earlier question presenter holding %s was not found; this account's questions are shown beside it", earlier)
+			slog.Info("the earlier question presenter holding {earlier} was not found; this account's questions are shown beside it", "component", "panel", "earlier", earlier)
 			break
 		}
 	}

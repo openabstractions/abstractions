@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -12,26 +13,19 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
+	"sync"
+
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstraction-identity/go/privatedir"
+
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	watch "github.com/openabstractions/abstraction-watch/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
-)
 
-// The integration roots discovery reads; tests replace them. Each folder
-// <root>\<name> holds one vendor's integration: the image whose embedded
-// application manifest names <name> registers as that app. The account root
-// is user-writable, so an image there registers only when it is signed.
-var (
-	integrationMachineRoot = product.IntegrationsFolder
-	integrationAccountRoot = product.UserIntegrationsFolder
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // integrationAppsRoot is the account's folder of OpenAbstractions app
@@ -39,7 +33,7 @@ var (
 // reads, so a change in it runs a discovery pass, and that pass checks again
 // each app whose last check did not connect it. Tests replace it.
 var integrationAppsRoot = func() string {
-	if root := integrationAccountRoot(); root != "" {
+	if root := oasetup.IntegrationAccountRoot(); root != "" {
 		return filepath.Join(filepath.Dir(root), "apps")
 	}
 	return ""
@@ -51,8 +45,8 @@ var integrationAppsRoot = func() string {
 // what it holds counts in that runtime alone. The computer's integrations
 // stay with the installed runtime.
 func isolateIntegrations(root string) {
-	integrationMachineRoot = func() string { return root }
-	integrationAccountRoot = func() string { return "" }
+	oasetup.IntegrationMachineRoot = func() string { return root }
+	oasetup.IntegrationAccountRoot = func() string { return "" }
 	integrationAppsRoot = func() string { return "" }
 	integrationMachineCheck = func(program string) error {
 		if _, ok := underIntegrationRoot(program); !ok {
@@ -88,106 +82,23 @@ func (d *applicationDirectory) installedIntegration(name string) bool {
 }
 
 // installedIntegrationFound is the installed integration folder of name.
-func (d *applicationDirectory) installedIntegrationFound(name string) (integrationFound, bool) {
+func (d *applicationDirectory) installedIntegrationFound(name string) (oasetup.IntegrationFound, bool) {
 	want, valid := applicationNameKey(name)
 	if !valid {
-		return integrationFound{}, false
+		return oasetup.IntegrationFound{}, false
 	}
-	for _, found := range installedIntegrations() {
-		if held, ok := folderApplicationName(found.folder); ok && held == want {
+	for _, found := range oasetup.InstalledIntegrations() {
+		if held, ok := folderApplicationName(found.Folder); ok && held == want {
 			return found, true
 		}
 	}
-	return integrationFound{}, false
-}
-
-// integrationFound is one integration folder and the program images in it,
-// one of which may name the folder's app. signed is set for a folder under
-// the user-writable account root.
-type integrationFound struct {
-	folder   string
-	programs []string
-	signed   bool
-	machine  bool
-	// replaces is set on an account copy the version rule chose over a
-	// machine copy of the same app: it takes over the app's name as an
-	// installed machine copy does. above is the machine copy's version,
-	// which the image that registers must still exceed.
-	replaces bool
-	above    identity.FileVersion
-	// chosen marks the copy chooseIntegrationCopies chose for its app: the
-	// machine copy, an account copy that replaces it, or an account copy
-	// whose app has no machine copy. Its image takes over the app's name.
-	chosen  bool
-	install integrationInstall
-}
-
-// installedIntegrations lists the integration folders under both roots and
-// the program images each holds.
-func installedIntegrations() []integrationFound {
-	var found []integrationFound
-	read := func(root string, signed, machine bool) {
-		if root == "" {
-			return
-		}
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				slog.Warn("applications: integrations folder unreadable", "folder", root, "error", err)
-			}
-			return
-		}
-		for _, e := range entries {
-			if !e.IsDir() || e.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			dir := filepath.Join(root, e.Name())
-			programs := integrationPrograms(dir)
-			if len(programs) == 0 {
-				slog.Warn("applications: integration folder holds no program", "folder", dir)
-				continue
-			}
-			install, _ := readIntegrationInstall(dir, machine)
-			found = append(found, integrationFound{folder: dir, programs: programs, signed: signed, machine: machine, install: install})
-		}
-	}
-	read(integrationMachineRoot(), false, true)
-	read(integrationAccountRoot(), true, false)
-	return found
-}
-
-// integrationPrograms are the regular program files directly in dir: on
-// Windows its .exe files, elsewhere the files with an execute bit.
-func integrationPrograms(dir string) []string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		slog.Warn("applications: integration folder unreadable", "folder", dir, "error", err)
-		return nil
-	}
-	var programs []string
-	for _, e := range entries {
-		if !e.Type().IsRegular() {
-			continue
-		}
-		if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(e.Name()), ".exe") {
-			continue
-		}
-		if runtime.GOOS != "windows" {
-			// A program carries an execute bit; its documents, signatures
-			// and connect.json do not.
-			if info, err := e.Info(); err != nil || info.Mode().Perm()&0o111 == 0 {
-				continue
-			}
-		}
-		programs = append(programs, filepath.Join(dir, e.Name()))
-	}
-	return programs
+	return oasetup.IntegrationFound{}, false
 }
 
 // underIntegrationRoot reports the integration folder that holds program, when
 // program lies one level below an integration root.
 func underIntegrationRoot(program string) (string, bool) {
-	for _, root := range []string{integrationMachineRoot(), integrationAccountRoot()} {
+	for _, root := range []string{oasetup.IntegrationMachineRoot(), oasetup.IntegrationAccountRoot()} {
 		if root == "" {
 			continue
 		}
@@ -219,6 +130,7 @@ func (d *applicationDirectory) discoverIntegrations(ctx context.Context) {
 	}
 	// Uninstalled integrations lose their registrations first; then each
 	// installed folder registers.
+	discoveryStep(ctx, "read the registered integrations")
 	registered := d.registeredPrograms(ctx)
 	revisions := d.registeredRevisions(ctx)
 	for name, program := range registered {
@@ -229,6 +141,7 @@ func (d *applicationDirectory) discoverIntegrations(ctx context.Context) {
 		if _, err := os.Lstat(folder); !errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+		discoveryStep(ctx, "remove the uninstalled "+name)
 		if !d.integrationFolderRemoved(ctx, name, folder) {
 			continue
 		}
@@ -239,6 +152,7 @@ func (d *applicationDirectory) discoverIntegrations(ctx context.Context) {
 	}
 	// A turned-off app has no registration; its Turn off record names the
 	// install's program, and it goes when that install's folder goes.
+	discoveryStep(ctx, "read the Turn off records")
 	if all, err := d.v3.readRemovals(ctx); err == nil {
 		for _, r := range all.Removals {
 			if r.Install == "" {
@@ -261,45 +175,153 @@ func (d *applicationDirectory) discoverIntegrations(ctx context.Context) {
 	} else {
 		slog.Warn("applications: Turn off records unreadable during discovery", "error", err)
 	}
-	chosen, unread := d.chooseIntegrationCopies(ctx, installedIntegrations())
+	discoveryStep(ctx, "read the installed integrations")
+	chosen, unread := d.chooseIntegrationCopies(ctx, oasetup.InstalledIntegrations())
 	for _, found := range chosen {
+		discoveryStep(ctx, "register "+filepath.Base(found.Folder))
 		if d.registerIntegration(ctx, registered, found) {
 			unread = true
 		}
-		d.enrollByInstall(ctx, filepath.Base(found.folder), found)
+		discoveryStep(ctx, "enroll "+filepath.Base(found.Folder))
+		d.enrollByInstall(ctx, filepath.Base(found.Folder), found)
 	}
+	discoveryStep(ctx, "ask again after an unread registration")
 	d.recheckAfterUnread(ctx, unread)
 	if d.afterDiscovery != nil {
+		// Each connection check keeps its own budget (checkWithin).
+		discoveryChecks(ctx)
 		d.afterDiscovery(ctx)
+	}
+}
+
+// discoveryPass is one pass of the discovery worker. It waits for
+// discoverIntegrations while each step of it ends within startCheckBudget;
+// the connection checks keep their own budgets. A step still running past
+// that budget is left to finish alone, with one log line naming it: the
+// worker takes the next request at once, and while that step runs each
+// later pass makes only the connection checks.
+func (d *applicationDirectory) discoveryPass(ctx context.Context) {
+	if d.discoveryHeld.Load() {
+		if d.afterDiscovery != nil {
+			d.afterDiscovery(ctx)
+		}
+		return
+	}
+	steps := &discoverySteps{moved: make(chan struct{})}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		d.discoverIntegrations(context.WithValue(ctx, discoveryStepsKey{}, steps))
+	}()
+	for {
+		step, moved, timed := steps.current()
+		var due <-chan time.Time
+		var timer *time.Timer
+		if timed {
+			timer = time.NewTimer(startCheckBudget)
+			due = timer.C
+		}
+		select {
+		case <-ended:
+			stopTimer(timer)
+			return
+		case <-moved:
+			stopTimer(timer)
+			continue
+		case <-due:
+		}
+		slog.Warn("applications: a discovery step did not end within its budget; later passes make the connection checks without waiting for it",
+			"step", step, "budget", startCheckBudget)
+		d.discoveryHeld.Store(true)
+		go func() {
+			<-ended
+			d.discoveryHeld.Store(false)
+		}()
+		return
+	}
+}
+
+func stopTimer(t *time.Timer) {
+	if t != nil {
+		t.Stop()
+	}
+}
+
+// discoverySteps is the step a discovery pass stands in. Each new step
+// closes moved and gives it a new channel; a step without a time of its own
+// is untimed.
+type discoverySteps struct {
+	mu    sync.Mutex
+	step  string
+	timed bool
+	moved chan struct{}
+}
+
+type discoveryStepsKey struct{}
+
+func (s *discoverySteps) enter(step string, timed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.step, s.timed = step, timed
+	close(s.moved)
+	s.moved = make(chan struct{})
+}
+
+func (s *discoverySteps) current() (string, <-chan struct{}, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.step, s.moved, s.timed && s.step != ""
+}
+
+// discoveryStep records that the pass of ctx begins step.
+func discoveryStep(ctx context.Context, step string) {
+	if s, ok := ctx.Value(discoveryStepsKey{}).(*discoverySteps); ok {
+		s.enter(step, true)
+	}
+}
+
+// discoveryChecks records that the pass of ctx begins its connection
+// checks, which keep their own budgets.
+func discoveryChecks(ctx context.Context) {
+	if s, ok := ctx.Value(discoveryStepsKey{}).(*discoverySteps); ok {
+		s.enter("the connection checks", false)
 	}
 }
 
 // chooseIntegrationCopies keeps one folder per app when both the machine root
 // and the account root hold one: the copy whose program has the higher version
 // of its own, and the machine copy at equal versions or when either has none.
-// An account copy counts only when its image has this runtime's authority
-// (integrationCopyTrusted). The other copy does not register, so its program
-// connects without the app's name, and one log line says so. unread reports
-// versions that could not be read now.
-func (d *applicationDirectory) chooseIntegrationCopies(ctx context.Context, found []integrationFound) (chosen []integrationFound, unread bool) {
+// An account copy counts only by accountCopyCounts: this runtime's authority
+// for one of our names, the machine copy's publisher for another maker's. The
+// other copy does not register, so its program connects without the app's
+// name, and one log line says so. unread reports versions that could not be
+// read now.
+func (d *applicationDirectory) chooseIntegrationCopies(ctx context.Context, found []oasetup.IntegrationFound) (chosen []oasetup.IntegrationFound, unread bool) {
 	machine := map[string]int{}
 	for i, f := range found {
-		if f.machine {
-			machine[filepath.Base(f.folder)] = i
+		if f.Machine {
+			machine[filepath.Base(f.Folder)] = i
 		}
 	}
 	dropped := map[int]bool{}
 	for i, f := range found {
-		if f.machine {
+		if f.Machine {
 			continue
 		}
-		name := filepath.Base(f.folder)
+		name := filepath.Base(f.Folder)
 		m, ok := machine[name]
 		if !ok {
 			continue
 		}
-		machineVersion, machineVersioned, machineErr := d.integrationFolderVersion(ctx, found[m], false)
-		accountVersion, accountVersioned, accountErr := d.integrationFolderVersion(ctx, f, true)
+		var holder oasetup.PublisherHolder
+		machineVersion, machineVersioned, machineErr := d.integrationFolderVersion(ctx, found[m], func(held *oasetup.HeldApplicationManifest) error {
+			holder.Maker, holder.Signed = codePublisher(held.Code, held.Proof)
+			holder.Program, holder.Machine = applicationV3HeldProgram(held), true
+			return nil
+		})
+		accountVersion, accountVersioned, accountErr := d.integrationFolderVersion(ctx, f, func(held *oasetup.HeldApplicationManifest) error {
+			return accountCopyCounts(ctx, name, held, holder)
+		})
 		if err := errors.Join(machineErr, accountErr); err != nil {
 			// Neither copy is chosen this pass; registrations stay as they
 			// are, and the next discovery reads the versions again.
@@ -308,20 +330,20 @@ func (d *applicationDirectory) chooseIntegrationCopies(ctx context.Context, foun
 				"error", err)
 			continue
 		}
-		if accountVersioned && machineVersioned && accountVersion.Compare(machineVersion) > 0 {
+		if product.AccountCopyHoldsName(machineVersion, machineVersioned, accountVersion, accountVersioned) {
 			dropped[m] = true
-			found[i].replaces, found[i].above = true, machineVersion
+			found[i].Replaces, found[i].Above, found[i].Holder = true, machineVersion, holder
 			slog.Info("applications: the account copy of an integration is newer; the machine copy connects without the app's name", "app", name,
-				"used", f.folder, "unused", found[m].folder, "used_version", accountVersion.String(), "unused_version", versionText(machineVersion, machineVersioned))
+				"used", f.Folder, "unused", found[m].Folder, "used_version", accountVersion.String(), "unused_version", versionText(machineVersion, machineVersioned))
 			continue
 		}
 		dropped[i] = true
 		slog.Info("applications: the machine copy of an integration is used; the account copy connects without the app's name", "app", name,
-			"used", found[m].folder, "unused", f.folder, "used_version", versionText(machineVersion, machineVersioned), "unused_version", versionText(accountVersion, accountVersioned))
+			"used", found[m].Folder, "unused", f.Folder, "used_version", versionText(machineVersion, machineVersioned), "unused_version", versionText(accountVersion, accountVersioned))
 	}
 	for i, f := range found {
 		if !dropped[i] {
-			f.chosen = true
+			f.Chosen = true
 			chosen = append(chosen, f)
 		}
 	}
@@ -359,22 +381,28 @@ func (d *applicationDirectory) recheckAfterUnread(ctx context.Context, unread bo
 }
 
 // integrationFolderVersion is the version of the program in found that its
-// folder's app admits, if it has one. With authority, a program counts only
-// when its image has this runtime's authority. A version not read now
-// answers its cause.
-func (d *applicationDirectory) integrationFolderVersion(ctx context.Context, found integrationFound, authority bool) (identity.FileVersion, bool, error) {
-	for _, program := range found.programs {
-		held, ok := d.admitIntegrationImage(ctx, found, program)
+// folder's app admits, if it has one, and that counts answers nil for. A
+// version, an admission or a counts answer not read now answers its cause:
+// such a copy neither wins nor loses this pass.
+func (d *applicationDirectory) integrationFolderVersion(ctx context.Context, found oasetup.IntegrationFound, counts func(*oasetup.HeldApplicationManifest) error) (identity.FileVersion, bool, error) {
+	for _, program := range found.Programs {
+		held, ok, unread := d.admitIntegrationImageRead(ctx, found, program)
+		if unread != nil {
+			return identity.FileVersion{}, false, unread
+		}
 		if !ok {
 			continue
 		}
-		if authority {
-			if err := integrationCopyTrusted(ctx, held); err != nil {
-				slog.Info("applications: an account copy without this runtime's authority does not count against the machine copy",
-					"program", program, "error", err)
+		if err := counts(held); err != nil {
+			if copyCountNotRead(err) {
 				_ = held.Close()
-				continue
+				return identity.FileVersion{}, false, err
 			}
+
+			slog.Info("applications: an account copy that does not hold the app's name does not count against the machine copy",
+				"program", program, "error", err)
+			_ = held.Close()
+			continue
 		}
 		version, versioned, err := integrationCopyVersion(ctx, held)
 		_ = held.Close()
@@ -504,14 +532,14 @@ type installerWait struct {
 // app's standing only when Rights accepts the new image as the same app
 // (acceptedUpdate); otherwise the existing ways decide. A proof that cannot be
 // read now leaves the registration as it is for the next pass.
-func (d *applicationDirectory) followReplacedIntegration(ctx context.Context, found integrationFound, program string) {
-	name := filepath.Base(found.folder)
+func (d *applicationDirectory) followReplacedIntegration(ctx context.Context, found oasetup.IntegrationFound, program string) {
+	name := filepath.Base(found.Folder)
 	if !d.lock(ctx) {
 		return
 	}
 	f, known := d.v3.files[name]
 	d.unlock()
-	if !known || !samePrograms(f.Source.Program, program) {
+	if !known || !oasetup.SamePrograms(f.Source.Program, program) {
 		return
 	}
 	held, ok := d.admitIntegrationImage(ctx, found, program)
@@ -539,13 +567,13 @@ func (d *applicationDirectory) followIntegrationBeforeStart(ctx context.Context,
 	if _, ok := d.installedIntegrationFound(name); !ok {
 		return
 	}
-	chosen, unread := d.chooseIntegrationCopies(ctx, installedIntegrations())
+	chosen, unread := d.chooseIntegrationCopies(ctx, oasetup.InstalledIntegrations())
 	d.recheckAfterUnread(ctx, unread)
 	for _, found := range chosen {
-		if filepath.Base(found.folder) != name {
+		if filepath.Base(found.Folder) != name {
 			continue
 		}
-		for _, program := range found.programs {
+		for _, program := range found.Programs {
 			d.followReplacedIntegration(ctx, found, program)
 		}
 	}
@@ -553,14 +581,14 @@ func (d *applicationDirectory) followIntegrationBeforeStart(ctx context.Context,
 
 // registerIntegration registers the image in found whose manifest names the
 // folder's app, unless that image is already registered.
-func (d *applicationDirectory) registerIntegration(ctx context.Context, registered map[string]string, found integrationFound) (unread bool) {
-	for _, program := range found.programs {
-		if programRegistered(registered, program) && !d.takeoverUnfinished(ctx, filepath.Base(found.folder), program) {
+func (d *applicationDirectory) registerIntegration(ctx context.Context, registered map[string]string, found oasetup.IntegrationFound) (unread bool) {
+	for _, program := range found.Programs {
+		if programRegistered(registered, program) && !d.takeoverUnfinished(ctx, filepath.Base(found.Folder), program) {
 			d.followReplacedIntegration(ctx, found, program)
 			return false
 		}
 	}
-	for _, program := range found.programs {
+	for _, program := range found.Programs {
 		held, next := d.admitInstalledIntegration(ctx, found, program)
 		if held == nil {
 			if next {
@@ -570,9 +598,28 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 		}
 		subject := rights.Subject{Account: d.owner, Program: identity.NormalizeSubjectProgram(applicationV3HeldProgram(held))}
 		regCtx := ctx
-		if found.chosen && d.takeOverName != nil {
-			name := filepath.Base(found.folder)
-			if reason := d.integrationNameDenied(ctx, name, subject, found.install); reason != "" {
+		// An unsigned account image of another maker's name is one exact
+		// file: it takes no holder's rules and no unheld permit. While a
+		// publisher or a machine copy holds the name it is not admitted;
+		// otherwise it registers through the person's question.
+		ownFile := !found.Machine && !oasetup.HeldSigned(held) && !ourName(filepath.Base(found.Folder))
+		if found.Chosen && d.takeOverName != nil && !ownFile && !found.Machine && !ourName(filepath.Base(found.Folder)) {
+			// The name's rules move only from a holder of this image's
+			// publisher; any other holder leaves them, and the image asks.
+			same, err := d.holderOfSamePublisher(ctx, filepath.Base(found.Folder), subject, held)
+			if err != nil {
+				slog.Warn("applications: the holder of an installed integration's name could not be read now; it waits for the next pass", "app", filepath.Base(found.Folder), "program", program, "error", err)
+				_ = held.Close()
+				return
+			}
+			if !same {
+				slog.Info("applications: the name's holder is of another publisher or unsigned; the account copy registers through the person's question", "app", filepath.Base(found.Folder), "program", program)
+				ownFile = true
+			}
+		}
+		if found.Chosen && d.takeOverName != nil && !ownFile {
+			name := filepath.Base(found.Folder)
+			if reason := d.integrationNameDenied(ctx, name, subject, found.Install); reason != "" {
 				slog.Info("applications: installed integration not registered; the person turned its name down", "app", name,
 					"program", program, "reason", reason)
 				_ = held.Close()
@@ -594,7 +641,7 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 				_ = held.Close()
 				return false
 			}
-			from, err := d.takeOverName(ctx, name, subject)
+			from, err := d.takeOverName(takeoverImageContext(ctx, held), name, subject)
 			if err == nil && from == "" {
 				if err := d.takeUnheldName(ctx, name, subject, found); err != nil {
 					slog.Warn("applications: installed integration waits for its name", "app", name, "program", program, "error", err)
@@ -623,7 +670,7 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 						regCtx = withIntegrationNameCarried(regCtx, name)
 					}
 				}
-				if prior, ok := registered[name]; ok && !samePrograms(prior, program) {
+				if prior, ok := registered[name]; ok && !oasetup.SamePrograms(prior, program) {
 					regCtx = withIntegrationTakeover(regCtx, name, prior, subject.Program)
 					d.pending.withdraw(prior, name)
 				}
@@ -652,7 +699,7 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 		}
 		return change.Outcome == facade.ApplicationOutcomeUnavailable
 	}
-	slog.Warn("applications: no program in the integration folder names its app", "folder", found.folder)
+	slog.Warn("applications: no program in the integration folder names its app", "folder", found.Folder)
 	return false
 }
 
@@ -662,7 +709,7 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 // an account copy chosen over a machine copy still exceeds its version, and
 // the image holds the app's protected name. held is nil when it does not;
 // next then reports whether another program of the folder may be tried.
-func (d *applicationDirectory) admitInstalledIntegration(ctx context.Context, found integrationFound, program string) (held *heldApplicationManifest, next bool) {
+func (d *applicationDirectory) admitInstalledIntegration(ctx context.Context, found oasetup.IntegrationFound, program string) (held *oasetup.HeldApplicationManifest, next bool) {
 	held, next, _ = d.admitInstalledIntegrationRead(ctx, found, program)
 	return held, next
 }
@@ -670,25 +717,25 @@ func (d *applicationDirectory) admitInstalledIntegration(ctx context.Context, fo
 // admitInstalledIntegrationRead is admitInstalledIntegration that also
 // reports unread, a step that could not be read, when held is nil: the
 // image was then neither admitted nor refused.
-func (d *applicationDirectory) admitInstalledIntegrationRead(ctx context.Context, found integrationFound, program string) (held *heldApplicationManifest, next bool, unread error) {
+func (d *applicationDirectory) admitInstalledIntegrationRead(ctx context.Context, found oasetup.IntegrationFound, program string) (held *oasetup.HeldApplicationManifest, next bool, unread error) {
 	held, ok, unread := d.admitIntegrationImageRead(ctx, found, program)
 	if !ok {
 		return nil, true, unread
 	}
-	if found.replaces {
+	if found.Replaces {
 		// The image that registers is the one compared: held from here
 		// to the registration, with the authority and version read again.
 		version, versioned, unread := integrationCopyVersion(ctx, held)
-		if err := errors.Join(unread, integrationCopyTrusted(ctx, held)); err != nil || !versioned || version.Compare(found.above) <= 0 {
+		if err := errors.Join(unread, accountCopyCounts(ctx, filepath.Base(found.Folder), held, found.Holder)); err != nil || !versioned || version.Compare(found.Above) <= 0 {
 			slog.Warn("applications: the account copy changed after the version rule chose it; it does not take the app's name",
-				"program", program, "version", versionText(version, versioned), "machine_version", found.above.String(), "error", err)
+				"program", program, "version", versionText(version, versioned), "machine_version", found.Above.String(), "error", err)
 			_ = held.Close()
 			return nil, false, unread
 		}
 	}
 	// An integration's name is protected: it takes over the name and its
 	// rules only from an image this runtime trusts (condition 4).
-	if err := d.protectedNameAdmits(ctx, held, program, filepath.Base(found.folder)); err != nil {
+	if err := d.protectedNameAdmits(ctx, held, program, filepath.Base(found.Folder)); err != nil {
 		slog.Warn("applications: installed integration not admitted; its image does not hold the app's name", "program", program, "error", err)
 		_ = held.Close()
 		return nil, false, nil
@@ -698,7 +745,7 @@ func (d *applicationDirectory) admitInstalledIntegrationRead(ctx context.Context
 
 // integrationNameDenied is why the person turned name down, or "": they
 // removed the name, or answered Never allow to its receive.
-func (d *applicationDirectory) integrationNameDenied(ctx context.Context, name string, to rights.Subject, install integrationInstall) string {
+func (d *applicationDirectory) integrationNameDenied(ctx context.Context, name string, to rights.Subject, install oasetup.IntegrationInstall) string {
 	if d.nameRefused != nil {
 		if refused, err := d.nameRefused(ctx, name, to.Account); err != nil {
 			return "rights unreadable: " + err.Error()
@@ -721,11 +768,16 @@ func (d *applicationDirectory) integrationNameDenied(ctx context.Context, name s
 	if !removed {
 		return ""
 	}
-	// A new install turns the app on again in the account that ran its
-	// installer. Every other account, and every repair or upgrade, which
+	// A record in the person's own folder keeps the Turn off whatever
+	// program it places; the person turns the app on on the Apps page.
+	if install.Own {
+		return "removed"
+	}
+	// A new machine install turns the app on again in the account that ran
+	// its installer. Every other account, and every repair or upgrade, which
 	// keep the install, keeps the person's Turn off. A Turn off recorded
 	// before installs carried an id stays off against any install.
-	if install.Install == "" || record.Install == "" || record.Install == install.Install || !install.installedBy(d.owner) {
+	if install.Install == "" || record.Install == "" || record.Install == install.Install || !install.InstalledByAccount(d.owner) {
 		return "removed"
 	}
 	if err := d.v3.editRemovals(ctx, func(all *applicationRemovals) error {
@@ -744,33 +796,34 @@ func (d *applicationDirectory) integrationNameDenied(ctx context.Context, name s
 
 // integrationInstallOf is the install record of name's folder under the
 // machine root, else under the account root, or none.
-func (d *applicationDirectory) integrationInstallOf(name string) integrationInstall {
+func (d *applicationDirectory) integrationInstallOf(name string) oasetup.IntegrationInstall {
 	if name == "" || filepath.Base(name) != name {
-		return integrationInstall{}
+		return oasetup.IntegrationInstall{}
 	}
-	if root := integrationMachineRoot(); root != "" {
-		if r, ok := readIntegrationInstall(filepath.Join(root, name), true); ok {
+	if root := oasetup.IntegrationMachineRoot(); root != "" {
+		if r, ok := oasetup.ReadIntegrationInstall(filepath.Join(root, name), true); ok {
 			return r
 		}
 	}
-	if root := integrationAccountRoot(); root != "" {
-		r, _ := readIntegrationInstall(filepath.Join(root, name), false)
+	if root := oasetup.IntegrationAccountRoot(); root != "" {
+		r, _ := oasetup.ReadIntegrationInstall(filepath.Join(root, name), false)
 		return r
 	}
-	return integrationInstall{}
+	return oasetup.IntegrationInstall{}
 }
 
 // takeOverLegacyName removes the legacy descriptor of name when it names a
 // program other than the installed image program, and returns that
 // program, or "" when no other legacy entry holds name. The holder's rules
-// already moved to the installed image through takeOverName.
+// already moved to the installed image through takeOverName. It goes with
+// the first release that no longer updates from 0.9.0.
 func (d *applicationDirectory) takeOverLegacyName(ctx context.Context, name, program string) (string, *legacyEnrollment, error) {
 	if !d.lock(ctx) {
 		return "", nil, ctx.Err()
 	}
 	defer d.unlock()
 	held, ok := d.descriptors[name]
-	if !ok || samePrograms(held.Program, program) {
+	if !ok || oasetup.SamePrograms(held.Program, program) {
 		// A takeover that stopped before the installed image's registration
 		// carried the enrollment left its note.
 		e, err := d.takeoverNoteLocked(ctx, name, program)
@@ -783,7 +836,7 @@ func (d *applicationDirectory) takeOverLegacyName(ctx context.Context, name, pro
 		}
 		return "", nil, nil
 	}
-	if samePrograms(held.Program, program) {
+	if oasetup.SamePrograms(held.Program, program) {
 		return "", nil, nil
 	}
 	// Only an older per-account copy of this helper gives way.
@@ -834,7 +887,7 @@ func (d *applicationDirectory) takeOverLegacyName(ctx context.Context, name, pro
 // image in the account folder carries a signature. The
 // caller closes the hold after registering, so the image registration reads
 // is the one admitted here.
-func (d *applicationDirectory) admitIntegrationImage(ctx context.Context, found integrationFound, program string) (*heldApplicationManifest, bool) {
+func (d *applicationDirectory) admitIntegrationImage(ctx context.Context, found oasetup.IntegrationFound, program string) (*oasetup.HeldApplicationManifest, bool) {
 	held, ok, _ := d.admitIntegrationImageRead(ctx, found, program)
 	return held, ok
 }
@@ -842,35 +895,36 @@ func (d *applicationDirectory) admitIntegrationImage(ctx context.Context, found 
 // admitIntegrationImageRead is admitIntegrationImage that also reports
 // unread when the folder chain could not be read: the image was then
 // neither admitted nor refused.
-func (d *applicationDirectory) admitIntegrationImageRead(ctx context.Context, found integrationFound, program string) (*heldApplicationManifest, bool, error) {
-	held, err := openSignedApplicationManifest(ctx, fileid.Self, program)
+func (d *applicationDirectory) admitIntegrationImageRead(ctx context.Context, found oasetup.IntegrationFound, program string) (*oasetup.HeldApplicationManifest, bool, error) {
+	held, err := oasetup.OpenSignedApplicationManifest(ctx, fileid.Self, program)
 	if err != nil {
 		slog.Warn("applications: integration program's manifest unreadable", "program", program, "error", err)
-		if errors.Is(err, errFolderChainUnread) {
+		if errors.Is(err, oasetup.ErrFolderChainUnread) || errors.Is(err, oasetup.ErrTrustNotRead) {
 			return nil, false, err
 		}
 		return nil, false, nil
+
 	}
 	v, _, err := d.v3.decode(held.Bytes, identity.NormalizeSubjectProgram(applicationV3HeldProgram(held)), held)
-	if err != nil || v.Name != filepath.Base(found.folder) {
+	if err != nil || v.Name != filepath.Base(found.Folder) {
 		slog.Warn("applications: integration program's manifest names another app", "program", program,
-			"app", v.Name, "folder", filepath.Base(found.folder), "error", err)
+			"app", v.Name, "folder", filepath.Base(found.Folder), "error", err)
 		_ = held.Close()
 		return nil, false, nil
 	}
 	if err := heldIntegrationChain(held); err != nil {
 		slog.Warn("applications: integration another account may change not registered", "program", program, "error", err)
 		_ = held.Close()
-		return nil, false, chainUnread(err)
+		return nil, false, oasetup.ChainUnread(err)
 	}
-	if found.machine {
+	if found.Machine {
 		if err := integrationMachineCheck(program); err != nil {
 			slog.Warn("applications: integration in a machine folder an administrator does not own alone not registered", "program", program, "error", err)
 			_ = held.Close()
 			return nil, false, nil
 		}
 	}
-	if found.signed && !heldSigned(held) {
+	if found.Signed && !oasetup.HeldSigned(held) {
 		if err := accountPackageAdmitted(ctx, held); err != nil {
 			cause := "it is unsigned, and no OpenAbstractions release signature or package catalog vouches for it"
 			if errors.Is(err, errNeedsNewerCore) {
@@ -912,7 +966,7 @@ func (d *applicationDirectory) registeredRevisions(ctx context.Context) map[stri
 
 func programRegistered(registered map[string]string, program string) bool {
 	for _, p := range registered {
-		if samePrograms(p, program) {
+		if oasetup.SamePrograms(p, program) {
 			return true
 		}
 	}
@@ -925,6 +979,24 @@ func programRegistered(registered map[string]string, program string) bool {
 // and image pins stay; a reinstall that stands again gets them back.
 func (d *applicationDirectory) removeUninstalledIntegration(ctx context.Context, name, program, revision string) error {
 	defer d.settleAgentAdmissionChange(ctx)()
+	// A release that fails keeps the entry; the next discovery pass tries
+	// again.
+	if _, err := d.releaseAllowsBeforeRemoval(ctx, name, func() string {
+		if d.v3 == nil {
+			return ""
+		}
+		e, ok := d.v3.entries[name]
+		if !ok || e.Revision != revision || !oasetup.SamePrograms(d.v3.files[name].Source.Program, program) || e.LegacyJoin.Commit != "" {
+			return ""
+		}
+		if _, err := os.Lstat(filepath.Dir(program)); !errors.Is(err, fs.ErrNotExist) {
+			// A folder that reads, or reads with an error, is no removal.
+			return ""
+		}
+		return program
+	}); err != nil {
+		return err
+	}
 	changed := false
 	defer func() {
 		if changed {
@@ -937,7 +1009,7 @@ func (d *applicationDirectory) removeUninstalledIntegration(ctx context.Context,
 	defer d.unlock()
 	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]facade.ApplicationDescriptor) error {
 		e, ok := d.v3.entries[name]
-		if !ok || e.Revision != revision || !samePrograms(d.v3.files[name].Source.Program, program) || e.LegacyJoin.Commit != "" {
+		if !ok || e.Revision != revision || !oasetup.SamePrograms(d.v3.files[name].Source.Program, program) || e.LegacyJoin.Commit != "" {
 			return nil
 		}
 		if _, err := os.Lstat(filepath.Dir(program)); !errors.Is(err, fs.ErrNotExist) {
@@ -973,11 +1045,11 @@ func (d *applicationDirectory) removeUninstalledIntegration(ctx context.Context,
 // holds come from the person's Connect. Until a root exists its parent is
 // watched for the root's arrival. Nothing polls.
 func (d *applicationDirectory) followIntegrationDiscovery(ctx context.Context) {
-	worker := watch.NewRecheck(ctx, 0, d.discoverIntegrations)
+	worker := watch.NewRecheck(ctx, 0, d.discoveryPass)
 	d.integrationRecheck = worker.Request
-	slog.Info("applications: integration discovery follows", "machine", integrationMachineRoot(), "account", integrationAccountRoot())
+	slog.Info("applications: integration discovery follows", "machine", oasetup.IntegrationMachineRoot(), "account", oasetup.IntegrationAccountRoot())
 	worker.Request()
-	for _, root := range []string{integrationMachineRoot(), integrationAccountRoot(), integrationAppsRoot()} {
+	for _, root := range []string{oasetup.IntegrationMachineRoot(), oasetup.IntegrationAccountRoot(), integrationAppsRoot()} {
 		if root != "" {
 			go followIntegrationRoot(ctx, root, worker)
 		}
@@ -1114,11 +1186,11 @@ func (d *applicationDirectory) takeoverUnfinished(ctx context.Context, name, pro
 // app is not turned off. The caller has already found no Never allow or
 // removal of the name (integrationNameDenied) and checked the held image's
 // folder chain. A machine copy's name is answered by its folder in Rights.
-func (d *applicationDirectory) takeUnheldName(ctx context.Context, name string, subject rights.Subject, found integrationFound) error {
-	if found.machine || d.grantUnheldName == nil {
+func (d *applicationDirectory) takeUnheldName(ctx context.Context, name string, subject rights.Subject, found oasetup.IntegrationFound) error {
+	if found.Machine || d.grantUnheldName == nil {
 		return nil
 	}
-	if found.install.Install == "" || !found.install.installedBy(d.owner) || d.turnedOff(ctx, name) {
+	if found.Install.Install == "" || !found.Install.InstalledByAccount(d.owner) || d.turnedOff(ctx, name) {
 		return nil
 	}
 	if _, err := d.grantUnheldName(ctx, name, subject); err != nil {
@@ -1136,10 +1208,10 @@ func (d *applicationDirectory) installedNameForSelf(ctx context.Context, name, p
 	if d.grantUnheldName == nil {
 		return nil
 	}
-	chosen, unread := d.chooseIntegrationCopies(ctx, installedIntegrations())
+	chosen, unread := d.chooseIntegrationCopies(ctx, oasetup.InstalledIntegrations())
 	d.recheckAfterUnread(ctx, unread)
 	for _, found := range chosen {
-		if found.machine || filepath.Base(found.folder) != name || !slices.ContainsFunc(found.programs, func(p string) bool { return samePrograms(p, program) }) {
+		if found.Machine || filepath.Base(found.Folder) != name || !slices.ContainsFunc(found.Programs, func(p string) bool { return oasetup.SamePrograms(p, program) }) {
 			continue
 		}
 		held, _, unread := d.admitInstalledIntegrationRead(ctx, found, program)
@@ -1147,11 +1219,15 @@ func (d *applicationDirectory) installedNameForSelf(ctx context.Context, name, p
 			return unread
 		}
 		defer held.Close()
+		if !oasetup.HeldSigned(held) && !ourName(name) {
+			// One exact file: the person's question decides its name.
+			return nil
+		}
 		subject := rights.Subject{Account: d.owner, Program: identity.NormalizeSubjectProgram(applicationV3HeldProgram(held))}
 		if err := heldIntegrationChain(held); err != nil {
-			return chainUnread(err)
+			return oasetup.ChainUnread(err)
 		}
-		switch reason := d.integrationNameDenied(ctx, name, subject, found.install); {
+		switch reason := d.integrationNameDenied(ctx, name, subject, found.Install); {
 		case reason == "":
 		case reason == "never_allow" || reason == "removed":
 			return nil
@@ -1163,16 +1239,13 @@ func (d *applicationDirectory) installedNameForSelf(ctx context.Context, name, p
 	return nil
 }
 
-// errFolderChainUnread marks a folder chain check that could not be read:
-// the file was neither admitted nor refused.
-var errFolderChainUnread = errors.New("the folder chain could not be read")
-
-// chainUnread is err from a folder chain check, marked errFolderChainUnread,
-// when the chain could not be read, or nil when the chain was read and
-// another account may change it.
-func chainUnread(err error) error {
-	if err == nil || errors.Is(err, privatedir.ErrNotPrivate) {
-		return nil
-	}
-	return fmt.Errorf("%w: %w", errFolderChainUnread, err)
+// copyCountNotRead reports a counts answer for an account copy that could not
+// be read now: a holder, publisher or signer not read, or this runtime's own
+// authority not held now. A definite refusal answers false.
+func copyCountNotRead(err error) bool {
+	return errors.Is(err, oasetup.ErrTrustNotRead) || errors.Is(err, errRuntimeAuthorityNotRead) || transientTrustCause(err)
 }
+
+// errRuntimeAuthorityNotRead marks a trust check that could not hold this
+// runtime's own image now.
+var errRuntimeAuthorityNotRead = errors.New("this runtime's authority could not be read now")

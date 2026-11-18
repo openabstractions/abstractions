@@ -206,14 +206,14 @@ func VerifiedOriginalName(program string) string {
 	known, ok := originalNames[key]
 	originalMu.Unlock()
 	if ok && now.Sub(known.at) < signerAge {
-		return known.key
+		return known.signer.Key
 	}
 	name := ""
 	if code, _, _, err := identity.VerifyFilePublisher(program, nil); err == nil && code.Trusted {
 		name = code.OriginalName
 	}
 	originalMu.Lock()
-	originalNames[key] = signerAnswer{at: now, key: name}
+	originalNames[key] = signerAnswer{at: now, signer: publisher{Key: name}}
 	originalMu.Unlock()
 	return name
 }

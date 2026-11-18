@@ -19,15 +19,29 @@ dataclass DeletePartialResult
   reason: str
 class DispatchError(ValueError)
   __init__(code)
+dataclass DownloadDetails
+  head: str
+  updated_at: str
+  digest: str
+  partial_bytes: int
+  source: str
+dataclass DownloadDetailsPage
+  outcome: _ImportedEnum3 | None
+  details: list[DownloadDetails]
 class DownloadOperator
   list_downloads(cursor: str, limit: int) -> DownloadPage
   raise_operation(operation_id: str) -> _dependency_acceptance.OperatorIntent
+  read_download_details(heads: list[str]) -> DownloadDetailsPage
   restart_operation(operation_id: str) -> RestartResult
   delete_partial(operation_id: str) -> DeletePartialResult
 class DownloadOperatorClient(DownloadOperator)
   __init__(transport)
   list_downloads(cursor: str, limit: int) -> DownloadPage
+  list_downloads_pages(limit: int)
+  list_downloads_items(limit: int)
+  list_downloads_all(limit: int) -> list[DownloadRow]
   raise_operation(operation_id: str) -> _dependency_acceptance.OperatorIntent
+  read_download_details(heads: list[str]) -> DownloadDetailsPage
   restart_operation(operation_id: str) -> RestartResult
   delete_partial(operation_id: str) -> DeletePartialResult
 class DownloadOperatorDispatcher
@@ -61,10 +75,10 @@ dataclass DownloadRow
   label: str
   failure: _dependency_acceptance.WorkFailure | None
   refusal: str
-  updated_at: str
-  digest: str
-  partial_bytes: int
-  source: str
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 const RAISE_EXTENSIONS
 const REFUSAL_RULES
 const RESOURCE_ACTIONS
@@ -100,11 +114,15 @@ enum ServiceErrorCode
 def call_context()
 def decode(data)
 def decode_delete_partial_result(data)
+def decode_download_details(data)
+def decode_download_details_page(data)
 def decode_download_page(data)
 def decode_download_row(data)
 def decode_restart_result(data)
 def encode(v)
 def encode_delete_partial_result(v)
+def encode_download_details(v)
+def encode_download_details_page(v)
 def encode_download_page(v)
 def encode_download_row(v)
 def encode_restart_result(v)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,7 +25,6 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	iclient "github.com/openabstractions/abstraction-inference/go/client"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -251,7 +251,7 @@ func TestResolvedInference(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := asked.count()
-	reply, err := chat.Complete(ctx, request(servedModel, "hi"))
+	reply, err := chat1Complete(ctx, chat, request(servedModel, "hi"))
 	if err != nil || reply.Outcome != iwire.ReplyOutcomeNotPermitted || reply.Reason != "rights:not_granted" {
 		t.Fatalf("go refusal before a rule: %+v %v", reply, err)
 	}
@@ -358,9 +358,9 @@ func awaitClosed(t *testing.T, name string, up *upstream, holds, closed int64) {
 }
 
 // goConsumer is the Go application's served cases.
-func goConsumer(ctx context.Context, t *testing.T, chat *iclient.Chat, up *upstream, latencies map[string]string) {
+func goConsumer(ctx context.Context, t *testing.T, chat *iwire.ChatClient, up *upstream, latencies map[string]string) {
 	t.Helper()
-	reply, err := chat.Complete(ctx, request(servedModel, "hi"))
+	reply, err := chat1Complete(ctx, chat, request(servedModel, "hi"))
 	if err != nil || reply.Outcome != iwire.ReplyOutcomeCompleted || len(reply.Message.Parts) != 1 || reply.Message.Parts[0].Text != replyText || reply.Host != "ollama" || reply.Usage.Input != 5 {
 		t.Fatalf("go complete: %+v %v", reply, err)
 	}
@@ -368,7 +368,7 @@ func goConsumer(ctx context.Context, t *testing.T, chat *iclient.Chat, up *upstr
 	var first time.Duration
 	var text strings.Builder
 	var last iwire.Delta
-	for d, err := range chat.Stream(ctx, request(servedModel, "hi")) {
+	for d, err := range chat1Stream(ctx, chat, request(servedModel, "hi")) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -385,7 +385,7 @@ func goConsumer(ctx context.Context, t *testing.T, chat *iclient.Chat, up *upstr
 	}
 	latencies["go"] = strconv.FormatFloat(float64(first.Microseconds())/1000, 'f', 2, 64)
 	holds, closed := up.holds.Load(), up.closed.Load()
-	for d, err := range chat.Stream(ctx, request(servedModel, holdMarker)) {
+	for d, err := range chat1Stream(ctx, chat, request(servedModel, holdMarker)) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -394,7 +394,7 @@ func goConsumer(ctx context.Context, t *testing.T, chat *iclient.Chat, up *upstr
 		}
 	}
 	awaitClosed(t, "go", up, holds, closed)
-	denied, err := chat.Complete(ctx, request(deniedModel, "hi"))
+	denied, err := chat1Complete(ctx, chat, request(deniedModel, "hi"))
 	if err != nil || denied.Outcome != iwire.ReplyOutcomeNotPermitted || denied.Reason != "rights:not_granted" {
 		t.Fatalf("go denied host: %+v %v", denied, err)
 	}
@@ -411,4 +411,94 @@ func (u *upstream) engineHTTP(_ context.Context, selected *router.Host) (*http.C
 		}
 	}
 	return nil, fmt.Errorf("inference fixture: %s at %s is not a model server this fixture started", selected.Name, selected.Base)
+}
+
+// chat1Stream is what a 0.9.0 application's chat@1 client does with the
+// generated chat@1 calls: Start once, then read pages and yield every delta
+// up to the end delta. A refusal at Start yields one end delta carrying that
+// outcome and reason. Leaving the loop early cancels the operation.
+func chat1Stream(ctx context.Context, chat *iwire.ChatClient, request iwire.Request) iter.Seq2[iwire.Delta, error] {
+	return func(yield func(iwire.Delta, error) bool) {
+		a, err := chat.WithContext(ctx).Start(request)
+		if err != nil {
+			yield(iwire.Delta{}, err)
+			return
+		}
+		if a.Outcome != iwire.StartOutcomeAccepted {
+			outcome, _ := iwire.ParseReplyOutcome(a.Outcome.String())
+			yield(iwire.Delta{Kind: iwire.DeltaKindEnd, End: &iwire.Reply{Outcome: outcome, Reason: a.Reason}}, nil)
+			return
+		}
+		ended := false
+		defer func() {
+			if !ended {
+				cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				//unchecked: a test's best-effort cancel after it stopped reading
+				_, _ = chat.WithContext(cancelCtx).Cancel(a.Operation)
+				cancel()
+			}
+		}()
+		for cursor := int64(0); ; {
+			page, err := chat.WithContext(ctx).Observe(a.Operation, cursor, 256, 65536, 25000)
+			if err != nil {
+				yield(iwire.Delta{}, err)
+				return
+			}
+			if page.Outcome != iwire.PageOutcomePage {
+				yield(iwire.Delta{}, errors.New("chat@1 observe: "+page.Outcome.String()))
+				return
+			}
+			for _, d := range page.Deltas {
+				if d.Kind == iwire.DeltaKindEnd {
+					ended = true
+				}
+				if !yield(d, nil) {
+					return
+				}
+			}
+			if page.AtEnd {
+				ended = true
+				return
+			}
+			cursor = page.Next
+		}
+	}
+}
+
+// chat1Complete reads chat1Stream to its end: part deltas extend the part at
+// their index, and the end delta gives outcome, usage, host and model.
+func chat1Complete(ctx context.Context, chat *iwire.ChatClient, request iwire.Request) (iwire.Reply, error) {
+	parts := map[int64]*iwire.Part{}
+	var end *iwire.Reply
+	for d, err := range chat1Stream(ctx, chat, request) {
+		if err != nil {
+			return iwire.Reply{}, err
+		}
+		switch {
+		case d.Kind == iwire.DeltaKindPart && d.Part != nil:
+			if p := parts[d.Index]; p != nil {
+				p.Text += d.Part.Text
+				p.Arguments += d.Part.Arguments
+			} else {
+				copied := *d.Part
+				parts[d.Index] = &copied
+			}
+		case d.Kind == iwire.DeltaKindEnd:
+			end = d.End
+		}
+	}
+	if end == nil {
+		return iwire.Reply{}, errors.New("chat@1: no end delta")
+	}
+	reply := *end
+	indexes := make([]int64, 0, len(parts))
+	for i := range parts {
+		indexes = append(indexes, i)
+	}
+	sort.Slice(indexes, func(a, b int) bool { return indexes[a] < indexes[b] })
+	reply.Message = iwire.Message{Role: iwire.RoleAssistant, Parts: []iwire.Part{}}
+	for _, i := range indexes {
+		reply.Message.Parts = append(reply.Message.Parts, *parts[i])
+	}
+	return reply, nil
 }

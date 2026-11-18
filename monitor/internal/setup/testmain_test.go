@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"os"
 	"testing"
 	"time"
@@ -11,7 +12,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/profile"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"github.com/openabstractions/abstractions/monitor/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // unservedRuntimeEndpoint is an endpoint no process serves.
@@ -39,6 +40,8 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// No test reads the engine packages installed on this machine.
+	product.ReadNoInstalledPackages()
 	if err := os.Setenv("ABSTRACTION_RUNTIME_ENDPOINT", unservedRuntimeEndpoint); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -46,6 +49,8 @@ func TestMain(m *testing.M) {
 	discoverRuntime = func() *client.Machine { return client.New(unservedRuntimeEndpoint) }
 	// No test reads the model store of a runtime installed on this machine.
 	picturePackaged = func(context.Context) (map[string]bool, error) { return nil, nil }
+	// No test reads the product code of a package installed on this machine.
+	installedProduct = func(string) (string, error) { return "", nil }
 	// Engine package manifests come from this package's fixtures.
 	enginePackageManifestPath = sourcePackageManifest
 	person, err := personfolders.Enter()

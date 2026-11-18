@@ -11,7 +11,7 @@ import (
 	"time"
 
 	config "github.com/openabstractions/abstraction-config/go"
-	configclient "github.com/openabstractions/abstraction-config/go/client"
+	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 )
 
 // sentinelLeakMarker is a value an isolated runtime must never read from, or
@@ -109,8 +109,8 @@ func TestIsolatedRuntimeConfigDoesNotReadOrWriteRealProfile(t *testing.T) {
 		}
 	}()
 
-	reader := configclient.NewWithTransport(listen.FrameClient{Endpoint: options.configEndpoint, Server: fixtureServer(options.configEndpoint)})
-	snapshot, err := reader.Read(configclient.RunOverrides{})
+	reader := configwire.NewConfigReaderClient(listen.FrameClient{Endpoint: options.configEndpoint, Server: fixtureServer(options.configEndpoint)})
+	snapshot, err := reader.Read(configwire.RunOverrides{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,12 +121,12 @@ func TestIsolatedRuntimeConfigDoesNotReadOrWriteRealProfile(t *testing.T) {
 		t.Fatalf("isolated runtime's config reader answered with an unexpected setting: %+v", snapshot)
 	}
 
-	editor := configclient.NewEditorWithTransport(listen.FrameClient{Endpoint: options.configEndpoint, Server: fixtureServer(options.configEndpoint)})
+	editor := configwire.NewConfigEditorClient(listen.FrameClient{Endpoint: options.configEndpoint, Server: fixtureServer(options.configEndpoint)})
 	user, err := editor.ReadUser()
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := editor.ReplaceUser(user.Revision, configclient.UserSettings{Store: "isolated-store"})
+	result, err := editor.ReplaceUser(user.Revision, configwire.UserSettings{Store: "isolated-store"})
 	if err != nil {
 		t.Fatal(err)
 	}

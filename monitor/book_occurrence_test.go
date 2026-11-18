@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"errors"
 	"os"
 	"path/filepath"
@@ -41,7 +43,7 @@ func TestBookOccurrenceBindsIdAndFamily(t *testing.T) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	choice := askclient.ChoiceRecord{ID: "c-1"}
+	choice := asksapi.ChoiceRecord{ID: "c-1"}
 	if _, err := choiceOccurrence(choice, trayQuestionPresentation{presentation: nativeQuestionConsent}); !errors.Is(err, errNotBookOccurrence) {
 		t.Errorf("an application choice took the consent style: %v", err)
 	}
@@ -99,7 +101,7 @@ func TestBookOccurrenceMarksAuthorityGrantingQuestions(t *testing.T) {
 	if occurrence, err := questionOccurrence(free, trayQuestionPresentation{presentation: catalogueQuestionFamily(free.Key)}); err != nil || occurrence.Authority() != "" {
 		t.Fatalf("an application's own question is marked authority-granting: %q %v", occurrence.Authority(), err)
 	}
-	choice, err := choiceOccurrence(askclient.ChoiceRecord{ID: "c-1"}, trayQuestionPresentation{presentation: nativeQuestionAppChoice})
+	choice, err := choiceOccurrence(asksapi.ChoiceRecord{ID: "c-1"}, trayQuestionPresentation{presentation: nativeQuestionAppChoice})
 	if err != nil || choice.Authority() != "" {
 		t.Fatalf("an application's choice is marked authority-granting: %q %v", choice.Authority(), err)
 	}

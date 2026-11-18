@@ -3,13 +3,11 @@ package main
 import (
 	"context"
 	"errors"
-	router "github.com/openabstractions/abstraction-router/go"
-	"strings"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 type setupFactsCheck func(context.Context, string, asks.SetupModelFact) error
@@ -66,21 +64,19 @@ func (q *setupRequests) validateFacts(ctx context.Context, d *applicationDirecto
 	return nil
 }
 
-// setupVideoFactCheck admits a video fact that names a reviewed video model
-// set by its own name, title and use policy. The fact is display data: it
-// grants nothing, and the answered work gets the pinned set itself.
+// setupVideoFactCheck admits a video fact that names a video offer of an
+// installed engine package by its own name, title, licence and memory need.
+// The fact is display data: it grants nothing, and the answered work gets
+// the offer's pinned files itself.
 func setupVideoFactCheck(v asks.SetupVideoFact) error {
-	set, ok := modelhost.ModelSetFor(router.ProfileVideo, v.Model)
+	offer, _, ok := installedVideoOffer(v.Model)
 	if !ok {
-		return errors.New("setup: no reviewed video model set")
+		return errors.New("setup: no installed engine package offers the video model")
 	}
-	title, _, _ := strings.Cut(set.DisplayTitle(), " (")
-	license := set.UsePolicy.Name
-	if license == "" && len(set.Files) > 0 {
-		license = set.Files[0].License
-	}
+	title, _ := product.VideoOfferWords(offer)
+	license, _ := product.OfferLicence(offer)
 	served := v.DownloadBytes == 0 && v.PeakBytes == 0
-	if v.Title != title || v.License != license || v.MemoryBytes != set.PeakBytes || !served && v.DownloadBytes < set.Size() {
+	if v.Title != title || v.License != license || v.MemoryBytes != product.OfferNeed(offer) || !served && v.DownloadBytes < product.OfferSize(offer) {
 		return errors.New("setup: video model set changed")
 	}
 	return nil

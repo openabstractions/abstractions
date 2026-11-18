@@ -65,12 +65,12 @@ func TestEveryHostsWaitIsCharged(t *testing.T) {
 			if err != nil {
 				return nil, fmt.Errorf("resolve: %w", err)
 			}
-			first, err := observer.ObserveContext(ctx, wire.RunOverrides{}, "", 0)
+			first, err := observer.WithContext(ctx).Observe(wire.RunOverrides{}, "", 0)
 			if err != nil {
 				return nil, fmt.Errorf("snapshot: %w", err)
 			}
 			return func(ctx context.Context) error {
-				_, err := observer.ObserveContext(ctx, wire.RunOverrides{}, first.Cursor, 30000)
+				_, err := observer.WithContext(ctx).Observe(wire.RunOverrides{}, first.Cursor, 30000)
 				return err
 			}, nil
 		}},

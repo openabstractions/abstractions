@@ -42,7 +42,7 @@ func TestPruneKeepsTheCopyAnUndoNeeds(t *testing.T) {
 	t.Run("retained_undo", func(t *testing.T) {
 		root, stage, undo, stale := fixture(t)
 		pruneMovedAgentImagesWith(t.Context(), func(party setup.AgentParty) (applications.AgentUpdateResult, error) {
-			if party != setup.AgentClaude {
+			if party != setup.AgentParty("claude") {
 				return applications.AgentUpdateResult{Outcome: applications.OutcomeUnknown}, nil
 			}
 			return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Intent: "intent", StagedImages: []applications.AgentUpdateImage{{Application: "oa-claude-integration", Program: stage}}}, nil

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -97,6 +98,9 @@ func residencyArguments(settings hostSettings, state string, borrowers []string)
 	for _, config := range settings.configs {
 		arguments = append(arguments, argConfig, config)
 	}
+	if settings.modelStore != "" {
+		arguments = append(arguments, argModelStore, settings.modelStore)
+	}
 	return arguments
 }
 
@@ -117,17 +121,18 @@ func residencyBorrowers(list wire.DeclarationList, host string) []string {
 	}
 	var borrowers []string
 	add := func(program string) {
-		if residencyLendsTo(program, tools) && !slices.ContainsFunc(borrowers, func(p string) bool { return samePrograms(p, program) }) {
+		if residencyLendsTo(program, tools) && !slices.ContainsFunc(borrowers, func(p string) bool { return oasetup.SamePrograms(p, program) }) {
 			borrowers = append(borrowers, program)
 		}
 	}
 	add(host)
 	for _, state := range list.Declarations {
 		d := state.Declaration
+		// The model host borrows as host, the program keyWrapHosts names.
 		if d.Name == residencyName || d.Name == modelHostName || d.Transport != wire.DeclarationTransportNative {
 			continue
 		}
-		if residencyLendsToDeclaration(d.Name, d.Contracts) {
+		if residencyLendsToDeclaration(d.Contracts) {
 			add(d.Program)
 		}
 	}
@@ -135,10 +140,9 @@ func residencyBorrowers(list wire.DeclarationList, host string) []string {
 }
 
 // residencyLendsToDeclaration reports a declaration residency lends to by
-// what it serves: abstraction.storage/content-reader@1, or a name the
-// runtime's borrow rule covers.
-func residencyLendsToDeclaration(name string, contracts []string) bool {
-	return slices.Contains(contracts, contentReaderContract) || borrowRuleNames[name]
+// what it serves: abstraction.storage/content-reader@1.
+func residencyLendsToDeclaration(contracts []string) bool {
+	return slices.Contains(contracts, contentReaderContract)
 }
 
 // residencyLendsTo is the one rule for the programs residency lends to: an
@@ -164,17 +168,13 @@ func residencyLendsTo(program, tools string) bool {
 // files through storage serves.
 const contentReaderContract = "abstraction.storage/content-reader@1"
 
-// borrowRuleNames are the declaration names besides the model host's that
-// the runtime writes borrow rules for (runtimeBorrow.shippedPrograms).
-var borrowRuleNames = map[string]bool{pytorchName: true}
-
 // withBorrower is a residency serve line that names program after its last
 // borrower, or the line as it is when it names program already.
 func withBorrower(arguments []string, program string) []string {
 	at := slices.Index(arguments, argBorrower)
 	for i := 0; i+1 < len(arguments); i++ {
 		if arguments[i] == argBorrower {
-			if samePrograms(arguments[i+1], program) {
+			if oasetup.SamePrograms(arguments[i+1], program) {
 				return arguments
 			}
 			at = i + 2
@@ -186,13 +186,20 @@ func withBorrower(arguments []string, program string) []string {
 	return slices.Concat(arguments[:at], []string{argBorrower, program}, arguments[at:])
 }
 
-// residencyDeclaration is residency's declaration beside the model host's,
-// or nil when no residencyd sits beside modelhostd or its state folder has
-// no place.
+// residencyDeclaration is residency's declaration beside the model host's:
+// residencyd beside the model host's program, else beside the runtime's
+// own program; nil when there is none or its state folder has no place.
 // Its resources name the card it holds; memory, which no declaration's
 // resources name, follows from its contract (lenderHolds).
 func residencyDeclaration(settings hostSettings, borrowers []string) *wire.Declaration {
 	program := residencyProgramBeside(settings.program)
+	if program == "" {
+		// An installed engine package's model host lies apart from the
+		// runtime; residencyd is the one beside the runtime's own program.
+		if self, err := os.Executable(); err == nil {
+			program = residencyProgramBeside(self)
+		}
+	}
 	state := residencyState(settings)
 	if program == "" || state == "" {
 		return nil

@@ -1133,7 +1133,7 @@ def package(args):
             or [pin(path) for path in packet_paths] != packet_pins
             or package_host_tools(args)[1] != tool_facts):
         raise ValueError('producer receipt changed during packaging')
-    app = {'id': 'lemonade', 'title': 'Lemonade (OA build)', 'file': target.name, **pin(target)}
+    app = {'id': 'lemonade', 'title': 'Lemonade (OpenAbstractions build)', 'file': target.name, **pin(target)}
     write_json(args.out / 'bundle-app.json', app)
     receipt = {'schema': 1, 'id': 'lemonade', 'version': args.version, 'platform': 'windows/amd64',
                'status': 'Unsigned MSI; independent source/signature/readback admission required',

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/signal"
@@ -13,8 +14,8 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/serve/internal/runtimehost"
 	"golang.org/x/sys/windows"
@@ -31,29 +32,6 @@ import (
 // its runtime child. The child is `openabstractions.exe serve runtime
 // --supervised` in a kill-on-close job object.
 
-const (
-	hostServiceName    = "OpenAbstractionsSupervisor"
-	hostServiceDisplay = "OpenAbstractions supervisor"
-	windowlessName     = "openabstractionsw.exe"
-
-	// The SCM kills a service that has not answered a stop within its wait
-	// hint. The child's graceful and forced budgets fit inside it.
-	hostStopWait = 10 * time.Second
-	// runtimeShutdownWait is how long the supervisor waits for its child to
-	// stop on its own before forcing it. The child's job drain fits inside
-	// it (RUN-U3).
-	runtimeShutdownWait = 5 * time.Second
-	runtimeForceWait    = 2 * time.Second
-
-	restartNoCrash  = 0x1
-	restartNoHang   = 0x2
-	restartNoReboot = 0x8
-	// hostRestartFlags restarts the host only after an update ended it.
-	hostRestartFlags = restartNoCrash | restartNoHang | restartNoReboot
-	// hostRestartCommand is what Windows appends to the image path.
-	hostRestartCommand = "serve supervisor"
-)
-
 var (
 	kernel32                      = windows.NewLazySystemDLL("kernel32.dll")
 	registerApplicationRestart    = kernel32.NewProc("RegisterApplicationRestart")
@@ -65,7 +43,8 @@ const serveHostUsage = `Usage: openabstractions serve supervisor [--service]
 
 The per-user service that keeps the runtime running: starts
 "openabstractions.exe serve runtime --supervised" beside this program, restarts it after failure (2s, 10s,
-30s, then exits with failure) and ends it at sign-out or when Windows Installer
+30s, then exits with failure), starts it again at once when it exits 7 (start
+again) and ends it at sign-out or when Windows Installer
 replaces the installation. Diagnostics go to
 %LOCALAPPDATA%\openabstractions\host\host.log.
 
@@ -78,7 +57,7 @@ process sees a packaged app's private copy of AppData).
 `
 
 func serveHost(args []string) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(os.Stdout, serveHostUsage)
 		return err
 	}
@@ -97,14 +76,14 @@ func serveHost(args []string) error {
 	if flags.NArg() != 0 {
 		return flagMistake(os.Stderr, "serve supervisor", serveHostUsage, "takes no arguments")
 	}
-	releaseSettings, err := runtimeSettingsGuard(context.Background(), runtimeFlags{})
+	releaseSettings, err := oasetup.AccountSettingsGuard(context.Background())
 	if err != nil {
 		return err
 	}
 	defer releaseSettings()
 	if !*service {
 		// Refused before the host log is opened, so a contained host writes nothing.
-		if err := refuseVirtualizedProfile("serve supervisor", bootstrap.CurrentProfileView); err != nil {
+		if err := oasetup.RefuseVirtualizedProfile("serve supervisor", bootstrap.CurrentProfileView); err != nil {
 			return err
 		}
 	}
@@ -135,7 +114,7 @@ func restartRegistration(diagnostics *hostLog) func(string, uint32) error {
 		return registerForRestart
 	}
 	return func(command string, _ uint32) error {
-		diagnostics.logf("restart registration of %q is left to %s", command, windowlessName)
+		diagnostics.logf("restart registration of %q is left to %s", command, oasetup.WindowlessName)
 		return nil
 	}
 }
@@ -151,7 +130,7 @@ func runUserHost(ctx context.Context, plan hostPlan, register func(string, uint3
 		}
 	}
 	return withSessionShutdown(ctx, func(ctx context.Context) error {
-		if err := register(hostRestartCommand, hostRestartFlags); err != nil {
+		if err := register(oasetup.HostRestartCommand, oasetup.HostRestartFlags); err != nil {
 			diagnostics.logf("restart registration failed: %v", err)
 			return fmt.Errorf("serve supervisor: register for restart: %w", err)
 		}
@@ -185,11 +164,20 @@ func installedHostPlan(diagnostics *hostLog) hostPlan {
 // the host log. Every launcher (start, the service instance, Restart Manager,
 // a Run value) starts `serve supervisor`; the claim makes those starts one.
 func claimInstalledSupervisor(ctx context.Context) (func(), error) {
-	path, err := hostLogPath()
+	path, err := installedSupervisorClaim()
 	if err != nil {
 		return nil, err
 	}
-	return claimExclusive(ctx, filepath.Join(filepath.Dir(path), "supervisor"), hostClaimWait)
+	return claimExclusive(ctx, path, hostClaimWait)
+}
+
+// installedSupervisorClaim is the account's supervisor claim, beside the host log.
+func installedSupervisorClaim() (string, error) {
+	path, err := hostLogPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(path), "supervisor"), nil
 }
 
 func startInstalledRuntime(ctx context.Context, diagnostics *hostLog, args []string, inherit []uintptr) (runtimeChild, error) {
@@ -212,7 +200,7 @@ func installedCrashDir() string {
 // installedRuntimeOptions leaves readiness to the start context: the starting
 // caller's deadline bounds the wait for READY.
 func installedRuntimeOptions(diagnostics *hostLog) runtimehost.Options {
-	o := runtimehost.Options{ShutdownTimeout: runtimeShutdownWait, ForceTimeout: runtimeForceWait}
+	o := runtimehost.Options{ShutdownTimeout: oasetup.RuntimeShutdownWait, ForceTimeout: oasetup.RuntimeForceWait}
 	if diagnostics != nil {
 		// serveHost retains this sink until its user/service plan has joined
 		// the runtime. Stdout remains the dedicated readiness pipe.
@@ -317,7 +305,7 @@ func tokenElevation(token windows.Token) (string, string) {
 // ServicesPipeTimeout to reach the dispatcher; the dispatcher is never skipped.
 func runHostService(diagnostics *hostLog) error {
 	plan := installedHostPlan(diagnostics)
-	err := svc.Run(hostServiceName, hostService{run: plan.run, guard: plan.guard, logf: diagnostics.logf})
+	err := svc.Run(oasetup.HostServiceName, hostService{run: plan.run, guard: plan.guard, logf: diagnostics.logf})
 	if errors.Is(err, windows.ERROR_FAILED_SERVICE_CONTROLLER_CONNECT) {
 		return errors.New("serve supervisor --service is how the service manager starts the supervisor; run serve supervisor without --service here")
 	}
@@ -359,12 +347,12 @@ func (h hostService) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- sv
 			case svc.Interrogate:
 				s <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
-				s <- svc.Status{State: svc.StopPending, WaitHint: uint32(hostStopWait / time.Millisecond)}
+				s <- svc.Status{State: svc.StopPending, WaitHint: uint32(oasetup.HostStopWait / time.Millisecond)}
 				stop()
 				select {
 				case err := <-done:
 					return hostServiceResult(err, logf)
-				case <-time.After(hostStopWait):
+				case <-time.After(oasetup.HostStopWait):
 					return false, 0
 				}
 			}
@@ -391,33 +379,15 @@ func windowlessImage(executable func() (string, error), stat func(string) (os.Fi
 	if err != nil {
 		return "", err
 	}
-	w := filepath.Join(filepath.Dir(exe), windowlessName)
+	w := filepath.Join(filepath.Dir(exe), oasetup.WindowlessName)
 	info, err := stat(w)
 	if err != nil {
-		return "", fmt.Errorf("%s is not beside %s: a console image registered or launched as the host opens a window at every sign-in, so it is refused: %w", windowlessName, filepath.Base(exe), err)
+		return "", fmt.Errorf("%s is not beside %s: a console image registered or launched as the host opens a window at every sign-in, so it is refused: %w", oasetup.WindowlessName, filepath.Base(exe), err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s beside %s is not a regular file", windowlessName, filepath.Base(exe))
+		return "", fmt.Errorf("%s beside %s is not a regular file", oasetup.WindowlessName, filepath.Base(exe))
 	}
 	return w, nil
-}
-
-// consoleImage is openabstractions.exe beside this program: the image the
-// per-user service template runs.
-func consoleImage(executable func() (string, error), stat func(string) (os.FileInfo, error)) (string, error) {
-	exe, err := executable()
-	if err != nil {
-		return "", err
-	}
-	c := filepath.Join(filepath.Dir(exe), upgradeConsoleProgram)
-	info, err := stat(c)
-	if err != nil {
-		return "", fmt.Errorf("%s is not beside %s: %w", upgradeConsoleProgram, filepath.Base(exe), err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s beside %s is not a regular file", upgradeConsoleProgram, filepath.Base(exe))
-	}
-	return c, nil
 }
 
 // hostLog appends diagnostics for a host that may have no console.

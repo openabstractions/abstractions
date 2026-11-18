@@ -68,12 +68,10 @@ func newArchiveKeepBed(t *testing.T, panel bool) *archiveKeepBed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	policyPath := filepath.Join(folder, "rights.json")
 	policy, err := rightspolicy.LoadDecisionPolicy(policyPath, []string{contentWriteAction, contentRemoveAction})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

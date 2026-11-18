@@ -8,21 +8,19 @@ import (
 	"log/slog"
 	"time"
 
-	waitwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/responderwait"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
 // maxWatchWaitMs is the longest wait oa_messages_watch takes.
 const maxWatchWaitMs = 86_400_000
 
-// parkedRevision is the revision a long watch answers: one value over the
-// native page revision and the two Asks wake keys.
-func parkedRevision(page string, meta gateway.WatchMetadata) string {
-	sum := sha256.Sum256([]byte(page + "\x00" + meta.AsksWake + "\x00" + meta.WaitingAsksWake))
+// parkedRevision is the revision a long watch answers, derived from the
+// native page revision.
+func parkedRevision(page string, _ gateway.WatchMetadata) string {
+	sum := sha256.Sum256([]byte(page))
 	return "w1." + hex.EncodeToString(sum[:16])
 }
 
@@ -34,8 +32,7 @@ func longWatch(in gateway.MessagesWatchInput) bool {
 }
 
 // watchParked answers a long plain watch of the chat receiver: at once when
-// the caller's revision is stale, otherwise when the page or its Asks keys
-// change, when the wait ends, or unavailable when the chat or the call ends.
+// the caller's revision is stale, otherwise when the page changes, when the wait ends, or unavailable when the chat or the call ends.
 func (b *messagesBackend) watchParked(call context.Context, receiver *messagesBackend, in gateway.MessagesWatchInput) gateway.MessagesWatchResult {
 	if in.AdapterKey != "" && !receiver.adapter.admits(in.AdapterKey, false) {
 		slog.WarnContext(call, "oa_messages_watch refused: the adapter key is not the chat's", "chat", receiver.contextName)
@@ -132,16 +129,6 @@ func (s nativeHeaders) parkedBinding() error {
 	return parkedBinding(s.FrameSession)
 }
 
-func (o *asksObserver) parkedBinding() error {
-	if frame, ok := o.session.(*listen.FrameSession); ok {
-		return parkedBinding(frame)
-	}
-	if checked, ok := o.session.(interface{ parkedBinding() error }); ok {
-		return checked.parkedBinding()
-	}
-	return identity.ErrNoBinding
-}
-
 func (b *messagesBackend) observeParked(call context.Context, receiver *messagesBackend, w parkedWatch) gateway.MessagesWatchResult {
 	unavailable := watchOutcome(wire.OutcomeUnavailable)
 	ctx, release, admitted := receiver.status.admission.Begin(call)
@@ -209,9 +196,6 @@ func (b *messagesBackend) observeParked(call context.Context, receiver *messages
 		}
 		observe, cancel := context.WithTimeout(ctx, messagesWatchBudget)
 		defer cancel()
-		if (meta.AsksWake != "" || meta.WaitingAsksWake != "") && b.asksEnrollment(observe) != rights.DecisionOutcomePermitted.String() {
-			copyAsksWake(&meta, &gateway.WatchMetadata{})
-		}
 		meta.Context, meta.HealthSupported = receiver.contextName, true
 		meta.PeerFullTools, meta.ReplyOnlySender = receiver.peerFullTools(observe, true)
 		if page.Wake != "" {
@@ -224,76 +208,20 @@ func (b *messagesBackend) observeParked(call context.Context, receiver *messages
 	}
 	work, stop := context.WithCancel(ctx)
 	defer stop()
-	var asks *asksObserver
 	var meta gateway.WatchMetadata
-	var observeAsks bool
-	if b.asksAnswering {
-		switch b.asksEnrollment(setup) {
-		case rights.DecisionOutcomePermitted.String():
-			observeAsks = true
-		case rights.DecisionOutcomeDenied.String(), rights.DecisionOutcomeNotGranted.String(), rights.DecisionOutcomeForbidden.String():
-			// The independent Messages watch can park without Asks authority.
-		default:
-			// An unreadable Asks grant keeps the earlier bounded combined path.
-			return finite()
-		}
-	}
-	if observeAsks {
-		if b.openResponderObserve == nil {
-			return finite()
-		}
-		asks, err = b.openResponderObserve(setup, work)
-		if errors.Is(err, errAsksObserveLegacy) {
-			return finite()
-		}
-		if err != nil {
-			return failure(err)
-		}
-		defer asks.Close()
-		err := asks.parkedBinding()
-		if err == identity.ErrNoBinding {
-			return finite()
-		}
-		if err != nil {
-			return failure(err)
-		}
-		// Seed Observe before reading eligibility. A change between the Mod's
-		// page and this seed is picked up by the confirmed wake snapshot.
-		b.readAsksWake(setup, &meta)
-	}
 	page, err := session.wait(setup, receiver.contextName, "", 0)
 	if err != nil {
 		return failure(err)
+	}
+	// An action approval this chat is told of answers at once.
+	receiver.readApprovalWake(setup, &meta)
+	if meta.ApprovalWake != "" {
+		return finish(page, meta)
 	}
 	if page.Outcome != wire.OutcomePage || !validMessagesWatchPage(page) || page.Revision == "" || !w.same(page, meta) {
 		return finish(page, meta)
 	}
 	cancelSetup()
-	changes := make(chan gateway.WatchMetadata, 1)
-	var asksDone <-chan error
-	if asks != nil {
-		done := make(chan error, 1)
-		asksDone = done
-		go func() {
-			done <- asks.follow(func(observe context.Context, waiting *waitwire.WaitingPage) {
-				var next gateway.WatchMetadata
-				b.readAsksWakeFrom(observe, &next, waiting)
-				if w.same(page, next) || observe.Err() != nil {
-					return
-				}
-				select {
-				case changes <- next:
-				default:
-				}
-			})
-		}()
-		defer func() {
-			stop()
-			if asksDone != nil {
-				<-asksDone
-			}
-		}()
-	}
 	result := make(chan parkedHeadersResult, 1)
 	go func() {
 		next, parked, err := session.waitHeaders(work, receiver.contextName, page, 0)
@@ -330,19 +258,16 @@ func (b *messagesBackend) observeParked(call context.Context, receiver *messages
 				return failure(err)
 			}
 		} else if next.page.Outcome == wire.OutcomePage && next.page.Revision == page.Revision {
+			// The runtime wakes every watch when an approval is recorded.
+			observe, cancel := context.WithTimeout(ctx, messagesWatchBudget)
+			receiver.readApprovalWake(observe, &meta)
+			cancel()
+			if meta.ApprovalWake != "" {
+				return finish(next.page, meta)
+			}
 			return unavailable
 		}
-		if asks != nil {
-			observe, cancel := context.WithTimeout(ctx, messagesWatchBudget)
-			b.readAsksWake(observe, &meta)
-			cancel()
-		}
 		return finish(next.page, meta)
-	case meta := <-changes:
-		return finish(page, meta)
-	case err := <-asksDone:
-		asksDone = nil
-		return failure(err)
 	case <-ctx.Done():
 		return unavailable
 	}

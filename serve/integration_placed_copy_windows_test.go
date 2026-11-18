@@ -20,10 +20,7 @@ func placeEarlierCopy(t *testing.T, app string) string {
 	if !ok {
 		t.Fatalf("no integration %s", app)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	source, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +33,7 @@ func placeEarlierCopy(t *testing.T, app string) string {
 	if err := privatedir.Ensure(folder); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(folder, entry.HelperImages["windows"])
+	path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 	if err := os.WriteFile(path, source, 0o600); err != nil {
 		t.Fatal(err)
 	}

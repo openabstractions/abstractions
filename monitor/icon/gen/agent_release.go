@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -158,8 +159,9 @@ func buildIntegrationObject(dir, output, arch, version, file, vcvars string) err
 
 // buildVersionObject compiles one program's VERSIONINFO into output, a fresh
 // syso the Go linker adds to the program: ProductName names the product
-// identity reads, and OriginalFilename the program's file.
-func buildVersionObject(output, arch, version, product, file, vcvars string) error {
+// identity reads, and OriginalFilename the program's file. A panel path adds
+// that Panel manifest as the OA_PANEL_MANIFEST resource.
+func buildVersionObject(output, arch, version, product, file, panel, vcvars string) error {
 	if product == "" || file == "" || strings.ContainsAny(product+file, "\"\r\n") {
 		return fmt.Errorf("a version object needs a plain product and file name")
 	}
@@ -168,7 +170,15 @@ func buildVersionObject(output, arch, version, product, file, vcvars string) err
 	if err != nil {
 		return err
 	}
-	return compileResourceObject("LANGUAGE 0, 0\r\n"+rc, output, arch, vcvars)
+	head := "LANGUAGE 0, 0\r\n"
+	if panel != "" {
+		body, err := os.ReadFile(panel)
+		if !filepath.IsAbs(panel) || strings.ContainsAny(panel, "\"\r\n") || err != nil || len(body) == 0 || len(body) > 262144 || !json.Valid(body) {
+			return errors.Join(err, fmt.Errorf("the Panel manifest must be an absolute path to bounded JSON"))
+		}
+		head += fmt.Sprintf("OA_PANEL_MANIFEST RCDATA \"%s\"\r\n", filepath.ToSlash(panel))
+	}
+	return compileResourceObject(head+rc, output, arch, vcvars)
 }
 
 // compileResourceObject compiles rc into output, a fresh rsrc object for the

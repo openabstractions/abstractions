@@ -7,16 +7,12 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"os"
 	"testing"
 )
 
 func exerciseApplicationAgentNativePeer(t *testing.T, endpoint, otherProgram string) {
 	run := agent1478Fixture(t)
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	program = identity.NormalizeSubjectProgram(program)
 	agent1478Register(t, run, "native-agent", program)
 	// Actual native image reading, person-answer state and classifier are used

@@ -27,6 +27,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstractions/examples/rights-playground/internal/jobcalls"
 )
 
 const typedCredentialGuarantee = "abstraction.download/credentials@2"
@@ -323,7 +324,8 @@ func use(ctx context.Context, c connection, label string, legacy bool, out io.Wr
 		return err
 	}
 	required := useGuarantees(legacy)
-	jobs, err := m.ResolveJobAcceptance(ctx, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: required})
+	binding, err := m.ResolveService(ctx, client.JobAcceptanceContract, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: required})
+	jobs := jobcalls.New(binding, required)
 	if err != nil {
 		return fmt.Errorf("Use unavailable: required credential route is not resolved: %w", err)
 	}

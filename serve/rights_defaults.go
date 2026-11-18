@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"text/tabwriter"
 	"time"
@@ -74,7 +75,7 @@ func rightsDefaults(machine *client.Machine, source endpointSource, call func() 
 		page, err := operator.ListDefaultsContext(ctx)
 		cancel()
 		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 		}
 		if page.Outcome != rightswire.PolicyPageOutcomePage {
 			return printDefaults(output, asJSON, rightsDefaultsReply{Command: command, Outcome: page.Outcome.String()}, rightsOperatorRefusal(command, page.Outcome.String(), ""))

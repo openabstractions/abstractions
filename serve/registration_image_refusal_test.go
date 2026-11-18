@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,7 +19,7 @@ func TestMacUnsignedBundleAnswersSignedSource(t *testing.T) {
 	if err := os.WriteFile(plug, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err := openSignedApplicationManifest(t.Context(), fileid.Self, plug)
+	_, err := oasetup.OpenSignedApplicationManifest(t.Context(), fileid.Self, plug)
 	if err == nil {
 		t.Fatal("an unsigned bundle opened")
 	}

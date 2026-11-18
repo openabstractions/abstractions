@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"fmt"
@@ -12,20 +14,20 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 )
 
-func choiceFixture() askclient.ChoiceRecord {
+func choiceFixture() asksapi.ChoiceRecord {
 	now := time.Now()
-	return askclient.ChoiceRecord{ID: "choice-id", Asker: "fixture-app", AskedMs: now.Add(-time.Second).UnixMilli(),
-		State: askclient.ChoiceStatePending, PublisherTrusted: true, Publisher: "Recorded Publisher",
+	return asksapi.ChoiceRecord{ID: "choice-id", Asker: "fixture-app", AskedMs: now.Add(-time.Second).UnixMilli(),
+		State: asksapi.ChoiceStatePending, PublisherTrusted: true, Publisher: "Recorded Publisher",
 		ProgramDescription: "Recorded App", ProgramOriginalName: "fixture-app",
-		Request: askclient.ChoiceRequest{RequestRef: askclient.RequestRef{Key: "retained-intent", ReplayUntilMs: now.Add(2 * time.Minute).UnixMilli()},
+		Request: asksapi.ChoiceRequest{RequestRef: asksapi.RequestRef{Key: "retained-intent", ReplayUntilMs: now.Add(2 * time.Minute).UnixMilli()},
 			PendingUntilMs: now.Add(time.Minute).UnixMilli(), Title: "Allow System access?",
-			Options: []askclient.ChoiceOption{{ID: "allow", Label: "Replace file"}, {ID: "cancel", Label: "Cancel this delivery"}}}}
+			Options: []asksapi.ChoiceOption{{ID: "allow", Label: "Replace file"}, {ID: "cancel", Label: "Cancel this delivery"}}}}
 }
 
 type fakeChoiceOperator struct {
 	fakeFeed
 	mu             sync.Mutex
-	record         askclient.ChoiceRecord
+	record         asksapi.ChoiceRecord
 	err            error
 	reads          int
 	decisions      []string
@@ -33,7 +35,7 @@ type fakeChoiceOperator struct {
 	beforeDecision func()
 }
 
-func (o *fakeChoiceOperator) ReadChoiceContext(_ context.Context, id string) (askclient.ChoiceRead, error) {
+func (o *fakeChoiceOperator) ReadChoiceContext(_ context.Context, id string) (asksapi.ChoiceRead, error) {
 	o.mu.Lock()
 	o.reads++
 	count, after := o.reads, o.afterRead
@@ -43,24 +45,24 @@ func (o *fakeChoiceOperator) ReadChoiceContext(_ context.Context, id string) (as
 		after(count)
 	}
 	if err != nil {
-		return askclient.ChoiceRead{}, err
+		return asksapi.ChoiceRead{}, err
 	}
 	if id != record.ID {
-		return askclient.ChoiceRead{Outcome: askclient.OperatorQuestionOutcomeUnknown}, nil
+		return asksapi.ChoiceRead{Outcome: askclient.OperatorQuestionOutcomeUnknown}, nil
 	}
-	return askclient.ChoiceRead{Outcome: askclient.OperatorQuestionOutcomeFound, Record: &record}, nil
+	return asksapi.ChoiceRead{Outcome: askclient.OperatorQuestionOutcomeFound, Record: &record}, nil
 }
 
-func (o *fakeChoiceOperator) ListChoicesContext(context.Context, string, int64) (askclient.ChoicePage, error) {
+func (o *fakeChoiceOperator) ListChoicesContext(context.Context, string, int64) (asksapi.ChoicePage, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.err != nil {
-		return askclient.ChoicePage{}, o.err
+		return asksapi.ChoicePage{}, o.err
 	}
-	return askclient.ChoicePage{Outcome: askclient.OperatorPageOutcomePage, Records: []askclient.ChoiceRecord{cloneChoiceRecord(o.record)}, Complete: true}, nil
+	return asksapi.ChoicePage{Outcome: askclient.OperatorPageOutcomePage, Records: []asksapi.ChoiceRecord{cloneChoiceRecord(o.record)}, Complete: true}, nil
 }
 
-func (o *fakeChoiceOperator) ListAllChoicesContext(ctx context.Context) ([]askclient.ChoiceRecord, error) {
+func (o *fakeChoiceOperator) ListAllChoicesContext(ctx context.Context) ([]asksapi.ChoiceRecord, error) {
 	page, err := o.ListChoicesContext(ctx, "", 64)
 	if err != nil {
 		return nil, err
@@ -68,31 +70,31 @@ func (o *fakeChoiceOperator) ListAllChoicesContext(ctx context.Context) ([]askcl
 	return page.Records, nil
 }
 
-func (o *fakeChoiceOperator) AnswerChoiceContext(_ context.Context, id, option string) (askclient.ChoiceDecision, error) {
+func (o *fakeChoiceOperator) AnswerChoiceContext(_ context.Context, id, option string) (asksapi.ChoiceDecision, error) {
 	return o.decide(id, option)
 }
-func (o *fakeChoiceOperator) DismissChoiceContext(_ context.Context, id string) (askclient.ChoiceDecision, error) {
+func (o *fakeChoiceOperator) DismissChoiceContext(_ context.Context, id string) (asksapi.ChoiceDecision, error) {
 	return o.decide(id, "")
 }
-func (o *fakeChoiceOperator) decide(id, option string) (askclient.ChoiceDecision, error) {
+func (o *fakeChoiceOperator) decide(id, option string) (asksapi.ChoiceDecision, error) {
 	if o.beforeDecision != nil {
 		o.beforeDecision()
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.decisions = append(o.decisions, option)
-	if id != o.record.ID || o.record.State != askclient.ChoiceStatePending {
-		return askclient.ChoiceDecision{Outcome: askclient.ChoiceDecisionOutcomeConflict}, nil
+	if id != o.record.ID || o.record.State != asksapi.ChoiceStatePending {
+		return asksapi.ChoiceDecision{Outcome: asksapi.ChoiceDecisionOutcomeConflict}, nil
 	}
-	o.record.State = askclient.ChoiceStateAnswered
-	outcome := askclient.ChoiceDecisionOutcomeAnswered
+	o.record.State = asksapi.ChoiceStateAnswered
+	outcome := asksapi.ChoiceDecisionOutcomeAnswered
 	if option == "" {
-		o.record.State = askclient.ChoiceStateDismissed
-		outcome = askclient.ChoiceDecisionOutcomeDismissed
+		o.record.State = asksapi.ChoiceStateDismissed
+		outcome = asksapi.ChoiceDecisionOutcomeDismissed
 	}
-	o.record.Answer = &askclient.ChoiceAnswer{ID: id, Option: option, AnsweredMs: time.Now().UnixMilli(), AnsweredBy: "recorded-operator"}
+	o.record.Answer = &asksapi.ChoiceAnswer{ID: id, Option: option, AnsweredMs: time.Now().UnixMilli(), AnsweredBy: "recorded-operator"}
 	record := cloneChoiceRecord(o.record)
-	return askclient.ChoiceDecision{Outcome: outcome, Record: &record}, nil
+	return asksapi.ChoiceDecision{Outcome: outcome, Record: &record}, nil
 }
 
 func choiceTestPresenter(t *testing.T, operator *fakeChoiceOperator, surface *fakeSurface) *questionPresenter {
@@ -107,9 +109,9 @@ func TestChoicePresenterKeepsAppOptionsSeparateFromCloseAndPermissionChrome(t *t
 		for _, option := range []string{"cancel", ""} {
 			t.Run(fmt.Sprintf("%d/%s", count, option), func(t *testing.T) {
 				record := choiceFixture()
-				record.Request.Options = []askclient.ChoiceOption{{ID: "cancel", Label: "Cancel this delivery"}}
+				record.Request.Options = []asksapi.ChoiceOption{{ID: "cancel", Label: "Cancel this delivery"}}
 				for i := 1; i < count; i++ {
-					record.Request.Options = append(record.Request.Options, askclient.ChoiceOption{ID: fmt.Sprint(i), Label: "Allow system access"})
+					record.Request.Options = append(record.Request.Options, asksapi.ChoiceOption{ID: fmt.Sprint(i), Label: "Allow system access"})
 				}
 				operator := &fakeChoiceOperator{record: record}
 				surface := &fakeSurface{option: option}
@@ -117,9 +119,9 @@ func TestChoicePresenterKeepsAppOptionsSeparateFromCloseAndPermissionChrome(t *t
 				if result.Err != nil || result.Outcome != presentAnswered || len(operator.decisions) != 1 || operator.decisions[0] != option {
 					t.Fatalf("decision %+v calls %v", result, operator.decisions)
 				}
-				want := askclient.ChoiceDecisionOutcomeAnswered
+				want := asksapi.ChoiceDecisionOutcomeAnswered
 				if option == "" {
-					want = askclient.ChoiceDecisionOutcomeDismissed
+					want = asksapi.ChoiceDecisionOutcomeDismissed
 				}
 				if result.Decision.Outcome != want {
 					t.Fatalf("decision %+v", result)
@@ -134,27 +136,27 @@ func TestChoicePresenterKeepsAppOptionsSeparateFromCloseAndPermissionChrome(t *t
 }
 
 func TestChoicePresenterRejectsEveryChangedRequestAndAttributionField(t *testing.T) {
-	changes := map[string]func(*askclient.ChoiceRecord){
-		"asker":   func(r *askclient.ChoiceRecord) { r.Asker = "other" },
-		"key":     func(r *askclient.ChoiceRecord) { r.Request.RequestRef.Key = "other" },
-		"replay":  func(r *askclient.ChoiceRecord) { r.Request.RequestRef.ReplayUntilMs++ },
-		"pending": func(r *askclient.ChoiceRecord) { r.Request.PendingUntilMs++ },
-		"title":   func(r *askclient.ChoiceRecord) { r.Request.Title = "Changed title" },
-		"label":   func(r *askclient.ChoiceRecord) { r.Request.Options[0].Label = "Changed label" },
-		"option":  func(r *askclient.ChoiceRecord) { r.Request.Options[0].ID = "other" },
-		"order": func(r *askclient.ChoiceRecord) {
+	changes := map[string]func(*asksapi.ChoiceRecord){
+		"asker":   func(r *asksapi.ChoiceRecord) { r.Asker = "other" },
+		"key":     func(r *asksapi.ChoiceRecord) { r.Request.RequestRef.Key = "other" },
+		"replay":  func(r *asksapi.ChoiceRecord) { r.Request.RequestRef.ReplayUntilMs++ },
+		"pending": func(r *asksapi.ChoiceRecord) { r.Request.PendingUntilMs++ },
+		"title":   func(r *asksapi.ChoiceRecord) { r.Request.Title = "Changed title" },
+		"label":   func(r *asksapi.ChoiceRecord) { r.Request.Options[0].Label = "Changed label" },
+		"option":  func(r *asksapi.ChoiceRecord) { r.Request.Options[0].ID = "other" },
+		"order": func(r *asksapi.ChoiceRecord) {
 			r.Request.Options[0], r.Request.Options[1] = r.Request.Options[1], r.Request.Options[0]
 		},
-		"asked":     func(r *askclient.ChoiceRecord) { r.AskedMs-- },
-		"publisher": func(r *askclient.ChoiceRecord) { r.Publisher = "Other publisher" },
-		"trust": func(r *askclient.ChoiceRecord) {
+		"asked":     func(r *asksapi.ChoiceRecord) { r.AskedMs-- },
+		"publisher": func(r *asksapi.ChoiceRecord) { r.Publisher = "Other publisher" },
+		"trust": func(r *asksapi.ChoiceRecord) {
 			r.PublisherTrusted = false
 			r.Publisher = ""
 			r.ProgramDescription = ""
 			r.ProgramOriginalName = ""
 		},
-		"description": func(r *askclient.ChoiceRecord) { r.ProgramDescription = "Other app" },
-		"original":    func(r *askclient.ChoiceRecord) { r.ProgramOriginalName = "other" },
+		"description": func(r *asksapi.ChoiceRecord) { r.ProgramDescription = "Other app" },
+		"original":    func(r *asksapi.ChoiceRecord) { r.ProgramOriginalName = "other" },
 	}
 	for name, change := range changes {
 		t.Run(name, func(t *testing.T) {
@@ -206,9 +208,9 @@ func TestChoicePresenterClosesStaleAndExpiredDialogsWithoutDismissal(t *testing.
 			if !expired {
 				surface.during = func() {
 					operator.mu.Lock()
-					operator.record.State = askclient.ChoiceStateExpired
+					operator.record.State = asksapi.ChoiceStateExpired
 					operator.mu.Unlock()
-					operator.note(record.ID, askclient.OccurrenceStateExpired)
+					operator.note(record.ID, asksapi.OccurrenceStateExpired)
 				}
 			}
 			result := choiceTestPresenter(t, operator, surface).presentChoice(context.Background(), record)
@@ -222,9 +224,9 @@ func TestChoicePresenterClosesStaleAndExpiredDialogsWithoutDismissal(t *testing.
 func TestChoicePresenterRetainsConditionalRaceAndExplicitUnsupported(t *testing.T) {
 	record := choiceFixture()
 	operator := &fakeChoiceOperator{record: record}
-	operator.beforeDecision = func() { operator.record.State = askclient.ChoiceStateExpired }
+	operator.beforeDecision = func() { operator.record.State = asksapi.ChoiceStateExpired }
 	result := choiceTestPresenter(t, operator, &fakeSurface{option: "allow"}).presentChoice(context.Background(), record)
-	if result.Decision.Outcome != askclient.ChoiceDecisionOutcomeConflict {
+	if result.Decision.Outcome != asksapi.ChoiceDecisionOutcomeConflict {
 		t.Fatalf("terminal race %+v", result)
 	}
 	for _, err := range []error{errors.New("offline"), &askclient.ServiceError{Code: askclient.ServiceErrorCodeUnknownMethod}} {
@@ -267,7 +269,7 @@ func TestChoiceNativeBridgeKeepsOpaqueAnswerAndIgnoresLateInterruptedReply(t *te
 	if err := bridge.accept(nativeAsksReply{Kind: "answer", ID: again.ID, Option: "cancel"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if result := <-done; result.Decision.Outcome != askclient.ChoiceDecisionOutcomeAnswered || result.Decision.Record.Answer.Option != "cancel" {
+	if result := <-done; result.Decision.Outcome != asksapi.ChoiceDecisionOutcomeAnswered || result.Decision.Record.Answer.Option != "cancel" {
 		t.Fatalf("opaque answer %+v", result)
 	}
 }

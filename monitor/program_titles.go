@@ -265,6 +265,9 @@ func (t *programTitler) connectorTitle(program string) (string, bool) {
 		if title, ok := registeredConnectorTitle(entry); ok && product.SameProgram(entry.Descriptor.Program, program) {
 			return title, true
 		}
+		if title, ok := t.admittedAppTitle(entry); ok && identity.SameSubjectProgram(entry.Descriptor.Program, program) {
+			return title, true
+		}
 	}
 	return "", false
 }
@@ -318,7 +321,7 @@ type providerTitle struct{ title, does string }
 
 var providerTitles = map[string]providerTitle{
 	"local-stores":     {"Model folders", "Finds models other apps downloaded"},
-	"localai":          {"LocalAI", "Models on this device"},
+	"localai":          {"LocalAI", "Models on this PC"},
 	"oa-setup-chat":    {"Chat model", "Runs the chat model Setup chose"},
 	"oa-setup-picture": {"Picture model folder", "Finds the picture models in OpenAbstractions' own folder"},
 }
@@ -339,6 +342,9 @@ func providerDisplay(name string, shipped bool) (title, does string) {
 				caption = general
 			}
 			return title, caption
+		}
+		if title, ok := product.EngineName(name); ok {
+			return title, general
 		}
 	}
 	words := strings.Join(strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == '.' }), " ")
@@ -518,6 +524,9 @@ func (t *programTitler) title(program string) (string, bool) {
 				if connector, ok := registeredConnectorTitle(entry); ok {
 					title = connector
 				}
+				if app, ok := t.admittedAppTitle(entry); ok {
+					title = app
+				}
 				break
 			}
 		}
@@ -565,7 +574,7 @@ func (t *programTitler) applicationTitle(name string) (string, bool) {
 }
 
 // registeredApplicationTitle is the display title of the application
-// registered on this computer under name, and whether one is registered. A
+// registered on this PC under name, and whether one is registered. A
 // registration under a connector name reads as its agent only when Setup
 // made it (registeredConnectorTitle).
 func (t *programTitler) registeredApplicationTitle(name string) (string, bool) {
@@ -577,11 +586,28 @@ func (t *programTitler) registeredApplicationTitle(name string) (string, bool) {
 			if connector, ok := registeredConnectorTitle(entry); ok {
 				return connector, true
 			}
+			if app, ok := t.admittedAppTitle(entry); ok {
+				return app, true
+			}
 			title := appEntryTitle(entry)
 			return title, title != ""
 		}
 	}
 	return "", false
+}
+
+// applicationProgram is the program of the application registered on this
+// computer under name, or "" when none is.
+func (t *programTitler) applicationProgram(name string) string {
+	if t == nil || name == "" {
+		return ""
+	}
+	for _, entry := range t.registered {
+		if entry.Scope == fwire.ScopeLocal && entry.Descriptor.Name == name {
+			return entry.Descriptor.Program
+		}
+	}
+	return ""
 }
 
 // chatTitle uses only the typed Messages operator inventory. Presence and
@@ -797,7 +823,7 @@ func (t *programTitler) sourceTitles() map[string]string {
 		if _, taken := out[name]; taken || entry.Scope != fwire.ScopeLocal {
 			continue
 		}
-		if title := product.CleanTitle(entry.Descriptor.Title); title != "" {
+		if title := product.CleanTitle(shownAppTitle(name, entry.Descriptor.Title, entry.Descriptor.Program)); title != "" {
 			out[name] = title
 		}
 	}
@@ -829,7 +855,7 @@ var panelSourceTitleMemory = sync.OnceValue(func() *product.SourceTitleMemory {
 func (t *programTitler) registeredTitle(name string) string {
 	for _, entry := range t.registered {
 		if entry.Scope == fwire.ScopeLocal && entry.Descriptor.Name == name {
-			return entry.Descriptor.Title
+			return shownAppTitle(entry.Descriptor.Name, entry.Descriptor.Title, entry.Descriptor.Program)
 		}
 	}
 	return ""
@@ -865,7 +891,135 @@ func (t *programTitler) hostDeclarer(declaredBy string) string {
 func (t *programTitler) manifestTitle(program string) string {
 	for _, entry := range t.registered {
 		if entry.Scope == fwire.ScopeLocal && identity.SameSubjectProgram(entry.Descriptor.Program, program) {
-			return entry.Descriptor.Title
+			return shownAppTitle(entry.Descriptor.Name, entry.Descriptor.Title, entry.Descriptor.Program)
+		}
+	}
+	return ""
+}
+
+// admittedApp is the title of the app an OpenAbstractions integration's
+// local registration belongs to, read from the name
+// the registry holds (integrations.AdmittedTitle). The title holds only for
+// a vouched image: connectorImageVouched, or a file that it and every folder
+// above it leave to administrators and the system alone (oaMachineOwned), as
+// the per-machine integrations folder does. A stored entry whose program is a
+// copy in a folder the account writes reads as that file. It names words
+// only; rights and the prompt's level go by the program.
+func admittedApp(entry fwire.ApplicationEntry) (string, bool) {
+	if entry.Scope != fwire.ScopeLocal {
+		return "", false
+	}
+	title, ok := integrations.AdmittedTitle(entry.Descriptor.Name, entry.Descriptor.Program)
+	if !ok {
+		return "", false
+	}
+	if !integrationImageVouched(entry.Descriptor.Program) {
+		return "", false
+	}
+	return title, true
+}
+
+// admittedAppTitle is admittedApp's title as the app's own registration
+// gives it: the title of the local entry registered under the app's
+// catalogue name, which comes from the app's manifest. That entry counts only
+// while its program carries a trusted signature, as a protected name binds
+// only for such an image: an old stored registration of the name from another
+// image gives no title. The catalogue's title stands while no such entry
+// exists or it gives no title.
+func (t *programTitler) admittedAppTitle(entry fwire.ApplicationEntry) (string, bool) {
+	title, ok := admittedApp(entry)
+	if !ok || t == nil {
+		return title, ok
+	}
+	app := integrations.NameOf(integrations.Family(entry.Descriptor.Name))
+	for _, e := range t.registered {
+		if app != "" && e.Scope == fwire.ScopeLocal && e.Descriptor.Name == app && !identity.SameSubjectProgram(e.Descriptor.Program, entry.Descriptor.Program) && trustedAppImage(e.Descriptor.Program) {
+			if own := appEntryTitle(e); own != "" {
+				return own, true
+			}
+		}
+	}
+	return title, true
+}
+
+// trustedAppImage reports whether program's signer is known and trusted.
+func trustedAppImage(program string) bool {
+	publisher := sourcePublisher(program)
+	return publisher != "" && publisher != "Unknown publisher"
+}
+
+// integrationImageVouched reports whether program's image may carry its
+// integration's app name and icon: connectorImageVouched, or the file and
+// every folder above it leave writes to administrators and the system alone.
+func integrationImageVouched(program string) bool {
+	base := strings.TrimSuffix(programFileName(program), oaProgramSuffix)
+	return connectorImageVouched(program, base) || oaMachineOwned(program)
+}
+
+// integrationAppProgram is the program of the app whose integration program
+// is: the local registration under the catalogue entry name of the
+// integration that program is registered as (admittedApp), or "" when
+// program is no admitted integration or its app is not registered.
+// promptWindow is the title of a question window from program, whose
+// display name is name: the app that wants something. A helper
+// OpenAbstractions signed for an app carries that app's title from its
+// registration; OpenAbstractions names only its own programs.
+func (t *programTitler) promptWindow(program, name string) string {
+	if title, ok := t.connectorTitle(program); ok {
+		return title
+	}
+	if title, ok := agentConnectorProgramTitle(program); ok {
+		return title
+	}
+	if name == "" || t.oaOwnProgram(program) {
+		return popupTitle
+	}
+	return name
+}
+
+// appHelper reports a helper OpenAbstractions signed that belongs to a
+// registered app: its window names that app, and its details still name
+// the publisher that signed it.
+func (t *programTitler) appHelper(program string) bool {
+	if _, ok := t.connectorTitle(program); ok {
+		return true
+	}
+	_, ok := agentConnectorProgramTitle(program)
+	return ok
+}
+
+// promptIconProgram is the program whose icon a question window shows: the
+// app an integration belongs to, when that app is registered.
+func (t *programTitler) promptIconProgram(askerProgram, subject string, publisher trayPublisher) string {
+	icon := permissionIconProgram(askerProgram, subject, publisher)
+	if icon == "" {
+		return ""
+	}
+	if app := t.integrationAppProgram(icon); app != "" {
+		if appIcon := permissionIconProgram("", app, publisher); appIcon != "" {
+			return appIcon
+		}
+	}
+	return icon
+}
+
+func (t *programTitler) integrationAppProgram(program string) string {
+	if t == nil || program == "" {
+		return ""
+	}
+	app := ""
+	for _, entry := range t.registered {
+		if _, ok := admittedApp(entry); ok && identity.SameSubjectProgram(entry.Descriptor.Program, program) {
+			app = integrations.NameOf(integrations.Family(entry.Descriptor.Name))
+			break
+		}
+	}
+	if app == "" {
+		return ""
+	}
+	for _, entry := range t.registered {
+		if entry.Scope == fwire.ScopeLocal && entry.Descriptor.Name == app && !identity.SameSubjectProgram(entry.Descriptor.Program, program) {
+			return entry.Descriptor.Program
 		}
 	}
 	return ""

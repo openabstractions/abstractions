@@ -179,10 +179,7 @@ func copyAgentImage(t *testing.T, from, to string) {
 // A running agent image renamed away and replaced at its registered path is
 // re-verified by the next check, which refuses it and retires the inbox.
 func TestMessagesNativeInboxRetiresReplacedImage(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	dir := t.TempDir()
 	program := filepath.Join(dir, "native-agent.exe")
 	copyAgentImage(t, exe, program)
@@ -206,10 +203,10 @@ func TestMessagesNativeInboxRetiresReplacedImage(t *testing.T) {
 	staged := filepath.Join(t.TempDir(), "native-agent.exe")
 	copyAgentImage(t, exe, staged)
 	c.waitIdle()
-	if err = os.Rename(program, program+".old"); err != nil {
+	if err := os.Rename(program, program+".old"); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Rename(staged, program); err != nil {
+	if err := os.Rename(staged, program); err != nil {
 		t.Fatal(err)
 	}
 	replaced := time.Now()
@@ -233,10 +230,7 @@ func TestMessagesNativeInboxRetiresReplacedImage(t *testing.T) {
 // replaced at its registered path, is verified again by the next read before
 // that read trusts it.
 func TestAgentEnrollmentReadReusesVerifiedImage(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	program := filepath.Join(t.TempDir(), "native-agent.exe")
 	copyAgentImage(t, exe, program)
 	run, _ := messages1608FixtureImage(t, program)

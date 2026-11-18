@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,31 +20,35 @@ import (
 type ownedApplicationProcess struct {
 	mu      sync.Mutex
 	handle  windows.Handle
-	image   ownedApplicationImage
+	image   oasetup.OwnedApplicationImage
 	binding ownedApplicationBinding
 	closed  bool
+	// running is set once the program has started from the held file. A
+	// check after that takes the strict hold for its own moment only.
+	running bool
 }
 
 // TOKEN_INFORMATION_CLASS, winnt.h; x/sys does not currently name this value.
 const ownedApplicationTokenIsAppContainer = 29
 
-// The launch starts through supervision in a job of its own (StartRetained,
-// FAC-P5): it breaks away from the runtime's job when that job allows it, so
-// it outlives a runtime restart, and otherwise nests under the runtime's job.
-// The job holds no kill-on-close and allows no breakaway, so every process
+// The launch starts through supervision in a job of its own (StartRetained):
+// it breaks away from the runtime's job when that job allows it, so it
+// outlives a runtime restart, and otherwise nests under the runtime's job.
+// The job holds no kill-on-close and lets no member leave, so every process
 // the launch starts stays in it. The session keeps the job (ownedLaunch),
-// through which a woken turn's revoke waits for the launch and stops it.
-func startOwnedApplication(ctx context.Context, image ownedApplicationImage, binding ownedApplicationBinding, args []string, authority func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
+// through which a woken turn's revoke waits for the launch and stops it, and
+// the application's hold keeps it across a host update.
+func startOwnedApplication(ctx context.Context, image oasetup.OwnedApplicationImage, binding ownedApplicationBinding, args []string, authority func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 	transferred := false
 	defer func() {
-		if !transferred && image.close != nil {
-			_ = image.close()
+		if !transferred && image.Close != nil {
+			_ = image.Close()
 		}
 	}()
 	if authority == nil {
 		return nil, errors.New("application host: no authority recheck")
 	}
-	if err := image.admit(ctx); err != nil {
+	if err := image.Admit(ctx); err != nil {
 		return nil, err
 	}
 	if err := ownedApplicationLaunchContext(binding); err != nil {
@@ -65,7 +70,7 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	}
 	cleanup := func() { in.Close(); out.Close() }
 	// Recheck the live held image immediately before the one launch attempt.
-	err = image.admit(ctx)
+	err = image.Admit(ctx)
 	if err == nil {
 		err = authority(ctx, binding)
 	}
@@ -74,8 +79,8 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	}
 	var process *supervision.RetainedProcess
 	if err == nil {
-		process, err = supervision.StartRetained(ctx, supervision.Options{Executable: image.program, Args: args, Dir: filepath.Dir(image.program),
-			Env: image.env, Stdin: childIn, Stdout: childOut})
+		process, err = supervision.StartRetained(ctx, supervision.Options{Executable: image.Program, Args: args, Dir: filepath.Dir(image.Program),
+			Env: image.Env, Stdin: childIn, Stdout: childOut})
 	}
 	childIn.Close()
 	childOut.Close()
@@ -108,9 +113,12 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	}
 	// The process runs the held file: the hold now lets an update move the
 	// file aside.
-	if image.started != nil {
-		image.started()
+	pin.mu.Lock()
+	pin.running = true
+	if image.Started != nil {
+		image.Started()
 	}
+	pin.mu.Unlock()
 	guard := func(ctx context.Context, b ownedApplicationBinding) error {
 		if err := pin.check(ctx, b); err != nil {
 			return err
@@ -140,7 +148,7 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 }
 
 func ownedApplicationLaunchContext(binding ownedApplicationBinding) error {
-	if err := startGuard(); err != nil {
+	if err := oasetup.StartGuard(); err != nil {
 		return err
 	}
 	view, err := bootstrap.CurrentProfileView()
@@ -150,7 +158,7 @@ func ownedApplicationLaunchContext(binding ownedApplicationBinding) error {
 	if view.Virtualized {
 		return errOwnedApplicationVirtualized
 	}
-	if err := shellIsThisAccount(&shellFrame{}); err != nil {
+	if err := oasetup.ShellIsThisAccount(&oasetup.ShellFrame{}); err != nil {
 		return err
 	}
 	var session uint32
@@ -192,7 +200,7 @@ func ownedApplicationToken(token windows.Token, b ownedApplicationBinding) error
 }
 
 func ownedApplicationTokenFlags(token windows.Token, inspect func(windows.Token, uint32, *byte, uint32, *uint32) error) error {
-	if err := requireUnelevatedShell(token, inspect); err != nil {
+	if err := oasetup.RequireUnelevatedShell(token, inspect); err != nil {
 		return err
 	}
 	var tokenType, size uint32
@@ -220,7 +228,13 @@ func (p *ownedApplicationProcess) check(ctx context.Context, b ownedApplicationB
 	if p.handle == 0 || !sameOwnedApplicationProcessBinding(b, p.binding) {
 		return errors.New("application host: retired or changed process binding")
 	}
-	if err := p.image.admit(ctx); err != nil {
+	// admit takes the strict hold to check the path. A running program's
+	// hold goes back to letting its update move the file aside on every way
+	// out of this check.
+	if p.running && p.image.Started != nil {
+		defer p.image.Started()
+	}
+	if err := p.image.Admit(ctx); err != nil {
 		return err
 	}
 	state, err := windows.WaitForSingleObject(p.handle, 0)
@@ -250,7 +264,7 @@ func (p *ownedApplicationProcess) check(ctx context.Context, b ownedApplicationB
 	if err := windows.QueryFullProcessImageName(p.handle, 0, &buffer[0], &size); err != nil {
 		return err
 	}
-	if !samePrograms(windows.UTF16ToString(buffer[:size]), p.image.program) {
+	if !oasetup.SamePrograms(windows.UTF16ToString(buffer[:size]), p.image.Program) {
 		return fmt.Errorf("application host: child image differs from held image")
 	}
 	return ctx.Err()
@@ -268,5 +282,5 @@ func (p *ownedApplicationProcess) close() error {
 		err = windows.CloseHandle(p.handle)
 		p.handle = 0
 	}
-	return errors.Join(err, p.image.close())
+	return errors.Join(err, p.image.Close())
 }

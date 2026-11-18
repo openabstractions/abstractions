@@ -8,7 +8,7 @@
 require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const go=name=>fs.readFileSync(__dirname+'/'+name,'utf8');
-const script=name=>go(name).split('<script>')[1].split('</script>')[0];
+const script=name=>require('./page_go_script.js').pageScript(go(name));
 const shell=go('panel_shell.go'),marker='const plainScript = `',start=shell.indexOf(marker)+marker.length;
 const plain=shell.slice(start,shell.indexOf('`',start)).split('<script>')[1].split('</script>')[0];
 assert(go('credentials_page.go').includes('<div id="credentials-panel-title" data-title="` + oaPanelTitle + `" hidden></div>'),'the markup carries the Panel title program_titles.go defines');

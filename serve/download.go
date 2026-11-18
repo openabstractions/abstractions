@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net/url"
 	"os"
@@ -74,7 +75,7 @@ type downloadReport struct {
 
 func downloadCommand(args []string, output, diagnostics io.Writer) error {
 	const command = "download"
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, downloadUsage)
 		return err
 	}
@@ -151,7 +152,7 @@ func downloadCommand(args []string, output, diagnostics io.Writer) error {
 		return err
 	}
 	call, done := w.call()
-	window, err := jobs.GetHistoryWindow(call)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(call).GetHistoryWindow()
 	done()
 	if err != nil {
 		return notResolved(command, epSource, err)
@@ -205,7 +206,7 @@ func downloadCommand(args []string, output, diagnostics io.Writer) error {
 			return err
 		}
 	}
-	snapshot, err := follow(w, command, operations, submission.Identity, progress)
+	snapshot, err := follow(w, command, operationsFollower{operations}, submission.Identity, progress)
 	if snapshot != nil {
 		report.Snapshot = projectSnapshot(snapshot)
 	}
@@ -215,7 +216,7 @@ func downloadCommand(args []string, output, diagnostics io.Writer) error {
 	if err := terminalExit(command, snapshot); err != nil {
 		if snapshot.State == api.WorkStateFailed {
 			// A failed attempt stays failed; the next one is the caller's decision.
-			return &exitError{exitEnded, fmt.Errorf("%w; openabstractions download %s --retry submits attempt %d", err, locator, snapshot.Receipt.Identity.Attempt+1)}
+			return &oasetup.ExitError{Code: oasetup.ExitEnded, Err: fmt.Errorf("%w; openabstractions download %s --retry submits attempt %d", err, locator, snapshot.Receipt.Identity.Attempt+1)}
 		}
 		return err
 	}
@@ -248,12 +249,12 @@ func downloadCommand(args []string, output, diagnostics io.Writer) error {
 
 // resolveAcceptanceRequiring binds the submission contract with the admission
 // guarantees and every execution guarantee the submission requires.
-func resolveAcceptanceRequiring(w *waiting, command string, epSource endpointSource, machine *client.Machine, required []string) (*client.JobsClient, error) {
+func resolveAcceptanceRequiring(w *waiting, command string, epSource endpointSource, machine *client.Machine, required []string) (client.Binding, error) {
 	call, done := w.call()
 	defer done()
-	jobs, err := machine.ResolveJobAcceptance(call, client.Requirements{Guarantees: required})
+	jobs, err := machine.ResolveService(call, client.JobAcceptanceContract, client.Requirements{Guarantees: required})
 	if err != nil {
-		return nil, notResolved(command, epSource, err)
+		return client.Binding{}, notResolved(command, epSource, err)
 	}
 	return jobs, nil
 }
@@ -327,25 +328,23 @@ func submissionKey(s api.Submission) string {
 // submit sends the submission once. A transport failure is not a negative
 // (JOB-A4): the same identity is reconciled within the call budget, and a fresh
 // identity is never substituted for one whose fate is unknown.
-func submit(w *waiting, command string, jobs *client.JobsClient, submission api.Submission) (jsonReceipt, error) {
+func submit(w *waiting, command string, jobs client.Binding, submission api.Submission) (jsonReceipt, error) {
 	call, done := w.call()
-	result, err := jobs.Submit(call, submission)
+	result, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(call).Submit(submission)
 	done()
 	if err != nil {
 		call, done := w.call()
-		result, err = jobs.Reconcile(call, submission.Identity)
+		result, err = api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(call).Reconcile(submission.Identity)
 		done()
 		if err != nil {
-			return jsonReceipt{}, &exitError{exitUncertain,
-				fmt.Errorf("%s: unknown: acceptance of %s is uncertain; rerun the same command to reconcile it: %w", command, submission.Identity.Key, err)}
+			return jsonReceipt{}, &oasetup.ExitError{Code: oasetup.ExitUncertain, Err: fmt.Errorf("%s: unknown: acceptance of %s is uncertain; rerun the same command to reconcile it: %w", command, submission.Identity.Key, err)}
 		}
 	}
 	switch result.Outcome {
 	case api.AcceptanceOutcomeAccepted:
 		return projectReceipt(*result.Receipt), nil
 	case api.AcceptanceOutcomeUnknown:
-		return jsonReceipt{}, &exitError{exitUncertain,
-			fmt.Errorf("%s: unknown: acceptance of %s is uncertain; rerun the same command to reconcile it: %s", command, submission.Identity.Key, result.Reason)}
+		return jsonReceipt{}, &oasetup.ExitError{Code: oasetup.ExitUncertain, Err: fmt.Errorf("%s: unknown: acceptance of %s is uncertain; rerun the same command to reconcile it: %s", command, submission.Identity.Key, result.Reason)}
 	}
 	return jsonReceipt{}, refusal(command, result.Outcome.String(), result.Reason)
 }
@@ -354,15 +353,15 @@ func submit(w *waiting, command string, jobs *client.JobsClient, submission api.
 // command presented, so a person can tell why a retry was ineligible or that a
 // sealed request needs one.
 func retryAdvice(err error, locator string, retry bool, latest attemptEvidence) error {
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitRefusedCall || !latest.found {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitRefusedCall || !latest.found {
 		return err
 	}
 	if retry {
-		return &exitError{exit.code, fmt.Errorf("%w (%s)", err, latest.describe())}
+		return &oasetup.ExitError{Code: exit.Code, Err: fmt.Errorf("%w (%s)", err, latest.describe())}
 	}
 	if latest.sealed {
-		return &exitError{exit.code, fmt.Errorf("%w; openabstractions download %s --retry submits attempt %d", err, locator, latest.attempt+1)}
+		return &oasetup.ExitError{Code: exit.Code, Err: fmt.Errorf("%w; openabstractions download %s --retry submits attempt %d", err, locator, latest.attempt+1)}
 	}
 	return err
 }
@@ -382,16 +381,16 @@ func printReceipt(output io.Writer, source string, receipt jsonReceipt) error {
 func verifyDigest(command, partial, want string) error {
 	file, err := os.Open(partial)
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	defer file.Close()
 	sum := sha256.New()
 	if _, err := io.Copy(sum, file); err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	got := hex.EncodeToString(sum.Sum(nil))
 	if got != strings.ToLower(strings.TrimPrefix(want, "sha256:")) {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: the copied bytes hash to sha256:%s, not the artifact that was asked for", command, got)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: the copied bytes hash to sha256:%s, not the artifact that was asked for", command, got)}
 	}
 	return nil
 }

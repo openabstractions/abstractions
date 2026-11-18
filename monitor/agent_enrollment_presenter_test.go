@@ -13,7 +13,7 @@ import (
 
 func TestAgentEnrollmentPendingReachesNativeBridgeWithoutAnswer(t *testing.T) {
 	program := platformProgram(`C:\OA\setup\oa-codex-integration.exe`)
-	agentConsentPendingNativeBridge(t, asks.AgentEnrollmentKey, map[string]string{"program": program, "title": "Codex integration"}, "keep")
+	agentConsentPendingNativeBridge(t, asks.ConnectKey, map[string]string{"program": program, "title": "Codex integration", "name": "oa-codex-integration", "requests": "", "purposes": ""}, "keep")
 }
 
 func TestAgentUpdatePendingReachesNativeBridgeWithoutAnswer(t *testing.T) {
@@ -45,7 +45,9 @@ func agentConsentPendingNativeBridge(t *testing.T, key string, slots map[string]
 	done := make(chan presentResult, 1)
 	go func() { done <- presenter.present(ctx, fresh[0]) }()
 	shown := nextNativeFrame(t, frames, "question")
-	if shown.Prompt == nil || !shown.Prompt.PermissionPrompt || !strings.Contains(shown.Prompt.Details, record.ID) {
+	// The connect question names the app and its publisher; the update
+	// question carries its exact occurrence.
+	if shown.Prompt == nil || key != asks.ConnectKey && (!shown.Prompt.PermissionPrompt || !strings.Contains(shown.Prompt.Details, record.ID)) {
 		t.Fatal("native frame lost exact enrollment occurrence")
 	}
 	keep := false

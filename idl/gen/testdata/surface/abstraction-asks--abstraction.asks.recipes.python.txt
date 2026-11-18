@@ -1,0 +1,7 @@
+dataclass AwaitPermissionInput
+  question: str
+dataclass AwaitPermissionOutput
+  state: str | None
+class StepError(Exception)
+  __init__(workflow, step, operation, cause, error, response, input)
+def await_permission(permission_application, input: AwaitPermissionInput) -> AwaitPermissionOutput

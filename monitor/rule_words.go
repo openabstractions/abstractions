@@ -50,12 +50,22 @@ func (t *programTitler) modelHostOwner(state providerState) string {
 	return title
 }
 
+// appWords is the title of the app a rule names by its registered name, or
+// "another app" when this PC knows no title for it.
+func (t *programTitler) appWords(name string) string {
+	if title, ok := t.applicationTitle(name); ok && title != "" {
+		return title
+	}
+	return "another app"
+}
+
 // outputKindWords names what an output:<kind> resource holds.
 var outputKindWords = map[string]string{"image": "pictures", "video": "videos", "speech": "speech"}
 
 // ruleRowWords fills Label and Caption for the rules whose row words come
 // from shared definitions: using models on a host, saving or sending
-// content, and the name an app receives messages as. Every other rule keeps
+// content, sending messages and tasks to another app, and the name an app
+// receives messages as. Every other rule reads as the set question's words. Every other rule keeps
 // the Panel's own words.
 func ruleRowWords(names *programTitler, rule policyRuleView) (label, caption string) {
 	if rule.Selector != nil {
@@ -72,14 +82,38 @@ func ruleRowWords(names *programTitler, rule policyRuleView) (label, caption str
 		}
 	case grants.ApplicationReceiveAction:
 		if name, ok := strings.CutPrefix(rule.Resource, "app:"); ok && name != "" {
-			return "Uses the name \u201c" + name + "\u201d", ""
+			return "Receive messages as " + names.appWords(name), ""
+		}
+	case grants.ApplicationMessageAction:
+		if name, ok := strings.CutPrefix(rule.Resource, "app:"); ok && name != "" && !strings.Contains(name, "/") {
+			return "Send messages to " + names.appWords(name), ""
+		}
+	case grants.ApplicationMessageFullToolsAction:
+		if sender, _, ok := grants.MessageFullToolsResource(rule.Resource); ok {
+			return "Work on tasks from " + names.appWords(sender) + " with all its tools", ""
+		}
+	case grants.ApplicationMessageStartAction:
+		if name, ok := grants.MessageStartResource(rule.Resource); ok {
+			title := names.appWords(name)
+			return "Give " + title + " tasks in " + title + " chats", ""
 		}
 	case grants.ContentReadAction:
 		if kind, ok := strings.CutPrefix(rule.Resource, "output:"); ok && outputKindWords[kind] != "" {
 			return "Read the " + outputKindWords[kind] + " it made", ""
 		}
 	}
+	// Every other rule reads as the set question's words for it.
+	if words, ok := grants.PersonWordsTitled(rule.Action, rule.Resource, names.titleOf); ok && words != "" {
+		return strings.ToUpper(words[:1]) + words[1:], ""
+	}
 	return "", ""
+}
+
+// titleOf is the title of the app registered under name, or "" when this
+// computer knows none.
+func (t *programTitler) titleOf(name string) string {
+	title, _ := t.applicationTitle(strings.TrimPrefix(name, "app:"))
+	return title
 }
 
 // presentRuleRows words each rule and folds rules of one app that read the

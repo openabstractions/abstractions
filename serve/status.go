@@ -6,15 +6,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"runtime"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 )
 
 const statusUsage = `Usage: openabstractions status [options]
@@ -68,15 +69,6 @@ type runtimeReport struct {
 	Error        string             `json:"error,omitempty"`
 }
 
-// Start and status require the same installed runtime contracts.
-func runtimeContracts() [][2]string {
-	var result [][2]string
-	for _, request := range client.DefaultStatusRequests() {
-		result = append(result, [2]string{request.Capability, request.Contracts[0]})
-	}
-	return result
-}
-
 // Status observes the resolver's current registrations using the caller's
 // authority and changes no registration or provider state. On macOS, connecting
 // to the installed XPC endpoint may let launchd activate its registered job.
@@ -84,7 +76,7 @@ func runtimeStatus(args []string, output, diagnostics io.Writer) error {
 	if len(args) > 0 && args[0] == "describe" {
 		return statusDescribe(args[1:], output, diagnostics)
 	}
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, statusUsage)
 		return err
 	}
@@ -216,7 +208,7 @@ func profileWords(view bootstrap.ProfileView, err error) string {
 		return "this process's profile view could not be read: " + err.Error()
 	}
 	if view.Virtualized {
-		return packagedAppPhrase(view.Family)
+		return oasetup.PackagedAppPhrase(view.Family)
 	}
 	return "this shell sees this account's own AppData"
 }
@@ -227,7 +219,7 @@ func profileWords(view bootstrap.ProfileView, err error) string {
 // resolveEndpoint applies chose the endpoint status tried.
 func statusFailure(command string, source endpointSource, err error) error {
 	if cause, ok := runtimeMismatchCause(err.Error()); ok {
-		return errors.New(wrongRuntime(command, cause))
+		return errors.New(oasetup.WrongRuntime(command, cause))
 	}
 	return fmt.Errorf("%s: %s (endpoint: %s)\n%w", command, noRuntimeFirstLine, source, err)
 }

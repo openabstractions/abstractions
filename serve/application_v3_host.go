@@ -350,6 +350,9 @@ func (d *applicationDirectory) removeForPerson(ctx context.Context, who rwire.Su
 	if who.Account != d.owner || authorize == nil || authorize() != nil {
 		return applications.Change{Outcome: applications.OutcomeForbidden, Reason: "caller"}
 	}
+	if change, held := d.removeHeldForPerson(ctx, request); held {
+		return change
+	}
 	return applicationV3NativeChange(d.changeApplicationV3(ctx, who, request.Application, request.ExpectedRevision, "remove_person"))
 }
 
@@ -379,24 +382,54 @@ func (r *applicationsOperatorReceiver) Connect(request applications.ChangeReques
 	return r.host.turnOn(r.ctx, subject, request, authorize), nil
 }
 
+// enrollmentConnectResult is Turn on's answer when the agent enrollment
+// it ran did not apply: the enrollment's outcome as a Connect outcome, with
+// its reason.
+func enrollmentConnectResult(enrolled applications.AgentEnrollmentResult, revision string) applications.ConnectResult {
+	outcome := applications.ConnectOutcomeUnavailable
+	switch enrolled.Outcome {
+	case applications.OutcomeConflict, applications.OutcomeStale:
+		outcome = applications.ConnectOutcomeConflict
+	case applications.OutcomeInvalid:
+		outcome = applications.ConnectOutcomeInvalid
+	case applications.OutcomeForbidden:
+		outcome = applications.ConnectOutcomeForbidden
+	}
+	return applications.ConnectResult{Outcome: outcome, Reason: enrolled.Reason, Revision: revision}
+}
+
 // afterPress is the context of work a press starts after its answer: it
-// ends with the runtime and keeps the press's own deadline. It carries none
-// of the call's values, as the call has ended when it runs.
+// ends with the runtime and has no time limit, as the person's press and the
+// saving of its answer have none. Waits inside the work take their limits
+// from the app's manifest. It carries none of the call's values, as the call
+// has ended when it runs.
 func (h *applicationsHost) afterPress(ctx context.Context) (context.Context, context.CancelFunc) {
 	after := h.ctx
 	if lifetime, ok := ctx.Value(hostLifetimeKey{}).(context.Context); ok {
 		after = lifetime
 	}
 	if after == nil {
-		// A host built without a lifetime ends the work with the call's
-		// deadline alone.
+		// A host built without a lifetime ends the work when the program does.
 		after = context.WithoutCancel(ctx)
 	}
-	cancel := func() {}
-	if deadline, ok := ctx.Deadline(); ok {
-		after, cancel = context.WithDeadline(after, deadline)
+	return context.WithCancel(after)
+}
+
+// carryOutAllow is Turn on for the person's Allow on name's connect
+// question, as subject. The app must still be registered with no removal
+// record: a Remove after the Allow stays, and only the person's own Connect
+// takes it back. An answer is carried out once: a later registration or
+// question that joins it finds it applied and changes nothing.
+func (h *applicationsHost) carryOutAllow(ctx context.Context, subject rwire.Subject, name, revision string, authorize func() error) applications.ConnectResult {
+	if !h.directory.answerStands(ctx, name) {
+		return applications.ConnectResult{Outcome: applications.ConnectOutcomeConflict, Revision: revision, Reason: "removed"}
 	}
-	return after, cancel
+	if answer, ok := ctx.Value(connectAnswerKey{}).(connectAnswer); ok && h.v3 != nil && h.v3.policy != nil {
+		if applied, err := h.v3.policy.policy.AppliedFirstUseAllowContext(ctx, answer.id); err == nil && applied {
+			return applications.ConnectResult{Outcome: applications.ConnectOutcomeConflict, Revision: revision, Reason: "answered"}
+		}
+	}
+	return h.turnOn(ctx, subject, applications.ChangeRequest{Application: name, ExpectedRevision: revision}, authorize)
 }
 
 // turnOn is the Apps page's Turn on. It completes the app's name, requests
@@ -405,9 +438,30 @@ func (h *applicationsHost) afterPress(ctx context.Context) (context.Context, con
 // installed image first, so Turn on gives the app back in one press.
 func (h *applicationsHost) turnOn(ctx context.Context, subject rwire.Subject, request applications.ChangeRequest, authorize func() error) applications.ConnectResult {
 	d := h.directory
+	// An enrollment the person would be asked about, as the Panel's switch
+	// pressed right after the person's Allow, waits until this press ends
+	// and then reads the enrollment the press wrote.
+	defer d.turningOn.begin(request.Application)()
+	if held := d.pending.byRevision(request.Application, request.ExpectedRevision); held != nil {
+		// The row of a registration that waits for the person's answer:
+		// the press applies it, with the press as the name's answer, and
+		// turns the registered app on.
+		revision, refused := h.connectHeld(ctx, held, authorize)
+		if refused != nil {
+			return *refused
+		}
+		request.ExpectedRevision = revision
+	}
 	// The decision about the app's held enrollment place is read before
 	// the press's Connect moves any pin.
 	place := d.turnOnPlaceDecision(ctx, request.Application)
+	// The press is the person's Connect: a Block an earlier Remove wrote on
+	// the app's program goes before the app registers again.
+	if program := d.registeredPrograms(ctx)[request.Application]; program != "" && h.v3.policy != nil && authorize != nil && authorize() == nil {
+		if err := h.v3.policy.dropRemovedBlock(program); err != nil {
+			slog.Warn("applications: the earlier Remove's Block stays", "app", request.Application, "error", err)
+		}
+	}
 	result := h.v3.connectManifest(ctx, subject, request, authorize)
 	settled := result.Outcome == applications.ConnectOutcomeApplied || result.Outcome == applications.ConnectOutcomeUnchanged
 	if settled && !d.registeredName(request.Application) {
@@ -421,6 +475,10 @@ func (h *applicationsHost) turnOn(ctx context.Context, subject rwire.Subject, re
 	}
 	if result.Outcome == applications.ConnectOutcomeApplied || result.Outcome == applications.ConnectOutcomeUnchanged {
 		d.forgetNotNowOfApp(ctx, request.Application)
+		// The press answers the app's open connect question.
+		if program := d.registeredPrograms(ctx)[request.Application]; program != "" && h.v3.asks != nil {
+			h.v3.asks.answerConnectByPress(program, request.Application, authorize)
+		}
 	}
 	if (result.Outcome == applications.ConnectOutcomeApplied || result.Outcome == applications.ConnectOutcomeUnchanged) && d.registeredName(request.Application) {
 		// An app that declares an agent section gets its agent enrollment
@@ -432,9 +490,22 @@ func (h *applicationsHost) turnOn(ctx context.Context, subject rwire.Subject, re
 				revision = current.Enrollment.Revision
 			}
 			enrolled := d.enrollByTurnOn(ctx, subject, request.Application, revision, place, authorize)
+			if enrolled.Outcome == applications.OutcomeConflict && enrolled.Reason == "revision" {
+				// An enrollment that began before this press wrote its
+				// pending mark after the read above: the press reads the
+				// enrollment again and enrolls at its revision, and the
+				// question that mark waited for closes. Any other change,
+				// as a turn-off, stands.
+				if again := d.currentAgentEnrollment(ctx, request.Application); again.Enrollment != nil && again.Enrollment.Revision != revision &&
+					again.Enrollment.State == applications.AgentEnrollmentStatePending {
+					revision = again.Enrollment.Revision
+					enrolled = d.enrollByTurnOn(ctx, subject, request.Application, revision, place, authorize)
+				}
+			}
 
 			if enrolled.Outcome != applications.OutcomeApplied {
 				slog.Warn("applications: Turn on could not enroll the app's agent", "app", request.Application, "outcome", enrolled.Outcome.String(), "reason", enrolled.Reason)
+				return enrollmentConnectResult(enrolled, result.Revision)
 			} else {
 				if enrolled.Enrollment != nil && enrolled.Enrollment.Revision != revision {
 					// The press moved the enrollment, so it changed something

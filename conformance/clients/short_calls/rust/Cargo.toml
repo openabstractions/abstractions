@@ -1,0 +1,18 @@
+[package]
+name = "short-call-consumer"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+abstraction-asks-api = { path = "../../../../openabstractions-flat/abstraction-asks/rust" }
+abstraction-asks-recipes = { path = "../../../../openabstractions-flat/abstraction-asks/rust-recipes" }
+abstraction-facade-native = { path = "../../../../openabstractions-flat/abstraction-facade/rust-native" }
+abstraction-facade-service = { path = "../../../../openabstractions-flat/abstraction-facade/rust" }
+abstraction-inference-api = { path = "../../../../openabstractions-flat/abstraction-inference/rust" }
+abstraction-inference-recipes = { path = "../../../../openabstractions-flat/abstraction-inference/rust-recipes" }
+abstraction-ipc = { path = "../../../../openabstractions-flat/abstraction-identity/rust" }
+abstraction-job-api = { path = "../../../../openabstractions-flat/abstraction-job/rust" }
+
+[[bin]]
+name = "short-call-consumer"
+path = "main.rs"

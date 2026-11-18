@@ -1,8 +1,8 @@
-#include <abstraction/model/client.hpp>
+#include <abstraction/model/api/rec.h>
+#include <abstraction/ipc/frame.hpp>
 #ifndef MODEL_DIRECT
 #include <abstraction/facade/client.hpp>
-#include <sstream>
-#include <thread>
+#include <abstraction/job/recipes/job_recipes.h>
 #endif
 #include <iostream>
 void require_at(bool value,int line) {if(!value) throw std::runtime_error("model assertion failed at line "+std::to_string(line));}
@@ -27,43 +27,44 @@ int main(int argc,char** argv) {
  try {
   if(argc!=2 || std::string(argv[1])=="--help") {std::cout<<"model_consumer ENDPOINT\n";return 0;}
   const auto deadline=abstraction::ipc::Clock::now()+std::chrono::seconds(12);
+  namespace api=abstraction::model::api;
 #ifdef MODEL_DIRECT
-  abstraction::model::Client client(argv[1],deadline);
+  auto call=[&](abstraction::ipc::Deadline until,abstraction::ipc::CancellationToken token,const api::Ref& ref){
+   auto transport=abstraction::ipc::FrameTransport(argv[1],until,abstraction::ipc::kDefaultMaxFrame).with_cancellation(token);
+   return api::ModelResolverClient<abstraction::ipc::FrameTransport>(transport).resolve(ref);};
 #else
   abstraction::facade::Machine machine(argv[1]);
-  auto client=machine.resolve_model_resolver({},abstraction::facade::Scope::Local,deadline);
+  auto call=[&](abstraction::ipc::Deadline until,abstraction::ipc::CancellationToken token,const api::Ref& ref){
+   return machine.with_cancellation(token).resolve_model_resolver({},abstraction::facade::Scope::Local,until)->resolve(ref);};
 #endif
-  abstraction::model::api::Ref ref;ref.registry="fixture";ref.repo="weights";
-  auto result=client.resolve(ref);require(result.outcome=="resolved" && result.request.has_value());
+  auto resolve=[&](const api::Ref& ref){return call(deadline,{},ref);};
+  api::Ref ref;ref.registry="fixture";ref.repo="weights";
+  auto result=resolve(ref);require(result.outcome=="resolved" && result.request.has_value());
   require(result.request->artifact.size==21);
-  ref.repo="private";auto privateResult=client.resolve(ref);require(privateResult.outcome=="unsupported_mapping" && !privateResult.request);
-  ref.repo="missing";require(client.resolve(ref).outcome=="unavailable");
+  ref.repo="private";auto privateResult=resolve(ref);require(privateResult.outcome=="unsupported_mapping" && !privateResult.request);
+  ref.repo="missing";require(resolve(ref).outcome=="unavailable");
   ref.repo="weights";
   abstraction::ipc::CancellationSource source;source.cancel();
-  refuses([&]{client.with_cancellation(source.token()).resolve(ref);});
-#ifdef MODEL_DIRECT
-  refuses([&]{abstraction::model::Client(argv[1],abstraction::ipc::Clock::now()).resolve(ref);});
-#else
-  refuses([&]{machine.resolve_model_resolver({},abstraction::facade::Scope::Local,abstraction::ipc::Clock::now()).resolve(ref);});
-#endif
+  refuses([&]{call(deadline,source.token(),ref);});
+  refuses([&]{call(abstraction::ipc::Clock::now(),{},ref);});
   auto bad=result;bad.outcome=abstraction::model::api::LookupOutcome::Forbidden;refuses_invalid_reply(bad);
   bad=result;bad.request.reset();refuses_invalid_reply(bad);
-  bad=result;bad.request->artifact.digest="sha256:no";refuses([&]{abstraction::model::detail::validate(bad);});
-  bad=result;bad.request->sources[0].locator="http://user:secret@host/file";refuses([&]{abstraction::model::detail::validate(bad);});
-  bad=result;bad.request->sources.clear();refuses([&]{abstraction::model::detail::validate(bad);});
-  bad=result;bad.request->artifact.size=-1;refuses([&]{abstraction::model::detail::validate(bad);});
-  bad=result;bad.request->sources[0].locator="HTTP://host/path with space";abstraction::model::detail::validate(bad);
 
 #ifndef MODEL_DIRECT
-  auto jobs=machine.resolve_job_operations({},abstraction::facade::Scope::Local,deadline);auto history=jobs.get_history_window();
-  abstraction::facade::job_api::Submission submission;submission.identity={"model-download",history.history_epoch};submission.kind="download";
-  auto encoded=abstraction::download::request::encode(*result.request);submission.spec.assign(encoded.begin(),encoded.end());
-  require(jobs.submit(submission).outcome=="accepted");
-  for(;;) {auto observed=jobs.observe_work(submission.identity);require(observed.outcome=="observed");if(observed.snapshot->state=="complete")break;
-   require(observed.snapshot->state!="failed" && abstraction::ipc::Clock::now()<deadline);std::this_thread::sleep_for(std::chrono::milliseconds(20));}
-  std::ostringstream output;auto copied=jobs.copy_result(submission.identity,output);if(copied.error)std::rethrow_exception(copied.error);
-  require(output.str()=="portable model result" && copied.confirmed==21);
+  namespace jr=abstraction::job::recipes;
+  auto bound=machine.resolve_job_operations({},abstraction::facade::Scope::Local,deadline);
+  auto& jobs=bound.transport();
+  auto history=abstraction::job::acceptance::RecoverableAcceptanceClient<abstraction::ipc::FrameTransport>(jobs).get_history_window();
+  jr::SubmitInput in;in.owner=history.logical_owner;in.submission.identity={"model-download",history.history_epoch};in.submission.kind="download";
+  auto encoded=abstraction::download::request::encode(*result.request);in.submission.spec.assign(encoded.begin(),encoded.end());
+  const auto accepted=jr::submit(jobs,in);
+  std::string last;
+  for(const auto& state:jr::follow(jobs,{in.submission.identity,accepted.owner}))last=wire_name(state.state);
+  require(last=="complete");
+  std::string output;jr::CopyResultInput copy;copy.identity=in.submission.identity;copy.owner=accepted.owner;copy.parallel=16;
+  copy.destination=[&](const std::uint8_t* data,std::size_t n){output.append(reinterpret_cast<const char*>(data),n);};
+  require(jr::copy_result(jobs,copy).written==21 && output=="portable model result");
 #endif
-  std::cout<<"model lookup refusal cancellation validation passed\n";return 0;
+  std::cout<<"model lookup refusal cancellation passed\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -21,27 +19,25 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type agentConnectionBatchMember struct {
-	party   setup.AgentParty
-	program string
-	verify  func(context.Context, string, string) error
-}
-
 // ownedAgentConnectionUpdates uses the existing configuration owners' positive
 // inventory. Every foreign row stays with its current configuration owner.
-func ownedAgentConnectionUpdates(ctx context.Context, p *servicePanel, only ...setup.AgentParty) ([]agentConnectionBatchMember, error) {
+func ownedAgentConnectionUpdates(ctx context.Context, p *servicePanel, only ...setup.AgentParty) error {
 	pruneMovedAgentImages(ctx, func(party setup.AgentParty) (applications.AgentUpdateResult, error) {
 		return findRetainedAgentUpdateResult(ctx, party)
 	})
+	for _, party := range agentHelperParties() {
+		if agentConnectionPartySelected(party.party, only) {
+			setup.RetireInstalledAgentCopy(ctx, panelMachine(), party.party)
+		}
+	}
 	return ownedAgentConnectionUpdatesWith(ctx, p, func(ctx context.Context, party setup.AgentParty) (string, string) {
 		return setup.EnrolledAgentImageUpdate(ctx, panelMachine(), party)
 	}, only...)
 }
 
-func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, currency func(context.Context, setup.AgentParty) (string, string), only ...setup.AgentParty) ([]agentConnectionBatchMember, error) {
-	var members []agentConnectionBatchMember
+func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, currency func(context.Context, setup.AgentParty) (string, string), only ...setup.AgentParty) error {
 	var failures []error
-	for _, party := range agentHelperParties {
+	for _, party := range agentHelperParties() {
 		if !agentConnectionPartySelected(party.party, only) {
 			continue
 		}
@@ -55,34 +51,13 @@ func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, curre
 			failures = append(failures, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("%s connection image unavailable", party.name)))
 			continue
 		}
-		if state != "update" {
-			continue
+		if state == "update" {
+			// The helper is a copy an earlier install left in agent-integrations.
+			// It keeps its enrollment until the installed helper holds it.
+			noteAgentConnectionSkip(party.name, state, "its helper copy from an earlier install stays until the installed OpenAbstractions for "+party.name+" package holds its connection")
 		}
-		image, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party.party)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		program, key := image.Program(), image.FileKey()
-		if err := image.Close(); err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		// This update changes only the native-owned image. Its current
-		// enrollment receipt supplies custody; vendor configuration is not read.
-		members = append(members, agentConnectionBatchMember{party: party.party, program: program, verify: func(ctx context.Context, path, fileKey string) error {
-			current, err := setup.HoldEnrolledAgentImage(ctx, panelMachine(), party.party)
-			if err != nil {
-				return err
-			}
-			defer current.Close()
-			if current.Program() != program || current.FileKey() != key || path != program || fileKey != key {
-				return setup.AgentStop(setup.ErrAgentStopChanged, fmt.Errorf("%s native integration custody changed", party.name))
-			}
-			return current.Check(ctx)
-		}})
 	}
-	return members, errors.Join(failures...)
+	return errors.Join(failures...)
 }
 
 func agentConnectionPartySelected(party setup.AgentParty, only []setup.AgentParty) bool {
@@ -121,7 +96,7 @@ func recordAgentConnectionRetry(ctx context.Context, err error, find func(setup.
 	var intents []string
 	if reason != "" {
 		seen := map[string]bool{}
-		for _, party := range agentHelperParties {
+		for _, party := range agentHelperParties() {
 			found := find(party.party)
 			if found.Outcome == applications.OutcomeApplied && found.Reason == "update_ready" && found.Intent != "" && !seen[found.Intent] {
 				seen[found.Intent] = true
@@ -142,7 +117,6 @@ const (
 	agentStopInUse   = "a connector file is in use by another program"
 	agentStopCheck   = "the new connector failed its check"
 	agentStopSave    = "OpenAbstractions could not save the update"
-	agentStopReview  = "the prepared connector needs a new review"
 	agentStopChanged = "a connection changed since the question"
 	agentStopOther   = "it could not finish"
 )
@@ -158,11 +132,9 @@ func agentConnectionRetryReason(ctx context.Context, err error) string {
 	switch {
 	case err == nil, ctx.Err() != nil, errors.As(err, &pending), errors.Is(err, setup.ErrAgentUpdateRestartRequired):
 		return ""
-	case errors.Is(err, setup.ErrAgentUpdateResumeProofRequired):
-		return agentStopReview
 	case errors.Is(err, windows.ERROR_SHARING_VIOLATION), errors.Is(err, windows.ERROR_LOCK_VIOLATION), errors.Is(err, windows.STATUS_SHARING_VIOLATION), errors.Is(err, windows.ERROR_ACCESS_DENIED), errors.Is(err, windows.STATUS_ACCESS_DENIED):
 		return agentStopInUse
-	case errors.Is(err, setup.ErrAgentUpdateDirectoriesDiffer), errors.As(err, &pathErr), errors.As(err, &linkErr), errors.As(err, &syscallErr):
+	case errors.As(err, &pathErr), errors.As(err, &linkErr), errors.As(err, &syscallErr):
 		return agentStopSave
 	case errors.Is(err, setup.ErrAgentStopCheck):
 		return agentStopCheck
@@ -172,34 +144,6 @@ func agentConnectionRetryReason(ctx context.Context, err error) string {
 		return agentStopSave
 	}
 	return agentStopOther
-}
-
-// agentPublicationStops remembers the last publication stop this process
-// logged, so the 10 s retries log "restart required" once per update and
-// again only when the stop changes.
-var agentPublicationStops struct {
-	sync.Mutex
-	last string
-}
-
-// agentPublicationStopChanged reports whether key differs from the last stop
-// logged. An empty key records a publication and resets the memory.
-func agentPublicationStopChanged(key string) bool {
-	agentPublicationStops.Lock()
-	defer agentPublicationStops.Unlock()
-	changed := key != "" && key != agentPublicationStops.last
-	agentPublicationStops.last = key
-	return changed
-}
-
-func agentPublicationStopKey(stages []*agentConnectionBatchStage, fields map[string]string) string {
-	parts := []string{fields["connection.hosts"], fields["reason"]}
-	for _, stage := range stages {
-		if stage != nil {
-			parts = append(parts, stage.program)
-		}
-	}
-	return strings.Join(parts, "\x00")
 }
 
 // agentManualUpdateFinished reports a Panel Update that left nothing pending.
@@ -222,113 +166,24 @@ func runAgentConnectionUpdateBatchWithResult(ctx context.Context, only setup.Age
 	ready := func(applications.AgentUpdateResult) error { return nil }
 	complete := func(result applications.AgentUpdateResult) error { return postAgentConnectionCompletion(ctx, result) }
 	return runAgentConnectionUpdateBatchOwned(ctx, only, report, request, agentConnectionBatchOperations{
-		find: api.FindAgentUpdate, prepare: func(request applications.AgentUpdateRequest) (applications.AgentUpdateResult, error) {
-			result, err := api.PrepareAgentUpdate(request)
-			if fields := agentConnectionPrepareRefusalFields(request, result, err); fields != nil {
-				p.logAction(ctx, "connection.update_refused", fields)
-			}
-			return result, err
-		}, commit: api.CommitAgentUpdate, ready: ready, complete: complete, answer: awaitPanelQuestionAnswer,
-		inventory: func(ctx context.Context, parties ...setup.AgentParty) ([]agentConnectionBatchMember, error) {
+		find: api.FindAgentUpdate, commit: api.CommitAgentUpdate, ready: ready, complete: complete,
+		inventory: func(ctx context.Context, parties ...setup.AgentParty) error {
 			return ownedAgentConnectionUpdates(ctx, p, parties...)
 		},
-		stage: func(ctx context.Context, m agentConnectionBatchMember) (*agentConnectionBatchStage, error) {
-			s, err := setup.StageAgentUpdate(ctx, panelMachine(), m.party, m.program, m.verify)
-			if err != nil {
-				return nil, err
-			}
-			return &agentConnectionBatchStage{native: s, previous: s.PreviousEnrollment(), source: s.Source.Program(), program: s.Image.Program(), resume: s.ResumeRequired, confirm: s.ConfirmResume, close: s.Close, discard: s.Discard}, nil
-		},
-		publish: func(ctx context.Context, stages []*agentConnectionBatchStage) error {
-			native := make([]*setup.StagedAgentUpdate, len(stages))
-			for i, s := range stages {
-				native[i] = s.native
-			}
-			err := setup.PublishAgentUpdates(ctx, native)
-			if err != nil {
-				fields := agentConnectionPublicationStopFields(stages, err)
-				if agentPublicationStopChanged(agentPublicationStopKey(stages, fields)) {
-					p.logAction(ctx, "connection.update_publication_stopped", fields)
-				}
-			} else {
-				agentPublicationStopChanged("")
-			}
-			return err
+		settle: func(ctx context.Context, retained applications.AgentUpdateResult) error {
+			return settleRetainedAgentUpdate(ctx, api, retained)
 		},
 	})
 }
 
-// agentConnectionPrepareRefusalFields names a Prepare that asked no question,
-// for the Panel log; nil for a question, a kept decline or a review. The R14
-// refusals left no trace anywhere a person or agent could read.
-func agentConnectionPrepareRefusalFields(request applications.AgentUpdateRequest, result applications.AgentUpdateResult, err error) map[string]string {
-	if err == nil && result.Outcome == applications.OutcomeApplied && result.Intent != "" {
-		return nil
-	}
-	var members []string
-	for _, m := range request.Members {
-		members = append(members, m.Application)
-	}
-	fields := map[string]string{"connection.members": strings.Join(members, ","), "outcome": result.Outcome.String(), "reason": result.Reason}
-	if err != nil {
-		fields["outcome"], fields["error"] = "error", err.Error()
-	}
-	return fields
-}
-
-func agentConnectionPublicationStopFields(stages []*agentConnectionBatchStage, err error) map[string]string {
-	reason := "other"
-	switch {
-	case errors.Is(err, setup.ErrAgentUpdateRestartRequired):
-		reason = "restart_required"
-	case errors.Is(err, setup.ErrAgentUpdateResumeProofRequired):
-		reason = "resume_proof_required"
-	case errors.Is(err, setup.ErrAgentUpdateDirectoriesDiffer):
-		reason = "directories_differ"
-	}
-	seen := map[setup.AgentParty]bool{}
-	unknown := false
-	for _, stage := range stages {
-		matched := false
-		if stage != nil {
-			for _, party := range agentHelperParties {
-				if stage.previous.Application == "oa-"+string(party.party)+"-integration" {
-					seen[party.party], matched = true, true
-					break
-				}
-			}
-		}
-		unknown = unknown || !matched
-	}
-	var parties []string
-	for _, party := range agentHelperParties {
-		if seen[party.party] {
-			parties = append(parties, string(party.party))
-		}
-	}
-	if unknown || len(parties) == 0 {
-		parties = append(parties, "other")
-	}
-	return map[string]string{"connection.hosts": strings.Join(parties, ","), "reason": reason}
-}
-
-type agentConnectionBatchStage struct {
-	native          *setup.StagedAgentUpdate
-	previous        setup.AgentEnrollmentCapture
-	source, program string
-	resume          bool
-	confirm         func(string, string) error
-	close, discard  func() error
-}
-
 type agentConnectionBatchOperations struct {
-	find, prepare   func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error)
+	find            func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error)
 	commit          func(string) (applications.AgentUpdateResult, error)
-	inventory       func(context.Context, ...setup.AgentParty) ([]agentConnectionBatchMember, error)
-	stage           func(context.Context, agentConnectionBatchMember) (*agentConnectionBatchStage, error)
-	publish         func(context.Context, []*agentConnectionBatchStage) error
+	inventory       func(context.Context, ...setup.AgentParty) error
 	ready, complete func(applications.AgentUpdateResult) error
-	answer          agentUpdateAnswer
+	// settle ends a retained update this program no longer publishes: one
+	// that an earlier install left staged. Nil keeps such an update preserved.
+	settle func(context.Context, applications.AgentUpdateResult) error
 }
 
 // agentConnectionUpdateWait is a service-owned update that waits, as for a
@@ -337,11 +192,17 @@ type agentConnectionBatchOperations struct {
 type agentConnectionUpdateWait struct {
 	intent  string
 	parties []setup.AgentParty
+	cause   error
 }
 
 func (e *agentConnectionUpdateWait) Error() string {
+	if e.cause != nil {
+		return "connection update " + e.intent + " waits: " + e.cause.Error()
+	}
 	return "connection update " + e.intent + " waits for a file in use"
 }
+
+func (e *agentConnectionUpdateWait) Unwrap() error { return e.cause }
 
 // agentConnectionWaitLines keeps the waits already logged: one line per
 // update and cause.
@@ -375,7 +236,7 @@ func runAgentConnectionUpdateBatchOwned(ctx context.Context, only setup.AgentPar
 			return false
 		}
 		if _, seen := agentConnectionWaitLines.LoadOrStore(err.Error(), true); !seen {
-			log.Printf("agent connection update: %v; the other updates go on", err)
+			slog.Warn("{cause}; the other updates go on", "component", "agent connection update", "cause", err)
 		}
 		for _, party := range w.parties {
 			held[party], waiting[party] = true, true
@@ -385,7 +246,7 @@ func runAgentConnectionUpdateBatchOwned(ctx context.Context, only setup.AgentPar
 	}
 	var declined *applications.AgentUpdateResult
 	if request.ReviewOf == "" {
-		for _, party := range agentHelperParties {
+		for _, party := range agentHelperParties() {
 			if !agentConnectionPartySelected(party.party, []setup.AgentParty{only}) || waiting[party.party] {
 				continue
 			}
@@ -422,22 +283,22 @@ func runAgentConnectionUpdateBatchOwned(ctx context.Context, only setup.AgentPar
 		}
 	}
 	for _, capture := range retained {
-		if err := runAgentConnectionUpdateMembers(ctx, nil, report, request, ops, &capture, nil); err != nil && !wait(err) {
+		if err := checkAgentConnectionMembers(ctx, nil, ops, &capture); err != nil && !wait(err) {
 			return err
 		}
 	}
 	if len(retained) == 0 && len(waits) == 0 {
-		return runAgentConnectionUpdateMembers(ctx, []setup.AgentParty{only}, report, request, ops, nil, declined)
+		return checkAgentConnectionMembers(ctx, []setup.AgentParty{only}, ops, nil)
 	}
 	var fresh []setup.AgentParty
-	for _, party := range agentHelperParties {
+	for _, party := range agentHelperParties() {
 		if agentConnectionPartySelected(party.party, []setup.AgentParty{only}) && !held[party.party] {
 			fresh = append(fresh, party.party)
 		}
 	}
 	if len(fresh) > 0 {
 		// The declined update's members are held; the fresh batch has none of them.
-		if err := runAgentConnectionUpdateMembers(ctx, fresh, report, request, ops, nil, nil); err != nil && !wait(err) {
+		if err := checkAgentConnectionMembers(ctx, fresh, ops, nil); err != nil && !wait(err) {
 
 			return err
 		}
@@ -448,173 +309,36 @@ func runAgentConnectionUpdateBatchOwned(ctx context.Context, only setup.AgentPar
 	return nil
 }
 
-// Each retained intent keeps its own captured roster and native answer. Drain
-// independent approvals through the same publication owner used by one update.
-func runAgentConnectionUpdateMembers(ctx context.Context, parties []setup.AgentParty, report func(agentHelperUpdateResult), request applications.AgentUpdateRequest, ops agentConnectionBatchOperations, retainedReady, declined *applications.AgentUpdateResult) error {
-	ready, complete := ops.ready, ops.complete
-	var err error
+// checkAgentConnectionMembers reads the connection members of parties, or
+// of a retained update's roster, through the inventory, which retires the
+// copies earlier installs left. A retained update ready for publication
+// stays preserved: its members are no longer staged by this program.
+func checkAgentConnectionMembers(ctx context.Context, parties []setup.AgentParty, ops agentConnectionBatchOperations, retainedReady *applications.AgentUpdateResult) error {
 	if retainedReady != nil {
-		parties, err = agentConnectionRetainedParties(*retainedReady)
-		if err != nil {
+		var err error
+		if parties, err = agentConnectionRetainedParties(*retainedReady); err != nil {
 			return err
 		}
 	}
-	members, err := ops.inventory(ctx, parties...)
-	if err != nil {
+	if err := ops.inventory(ctx, parties...); err != nil {
 		return err
 	}
-	if len(members) == 0 {
-		if retainedReady != nil {
+	if retainedReady != nil {
+		if ops.settle == nil {
 			return setup.AgentStop(setup.ErrAgentStopSave, errors.New("retained connection members are unavailable; preserved"))
 		}
-		return nil
-	}
-	var stages []*agentConnectionBatchStage
-	defer func() {
-		for _, s := range stages {
-			s.close()
+		if err := ops.settle(ctx, *retainedReady); err != nil {
+			return &agentConnectionUpdateWait{intent: retainedReady.Intent, parties: parties, cause: err}
 		}
-	}()
-	resume := false
-	var staged []agentConnectionBatchMember
-	for _, m := range members {
-		s, err := ops.stage(ctx, m)
-		if err == setup.ErrAgentImageCurrent {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		stages = append(stages, s)
-		staged = append(staged, m)
-		previous := s.previous
-		if request.SourceProgram == "" {
-			request.SourceProgram = s.source
-		}
-		request.Members = append(request.Members, applications.AgentUpdateMember{Application: previous.Application, ExpectedRevision: previous.Revision, StagedProgram: s.program})
-		resume = resume || s.resume
-	}
-	if len(stages) == 0 {
-		if retainedReady != nil {
-			return errors.New("retained connection publication cannot be confirmed; preserved")
-		}
-		return nil
-	}
-	if resume && request.ReviewOf == "" && retainedReady == nil {
-		var found applications.AgentUpdateResult
-		if declined != nil {
-			found = *declined
-		} else {
-			found, err = ops.find(request)
-		}
-		if err != nil {
-			return err
-		}
-		if found.Intent == "" && found.Outcome != applications.OutcomeUnknown {
-			// Only a definite "no such update" frees the copy; a transient
-			// lookup failure keeps it for the next run.
-			return setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("retained connection update lookup stopped: %s; preserved", found.Reason))
-		}
-		if found.Intent == "" {
-			// An earlier run copied the installed component and stopped before
-			// the service recorded its update (owner R14, 2026-11-09: a refused
-			// Prepare left every later Update click on this error). That copy
-			// carries no question or approval: replace it with a fresh copy and
-			// let Prepare ask the person.
-			if err := restageOrphanedAgentConnections(ctx, ops, stages, staged, request.Members); err != nil {
-				return err
-			}
-			resume = false
-		}
-		for _, s := range stages {
-			if !resume {
-				break
-			}
-			if !s.resume {
-				continue
-			}
-			matched := false
-			for _, image := range found.StagedImages {
-				if image.Application == s.previous.Application && s.confirm(image.Program, image.FileKey) == nil {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return setup.AgentStop(setup.ErrAgentStopCheck, errors.New("staged connection differs from retained native update; preserved"))
-			}
-		}
-	}
-	prepared, stopped, err := resolveAgentConnectionUpdate(request, retainedReady, ops.prepare, report)
-	if err != nil || stopped {
-		return err
-	}
-	if err := confirmAgentConnectionStageRoster(prepared, stages); err != nil {
-		return err
-	}
-	return finishAgentConnectionUpdateBatchWithResult(ctx, prepared.Intent, ops.commit, func() error { return ops.publish(ctx, stages) }, ops.answer, report, ready, complete)
-}
-
-// restageOrphanedAgentConnections discards each resumed staged copy that no
-// service-owned update names and stages its member again. The fresh copy is
-// verified against the installed component before the Prepare question.
-func restageOrphanedAgentConnections(ctx context.Context, ops agentConnectionBatchOperations, stages []*agentConnectionBatchStage, members []agentConnectionBatchMember, request []applications.AgentUpdateMember) error {
-	for i, s := range stages {
-		if !s.resume {
-			continue
-		}
-		if s.discard == nil {
-			return errors.New("existing staged connection has no service-owned update; preserved")
-		}
-		// discard closes the stage; the placeholder keeps the deferred close from repeating it.
-		stages[i] = &agentConnectionBatchStage{close: func() error { return nil }}
-		if err := s.discard(); err != nil {
-			return fmt.Errorf("existing staged connection could not be replaced: %w", err)
-		}
-		fresh, err := ops.stage(ctx, members[i])
-		if err != nil {
-			return err
-		}
-		stages[i] = fresh
-		if fresh.resume || fresh.previous.Application != s.previous.Application {
-			return errors.New("existing staged connection could not be replaced; preserved")
-		}
-		request[i] = applications.AgentUpdateMember{Application: fresh.previous.Application, ExpectedRevision: fresh.previous.Revision, StagedProgram: fresh.program}
-	}
-	return nil
-}
-
-func confirmAgentConnectionStageRoster(prepared applications.AgentUpdateResult, stages []*agentConnectionBatchStage) error {
-	if len(prepared.StagedImages) != len(stages) || len(stages) == 0 {
-		return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("connection update member roster changed; preserved"))
-	}
-	wanted := map[string]bool{}
-	for _, image := range prepared.StagedImages {
-		if wanted[image.Application] {
-			return errors.New("duplicate native connection member; preserved")
-		}
-		wanted[image.Application] = true
-	}
-	seen := map[string]bool{}
-	for _, stage := range stages {
-		name := stage.previous.Application
-		if !wanted[name] || seen[name] {
-			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("connection update member roster changed; preserved"))
-		}
-		seen[name] = true
-		if err := confirmAgentConnectionReviewStage(prepared, name, stage.confirm); err != nil {
-			return err
+		if _, logged := agentConnectionSettledLines.LoadOrStore(retainedReady.Intent, true); !logged {
+			slog.Info("the update {intent} an earlier install left staged is settled; {parties} keep their current helper, connection and permissions", "component", "agent connection update", "intent", retainedReady.Intent, "parties", parties)
 		}
 	}
 	return nil
 }
 
-func resolveAgentConnectionUpdate(request applications.AgentUpdateRequest, retained *applications.AgentUpdateResult, prepare func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error), report func(agentHelperUpdateResult)) (applications.AgentUpdateResult, bool, error) {
-	if retained != nil {
-		return *retained, false, nil
-	}
-	return prepareAgentConnectionUpdate(request, prepare, report)
-}
+// agentConnectionSettledLines keeps the settled updates already logged.
+var agentConnectionSettledLines sync.Map
 
 func agentConnectionRetainedParties(prepared applications.AgentUpdateResult) ([]setup.AgentParty, error) {
 	var parties []setup.AgentParty
@@ -622,7 +346,7 @@ func agentConnectionRetainedParties(prepared applications.AgentUpdateResult) ([]
 	for _, image := range prepared.StagedImages {
 		base := nativecli.AgentApplicationBase(image.Application)
 		matched := false
-		for _, party := range agentHelperParties {
+		for _, party := range agentHelperParties() {
 			if base != "oa-"+string(party.party)+"-integration" {
 				continue
 			}
@@ -640,32 +364,6 @@ func agentConnectionRetainedParties(prepared applications.AgentUpdateResult) ([]
 		return nil, setup.AgentStop(setup.ErrAgentStopSave, errors.New("retained connection members unavailable; preserved"))
 	}
 	return parties, nil
-}
-
-func confirmAgentConnectionReviewStage(prepared applications.AgentUpdateResult, application string, confirm func(string, string) error) error {
-	for _, image := range prepared.StagedImages {
-		if image.Application == application && confirm(image.Program, image.FileKey) == nil {
-			return nil
-		}
-	}
-	return setup.AgentStop(setup.ErrAgentStopCheck, errors.New("review staging differs from the native question capture; preserved"))
-}
-
-func prepareAgentConnectionUpdate(request applications.AgentUpdateRequest, prepare func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error), report func(agentHelperUpdateResult)) (applications.AgentUpdateResult, bool, error) {
-	prepared, err := prepare(request)
-	if err != nil {
-		return prepared, true, err
-	}
-	if prepared.Outcome == applications.OutcomeApplied && prepared.Reason == "not_now" {
-		if report != nil {
-			report(agentConnectionBatchProjection(prepared, "not_now", false))
-		}
-		return prepared, true, nil
-	}
-	if prepared.Outcome != applications.OutcomeApplied || prepared.Intent == "" {
-		return prepared, true, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("native connection update refused: %s", prepared.Reason))
-	}
-	return prepared, false, nil
 }
 
 // A button observes the same retained service intent as login. Pending and
@@ -725,7 +423,7 @@ func agentConnectionBatchProjection(result applications.AgentUpdateResult, outco
 // intent before enrollment-gated inventory; only Commit can establish updated.
 func resumeAgentConnectionUpdates(find func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error), commit func(string) (applications.AgentUpdateResult, error), ready ...func(applications.AgentUpdateResult) error) error {
 	seen := map[string]bool{}
-	for _, party := range agentHelperParties {
+	for _, party := range agentHelperParties() {
 		found, err := find(applications.AgentUpdateRequest{Members: []applications.AgentUpdateMember{{Application: "oa-" + string(party.party) + "-integration"}}})
 		if err != nil {
 			return err
@@ -911,5 +609,5 @@ func noteAgentConnectionSkip(name, state, why string) {
 	if _, seen := agentConnectionSkips.LoadOrStore(name+"|"+state, true); seen {
 		return
 	}
-	log.Printf("agent connection update: %s skipped: %s", name, why)
+	slog.Info("{app} skipped: {why}", "component", "agent connection update", "app", name, "why", why)
 }

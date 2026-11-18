@@ -1,0 +1,161 @@
+{
+  "registration": {
+    "key": "{tools_json}\\engines\\llamacpp\\llamacpp-provider.exe",
+    "spec": {
+      "program": "{tools_json}\\engines\\llamacpp\\llamacpp-provider.exe",
+      "providers": [
+        {
+          "name": "modelhost",
+          "arguments": [
+            "serve",
+            "--endpoint",
+            "{endpoint}",
+            "--runtime-program",
+            "{runtime_json}",
+            "--key-wrap",
+            "credentials-v1"
+          ],
+          "endpoint": "modelhost",
+          "services": [
+            "abstraction.inference/chat@1",
+            "abstraction.inference/preload@1",
+            "abstraction.inference/embed@1"
+          ],
+          "guarantees": [
+            "abstraction.inference/local-only@1"
+          ],
+          "activation": "on_demand",
+          "resources": [
+            "card:0"
+          ],
+          "models": [
+            {
+              "modality": "chat",
+              "model": "smollm2-135m"
+            }
+          ],
+          "required_extensions": [],
+          "engines": [
+            {
+              "id": "llamacpp",
+              "name": "llama.cpp"
+            }
+          ],
+          "recipes": [
+            {
+              "model": "smollm2-135m",
+              "engine": "llamacpp",
+              "modalities": [
+                "chat"
+              ],
+              "objects": [
+                {
+                  "role": "model",
+                  "digest": "",
+                  "store": "lmstudio",
+                  "object": "sha256:d7edb37d0110c32bb401aaf205811768dcccfccd7d7fd4dab10a335974507e2e"
+                }
+              ]
+            }
+          ],
+          "config_keys": [
+            "model_context",
+            "prompt_cache_persist",
+            "prompt_cache_max_use",
+            "prompt_cache_clear"
+          ]
+        }
+      ],
+      "servers": [],
+      "remotes": [],
+      "applications": []
+    },
+    "revision": "261cf0893238476d6d91ce69928b097c6d8bcffabc6129e2",
+    "epoch": "de9f941d1326fc20f19bbcc8c161bc38c2fefb906ea515c0",
+    "source": "installation",
+    "product_name": "",
+    "state": "enabled",
+    "identity_evidence": "program",
+    "reason": "",
+    "applications": [],
+    "described": [],
+    "accepted": "2026-12-28T20:26:41.010648Z",
+    "verification": "unverified",
+    "verification_reason": "identity:unverified",
+    "verified": "2026-12-28T20:51:21.816960Z"
+  },
+  "image": {
+    "program": "{tools_json}\\engines\\llamacpp\\llamacpp-provider.exe",
+    "file_key": "0000000000000000-00000000000000000000000000000000",
+    "code": {
+      "Subject": "",
+      "Issuer": "",
+      "Trusted": false,
+      "Status": "no signature",
+      "Catalog": false,
+      "Description": "",
+      "OriginalName": "",
+      "Organization": "",
+      "CommonName": "",
+      "Country": "",
+      "SerialNumber": "",
+      "Jurisdiction": "",
+      "State": "",
+      "Locality": "",
+      "Product": "",
+      "TeamAnchored": false,
+      "DevKeyID": "",
+      "DevPublisher": "",
+      "DevMachine": false,
+      "TeamID": "",
+      "SharedInterpreter": false,
+      "RunsForeignCode": false,
+      "ForeignCode": ""
+    },
+    "proof": 3,
+    "image_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "declared_by": "installation",
+  "compatibility": [
+    {
+      "version": 2,
+      "generation": "7aac978d43986912777a5f06d17d87a0bcbca835567bc35c1baae9f4c96049f8",
+      "declaration": {
+        "name": "modelhost",
+        "program": "{tools_json}\\engines\\llamacpp\\llamacpp-provider.exe",
+        "arguments": [
+          "serve",
+          "--endpoint",
+          "{endpoint}"
+        ],
+        "endpoint": "modelhost",
+        "transport": "oa-native@1",
+        "contracts": [
+          "abstraction.inference/chat@1",
+          "abstraction.inference/preload@1",
+          "abstraction.inference/embed@1"
+        ],
+        "guarantees": [
+          "abstraction.inference/local-only@1"
+        ],
+        "resources": [
+          "card:0"
+        ],
+        "activation": "on_demand"
+      },
+      "declared_by": "installation",
+      "declared_unix_ms": 0
+    }
+  ],
+  "input_digest": "7ed858499a7ffe01a3255d9a2164f958b39c18b89c24b3c37fbbdfeaea533cd1",
+  "facet_sources": [
+    {
+      "facet": {
+        "Kind": "provider",
+        "Name": "modelhost"
+      },
+      "source": "installation",
+      "digest": "04a9681e9cf4e3bbd585b72571c65b39fdf225a610de3de7c0ba854a1366bf7e"
+    }
+  ]
+}

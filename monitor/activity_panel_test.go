@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"path/filepath"
@@ -24,9 +26,9 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 	code, digest := "7f3a9c2e5b1d4e6f8a0b", "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	about := map[string]string{"content.replace": "output:image/" + digest, "opencode.project.edit": folder, asks.BoxFolderChangeKey: folder, "download.reach": "huggingface.co",
 		asks.FirstUseKey: program, asks.SelfRegisteredKey: program, asks.SelfRegisteredNoRequestsKey: program, asks.SystemSecurityLogKey: code, asks.TypedPermissionKey: program,
-		asks.ApplicationCommandOnceKey: program, asks.AgentEnrollmentKey: program, asks.AgentUpdateKey: code, asks.SetupModelsKey: code, asks.RightsChangeKey: code, asks.MessagesFullToolsKey: code}
+		asks.ApplicationCommandOnceKey: program, asks.AgentEnrollmentKey: program, asks.AgentUpdateKey: code, asks.SetupModelsKey: code, asks.RightsChangeKey: code, asks.MessagesFullToolsKey: code, asks.ConnectKey: program, asks.CredentialsFileStoreKey: program}
 	title := map[string]string{
-		asks.PairingKey:                  "Pair these computers? Check code " + code,
+		asks.PairingKey:                  "Pair these PCs? Check code " + code,
 		asks.PairedRunModelsKey:          "Run models on studio-pc too?",
 		"content.replace":                "coder.exe requests a one-time replacement of output:image/" + digest + " with " + digest + ". Request " + code + " expires 10:00.",
 		"rights.register":                "coder.exe wants to: abstraction.storage/content.write on output:image, abstraction.model/lookup on hf",
@@ -45,7 +47,9 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 		asks.ProgramReviewKey:            "Review updated programs? " + program + " " + digest,
 		asks.RightsChangeKey:             "Let the command line give coder permission to download files? Program " + program + ". Action abstraction.job/acceptance.submit. Resource job:download. Request " + code + " expires 10:00.",
 		asks.EngineInstallKey:            "Install the Coder engine from Coder Labs? Request " + code + " expires 10:00.",
-		asks.MessagesFullToolsKey:        "Let Codex's messages (chat 'Refactor build') use all of Claude's tools in this conversation (chat 'Release notes')? Request " + code + " expires 10:00.",
+		asks.MessagesFullToolsKey:        "Let Codex's messages (chat 'Refactor build') use all of Claude's tools in this chat (chat 'Release notes')? Request " + code + " expires 10:00.",
+		asks.ConnectKey:                  "Let Coder use OpenAbstractions? Coder will be able to: use AI models. In Coder's words: writes code. You can turn it off on the Apps page in OpenAbstractions.",
+		asks.CredentialsFileStoreKey:     "coder.exe wants to keep a key. No secret store answers on this PC. Keep keys in a file only your account can read?",
 	}
 	keys := []string{asks.TypedPermissionKey, "unknown.question"}
 	for _, q := range asks.Questions {
@@ -53,7 +57,7 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 	}
 	names := newProgramTitler(nil)
 	for _, key := range keys {
-		e := answerEvent(askclient.AnswerContent{Answer: askclient.AnswerEntry{ID: "q", Kind: askclient.AnswerKindQuestion, Key: key, Asker: "coder.exe", About: about[key],
+		e := answerEvent(asksapi.AnswerContent{Answer: asksapi.AnswerEntry{ID: "q", Kind: asksapi.AnswerKindQuestion, Key: key, Asker: "coder.exe", About: about[key],
 			Title: title[key] + " " + folder, Option: "allow", Label: "allow", AnsweredBy: askclient.AnswererOperator, AnsweredMs: 1}}, names)
 		for _, shown := range []string{e.App, e.What, e.Result} {
 			for _, s := range shapes {
@@ -70,17 +74,17 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 		}
 	}
 	for key, want := range map[string]string{"opencode.project.edit": "Asked to change files in site", asks.BoxFolderChangeKey: "Asked to change files in site", "content.replace": "Asked to replace stored content once",
-		"download.reach": "Asked to fetch from huggingface.co", "rights.register": "Asked for permissions", asks.PairingKey: "Asked to pair computers", asks.PairedRunModelsKey: "Asked to run models on a paired computer", "unknown.question": "Asked a question",
-		asks.ApplicationCommandOnceKey: "Asked a question", asks.AgentEnrollmentKey: "Asked a question", asks.AgentUpdateKey: "Asked a question", asks.SetupModelsKey: "Asked a question", asks.ProgramReviewKey: "Asked to review updated programs", asks.RightsChangeKey: "Asked to change permissions", asks.MessagesFullToolsKey: "Asked for full tool use in one conversation", asks.EngineInstallKey: "Asked to install an engine"} {
-		if got := answerEvent(askclient.AnswerContent{Answer: askclient.AnswerEntry{Key: key, Asker: "coder.exe", About: about[key], Title: title[key], Option: "once", AnsweredBy: askclient.AnswererOperator}}, names).What; got != want {
+		"download.reach": "Asked to fetch from huggingface.co", "rights.register": "Asked for permissions", asks.PairingKey: "Asked to pair PCs", asks.PairedRunModelsKey: "Asked to run models on a paired PC", "unknown.question": "Asked a question",
+		asks.ApplicationCommandOnceKey: "Asked a question", asks.AgentEnrollmentKey: "Asked a question", asks.AgentUpdateKey: "Asked a question", asks.SetupModelsKey: "Asked a question", asks.ProgramReviewKey: "Asked to review updated programs", asks.RightsChangeKey: "Asked to change permissions", asks.MessagesFullToolsKey: "Asked for full tool use in one chat", asks.CredentialsFileStoreKey: "Asked to keep keys in a file", asks.EngineInstallKey: "Asked to install an engine"} {
+		if got := answerEvent(asksapi.AnswerContent{Answer: asksapi.AnswerEntry{Key: key, Asker: "coder.exe", About: about[key], Title: title[key], Option: "once", AnsweredBy: askclient.AnswererOperator}}, names).What; got != want {
 			t.Errorf("%s: %q, want %q", key, got, want)
 		}
 	}
 }
 
 type answerAuditFake struct {
-	page     askclient.AnswerEntryPage
-	contents map[string]*askclient.CatalogueContent
+	page     asksapi.AnswerEntryPage
+	contents map[string]*asksapi.CatalogueContent
 	err      error
 	cursors  []string
 }
@@ -98,11 +102,11 @@ func TestCatalogueSummaryRejectsUnsafeDisplaySlots(t *testing.T) {
 	}
 }
 
-func (f *answerAuditFake) ListAnswerContentsContext(_ context.Context, cursor string, limit int64) (askclient.AnswerContentPage, error) {
+func (f *answerAuditFake) ListAnswerContentsContext(_ context.Context, cursor string, limit int64) (asksapi.AnswerContentPage, error) {
 	f.cursors = append(f.cursors, cursor)
-	page := askclient.AnswerContentPage{Outcome: f.page.Outcome, Next: f.page.Next, Complete: f.page.Complete, CompleteSinceMs: f.page.CompleteSinceMs}
+	page := asksapi.AnswerContentPage{Outcome: f.page.Outcome, Next: f.page.Next, Complete: f.page.Complete, CompleteSinceMs: f.page.CompleteSinceMs}
 	for _, answer := range f.page.Answers {
-		page.Answers = append(page.Answers, askclient.AnswerContent{Answer: answer, Content: f.contents[answer.ID]})
+		page.Answers = append(page.Answers, asksapi.AnswerContent{Answer: answer, Content: f.contents[answer.ID]})
 	}
 	return page, f.err
 }
@@ -156,8 +160,8 @@ func TestActivityCurrentIPCAuditNamesEachAppAndOnlyProvenAnswerers(t *testing.T)
 		}
 	}
 	for _, option := range []string{"keep", "not_now"} {
-		registration, _, err := book.AskApplicationFrom("runtime-scope", "OpenAbstractions", "self-registration-"+option, asks.SelfRegisteredKey,
-			map[string]string{"program": appB, "title": "Viewer", "requests": "Ask you questions", "purposes": "Ask you questions: To check with you"}, listen.Seen{}, asks.Publisher{})
+		registration, _, err := book.AskApplicationFrom("runtime-scope", "OpenAbstractions", "self-registration-"+option, asks.ConnectKey,
+			map[string]string{"program": appB, "title": "Viewer", "name": "viewer", "requests": "Ask you questions", "purposes": "Ask you questions: To check with you"}, listen.Seen{}, asks.Publisher{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,11 +204,11 @@ func TestActivityWordsAnswersAndStartsFromTheirOwners(t *testing.T) {
 		{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "comfyui", Program: comfy, Title: "ComfyUI"}},
 		{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "opencode", Program: opencode, Title: "OpenCode"}},
 	}}}
-	answers := &answerAuditFake{page: askclient.AnswerEntryPage{Outcome: askclient.OperatorPageOutcomePage, Next: "owner-cursor", Answers: []askclient.AnswerEntry{
-		{ID: "c1", Kind: askclient.AnswerKindChoice, Asker: "ComfyUI.exe", AskerProgram: comfy, Title: "Which model?", Option: "small", Label: "Small", AnsweredBy: askclient.AnswererResponder, Answerer: opencode, AnsweredMs: 5000},
-		{ID: "q1", Kind: askclient.AnswerKindQuestion, Key: asks.SelfRegisteredKey, Asker: "openabstractions", About: stray, Title: "Changed catalogue wording", Option: "keep", Label: "keep", AnsweredBy: askclient.AnswererOperator, AnsweredMs: 4000},
-		{ID: "q2", Kind: askclient.AnswerKindQuestion, Key: asks.FirstUseKey, Asker: "openabstractions", About: comfy, Title: "Changed permission wording", Option: "refuse", Label: "refuse", AnsweredBy: askclient.AnswererOperator, AnsweredMs: 3000},
-		{ID: "q3", Kind: askclient.AnswerKindQuestion, Key: asks.SystemSecurityLogKey, Asker: "opencode.exe", AskerProgram: opencode, Title: "opencode.exe wants to read one page of the Windows Security log. Windows asks for administrator approval next. Request 4F2A expires 10:00.", Option: "once", Label: "once", AnsweredBy: askclient.AnswererOperator, AnsweredMs: 2000},
+	answers := &answerAuditFake{page: asksapi.AnswerEntryPage{Outcome: askclient.OperatorPageOutcomePage, Next: "owner-cursor", Answers: []asksapi.AnswerEntry{
+		{ID: "c1", Kind: asksapi.AnswerKindChoice, Asker: "ComfyUI.exe", AskerProgram: comfy, Title: "Which model?", Option: "small", Label: "Small", AnsweredBy: askclient.AnswererResponder, Answerer: opencode, AnsweredMs: 5000},
+		{ID: "q1", Kind: asksapi.AnswerKindQuestion, Key: asks.SelfRegisteredKey, Asker: "openabstractions", About: stray, Title: "Changed catalogue wording", Option: "keep", Label: "keep", AnsweredBy: askclient.AnswererOperator, AnsweredMs: 4000},
+		{ID: "q2", Kind: asksapi.AnswerKindQuestion, Key: asks.FirstUseKey, Asker: "openabstractions", About: comfy, Title: "Changed permission wording", Option: "refuse", Label: "refuse", AnsweredBy: askclient.AnswererOperator, AnsweredMs: 3000},
+		{ID: "q3", Kind: asksapi.AnswerKindQuestion, Key: asks.SystemSecurityLogKey, Asker: "opencode.exe", AskerProgram: opencode, Title: "opencode.exe wants to read one page of the Windows Security log. Windows asks for administrator approval next. Request 4F2A expires 10:00.", Option: "once", Label: "once", AnsweredBy: askclient.AnswererOperator, AnsweredMs: 2000},
 	}}}
 	permission, err := asks.NewPermissionRequest(askclient.PermissionTarget{Account: "account", Program: comfy, Action: asks.PermissionContentWrite, Resource: "output:image"})
 	if err != nil {
@@ -213,7 +217,7 @@ func TestActivityWordsAnswersAndStartsFromTheirOwners(t *testing.T) {
 	if len(permission.Targets) != 2 {
 		t.Fatal("paired history fixture must retain both canonical targets", permission)
 	}
-	answers.contents = map[string]*askclient.CatalogueContent{
+	answers.contents = map[string]*asksapi.CatalogueContent{
 		"q1": {Slots: map[string]string{"program": stray, "title": "Stray"}},
 		"q2": {Slots: map[string]string{}, Permission: &permission},
 	}
@@ -268,7 +272,7 @@ func TestActivityWordsAnswersAndStartsFromTheirOwners(t *testing.T) {
 	}
 
 	// An owner's refusal passes through with no events.
-	answers.page = askclient.AnswerEntryPage{Outcome: askclient.OperatorPageOutcomeForbidden}
+	answers.page = asksapi.AnswerEntryPage{Outcome: askclient.OperatorPageOutcomeForbidden}
 	r = panelRequest(t, panel, "/activity/answers", nil)
 	if refused := decodePanel[activityPage](t, r.Code, r.Body.Bytes()); refused.Outcome != "forbidden" || len(refused.Events) != 0 {
 		t.Fatalf("%+v", refused)
@@ -286,7 +290,7 @@ func TestActivityWordsAnswersAndStartsFromTheirOwners(t *testing.T) {
 
 func TestActivityAnswersOmitAbsentAndUnknownActor(t *testing.T) {
 	for _, actor := range []askclient.Answerer{0, 99} {
-		event := answerEvent(askclient.AnswerContent{Answer: askclient.AnswerEntry{
+		event := answerEvent(asksapi.AnswerContent{Answer: asksapi.AnswerEntry{
 			ID: "original", Option: "allow", AnsweredBy: actor, Answerer: "unproven",
 		}}, nil)
 		raw, err := json.Marshal(event)
@@ -299,12 +303,12 @@ func TestActivityAnswersOmitAbsentAndUnknownActor(t *testing.T) {
 
 func TestActivityDoesNotRecoverMissingContentFromRenderedEnglish(t *testing.T) {
 	program := `C:\Apps\editor.exe`
-	for _, answer := range []askclient.AnswerEntry{
+	for _, answer := range []asksapi.AnswerEntry{
 		{Key: asks.FirstUseKey, About: program, Title: program + " wants to abstraction.model/lookup on hf"},
 		{Key: asks.SelfRegisteredKey, About: program, Title: program + " added itself to OpenAbstractions as Editor. Keep it?"},
 	} {
-		for _, content := range []*askclient.CatalogueContent{nil, {Slots: map[string]string{"program": program, "action": "abstraction.model/lookup", "resource": "hf"}}} {
-			got := answerEvent(askclient.AnswerContent{Answer: answer, Content: content}, newProgramTitler(nil))
+		for _, content := range []*asksapi.CatalogueContent{nil, {Slots: map[string]string{"program": program, "action": "abstraction.model/lookup", "resource": "hf"}}} {
+			got := answerEvent(asksapi.AnswerContent{Answer: answer, Content: content}, newProgramTitler(nil))
 			if got.What != "Asked a question" || got.Program != "" {
 				t.Fatalf("absent typed history recovered from prose or slots: %+v", got)
 			}

@@ -24,7 +24,7 @@ func TestSetupPageEnginesMatchTheScriptsFormerLists(t *testing.T) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"lemonade", "thenoise", "pytorch"}; !reflect.DeepEqual(state.Engines.Features, want) {
+	if want := []string{"lemonade", "pytorch"}; !reflect.DeepEqual(state.Engines.Features, want) {
 		t.Fatalf("feature engines %v, the script had %v", state.Engines.Features, want)
 	}
 	if want := []string{"lemonade", "pytorch"}; !reflect.DeepEqual(state.Engines.Pictures, want) {

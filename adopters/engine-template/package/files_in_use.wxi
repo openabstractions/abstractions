@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The answer to Windows Installer's files-in-use questions for a package that moves its running
+     programs aside before it writes a file (helper_aside.h). Its action library, FilesInUseDll, is
+     also the package's embedded user interface: Windows Installer calls it at full and basic UI
+     (SupportBasicUI) with the files-in-use messages only, it answers them, and Windows Installer's
+     own pages and every other message stay as they are. A double click shows no "applications
+     should be closed" message; a program that stays held fails the installation with one sentence,
+     and the rollback keeps the installed version. A quiet installation never asks.
+
+     Engine packages (package_aside.wxi), app integration packages (installer/integrations/
+     integration.wxs) and extension packages that move their programs aside (installer/apps/
+     extension.wxs) include this file; package_restart.moves_running_programs_aside checks the row. -->
+<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <UI>
+    <EmbeddedUI Id="OaFilesInUse" Name="oa-files-in-use.dll" SourceFile="$(var.FilesInUseDll)" SupportBasicUI="yes"
+                IgnoreFatalExit="yes" IgnoreError="yes" IgnoreWarning="yes" IgnoreUser="yes" IgnoreInfo="yes"
+                IgnoreResolveSource="yes" IgnoreOutOfDiskSpace="yes" IgnoreActionStart="yes" IgnoreActionData="yes"
+                IgnoreProgress="yes" IgnoreCommonData="yes" IgnoreInitialize="yes" IgnoreTerminate="yes"
+                IgnoreShowDialog="yes" IgnoreInstallStart="yes" IgnoreInstallEnd="yes" />
+  </UI>
+</Include>

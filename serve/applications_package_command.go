@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ Exit codes: 0 done, 2 misuse, 3 refused.
 // change this account's own integrations folder and need no runtime.
 func applicationsPackageCommand(args []string, output, diagnostics io.Writer) error {
 	command := "applications " + args[0]
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, applicationsPackageUsage)
 		return err
 	}
@@ -37,7 +38,7 @@ func applicationsPackageCommand(args []string, output, diagnostics io.Writer) er
 	if args[0] == "uninstall" {
 		if err := userpackage.Uninstall(args[1]); err != nil {
 			fmt.Fprintln(diagnostics, err)
-			return &exitError{exitRefused, err}
+			return &oasetup.ExitError{Code: oasetup.ExitRefused, Err: err}
 		}
 		fmt.Fprintf(output, "removed %s\n", args[1])
 		return nil
@@ -49,12 +50,12 @@ func applicationsPackageCommand(args []string, output, diagnostics io.Writer) er
 	raw, err := os.ReadFile(filepath.Join(folder, "..", "..", "..", "VERSION"))
 	if err != nil {
 		fmt.Fprintf(diagnostics, "applications install: the package's VERSION file is unreadable: %v\n", err)
-		return &exitError{exitRefused, err}
+		return &oasetup.ExitError{Code: oasetup.ExitRefused, Err: err}
 	}
 	installed, err := userpackage.Install(folder, strings.TrimSpace(string(raw)), "")
 	if err != nil {
 		fmt.Fprintln(diagnostics, err)
-		return &exitError{exitRefused, err}
+		return &oasetup.ExitError{Code: oasetup.ExitRefused, Err: err}
 	}
 	fmt.Fprintf(output, "installed %s\n", installed)
 	return nil

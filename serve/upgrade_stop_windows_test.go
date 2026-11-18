@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,14 +22,14 @@ type inertUpgradeProcess struct {
 	events                         []string
 }
 
-func (p *inertUpgradeProcess) requestClose() error {
+func (p *inertUpgradeProcess) RequestClose() error {
 	p.events = append(p.events, "request")
 	if p.cooperative {
 		p.alive = false
 	}
 	return p.closeError
 }
-func (p *inertUpgradeProcess) wait(budget time.Duration) (bool, error) {
+func (p *inertUpgradeProcess) Wait(budget time.Duration) (bool, error) {
 	if budget == 0 {
 		p.events = append(p.events, "probe")
 		return !p.alive, p.probeError
@@ -44,23 +45,23 @@ func (p *inertUpgradeProcess) wait(budget time.Duration) (bool, error) {
 	}
 	return !p.alive, p.waitError
 }
-func (p *inertUpgradeProcess) terminate() error {
+func (p *inertUpgradeProcess) Terminate() error {
 	p.events = append(p.events, "fallback")
 	if !p.unkillable {
 		p.alive = false
 	}
 	return p.terminateError
 }
-func (p *inertUpgradeProcess) close() error { p.events = append(p.events, "release"); return nil }
+func (p *inertUpgradeProcess) Close() error { p.events = append(p.events, "release"); return nil }
 
 func TestUpgradeStopCooperativeFallbackAndQuiescentRescan(t *testing.T) {
 	for _, cooperative := range []bool{true, false} {
 		p := &inertUpgradeProcess{cooperative: cooperative, alive: true}
 		calls := 0
-		err := stopUpgradeProcesses(context.Background(), nil, func([]string) ([]upgradeStopProcess, error) {
+		err := oasetup.StopUpgradeProcesses(context.Background(), nil, func([]string) ([]oasetup.UpgradeStopProcess, error) {
 			calls++
 			if calls == 1 {
-				return []upgradeStopProcess{p}, nil
+				return []oasetup.UpgradeStopProcess{p}, nil
 			}
 			return nil, nil
 		})
@@ -95,18 +96,18 @@ func TestUpgradeStopConfirmsExitAfterTerminationAccessDenied(t *testing.T) {
 		{name: "other termination error", cause: windows.ERROR_INVALID_HANDLE},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			native := &nativeUpgradeProcess{pid: 42, image: "OpenAbstractions Presenter.exe"}
+			native := &oasetup.NativeUpgradeProcess{Pid: 42, Image: "OpenAbstractions Presenter.exe"}
 			// The process can exit after the timed wait and before the native
 			// termination call returns, leaving the retained handle signaled.
 			retained := &inertUpgradeProcess{
 				alive: true, unkillable: tc.remainsAlive || tc.exitsLate, exitsOnWait: tc.exitsLate,
-				terminateError: native.problem("terminate-owned", tc.cause), probeError: tc.probeErr,
+				terminateError: native.Problem("terminate-owned", tc.cause), probeError: tc.probeErr,
 			}
 			scans := 0
-			err := stopUpgradeProcesses(context.Background(), nil, func([]string) ([]upgradeStopProcess, error) {
+			err := oasetup.StopUpgradeProcesses(context.Background(), nil, func([]string) ([]oasetup.UpgradeStopProcess, error) {
 				scans++
 				if scans == 1 {
-					return []upgradeStopProcess{retained}, nil
+					return []oasetup.UpgradeStopProcess{retained}, nil
 				}
 				return nil, nil
 			})
@@ -136,13 +137,13 @@ func TestUpgradeStopClosesLateInstanceBeforeEmptyCensus(t *testing.T) {
 	first := &inertUpgradeProcess{alive: true, cooperative: true}
 	late := &inertUpgradeProcess{alive: true, cooperative: true}
 	calls := 0
-	err := stopUpgradeProcesses(context.Background(), nil, func([]string) ([]upgradeStopProcess, error) {
+	err := oasetup.StopUpgradeProcesses(context.Background(), nil, func([]string) ([]oasetup.UpgradeStopProcess, error) {
 		calls++
 		if calls == 1 {
-			return []upgradeStopProcess{first}, nil
+			return []oasetup.UpgradeStopProcess{first}, nil
 		}
 		if calls == 2 {
-			return []upgradeStopProcess{late}, nil
+			return []oasetup.UpgradeStopProcess{late}, nil
 		}
 		return nil, nil
 	})
@@ -156,38 +157,38 @@ func TestEarlyUpgradeStopEvidenceDistinguishesAdmissionAndHeldRescans(t *testing
 	holder := holderFor(77)
 	x.alive[holder.PID] = true
 	folders := []string{testFolder}
-	report := earlyUpgradeStop{folders: len(folders)}
+	report := oasetup.EarlyUpgradeStop{Folders: len(folders)}
 	ops, events := inertUpgradeCensusOps()
-	core := upgradeCandidate{PID: 42, Name: "OpenAbstractions.exe"}
-	ops.list = func() ([]upgradeCandidate, error) { return []upgradeCandidate{core}, nil }
+	core := oasetup.UpgradeCandidate{PID: 42, Name: "OpenAbstractions.exe"}
+	ops.List = func() ([]oasetup.UpgradeCandidate, error) { return []oasetup.UpgradeCandidate{core}, nil }
 	admitted := &inertUpgradeProcess{alive: true, cooperative: true}
-	if err := holdAndStopUpgradeAdmission("machine", folders, holder, x.env,
+	if err := oasetup.HoldAndStopUpgradeAdmission("machine", folders, holder, x.env,
 		func(ctx context.Context, folders []string) error {
-			return readOnlyUpgradeCensus(ctx, folders, ops, report.admission.observe)
+			return oasetup.ReadOnlyUpgradeCensus(ctx, folders, ops, report.Admission.Observe)
 		}, func(ctx context.Context, folders []string) error {
-			return stopUpgradeProcesses(ctx, folders, func([]string) ([]upgradeStopProcess, error) {
-				report.scans++
-				if report.scans == 1 {
-					report.held.observe(upgradeCensusObservation{upgradeCandidate: core, Stage: "installed-stop-admitted"})
-					return []upgradeStopProcess{admitted}, nil
+			return oasetup.StopUpgradeProcesses(ctx, folders, func([]string) ([]oasetup.UpgradeStopProcess, error) {
+				report.Scans++
+				if report.Scans == 1 {
+					report.Held.Observe(oasetup.UpgradeCensusObservation{UpgradeCandidate: core, Stage: "installed-stop-admitted"})
+					return []oasetup.UpgradeStopProcess{admitted}, nil
 				}
-				report.held.observe(upgradeCensusObservation{upgradeCandidate: core, Stage: "unrelated-file"})
+				report.Held.Observe(oasetup.UpgradeCensusObservation{UpgradeCandidate: core, Stage: "unrelated-file"})
 				return nil, nil
 			})
 		}); err != nil {
 		t.Fatal(err)
 	}
-	report.guard, report.holderPID = earlyUpgradeGuard(x.env, "machine", folders)
-	if admitted.alive || report.guard != "active" || report.holderPID != holder.PID || report.scans != 2 ||
-		report.admission != (earlyUpgradeCensus{named: 1, admitted: 1}) ||
-		report.held != (earlyUpgradeCensus{named: 2, admitted: 1, unrelated: 1}) {
-		t.Fatalf("unexpected early-stop evidence %s", report.summary())
+	report.Guard, report.HolderPID = oasetup.EarlyUpgradeGuard(x.env, "machine", folders)
+	if admitted.alive || report.Guard != "active" || report.HolderPID != holder.PID || report.Scans != 2 ||
+		report.Admission != (oasetup.EarlyUpgradeCensus{Named: 1, Admitted: 1}) ||
+		report.Held != (oasetup.EarlyUpgradeCensus{Named: 2, Admitted: 1, Unrelated: 1}) {
+		t.Fatalf("unexpected early-stop evidence %s", report.Summary())
 	}
 	if !strings.Contains(strings.Join(*events, ","), "close:1,close:2") {
 		t.Fatalf("read-only admission retained handles: %v", *events)
 	}
 	x.alive[holder.PID] = false
-	if guard, pid := earlyUpgradeGuard(x.env, "machine", folders); guard != "inactive" || pid != holder.PID {
+	if guard, pid := oasetup.EarlyUpgradeGuard(x.env, "machine", folders); guard != "inactive" || pid != holder.PID {
 		t.Fatalf("dead holder reported %s pid %d", guard, pid)
 	}
 }
@@ -199,7 +200,7 @@ func TestUpgradeStopRetainsExclusionAndRefusesReactivation(t *testing.T) {
 	var stopped bool
 	err := holdAndStopUpgrade("user", []string{testFolder}, holder, x.env, func(ctx context.Context, folders []string) error {
 		stopped = true
-		if x.env.refusal(filepath.Join(testFolder, "tools", "openabstractionsw.exe")) == nil {
+		if x.env.Refusal(filepath.Join(testFolder, "tools", "openabstractionsw.exe")) == nil {
 			t.Fatal("activation admitted during stop")
 		}
 		if !reflect.DeepEqual(folders, []string{testFolder}) {
@@ -210,11 +211,11 @@ func TestUpgradeStopRetainsExclusionAndRefusesReactivation(t *testing.T) {
 	if !stopped || err == nil {
 		t.Fatal(stopped, err)
 	}
-	if x.env.refusal(filepath.Join(testFolder, "tools", "openabstractionsw.exe")) == nil {
+	if x.env.Refusal(filepath.Join(testFolder, "tools", "openabstractionsw.exe")) == nil {
 		t.Fatal("failed stop released exclusion")
 	}
 	stopCalls := 0
-	x.env.write = func(string, string, []byte) error { return errors.New("inert exclusion failure") }
+	x.env.Write = func(string, string, []byte) error { return errors.New("inert exclusion failure") }
 	if err := holdAndStopUpgrade("user", []string{testFolder}, holder, x.env, func(context.Context, []string) error { stopCalls++; return nil }); err == nil || stopCalls != 0 {
 		t.Fatal(err, stopCalls)
 	}
@@ -233,12 +234,12 @@ func TestUpgradeStopFailureIsReleasedByTheRollbackStart(t *testing.T) {
 	err := holdAndStopUpgrade("user", []string{testFolder}, holder, x.env, func(context.Context, []string) error {
 		return errors.New("installed OA process did not exit before file replacement")
 	})
-	if err == nil || x.env.refusal(image) == nil {
+	if err == nil || x.env.Refusal(image) == nil {
 		t.Fatalf("a failed stop must fail begin and keep the exclusion: %v", err)
 	}
 	// What `service start --related` / `--machine` does first.
-	x.env.release("user")
-	if err := x.env.refusal(image); err != nil {
+	x.env.Release("user")
+	if err := x.env.Refusal(image); err != nil {
 		t.Fatalf("the rollback start left activation refused: %v", err)
 	}
 }
@@ -246,23 +247,25 @@ func TestUpgradeStopFailureIsReleasedByTheRollbackStart(t *testing.T) {
 func TestUpgradeStopCollectsFailuresAndRefusesUnknownOrRespawningProcesses(t *testing.T) {
 	first := &inertUpgradeProcess{alive: true, unkillable: true}
 	second := &inertUpgradeProcess{alive: true, cooperative: true}
-	if err := stopUpgradeProcesses(context.Background(), nil, func([]string) ([]upgradeStopProcess, error) { return []upgradeStopProcess{first, second}, nil }); err == nil {
+	if err := oasetup.StopUpgradeProcesses(context.Background(), nil, func([]string) ([]oasetup.UpgradeStopProcess, error) {
+		return []oasetup.UpgradeStopProcess{first, second}, nil
+	}); err == nil {
 		t.Fatal("survivor accepted")
 	}
 	if first.events[len(first.events)-1] != "release" || second.events[len(second.events)-1] != "release" {
 		t.Fatal(first.events, second.events)
 	}
 	p := &inertUpgradeProcess{alive: true, waitError: errors.New("inert unknown wait")}
-	if err := stopUpgradeProcesses(context.Background(), nil, func([]string) ([]upgradeStopProcess, error) { return []upgradeStopProcess{p}, nil }); err == nil {
+	if err := oasetup.StopUpgradeProcesses(context.Background(), nil, func([]string) ([]oasetup.UpgradeStopProcess, error) { return []oasetup.UpgradeStopProcess{p}, nil }); err == nil {
 		t.Fatal("unknown wait accepted")
 	}
 	if reflect.DeepEqual(p.events, []string{"request", "wait", "fallback", "wait", "release"}) {
 		t.Fatal("unknown wait fell back")
 	}
 	count := 0
-	if err := stopUpgradeProcesses(context.Background(), nil, func([]string) ([]upgradeStopProcess, error) {
+	if err := oasetup.StopUpgradeProcesses(context.Background(), nil, func([]string) ([]oasetup.UpgradeStopProcess, error) {
 		count++
-		return []upgradeStopProcess{&inertUpgradeProcess{alive: true, cooperative: true}}, nil
+		return []oasetup.UpgradeStopProcess{&inertUpgradeProcess{alive: true, cooperative: true}}, nil
 	}); err == nil || count != 3 {
 		t.Fatal(err, count)
 	}
@@ -287,7 +290,7 @@ func TestUpgradeStopAdmitsInstalledFileIdentityAndRetainsForeignImages(t *testin
 		want    bool
 		missing bool
 	}{{image, true, false}, {foreign, false, false}, {filepath.Join(t.TempDir(), "Codex.exe"), false, true}, {filepath.Join(t.TempDir(), "openabstractions-mcp.exe"), false, true}} {
-		got, err := installedUpgradeImage(row.image, []string{root})
+		got, err := oasetup.InstalledUpgradeImage(row.image, []string{root})
 		if (row.missing && !errors.Is(err, os.ErrNotExist)) || (!row.missing && err != nil) || got != row.want {
 			t.Fatal(row.image, got, err)
 		}

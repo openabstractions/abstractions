@@ -2,8 +2,8 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,10 +29,7 @@ func TestServiceOptionsProofRefusalsAcrossConsumers(t *testing.T) {
 		{"resources", nil, resourcesCommand},
 		{"resources acquire", []string{"acquire", "ram", "1"}, resourcesCommand},
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	endpoint := unreachableEndpoint(t)
 	t.Setenv(runtimeEndpointVar, endpoint)
 	for _, command := range commands {
@@ -49,7 +46,7 @@ func TestServiceOptionsProofRefusalsAcrossConsumers(t *testing.T) {
 				var output, diagnostics bytes.Buffer
 				args := append(append([]string{}, command.args...), proof.args...)
 				err := command.run(args, &output, &diagnostics)
-				assertExit(t, err, exitUsage, command.name)
+				assertExit(t, err, oasetup.ExitUsage, command.name)
 				if output.Len() != 0 || !strings.Contains(diagnostics.String(), proof.want) || strings.Contains(diagnostics.String(), "unverified") {
 					t.Fatalf("proof refusal: output=%q diagnostics=%q err=%v", output.String(), diagnostics.String(), err)
 				}
@@ -62,14 +59,11 @@ func TestServiceOptionsProofRefusalsAcrossConsumers(t *testing.T) {
 // expectation cannot read metadata; the correct one still reaches the runtime.
 func TestServiceOptionsCredentialsVerifiedRuntime(t *testing.T) {
 	options, _ := credentialsRuntime(t)
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	wrong := filepath.Join(t.TempDir(), "different-runtime")
 	_, diagnostics, err := runCredentials(t, "", "list", "--endpoint", options.endpoint, "--runtime-program", wrong, "--json", "--timeout", "3s")
-	assertExit(t, err, exitNotResolved, "wrong runtime program")
-	if !strings.Contains(err.Error(), wrongRuntimeFirstLine) {
+	assertExit(t, err, oasetup.ExitNotResolved, "wrong runtime program")
+	if !strings.Contains(err.Error(), oasetup.WrongRuntimeFirstLine) {
 		t.Fatalf("wrong-program refusal lost: %v %s", err, diagnostics)
 	}
 	output, diagnostics, err := runCredentials(t, "", "list", "--endpoint", options.endpoint, "--runtime-program", program, "--json", "--timeout", "3s")
@@ -85,8 +79,8 @@ func TestProbeAllWrongRuntimeIsWrongRuntime(t *testing.T) {
 	options, _ := credentialsRuntime(t)
 	wrong := filepath.Join(t.TempDir(), "different-runtime")
 	_, err := runProbeCommand(t, "all", "--endpoint", options.endpoint, "--runtime-program", wrong, "--timeout", "3s")
-	exit := assertExit(t, err, exitNotResolved, "probe all wrong runtime")
-	if msg := exit.Error(); !strings.Contains(msg, wrongRuntimeFirstLine) || strings.Contains(msg, noRuntimeFirstLine) {
+	exit := assertExit(t, err, oasetup.ExitNotResolved, "probe all wrong runtime")
+	if msg := exit.Error(); !strings.Contains(msg, oasetup.WrongRuntimeFirstLine) || strings.Contains(msg, noRuntimeFirstLine) {
 		t.Fatalf("probe all wrong runtime says %q", msg)
 	}
 }

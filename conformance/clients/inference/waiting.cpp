@@ -58,21 +58,22 @@ void oa_ipc_reply_release(oa_ipc_reply* reply){delete reply;}
 }
 int failures=0;
 void check(bool ok,const char* message){if(!ok){std::cerr<<message<<'\n';failures++;}}
-void invoke(const abstraction::inference::Chat& chat,int operation){
- if(operation==0)chat.start({});
- else if(operation==1)chat.observe("op",0,1,1024,25000);
- else chat.cancel("op");
+namespace api=abstraction::inference::api;
+template<class Chat> void invoke(Chat& chat,int operation){
+ if(operation==0)chat->start({});
+ else if(operation==1)chat->observe("op",0,1,1024,25000);
+ else chat->cancel("op");
 }
-void invoke_operator(const abstraction::inference::Operator& client,int operation){
+template<class Operator> void invoke_operator(Operator& client,int operation){
  try{
   switch(operation){
-   case 0:client.hosts();break;
-   case 1:client.add_host("revision",{});break;
-   case 2:client.remove_host("revision","fixture");break;
-   case 3:client.keys();break;
-   case 4:client.issue_key("/fixture/program","");break;
-   case 5:client.revoke_key("/fixture/program");break;
-   default:client.audit(0,1);break;
+   case 0:client->hosts();break;
+   case 1:client->add_host("revision",{});break;
+   case 2:client->remove_host("revision","fixture");break;
+   case 3:client->keys();break;
+   case 4:client->issue_key("/fixture/program","");break;
+   case 5:client->revoke_key("/fixture/program");break;
+   default:client->audit(0,1);break;
   }
   check(false,"operator fixture must refuse without effect");
  }catch(const abstraction::inference::api::ServiceError& error){check(error.code=="forbidden","operator refusal mapping changed");}
@@ -112,13 +113,15 @@ int main(){try{
  try{transport.exchange_frame(std::string(17,'x'));}catch(const ipc::FrameError&){oversized=true;}
  check(oversized&&calls.empty(),"bounded call changed frame limit");
  for(int operation=0;operation<3;operation++){
-  auto expired=abstraction::inference::Chat("xpc:selected").with_deadline(ipc::Clock::now()-std::chrono::seconds(1));
+  auto past=ipc::FrameTransport("xpc:selected",ipc::kNoCallLimit,ipc::kDefaultMaxFrame).with_call_deadline(ipc::Clock::now()-std::chrono::seconds(1));
+  api::ChatClient<ipc::FrameTransport> chat_client(past);auto* expired=&chat_client;
   calls.clear();bool refused=false;
   try{invoke(expired,operation);}catch(const ipc::FrameError& error){refused=error.status==ipc::Status::Timeout;}
   check(refused&&calls.empty(),"expired inherited deadline reached transport");
  }
  for(int operation=0;operation<7;operation++){
-  auto expired=abstraction::inference::Operator("xpc:selected").with_deadline(ipc::Clock::now()-std::chrono::seconds(1));
+  auto past=ipc::FrameTransport("xpc:selected",ipc::kNoCallLimit,ipc::kDefaultMaxFrame).with_call_deadline(ipc::Clock::now()-std::chrono::seconds(1));
+  api::OperatorClient<ipc::FrameTransport> operator_client(past);auto* expired=&operator_client;
   calls.clear();bool refused=false;
   try{invoke_operator(expired,operation);}catch(const ipc::FrameError& error){refused=error.status==ipc::Status::Timeout;}
   check(refused&&calls.empty(),"expired operator deadline reached transport");

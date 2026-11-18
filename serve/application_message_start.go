@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -58,7 +59,7 @@ type applicationMessageStartRequest struct {
 	// Target is the queued question's attach context, empty for the recipe's
 	// own Context. It routes the start; consent and reservation ignore it.
 	Target string
-	// Wake is the message's wake key in a retained Codex chat's inbox. The
+	// Wake is the message's wake key in a retained chat's inbox. The
 	// launcher reserves the chat's pointer under it in the wake ledger.
 	Wake string
 	// Origin is the chain of question IDs the woken turn carries: the waking
@@ -192,7 +193,7 @@ func (d *applicationDirectory) messageStartBindingLocked(ctx context.Context, r 
 	m := marks[r.Application]
 	left, _ := json.Marshal(v)
 	right, _ := json.Marshal(r.Descriptor)
-	if !ok || string(left) != string(right) || binding != r.RegistrationBinding || m.Removing || m.Kind != "agent" || m.Agent == nil || m.Agent.State != "enrolled" || m.Agent.Activation != nil || m.Agent.Account != r.Account || m.RegistrationRevision != r.EnrollmentRevision || m.ProgramKey != r.ProgramKey || !samePrograms(v.Program, r.Program) {
+	if !ok || string(left) != string(right) || binding != r.RegistrationBinding || m.Removing || m.Kind != "agent" || m.Agent == nil || m.Agent.State != "enrolled" || m.Agent.Activation != nil || m.Agent.Account != r.Account || m.RegistrationRevision != r.EnrollmentRevision || m.ProgramKey != r.ProgramKey || !oasetup.SamePrograms(v.Program, r.Program) {
 		return errors.New("message start: registration changed")
 	}
 	return nil
@@ -207,7 +208,7 @@ func (d *applicationDirectory) recheckMessageStart(ctx context.Context, r applic
 	}
 	var image applicationAgentImage
 	v := d.currentAgentEnrollmentImage(ctx, r.Application, &image)
-	if v.Outcome != applications.OutcomePage || v.Enrollment == nil || v.Enrollment.State != applications.AgentEnrollmentStateEnrolled || v.Enrollment.Revision != r.EnrollmentRevision || image.Key != r.ProgramKey || !samePrograms(image.Program, r.Program) {
+	if v.Outcome != applications.OutcomePage || v.Enrollment == nil || v.Enrollment.State != applications.AgentEnrollmentStateEnrolled || v.Enrollment.Revision != r.EnrollmentRevision || image.Key != r.ProgramKey || !oasetup.SamePrograms(image.Program, r.Program) {
 		return errors.New("message start: image changed")
 	}
 	return nil
@@ -249,7 +250,7 @@ func (d *applicationDirectory) recheckReservedMessageStart(ctx context.Context, 
 			return err
 		}
 		for _, reservation := range state.Reservations {
-			if reservation.Account == r.Account && samePrograms(reservation.Program, r.Program) && reservation.Attempt == r.Attempt && reservation.Message == r.Message {
+			if reservation.Account == r.Account && oasetup.SamePrograms(reservation.Program, r.Program) && reservation.Attempt == r.Attempt && reservation.Message == r.Message {
 				return nil
 			}
 		}
@@ -263,7 +264,7 @@ func (d *applicationDirectory) messageStartReadyLocked(r applicationMessageStart
 		return ""
 	}
 	row := d.nativeInboxes.rows[r.Application+"\x00"+r.inbox()]
-	if row == nil || row.admission == nil || row.admission.Enrollment.Revision != r.EnrollmentRevision || row.admission.Image.Key != r.ProgramKey || row.session != r.Session || row.subject.Account != r.Account || !samePrograms(row.subject.Program, r.Program) {
+	if row == nil || row.admission == nil || row.admission.Enrollment.Revision != r.EnrollmentRevision || row.admission.Image.Key != r.ProgramKey || row.session != r.Session || row.subject.Account != r.Account || !oasetup.SamePrograms(row.subject.Program, r.Program) {
 		return ""
 	}
 	lease, ok := d.instances[row.instance]
@@ -271,7 +272,7 @@ func (d *applicationDirectory) messageStartReadyLocked(r applicationMessageStart
 		return ""
 	}
 	_, subject, session, proc, err := nativeInboxRowPeer(row.pin, d.heldNativeInboxLocked(row), d.now())
-	if err != nil || subject.Account != r.Account || !samePrograms(subject.Program, r.Program) || session != r.Session || !sameInboxProcess(proc, row.process) {
+	if err != nil || subject.Account != r.Account || !oasetup.SamePrograms(subject.Program, r.Program) || session != r.Session || !sameInboxProcess(proc, row.process) {
 		return ""
 	}
 	return row.instance
@@ -540,7 +541,7 @@ func (d *applicationDirectory) reserveMessageStartLocked(ctx context.Context, r 
 				if prior.Attempt == r.Attempt || prior.Message == r.Message {
 					return nil, errors.New("message start: reserved")
 				}
-				if prior.Account == r.Account && samePrograms(prior.Program, r.Program) && (now < prior.At || now-prior.At < time.Hour.Milliseconds()) {
+				if prior.Account == r.Account && oasetup.SamePrograms(prior.Program, r.Program) && (now < prior.At || now-prior.At < time.Hour.Milliseconds()) {
 					count++
 				}
 			}

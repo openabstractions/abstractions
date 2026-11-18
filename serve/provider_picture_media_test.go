@@ -17,10 +17,7 @@ func TestPictureServerAnswersOnlyWhenAllowedNamesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	signedByRuntimeSigner(t, program)
 	machine := installedPerMachine(t)
 	shipped := func(name, file string) providerFile {

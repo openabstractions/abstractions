@@ -32,7 +32,7 @@ func newKeptWakeFlow(t *testing.T) *keptWakeFlow {
 	t.Helper()
 	app, panel := exampleHostUnlimitedDocuments(t)
 	f := &keptWakeFlow{exampleWakeFlow: newExampleWakeFlowOf(t, "", app, panel)}
-	f.run.d.panelProof = func(context.Context, string) bool { return true }
+	f.run.d.panelProof = func(context.Context, string) error { return nil }
 	f.policy.kept()
 	f.sender = rwire.Subject{Account: f.actor.Account, Program: f.actor.Program}
 	f.current = messageStartResource(exampleIntegrationApp)
@@ -142,6 +142,10 @@ func TestPersonAnswerEndsKeptWake(t *testing.T) {
 			p := f.policy.policy
 			switch answer {
 			case "panel allow":
+				// The person answers after the carry, so the Allow is a
+				// rule of its own time even where the runtime and the
+				// Panel are one program.
+				p.Clock = func() time.Time { return time.Now().Add(keptRuleLater) }
 				read := p.ReadRule(f.sender, grants.ApplicationMessageStartAction, f.current)
 				allow := true
 				by := rwire.Subject{Account: f.sender.Account, Program: f.run.f.panel.Program}
@@ -158,8 +162,14 @@ func TestPersonAnswerEndsKeptWake(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The wake decision is the proof: a helper call that fails on
+			// its own would hide a wake decided with the host unlimited.
+			f.run.d.integrationWakes.record(f.helper.app, f.actor.Application, integrationWakeState{})
 			if f.woke(t) {
 				t.Fatalf("%s did not end the kept wake", answer)
+			}
+			if last, _ := f.run.d.integrationWakes.last(f.helper.app, f.actor.Application); last.on && !last.limitHostTools {
+				t.Fatalf("%s: the wake was decided with the host's tools unlimited", answer)
 			}
 			if entries := keptWakeEntries(t, f.policy); len(entries) != 0 {
 				t.Fatalf("%s left entries %+v", answer, entries)
@@ -437,7 +447,7 @@ func TestKeptWakeSurvivesHelperMovesFrom090(t *testing.T) {
 }
 
 // A .4 permit on the receiver's integration form carries as a plain start
-// rule with no kept-wake entry: the chat wakes only as the full-tools rule
+// rule that stays the person's answer, with no kept-wake entry: the chat wakes only as the full-tools rule
 // says. A 0.9.0 codex-v1 recipe permit of a receiver that holds a kept
 // integration declaration gets no entry either; the update from 0.9.0 with
 // the placed Codex image checks that through discovery.
@@ -457,7 +467,7 @@ func TestFourthPreviewPermitGetsNoKeptWake(t *testing.T) {
 	if err := d.translateStartPermits(ctx, f.policy, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.policy.policy.ReadRule(f.sender, grants.ApplicationMessageStartAction, f.current); got.Record == nil || !got.Record.Rule.Permit || got.Record.Why != startTranslationWhy {
+	if got := f.policy.policy.ReadRule(f.sender, grants.ApplicationMessageStartAction, f.current); got.Record == nil || !got.Record.Rule.Permit || got.Record.Why != "" {
 		t.Fatalf("the integration-form permit did not carry: %+v", got)
 	}
 	if entries := keptWakeEntries(t, f.policy); len(entries) != 0 {
@@ -674,5 +684,28 @@ func TestKeptWakeIgnoresOtherAppsCopies(t *testing.T) {
 	}
 	if read := p.ReadRule(to, grants.ApplicationMessageFullToolsAction, "app:other"); read.Record == nil || !read.Record.Rule.Permit {
 		t.Fatalf("the copy was not applied: %+v", read)
+	}
+}
+
+// A kept declaration that no longer reads keeps no carried level: only a
+// definite "declares no wake" or a proven host-unlimited declaration keeps
+// the permit the update carried.
+func TestUnreadableDeclarationKeepsNoCarriedLevel(t *testing.T) {
+	f := newKeptWakeFlow(t)
+	f.carry(t, true)
+	record := &messageRecord{Actor: f.actor}
+	level := func() bool {
+		return f.h.messageToolLevel(f.run.ctx, record, f.run.d.owner, exampleIntegrationApp, f.program, f.run.d.readReceiverWake(f.run.ctx, exampleIntegrationApp))
+	}
+	if !level() {
+		t.Fatal("the carried permit gave no full level")
+	}
+	f.run.d.mu.Lock()
+	file := f.run.d.v3.files[exampleIntegrationApp]
+	file.Panel = []byte("{")
+	f.run.d.v3.files[exampleIntegrationApp] = file
+	f.run.d.mu.Unlock()
+	if level() {
+		t.Fatal("an unreadable declaration kept the carried level")
 	}
 }

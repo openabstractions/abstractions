@@ -48,34 +48,37 @@ func (r *racingRules) SetRulesForContext(ctx context.Context, expected string, r
 
 // TestAnswerNeverReplacesANewerRule answers a question with two targets while
 // other rights edits land. An unrelated edit delays the rules; a rule set or
-// removed on either target after the answer stays as it is. A Retry the
-// person presses afterwards writes the recorded answer.
+// removed on either target after the answer stays as it is. beforeSave lands
+// edits between the runtime's revision read and its save: the save's own
+// store edit compares the answer with them. A superseded Allow is released
+// and the app asks again; a Retry the person presses afterwards finds no
+// recorded Allow. A Never that did not land is written by Retry.
 func TestAnswerNeverReplacesANewerRule(t *testing.T) {
 	const permitted, denied, none = rwire.DecisionOutcomePermitted, rwire.DecisionOutcomeDenied, rwire.DecisionOutcomeNotGranted
 	type edits map[int]string
 	for _, c := range []struct {
-		name                    string
-		before                  []string
-		option                  string
-		beforeList, beforeWrite edits
-		write, read             rwire.DecisionOutcome
-		lands                   bool
+		name                                string
+		before                              []string
+		option                              string
+		beforeList, beforeWrite, beforeSave edits
+		write, read                         rwire.DecisionOutcome
+		lands                               bool
 	}{
-		{"unrelated edits", nil, "allow", nil, edits{1: "other", 2: "other again"}, permitted, permitted, true},
-		{"older read block", []string{"deny read"}, "allow", nil, edits{1: "other"}, permitted, permitted, true},
-		{"unrelated edits under Never", nil, "never", nil, edits{1: "other"}, denied, denied, true},
-		{"deny first target", nil, "allow", nil, edits{1: "deny write"}, denied, none, false},
-		{"deny second target", nil, "allow", nil, edits{1: "deny read"}, none, denied, false},
-		{"deny before the first list", nil, "allow", edits{1: "deny read"}, nil, none, denied, false},
-		{"deny after an unrelated edit", nil, "allow", edits{2: "deny write"}, edits{1: "other"}, denied, none, false},
-		{"deny after the reread", nil, "allow", nil, edits{1: "other", 2: "deny read"}, none, denied, false},
-		{"revocation before the write", []string{"allow read"}, "allow", nil, edits{1: "revoke read"}, none, none, false},
-		{"revocation before the relist", []string{"allow read"}, "allow", edits{2: "revoke read"}, edits{1: "other"}, none, none, false},
-		{"Never against a newer Allow", nil, "never", nil, edits{1: "allow both"}, permitted, permitted, false},
+		{"unrelated edits", nil, "allow", nil, edits{1: "other"}, edits{1: "other again"}, permitted, permitted, true},
+		{"older read block", []string{"deny read"}, "allow", nil, edits{1: "other"}, nil, permitted, permitted, true},
+		{"unrelated edits under Never", nil, "never", nil, edits{1: "other"}, nil, denied, denied, true},
+		{"deny first target", nil, "allow", nil, edits{1: "deny write"}, nil, denied, none, false},
+		{"deny second target", nil, "allow", nil, edits{1: "deny read"}, nil, none, denied, false},
+		{"deny before the first list", nil, "allow", edits{1: "deny read"}, nil, nil, none, denied, false},
+		{"deny after an unrelated edit", nil, "allow", nil, edits{1: "other"}, edits{1: "deny write"}, denied, none, false},
+		{"deny after the reread", nil, "allow", nil, nil, edits{1: "other", 2: "deny read"}, none, denied, false},
+		{"revocation before the write", []string{"allow read"}, "allow", nil, edits{1: "revoke read"}, nil, none, none, false},
+		{"revocation before the relist", []string{"allow read"}, "allow", nil, nil, edits{1: "other", 2: "revoke read"}, none, none, false},
+		{"Never against a newer Allow", nil, "never", nil, edits{1: "allow both"}, nil, permitted, permitted, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, a, book := inputAsks(t)
-			program := appProgram("editor")
+			program := askingProgram(t, "editor")
 			subject := rwire.Subject{Account: r.owner, Program: program}
 			r.askInput(t.Context(), inference.Subject{Account: r.owner, Program: program}, inference.InputImage)
 			records, _, err := book.ApplicationHistory()
@@ -119,6 +122,13 @@ func TestAnswerNeverReplacesANewerRule(t *testing.T) {
 			for _, edit := range c.before {
 				apply(edit)
 			}
+			saves, beforeSave := 0, schedule(c.beforeSave)
+			a.flights.afterFence = func() {
+				saves++
+				if edit := beforeSave[saves]; edit != nil {
+					edit()
+				}
+			}
 			panel := policyRules{policy: r.policy, by: rwire.Subject{Account: r.owner, Program: appProgram("Abstraction Panel")}, asks: a}
 			check := func(when string, write, read rwire.DecisionOutcome) {
 				t.Helper()
@@ -131,32 +141,37 @@ func TestAnswerNeverReplacesANewerRule(t *testing.T) {
 			racing := &racingRules{policyRules: panel, beforeList: schedule(c.beforeList), beforeWrite: schedule(c.beforeWrite)}
 			answered, err := grants.AnswerQuestion(t.Context(), pendingQuestion{record: question, book: book}, racing, r.owner, records[0].ID, c.option)
 			landed := answered.Edit != nil && answered.Edit.Outcome == rwire.PolicyEditOutcomeApplied
-			if err != nil || landed != c.lands || (answered.RuleOutcome == "changed") == c.lands {
+			if err != nil || landed != c.lands {
 				t.Errorf("answer: landed=%v outcome=%q %v", landed, answered.RuleOutcome, err)
 			}
 			check("after the answer", c.write, c.read)
 			if c.lands {
 				return
 			}
-			// Retry is a new decision: it replaces what the person left
-			// before it, and keeps what lands while it runs.
-			newer, left, answer := "deny read", denied, permitted
-			if c.read != none {
-				newer, left = "revoke read", none
+			if c.option == "allow" {
+				// Retry saves the recorded answer as it was recorded: the
+				// newer rule stays and the app asks again.
+				if _, err := grants.RetryFirstUseRule(t.Context(), pendingQuestion{book: book}, panel, r.owner, records[0].ID); err != nil {
+					t.Error("retry", err)
+				}
+				check("after Retry", c.write, c.read)
+				if record, found, err := book.ApplicationRecord(records[0].ID); err != nil || found && recordedOperatorAllow(record) {
+					t.Errorf("the superseded Allow is still recorded: %+v %v", record, err)
+				}
+				return
 			}
-			if c.option == "never" {
-				answer = denied
-			}
-			raced := &racingRules{policyRules: panel, beforeWrite: schedule(edits{1: newer})}
+			// Retry of a Never is a new decision: it replaces what the person
+			// left before it, and keeps what lands while it runs.
+			raced := &racingRules{policyRules: panel, beforeWrite: schedule(edits{1: "revoke read"})}
 			retried, err := grants.RetryFirstUseRule(t.Context(), pendingQuestion{book: book}, raced, r.owner, records[0].ID)
 			if err != nil || retried.RuleOutcome != "changed" {
 				t.Errorf("raced retry: %+v %v", retried, err)
 			}
-			check("after the raced retry", c.write, left)
+			check("after the raced retry", c.write, none)
 			if _, err := grants.RetryFirstUseRule(t.Context(), pendingQuestion{book: book}, panel, r.owner, records[0].ID); err != nil {
 				t.Error("retry", err)
 			}
-			check("after Retry", answer, answer)
+			check("after Retry", denied, denied)
 		})
 	}
 }
@@ -196,7 +211,7 @@ func TestAnswerComparesWithTheRulesBeforeItWasRecorded(t *testing.T) {
 	for _, name := range []string{"deny as the answer is recorded", "read before the answer hangs", "expired deny pruned"} {
 		t.Run(name, func(t *testing.T) {
 			r, a, book := inputAsks(t)
-			program := appProgram("editor")
+			program := askingProgram(t, "editor")
 			subject := rwire.Subject{Account: r.owner, Program: program}
 			r.askInput(t.Context(), inference.Subject{Account: r.owner, Program: program}, inference.InputImage)
 			records, _, err := book.ApplicationHistory()
@@ -232,6 +247,8 @@ func TestAnswerComparesWithTheRulesBeforeItWasRecorded(t *testing.T) {
 					t.Fatal(edit, err)
 				}
 				now = start.Add(time.Hour)
+				// The runtime stamps its audit with the clock it decides by.
+				r.policy.Audit.(*rights.FileAuditLog).Clock = func() time.Time { return now }
 				racing.beforeWrite = map[int]func(){1: func() {
 					if err := r.policy.Set(rwire.Subject{Account: r.owner, Program: appProgram("other")}, contentReadAction, "input:image", true); err != nil {
 						t.Error(err)

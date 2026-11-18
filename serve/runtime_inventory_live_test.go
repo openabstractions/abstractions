@@ -43,6 +43,7 @@ func buildLocalStoresInventoryd(t *testing.T) string {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build inventoryd: %v\n%s", err, out)
 	}
+	signBuilt(t, target)
 	return target
 }
 
@@ -103,10 +104,7 @@ func TestLiveLocalStoresReachTheInventoryAndTheRouter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	call, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	machine := fixtureMachine(t, options.endpoint)
@@ -140,7 +138,7 @@ func TestLiveLocalStoresReachTheInventoryAndTheRouter(t *testing.T) {
 	lmstudioNames := []string{}
 	continuation := ""
 	for pages := 0; pages < 512; pages++ {
-		page, err := inventory.List(call, continuation, 256)
+		page, err := inventory.WithContext(call).List(continuation, 256)
 		if err != nil {
 			t.Fatalf("inventory list: %v", err)
 		}
@@ -183,7 +181,7 @@ func TestLiveLocalStoresReachTheInventoryAndTheRouter(t *testing.T) {
 	}
 	var served []rwire.Family
 	eventually(t, 4*time.Minute, "an LM Studio family held in the lmstudio store", func() bool {
-		snapshot, err := routerClient.ModelsContext(call, true)
+		snapshot, err := routerClient.WithContext(call).Models(true)
 		if err != nil {
 			t.Fatalf("router models: %v", err)
 		}

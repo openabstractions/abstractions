@@ -87,9 +87,61 @@ pub mod service_error_code
   pub const POLICY_UNAVAILABLE: &str
   pub const FORBIDDEN: &str
   pub const ALL: [&str; 12]
+pub enum EndpointServiceReadiness
+  Ready
+  NotReady
+  Unknown
+  pub const ALL: [Self; 3]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod endpoint_refusal_source
+  pub const RIGHTS: &str
+  pub const CREDENTIALS: &str
+  pub const LICENSE: &str
+  pub const TERMS: &str
+  pub const IDENTITY: &str
+  pub const OS: &str
+  pub const ALL: [&str; 6]
+pub enum EndpointRefusalDecision
+  Denied
+  NotGranted
+  PersonOnly
+  pub const ALL: [Self; 3]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum EndpointRefusalAsk
+  Available
+  None
+  pub const ALL: [Self; 2]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum EndpointProducerCheckState
+  Current
+  Repaired
+  Stale
+  Refused
+  Unverified
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum EndpointDescriptionOutcome
+  Described
+  Forbidden
+  Unavailable
+  Invalid
+  Unsupported
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub const KNOWN_RESOURCES: [&str; 3]
 pub const RESOURCE_ERROR_CODES: [&str; 6]
 pub const YIELD_CAUSES: [&str; 2]
+pub const RESOURCE_AWAKE: &str
+pub const ACTION_HOLD: &str
+pub const ACTION_YIELD: &str
+pub const REVOKED_REASON: &str
+pub const UNLOAD_PERSON: &str
+pub const UNLOAD_APP: &str
 pub struct Holder
   program: ::std::string::String
   account: ::std::string::String
@@ -167,6 +219,37 @@ pub struct ProcessBindResult
 pub struct GroupChangeResult
   outcome: GroupChangeOutcome
   borrowers: i64
+pub struct EndpointRefusalDetail
+  source: ::std::string::String
+  decision: EndpointRefusalDecision
+  ask: EndpointRefusalAsk
+  action: ::std::string::String
+  question: ::std::string::String
+  credential: ::std::string::String
+  retry_after_ms: i64
+pub struct EndpointProducerCheck
+  kind: ::std::string::String
+  copy: ::std::string::String
+  state: EndpointProducerCheckState
+  reason: ::std::string::String
+  checked: ::std::string::String
+pub struct EndpointServiceState
+  service: ::std::string::String
+  readiness: EndpointServiceReadiness
+  reason: ::std::string::String
+  guarantees: ::std::vec::Vec<::std::string::String>
+  capabilities: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
+  definition_hash: ::std::string::String
+pub struct EndpointDescription
+  outcome: EndpointDescriptionOutcome
+  program: ::std::string::String
+  version: ::std::string::String
+  services: ::std::vec::Vec<EndpointServiceState>
+  refusal: ::std::option::Option<EndpointRefusalDetail>
+  reason: ::std::string::String
+  checks: ::std::vec::Vec<EndpointProducerCheck>
+pub struct EndpointDescriptionResult
+  value: EndpointDescription
 pub fn encode(v: &ResourceState) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str
@@ -199,6 +282,7 @@ pub trait Leases
   fn observe_pending(&self, request: ::std::string::String, revision: i64, wait_ms: i64) -> ::std::result::Result<PendingAcquire, Self::Error>
   fn acquire_free(&self, resource: ::std::string::String, amount: i64) -> ::std::result::Result<AcquireFreeResult, Self::Error>
   fn renew(&self, lease: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error>
+  fn renew_with_used(&self, lease: ::std::string::String, _: ::std::option::Option<bool>) -> ::std::result::Result<LeaseChangeResult, Self::Error>
   fn release(&self, lease: ::std::string::String) -> ::std::result::Result<LeaseChangeResult, Self::Error>
   fn observe(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ObserveResult, Self::Error>
   fn answer(&self, request: ::std::string::String, answer: YieldAnswer, reason: ::std::string::String) -> ::std::result::Result<AnswerCallResult, Self::Error>
@@ -210,6 +294,8 @@ pub trait Leases
 pub struct LeasesClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn with_description(mut self, description: &EndpointDescription) -> Self
+pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_holder_document(v: &Holder) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_holder_document(data: &[u8]) -> ::std::result::Result<Holder, Refusal>
 pub fn encode_resource_state_document(v: &ResourceState) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>

@@ -114,7 +114,7 @@ func TestServicePanelRealSubmitInventoryReconcileAndResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	action := serviceAction{Action: "submit", Endpoint: jobs.Endpoint(), Owner: history.LogicalOwner, Identity: api.RequestIdentity{Key: "persisted-panel-key", HistoryEpoch: history.HistoryEpoch}, URL: source.URL, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(body)), Size: int64(len(body))}
+	action := serviceAction{Action: "submit", Endpoint: jobs.Reference().Endpoint, Owner: history.LogicalOwner, Identity: api.RequestIdentity{Key: "persisted-panel-key", HistoryEpoch: history.HistoryEpoch}, URL: source.URL, Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(body)), Size: int64(len(body))}
 	wrong := action
 	wrong.Endpoint = "untrusted-other-endpoint"
 	if r := panelRequest(t, h, "/action", wrong); r.Code != 409 {
@@ -133,7 +133,7 @@ func TestServicePanelRealSubmitInventoryReconcileAndResult(t *testing.T) {
 		t.Fatal("reconcile changed operation")
 	}
 	for {
-		observed, err := jobs.ObserveWork(ctx, action.Identity)
+		observed, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ObserveWork(action.Identity)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +228,7 @@ func TestSetupMutatingRoutesRefuseAnUnkeyedOrForeignCaller(t *testing.T) {
 		"/setup/modelhost/coding",
 		"/setup/plan", "/setup/intent", "/setup/advance", "/setup/advance-next", "/setup/retry", "/setup/recover",
 		"/setup/feature/add",
-		"/setup/modelhost/feature/add", "/setup/modelhost/engine", "/setup/modelhost/root/preview", "/setup/modelhost/root",
+		"/setup/modelhost/feature/add", "/setup/modelhost/root/preview", "/setup/modelhost/root",
 		"/setup/model/start", "/setup/model/advance", "/setup/model/retry", "/setup/model/configure", "/setup/model/reconcile",
 		"/setup/settle-removal", "/setup/engine/remove",
 	}

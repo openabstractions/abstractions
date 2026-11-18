@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,9 +19,15 @@ import (
 func captureStandardLog(t *testing.T, fn func()) string {
 	t.Helper()
 	var buf bytes.Buffer
-	previous := log.Writer()
+	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&buf)
-	defer log.SetOutput(previous)
+	defer func() { log.SetOutput(previous); log.SetFlags(flags) }()
+	// A runtime an earlier test started may have replaced the slog default,
+	// which then no longer writes through the log package; both write to buf
+	// while fn runs.
+	previousSlog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(previousSlog)
 	fn()
 	return buf.String()
 }

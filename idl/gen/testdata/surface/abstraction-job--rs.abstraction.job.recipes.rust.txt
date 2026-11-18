@@ -1,0 +1,39 @@
+pub use abstraction_frame::{FrameTransport, ScopedTransport}
+pub struct StepError<E>
+  workflow: &'static str
+  step: &'static str
+  operation: &'static str
+  cause: ::std::string::String
+  error: Option<acceptance::CallError<E>>
+pub struct SubmitInput
+  guarantees: ::std::vec::Vec<::std::string::String>
+  owner: ::std::string::String
+  submission: acceptance::Submission
+pub struct SubmitOutput
+  owner: ::std::string::String
+  receipt: ::std::option::Option<acceptance::Receipt>
+pub fn submit<T: ScopedTransport>(recoverable_acceptance: &T, input: SubmitInput) -> ::std::result::Result<SubmitOutput, StepError<T::Error>>
+pub struct ReconcileInput
+  identity: acceptance::RequestIdentity
+  owner: ::std::string::String
+pub struct ReconcileOutput
+  result: acceptance::AcceptanceResult
+pub fn reconcile<T: ScopedTransport>(recoverable_acceptance: &T, input: ReconcileInput) -> ::std::result::Result<ReconcileOutput, StepError<T::Error>>
+pub struct FollowInput
+  identity: acceptance::RequestIdentity
+  owner: ::std::string::String
+pub fn follow<T: ScopedTransport>(operation_control: &T, input: FollowInput) -> impl ::std::iter::Iterator<Item
+pub struct CancelInput
+  identity: acceptance::RequestIdentity
+  owner: ::std::string::String
+pub struct CancelOutput
+  outcome: acceptance::CancellationOutcome
+pub fn cancel<T: ScopedTransport>(recoverable_acceptance: &T, input: CancelInput) -> ::std::result::Result<CancelOutput, StepError<T::Error>>
+pub struct CopyResultInput<W>
+  destination: W
+  identity: acceptance::RequestIdentity
+  owner: ::std::string::String
+  parallel: i64
+pub struct CopyResultOutput
+  written: i64
+pub fn copy_result<T: ScopedTransport, W: ::std::io::Write>(operation_control: &T, mut input: CopyResultInput<W>) -> ::std::result::Result<CopyResultOutput, StepError<T::Error>>

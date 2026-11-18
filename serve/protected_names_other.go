@@ -2,10 +2,14 @@
 
 package main
 
-import "context"
+import (
+	"context"
+
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+)
 
 // protectedNameTrust trusts no image on this platform.
-func protectedNameTrust(context.Context, *heldApplicationManifest) error {
+func protectedNameTrust(context.Context, *oasetup.HeldApplicationManifest) error {
 	return errImageUntrusted
 }
 
@@ -15,7 +19,7 @@ func (d *applicationDirectory) protectedLegacyNameAdmits(context.Context, string
 	return nil
 }
 
-func knownTrustedBefore(context.Context, *heldApplicationManifest, applicationV3ManifestFile) bool {
+func knownTrustedBefore(context.Context, *oasetup.HeldApplicationManifest, applicationV3ManifestFile) bool {
 	return false
 }
 

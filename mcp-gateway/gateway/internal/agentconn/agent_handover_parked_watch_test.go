@@ -23,7 +23,7 @@ func TestHandoverThroughTheRelayEndsAParkedWatch(t *testing.T) {
 	shortenAgentTiming(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	b, _, _ := parkedWatchFixture()
+	b, _ := parkedWatchFixture()
 	// Through the server, a long watch's budget follows its wait_ms: the
 	// parked native call may carry that deadline, never a shorter one.
 	headers := &relayParkedHeaders{started: make(chan time.Duration, 1), closed: make(chan struct{})}

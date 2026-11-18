@@ -37,15 +37,13 @@ func TestConfiguredStorageHoldsKeepsDefaultAndExplicitBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	definitions, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	policy, err := rightspolicy.LoadDecisionPolicyWithDefinitions(filepath.Join(root, "rights.json"), rwire.ResourceActions, definitions)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,12 +153,10 @@ func TestStorageInlineRemovalUsesOneAnswerForTheHeldFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	policyPath := filepath.Join(folder, "rights.json")
 	policy, err := rightspolicy.LoadDecisionPolicy(policyPath, []string{contentWriteAction, contentRemoveAction})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

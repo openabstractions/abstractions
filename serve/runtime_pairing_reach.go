@@ -24,11 +24,11 @@ func (p *runtimePairing) pairedPeerOf(ctx context.Context, host *router.Host) (s
 	if !ok || !cut {
 		return "", pairingPeerRecord{}, false
 	}
-	_, peers, err := p.state.snapshot(ctx)
+	d, err := p.state.snapshotWaiting(ctx)
 	if err != nil {
 		return "", pairingPeerRecord{}, false
 	}
-	peer, ok := peers[key]
+	peer, ok := d.Peers[key]
 	if !ok || peer.State != "active" || hex.EncodeToString(peer.Transcript[:]) != transcript {
 		return "", pairingPeerRecord{}, false
 	}
@@ -112,11 +112,11 @@ func (p *runtimePairing) askRunModels(ctx context.Context, key string, peer pair
 
 // recordRunModels writes the answer on the pairing it was asked for.
 func (p *runtimePairing) recordRunModels(ctx context.Context, key string, asked pairingPeerRecord, answer string) error {
-	revision, _, err := p.state.snapshot(ctx)
+	d, err := p.state.snapshotWaiting(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = p.state.change(ctx, revision, func(d *pairingDocument) error {
+	_, err = p.state.change(ctx, d.Revision, func(d *pairingDocument) error {
 		peer, ok := d.Peers[key]
 		if !ok || peer.State != "active" || peer.Transcript != asked.Transcript {
 			return errPairingState

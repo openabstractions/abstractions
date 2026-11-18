@@ -3,11 +3,15 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-inference/go"
+	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
+	"github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -20,10 +24,7 @@ func TestVideoDeclarationRoutesVideoJobsToTheProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}}
 	file := providerFile{Version: providerFileVersion, Generation: "video-generation", DeclaredBy: program,
 		Declaration: providerDeclaration{Name: "modelhost", Program: program, Endpoint: "private-modelhost", Transport: transportNative,
@@ -76,13 +77,10 @@ func TestTorchVideoDeclarationRoutesHummingbirdToTheProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}}
 	file := providerFile{Version: providerFileVersion, Generation: "torch-video-generation", DeclaredBy: program,
-		Declaration: providerDeclaration{Name: pytorchName, Program: program, Endpoint: "private-pytorch", Transport: transportNative,
+		Declaration: providerDeclaration{Name: pytorchTestName, Program: program, Endpoint: "private-pytorch", Transport: transportNative,
 			Contracts: []string{inference.VideoContract}, Resources: []string{"card:0", "profile:video"},
 			Models: []string{"video:hummingbird-xt-i2v"}, Activation: wire.ActivationAttach.String()}}
 	if field := validProviderDeclaration(file.Declaration); field != "" {
@@ -97,7 +95,7 @@ func TestTorchVideoDeclarationRoutesHummingbirdToTheProvider(t *testing.T) {
 	}
 	routes := router.New(hosts...)
 	routes.Survey()
-	if d, _ := routes.Route(router.Request{Model: "hummingbird-xt-i2v", Profile: router.ProfileVideo}); d.Verdict != router.WouldLoad || d.Host != pytorchName {
+	if d, _ := routes.Route(router.Request{Model: "hummingbird-xt-i2v", Profile: router.ProfileVideo}); d.Verdict != router.WouldLoad || d.Host != pytorchTestName {
 		t.Fatalf("video hummingbird: %s %q (%s)", d.Verdict, d.Host, d.Why)
 	}
 	if d, _ := routes.Route(router.Request{Model: "hummingbird-xt-i2v", Profile: router.ProfileImage}); d.Verdict != router.NoHost {
@@ -114,13 +112,10 @@ func TestTorchImageDeclarationRoutesFluxToTheProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(error) {}, supervisors: map[string]*providerSupervisor{}, mediated: map[string]mediatedProvider{}}
 	file := providerFile{Version: providerFileVersion, Generation: "torch-image-generation", DeclaredBy: program,
-		Declaration: providerDeclaration{Name: pytorchName, Program: program, Endpoint: "private-pytorch", Transport: transportNative,
+		Declaration: providerDeclaration{Name: pytorchTestName, Program: program, Endpoint: "private-pytorch", Transport: transportNative,
 			Contracts: []string{inference.VideoContract, inference.ImageContract}, Resources: []string{"card:0", "profile:video", "profile:image"},
 			Models: []string{"video:hummingbird-xt-i2v", "image:flux2-klein-4b"}, Activation: wire.ActivationAttach.String()}}
 	if field := validProviderDeclaration(file.Declaration); field != "" {
@@ -135,10 +130,10 @@ func TestTorchImageDeclarationRoutesFluxToTheProvider(t *testing.T) {
 	}
 	routes := router.New(hosts...)
 	routes.Survey()
-	if d, _ := routes.Route(router.Request{Model: "flux2-klein-4b", Profile: router.ProfileImage}); d.Verdict != router.WouldLoad || d.Host != pytorchName {
+	if d, _ := routes.Route(router.Request{Model: "flux2-klein-4b", Profile: router.ProfileImage}); d.Verdict != router.WouldLoad || d.Host != pytorchTestName {
 		t.Fatalf("image flux: %s %q (%s)", d.Verdict, d.Host, d.Why)
 	}
-	if d, _ := routes.Route(router.Request{Model: "hummingbird-xt-i2v", Profile: router.ProfileVideo}); d.Verdict != router.WouldLoad || d.Host != pytorchName {
+	if d, _ := routes.Route(router.Request{Model: "hummingbird-xt-i2v", Profile: router.ProfileVideo}); d.Verdict != router.WouldLoad || d.Host != pytorchTestName {
 		t.Fatalf("video hummingbird: %s %q (%s)", d.Verdict, d.Host, d.Why)
 	}
 	for _, wrong := range []router.Request{{Model: "flux2-klein-4b", Profile: router.ProfileVideo}, {Model: "hummingbird-xt-i2v", Profile: router.ProfileImage}} {
@@ -161,23 +156,43 @@ func pictureProviderFile(program, name string, models ...string) providerFile {
 			Models: scoped, Activation: wire.ActivationAttach.String()}}
 }
 
-// image@1 asks the picture providers in one stated order (architect ruling,
-// 2026-11-09): Diffusers (pytorchd, pytorch-image) for a model its pinned set
-// holds, then Lemonade, then TheNoise. Each provider still serves the models
-// only it holds, and the order holds however the providers were registered.
-// Each engine runs from its own shipped program, the product standing the
-// rank needs (A-SEC6, ruling 2026-11-22 (1)).
-func TestImageAsksDiffusersThenLemonadeThenTheNoise(t *testing.T) {
+// image@1 asks the picture providers that hold a model by their installed
+// package's build for this system: a build naming this PC's graphics family,
+// then a graphics build, then a processor build. Each provider still serves
+// the models only it holds, and the order holds however the providers were
+// registered. Each engine runs from its own shipped program, the product
+// standing the rank needs.
+func TestImageAsksPictureProvidersByTheirBuild(t *testing.T) {
 	principal, err := currentPrincipal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	signedByRuntimeSigner(t, program)
 	machine := installedPerMachine(t)
+	// Each engine's standing comes from its package root, which this
+	// fixture stands in for by its program's name.
+	programs := map[string]string{"family-image": "familyd.exe", "graphics-image": "graphicsd.exe", "processor-image": "processord.exe"}
+	goos, goarch := reviewed.PackagePlatform(runtime.GOOS, runtime.GOARCH)
+	builds := map[string][]engine.EngineBuild{
+		"family-image":    {{OS: goos, Arch: goarch, Backend: engine.EngineBackendHip, Targets: []string{"gfx-this"}}},
+		"graphics-image":  {{OS: goos, Arch: goarch, Backend: engine.EngineBackendVulkan}},
+		"processor-image": {{OS: goos, Arch: goarch, Backend: engine.EngineBackendCPU}},
+	}
+	savedShips, savedRoot, savedBuilds, savedFamilies := standingShipsProvider, pictureBuildRoot, packageRootBuilds, machineFamilies
+	t.Cleanup(func() {
+		standingShipsProvider, pictureBuildRoot, packageRootBuilds, machineFamilies = savedShips, savedRoot, savedBuilds, savedFamilies
+	})
+	standingShipsProvider = func(program, name string) bool {
+		file, ok := programs[name]
+		return savedShips(program, name) || ok && strings.EqualFold(filepath.Base(program), shippedFixtureProgram(file))
+	}
+	pictureBuildRoot = func(_ *runtimeProviders, file providerFile) (string, bool) {
+		_, ok := builds[file.Declaration.Name]
+		return file.Declaration.Name, ok
+	}
+	packageRootBuilds = func(root string) []engine.EngineBuild { return builds[root] }
+	machineFamilies = func() []string { return []string{"gfx-this"} }
 	shippedProgram := func(file string) string {
 		t.Helper()
 		path := filepath.Join(machine, shippedFixtureProgram(file))
@@ -212,19 +227,19 @@ func TestImageAsksDiffusersThenLemonadeThenTheNoise(t *testing.T) {
 	}
 	// An unrelated provider whose name sorts before every picture provider.
 	other := pictureProviderFile(program, "aaa-image", "flux2-klein-4b")
-	diffusers := shipped("pytorch-image", "pytorchd.exe", "flux2-klein-4b")
-	lemonade := shipped("lemonade-image", "lemonaded.exe", "flux2-klein-4b", "sd-turbo")
-	thenoise := shipped("thenoise-image", "thenoise-provider.exe", "flux2-klein-4b", "noise-only")
+	family := shipped("family-image", programs["family-image"], "flux2-klein-4b")
+	graphics := shipped("graphics-image", programs["graphics-image"], "flux2-klein-4b", "graphics-only")
+	processor := shipped("processor-image", programs["processor-image"], "flux2-klein-4b", "processor-only")
 	for _, c := range []struct {
 		files       []providerFile
 		model, want string
 	}{
-		{[]providerFile{lemonade, thenoise, diffusers, other}, "flux2-klein-4b", "pytorch-image"},
-		{[]providerFile{other, thenoise, lemonade, diffusers}, "flux2-klein-4b", "pytorch-image"},
-		{[]providerFile{diffusers, lemonade, thenoise}, "sd-turbo", "lemonade-image"},
-		{[]providerFile{diffusers, lemonade, thenoise}, "noise-only", "thenoise-image"},
-		{[]providerFile{thenoise, lemonade, other}, "flux2-klein-4b", "lemonade-image"},
-		{[]providerFile{other, thenoise}, "flux2-klein-4b", "thenoise-image"},
+		{[]providerFile{graphics, processor, family, other}, "flux2-klein-4b", "family-image"},
+		{[]providerFile{other, processor, graphics, family}, "flux2-klein-4b", "family-image"},
+		{[]providerFile{family, graphics, processor}, "graphics-only", "graphics-image"},
+		{[]providerFile{family, graphics, processor}, "processor-only", "processor-image"},
+		{[]providerFile{processor, graphics, other}, "flux2-klein-4b", "graphics-image"},
+		{[]providerFile{other, processor}, "flux2-klein-4b", "processor-image"},
 	} {
 		if d := route(c.model, c.files...); d.Verdict != router.WouldLoad || d.Host != c.want {
 			var names []string

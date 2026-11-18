@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -70,11 +71,18 @@ func newMovedHelperRun(t *testing.T) *movedHelperRun {
 	_, user, _ := movedInstall(t)
 	// The installer's tools folder is machine owned: the runtime's held
 	// image lets the package move the running file aside.
-	restore := heldImageMachineOwned
-	heldImageMachineOwned = func(*os.File, string) error { return nil }
-	t.Cleanup(func() { heldImageMachineOwned = restore })
+	restore := oasetup.HeldImageMachineOwned
+	oasetup.HeldImageMachineOwned = func(*os.File, string) error { return nil }
+	t.Cleanup(func() { oasetup.HeldImageMachineOwned = restore })
 	program := filepath.Join(user, "provider.exe")
 	run, _ := messages1608FixtureImage(t, program)
+	return movedHelperServe(t, run, program)
+}
+
+// movedHelperServe serves run's directory on a real listener for the helper
+// at program.
+func movedHelperServe(t *testing.T, run *selfRegisteredRun, program string) *movedHelperRun {
+	t.Helper()
 	id, err := applicationToken()
 	if err != nil {
 		t.Fatal(err)
@@ -100,10 +108,7 @@ func newMovedHelperRun(t *testing.T) *movedHelperRun {
 			t.Error(err)
 		}
 	})
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	return &movedHelperRun{run: run, program: program, endpoint: endpoint, host: host, exe: exe, later: later}
 }
 
@@ -124,7 +129,7 @@ func (m *movedHelperRun) update(t *testing.T) string {
 		t.Fatal(err)
 	}
 	user := filepath.Dir(m.program)
-	move, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	move, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -317,7 +322,7 @@ func TestSecondUpdateKeepsAdmittedMovedHelper(t *testing.T) {
 	if err := os.WriteFile(m.program, append(data, " again"...), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	move, ok := (&runtimeProviders{installation: filepath.Join(filepath.Dir(m.program), installationDeclarationsDir)}).installMove()
+	move, ok := (&runtimeProviders{installation: filepath.Join(filepath.Dir(m.program), oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -501,5 +506,57 @@ func TestMovedHelperRefusalLogsOncePerCause(t *testing.T) {
 	}
 	if !strings.Contains(text, "placed=") || !strings.Contains(text, "started=") {
 		t.Fatalf("the start-time refusal names no times:\n%s", text)
+	}
+}
+
+// A successor whose open of the moved helper's chat is refused leaves the
+// chat with the moved helper: its row stays and its wait still answers.
+func TestRefusedSuccessorLeavesTheMovedHelpersChat(t *testing.T) {
+	m := newMovedHelperRun(t)
+	oldApps, oldMessages := m.helper(t, m.program)
+	m.update(t)
+	instance, outcome := movedHelperOpen(t, oldApps, oldMessages, "chat-one")
+	if outcome != msg.OutcomeOpened {
+		t.Fatalf("the moved helper's inbox: %v", outcome)
+	}
+	newApps, newMessages := m.helper(t, m.program)
+	// The successor's presence does not declare chat-one: its open is refused.
+	change, err := movedHelperAnnounce(newApps, "chat-two")
+	if err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatalf("the successor's announce: %+v %v", change, err)
+	}
+	if opened, err := newMessages.InboxOpen(change.Instance, "chat-one", ""); err == nil && opened.Outcome == msg.OutcomeOpened {
+		t.Fatal("the successor opened a chat its presence does not declare")
+	}
+	d := m.run.d
+	d.mu.Lock()
+	row := d.nativeInboxes.rows["native-agent\x00chat-one"]
+	held := row != nil && row.instance == instance
+	d.mu.Unlock()
+	if !held {
+		t.Fatal("the refused successor took the chat from the moved helper")
+	}
+	if page, err := oldMessages.Wait(instance, "chat-one", msg.ViewBody, "", "", 0); err != nil || page.Outcome != msg.OutcomePage {
+		t.Fatalf("the moved helper's wait after the refused successor: %+v %v", page, err)
+	}
+}
+
+// A call from the app's own registered program is answered from the held
+// view: it takes no lock and reads no app records.
+func TestRegisteredProgramCallReadsNoAppRecords(t *testing.T) {
+	ctx, cancel := testWaitContext(t, t.Context())
+	defer cancel()
+	d, b, app := registrationDuringAdoption(t)
+	b.current.Store(&hostBindingPublication{})
+	if got := d.register(ctx, app, wire.ApplicationDescriptor{Name: "editor", Program: app.Program, Title: "Editor"}); got.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal(got)
+	}
+	peer, _ := nativeSelfPeer(t)
+	locked := func(context.Context) error {
+		t.Fatal("a call from the registered program took the directory lock")
+		return nil
+	}
+	if _, moved, err := d.movedHelperSubjectLock(ctx, peer, rights.Subject{Account: d.owner, Program: app.Program}, "editor", locked); moved || err != nil {
+		t.Fatalf("the registered program counted as a moved helper: %v", err)
 	}
 }

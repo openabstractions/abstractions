@@ -44,46 +44,14 @@ func qualificationFixture(t *testing.T) (Catalog, PinnedDownload, QualificationM
 
 func desktopQualificationFixture(t *testing.T, body []byte) (Catalog, PinnedDownload, QualificationMirror) {
 	t.Helper()
-	data := fmt.Sprintf(`{"schema":2,"release_tag":"v0.8.0","apps":[],"extensions":[{"id":"opencode","file":"opencode-0.8.0.msi","sha256":"%x","bytes":%d,"version":"0.8.0","product_code":"{01234567-89AB-CDEF-0123-456789ABCDEF}","upgrade_code":%q}]}`,
-		sha256.Sum256(body), len(body), openCodeWatcherFixup.RepairUpgradeCode)
+	release := IntegrationRelease{UpgradeCode: "{8E0B8005-0E00-5720-9556-E5B984F15A96}", App: "fixture-agent", Version: "0.9.1", MinCore: "0.9.1",
+		Title: "Fixture", File: "OpenAbstractions-for-Fixture-0.9.1.msi", SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Bytes: int64(len(body)),
+		ProductCode: "{01234567-89AB-CDEF-0123-456789ABCDEF}"}
 	catalog := catalogForTarget("windows", "amd64")
-	if err := projectAdopterAssets(&catalog, "windows", "amd64", []byte(data)); err != nil {
-		t.Fatal(err)
-	}
-	pin := catalog.DesktopIntegration.downloadPin()
+	catalog.IntegrationReleases = []IntegrationRelease{release}
+	pin := catalog.integrationPackage(release, release.Title).downloadPin()
 	return catalog, pin, QualificationMirror{CanonicalURL: pin.URL, SHA256: pin.SHA256, Bytes: pin.Bytes,
 		MirrorURL: "http://192.168.56.10:32123/native-qualification/" + strings.Repeat("a", 32) + "/" + strings.Repeat("b", 64)}
-}
-
-func TestQualificationDesktopIntegrationPin(t *testing.T) {
-	catalog, pin, mirror := desktopQualificationFixture(t, []byte("signed integration fixture"))
-	machine := client.New("unused-fixture-endpoint")
-	expires := time.Now().Add(time.Minute)
-	transfer, err := qualificationTransfer(machine, catalog, []QualificationMirror{mirror}, expires)
-	if err != nil || transfer.Machine != machine || !transfer.LocalOnly {
-		t.Fatalf("explicit machine/local selection lost: %v", err)
-	}
-	sources, err := transfer.downloadSources(pin, "https")
-	if err != nil || len(sources) != 2 || sources[0].Locator != mirror.MirrorURL || sources[1].Locator != pin.URL {
-		t.Fatalf("desktop pin sources: %+v (%v)", sources, err)
-	}
-	for _, wrong := range []QualificationMirror{
-		{CanonicalURL: pin.URL, SHA256: strings.Repeat("f", 64), Bytes: pin.Bytes, MirrorURL: mirror.MirrorURL},
-		{CanonicalURL: pin.URL, SHA256: pin.SHA256, Bytes: pin.Bytes + 1, MirrorURL: mirror.MirrorURL},
-		{CanonicalURL: pin.URL + "-other", SHA256: pin.SHA256, Bytes: pin.Bytes, MirrorURL: mirror.MirrorURL},
-	} {
-		if _, err := qualificationTransfer(machine, catalog, []QualificationMirror{wrong}, expires); err == nil {
-			t.Fatalf("mismatched mirror accepted: %+v", wrong)
-		}
-	}
-	other, _, native := qualificationFixture(t)
-	catalog.Components = other.Components
-	if _, err := installedQualificationTransfer(machine, catalog, []QualificationMirror{mirror}, expires); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := installedQualificationTransfer(machine, catalog, []QualificationMirror{native}, expires); err == nil {
-		t.Fatal("installed qualification admitted an archive mirror")
-	}
 }
 
 func TestQualificationInputStrictJSON(t *testing.T) {
@@ -382,4 +350,24 @@ func (f *followCounter) Follow(ctx context.Context, work WorkIdentity, after str
 	observation, next, err := f.PublicTransfer.Follow(ctx, work, after, waitMS)
 	f.states, f.afters, f.nexts = append(f.states, observation.State), append(f.afters, after), append(f.nexts, next)
 	return observation, next, err
+}
+
+func TestQualificationAdmitsOnlyTheNewestIntegrationPackage(t *testing.T) {
+	catalog, _, newest := desktopQualificationFixture(t, []byte("qualification fixture"))
+	earlier := catalog.IntegrationReleases[0]
+	earlier.Version, earlier.MinCore = "0.9.0", "0.9.0"
+	earlier.File = "OpenAbstractions-for-Fixture-0.9.0.msi"
+	earlier.SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("earlier fixture")))
+	catalog.IntegrationReleases = append(catalog.IntegrationReleases, earlier)
+	pin := catalog.integrationPackage(earlier, earlier.Title).downloadPin()
+	old := QualificationMirror{CanonicalURL: pin.URL, SHA256: pin.SHA256, Bytes: pin.Bytes,
+		MirrorURL: newest.MirrorURL}
+	machine := client.New("unused-fixture-endpoint")
+	expires := time.Now().Add(time.Minute)
+	if _, err := qualificationTransfer(machine, catalog, []QualificationMirror{newest}, expires); err != nil {
+		t.Fatalf("the newest package was refused: %v", err)
+	}
+	if _, err := qualificationTransfer(machine, catalog, []QualificationMirror{old}, expires); err == nil {
+		t.Fatal("an earlier release's package was admitted for download")
+	}
 }

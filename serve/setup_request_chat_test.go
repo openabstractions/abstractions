@@ -25,6 +25,7 @@ func setupChatFixture(t *testing.T) (*setupRequests, *applicationDirectory, *ask
 	t.Helper()
 	q, d, book := setupBookFixture(t)
 	policy, err := rightspolicy.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{inference.ActionComplete})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

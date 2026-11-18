@@ -67,12 +67,23 @@ func main() {
 	versionObject := flag.String("version-object", "", "compile one program's VERSIONINFO into this absolute *_windows_ARCH.syso (with -version, -version-product, -version-file, -integration-arch)")
 	versionProduct := flag.String("version-product", "", "the program's ProductName")
 	versionFile := flag.String("version-file", "", "the program's file name, its OriginalFilename")
+	versionPanel := flag.String("version-panel", "", "absolute Panel manifest the version object also carries as OA_PANEL_MANIFEST")
+	nativeSDK := flag.String("native-sdk", "", "copy the Panel's generated SDK files from DIR/openabstractions-flat into DIR/monitor/static/native-sdk; scripts/generate.sh runs it after every generation")
 	flag.Parse()
+	if *nativeSDK != "" {
+		if flag.NFlag() != 1 || flag.NArg() != 0 {
+			fail(fmt.Errorf("-native-sdk is a separate operation"))
+		}
+		if err := writeNativeSDK(filepath.Join(*nativeSDK, "openabstractions-flat"), filepath.Join(*nativeSDK, "monitor")); err != nil {
+			fail(err)
+		}
+		return
+	}
 	if *versionObject != "" {
 		if *agentJSON != "" || *integrationDir != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
 			fail(fmt.Errorf("version object compilation is a separate operation"))
 		}
-		if err := buildVersionObject(*versionObject, *integrationArch, *version, *versionProduct, *versionFile, *vcvars); err != nil {
+		if err := buildVersionObject(*versionObject, *integrationArch, *version, *versionProduct, *versionFile, *versionPanel, *vcvars); err != nil {
 			fail(err)
 		}
 		return

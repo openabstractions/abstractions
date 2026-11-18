@@ -77,7 +77,11 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 	if err := check(); err != nil {
 		return applicationAgentImage{}, err
 	}
-	return applicationAgentImage{Program: identity.NormalizeSubjectProgram(program), Key: id.Key(), Binding: binding, Hash: hex.EncodeToString(sum.Sum(nil)), imageSize: info.Size()}, ctx.Err()
+	signer := heldImageSigner(held.File())
+	if err := check(); err != nil {
+		return applicationAgentImage{}, err
+	}
+	return applicationAgentImage{Program: identity.NormalizeSubjectProgram(program), Key: id.Key(), Binding: binding, Hash: hex.EncodeToString(sum.Sum(nil)), imageSize: info.Size(), signer: signer}, ctx.Err()
 }
 
 // readApplicationAgentStamp reads program's own metadata without following a

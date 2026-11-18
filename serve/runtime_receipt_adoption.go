@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -45,12 +46,12 @@ func (r *runtimeRights) beginAutomaticPermissionAdoption(ctx context.Context) er
 	state := filepath.Dir(filepath.Dir(r.path))
 	registry := &applicationV3Registrations{dir: nativeRegistrationPath(state)}
 	var policyAbsent bool
-	if resetSafePath(ctx, r.path) == nil {
+	if oasetup.ResetSafePath(ctx, r.path) == nil {
 		info, err := os.Lstat(r.path)
 		policyAbsent = errors.Is(err, fs.ErrNotExist)
 		r.adoptionReadPolicy = err == nil && info.Mode().IsRegular()
 	}
-	if err := resetSafePath(ctx, r.marker); err != nil {
+	if err := oasetup.ResetSafePath(ctx, r.marker); err != nil {
 		return nil
 	}
 	// The integrity record lives outside the rights folder, so losing that

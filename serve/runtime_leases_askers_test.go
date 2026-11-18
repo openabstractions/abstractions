@@ -101,7 +101,7 @@ func askerBook(t *testing.T, in *askerFixture) *resourceservice.Book {
 	table := resourceservice.NewTable(in, nil, time.Nanosecond)
 	book, err := resourceservice.OpenBook(resourceservice.BookOptions{
 		Table: table, Settle: 3 * time.Second,
-		Hold: permitFixtureHold, Yield: func(context.Context, string) error { return nil }})
+		Hold: permitFixtureHold})
 	if err != nil {
 		t.Fatal(err)
 	}

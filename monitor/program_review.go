@@ -128,7 +128,7 @@ func reviewProgram(ctx context.Context, owner panelProgramRegistry, request prog
 	}
 	for _, record := range rows {
 		if record.Key == request.Key && record.Revision == change.Revision && change.Reason == "approval:unavailable" {
-			return programReviewResult{Outcome: "unavailable", Reason: "The native question is unavailable. Retry this review explicitly.", Record: &record}, nil
+			return programReviewResult{Outcome: "unavailable", Reason: "The native question is unavailable. Try this review again.", Record: &record}, nil
 		}
 		if record.Key == request.Key && record.Revision == change.Revision && record.State == registration.StatePendingApproval &&
 			record.IdentityEvidence == registration.IdentityEvidenceProgram && reflect.DeepEqual(record.Spec, current.Spec) &&

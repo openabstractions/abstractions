@@ -109,6 +109,7 @@ func genPyResolve(rs []resolved, names *sdkNames) (string, error) {
 		fmt.Fprintf(&b, "%s = %q\n", contractName("python", r), r.Svc.WireName)
 	}
 	b.WriteString("\n\nclass _Resolvers:\n    \"\"\"The typed resolvers of the facade Machine.\"\"\"\n")
+	b.WriteString(pyRestoreBinding)
 	for _, r := range rs {
 		module, name, expr := namespaceFor(r.Def.Namespaces, "python"), r.Svc.Name+"Client", ""
 		if v, ok := names.value(r.Svc.WireName, "python", "client"); ok {
@@ -143,6 +144,29 @@ func genPyResolve(rs []resolved, names *sdkNames) (string, error) {
 	}
 	return b.String(), nil
 }
+
+// pyRestoreBinding is the Machine's one restore call: the shared core checks
+// and authenticates the saved reference, so the generated side adds no rule.
+const pyRestoreBinding = `
+    def restore_binding(self, contract, saved):
+        """Bind a reference saved for contract again without asking the
+        resolver, as Binding.reference returned it before a restart. A
+        reference that names another service is refused. The reference is
+        authenticated as resolution would authenticate it: the machine's
+        server, the installed runtime it selects, or its provider_trust."""
+        return self._restore(contract, saved)
+`
+
+// cppRestoreBinding is the Machine's one restore call: restore_service in the
+// shared resolution header checks and authenticates the saved reference.
+const cppRestoreBinding = `    // restore_binding binds a saved reference to Service again without asking
+    // the resolver, as reference() returned it before a restart, authenticated
+    // as resolution authenticates a resolved one.
+    template<class Service>
+    auto restore_binding(const ServiceReference& saved, const std::vector<std::string>& guarantees = {}) const {
+        return restore_service<Service>(resolver(), saved, guarantees);
+    }
+`
 
 // ---- C++: client.hpp, the free functions and the Machine over MachineCore.
 
@@ -218,6 +242,7 @@ public:
         return observe_runtime(resolver(), requests, bootstrap, deadline);
     }
 `)
+	b.WriteString(cppRestoreBinding)
 	b.WriteString(members.String())
 	b.WriteString("};\ninline Machine discover() { return Machine{}; }\n}  // namespace abstraction::facade\n")
 	return b.String(), nil

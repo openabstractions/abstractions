@@ -150,19 +150,18 @@ func TestRegistryCompat1687ReplaceAtomicGeneration(t *testing.T) {
 		seen = append(seen, view)
 	})
 	changed := r.ReplacePinned(ctx, caller, added.Revision, wire.PinnedDeclaration{Declaration: d})
-	if changed.Outcome != wire.DeclarationEditOutcomeApplied || changed.Revision == added.Revision || len(seen) != 2 {
+	// The edit runs each watcher once, when it ends: the one reading shows the
+	// committed generation with the old supervisor retired.
+	if changed.Outcome != wire.DeclarationEditOutcomeApplied || changed.Revision == added.Revision || len(seen) != 1 {
 		t.Fatal(changed, seen)
 	}
 	next := r.providers.lookup(d.Name)
 	if next == nil || next == old || next.file.bindingID() == oldID || next.state().Readiness == wire.DeclarationReadinessReady {
 		t.Fatal("old readiness/generation retained")
 	}
-	if seen[0].revision != changed.Revision || seen[0].staged != next || seen[0].retiring != old || len(seen[0].bindings) != 0 {
-		t.Fatalf("commit publication exposed work before the old supervisor retired: %+v", seen[0])
-	}
-	if seen[1].revision != changed.Revision || seen[1].staged != next || seen[1].retiring != nil ||
-		!slices.Equal(seen[1].bindings, []string{next.file.bindingID()}) {
-		t.Fatalf("retirement publication did not expose exactly the committed generation: %+v", seen[1])
+	if seen[0].revision != changed.Revision || seen[0].staged != next || seen[0].retiring != nil ||
+		!slices.Equal(seen[0].bindings, []string{next.file.bindingID()}) {
+		t.Fatalf("the edit's publication did not expose exactly the committed generation: %+v", seen[0])
 	}
 	select {
 	case <-old.stop:
@@ -219,7 +218,7 @@ func TestRegistryCompat1687ReplacePrecommitRefusals(t *testing.T) {
 				d.Models = []string{""}
 				want = wire.DeclarationEditOutcomeInvalid
 			case "paired":
-				r.providers.pairedNameAdmission = func(string) error { return errPairingConflict }
+				r.providers.pairedNameAdmission = func(context.Context, string, bool) error { return errPairingConflict }
 			case "installed":
 				r.providers.installation = t.TempDir()
 				if err := os.WriteFile(filepath.Join(r.providers.installation, d.Name+".json"), prior, 0600); err != nil {

@@ -46,13 +46,12 @@ func (s Status) withTransfer(component string, observation TransferObservation) 
 }
 
 type Runner struct {
-	Journal              Journal
-	Transfer             Transfer
-	featureCheck         func() (FeatureStatus, error)                // focused qualification seam only
-	modelHostFeatureAdd  func(context.Context) (FeatureStatus, error) // focused maintenance seam
-	modelHostHomeAllowed func() error                                 // focused isolation check seam
-	healthCheck          HealthCheck                                  // test seam; packageHealth otherwise
-	crashAfter           func(step string) error                      // test seam: stop between an effect and its journal record
+	Journal             Journal
+	Transfer            Transfer
+	featureCheck        func() (FeatureStatus, error)                // focused qualification seam only
+	modelHostFeatureAdd func(context.Context) (FeatureStatus, error) // focused maintenance seam
+	healthCheck         HealthCheck                                  // test seam; packageHealth otherwise
+	crashAfter          func(step string) error                      // test seam: stop between an effect and its journal record
 }
 
 func NewRunner(j Journal, transfer Transfer) Runner {
@@ -68,16 +67,6 @@ func (r Runner) Start(ctx context.Context, selected []AppID) (Status, error) {
 	plan, err := r.Journal.catalog().Plan(selected)
 	if err != nil {
 		return Status{}, err
-	}
-	if slices.Contains(plan.Selected, checkedEngineApp) {
-		state, err := r.Journal.Load(ctx)
-		if err != nil {
-			return Status{}, err
-		}
-		component, _ := planComponent(plan, checkedEngineComponent)
-		if ready, err := checkedEngineReadyAt(ctx, r.Journal, state); err != nil || !ready || component.Artifact == nil || *component.Artifact != checkedEngineArtifact() {
-			return Status{}, errCheckedEngineOff
-		}
 	}
 	if _, err := r.Journal.SavePlan(ctx, plan); err != nil {
 		return Status{}, err
@@ -122,7 +111,7 @@ func (r Runner) priorStatus(ctx context.Context, state State) Status {
 	seenKept := map[string]bool{}
 	for _, component := range state.Plan.Components {
 		effect := state.Effects[component.ID]
-		if effect.Phase == Installed && !(isCheckedEngine(component.ID) && needsReadinessCheck(effect)) {
+		if effect.Phase == Installed {
 			artifact, err := r.Journal.knownInstalledArtifact(state, component.ID)
 			if errors.Is(err, errUnknownInstalledPin) {
 				// The journal's own pin names the receipt for this display.
@@ -142,13 +131,6 @@ func (r Runner) priorStatus(ctx context.Context, state State) Status {
 					if err == nil && !installed {
 						err = errors.New("installed package receipt changed")
 					}
-					if err == nil && isCheckedEngine(component.ID) {
-						if artifact != checkedEngineArtifact() || !checkedNormalInstall(effect) {
-							err = errCheckedEngineOff
-						} else if ready, readErr := checkedRegistrationAt(ctx, state, destination); readErr != nil || !ready {
-							err = errCheckedEngineOff
-						}
-					}
 				}
 			}
 			if err != nil {
@@ -167,29 +149,14 @@ func (r Runner) status(ctx context.Context, state State) Status {
 	seenKept := map[string]bool{}
 	for _, component := range state.Plan.Components {
 		effect := state.Effects[component.ID]
-		if !isCheckedEngine(component.ID) || !needsReadinessCheck(effect) {
-			reason := r.installedTreeMissing(state, component.ID)
-			// The journal records the install; the folder decides whether
-			// it is still there, by its receipt and file sizes.
-			if reason != "" {
-				effect.Phase, effect.Reason = Uncertain, reason
-				status.Ready = false
-			}
+		// The journal records the install; the folder decides whether it is
+		// still there, by its receipt and file sizes.
+		if reason := r.installedTreeMissing(state, component.ID); reason != "" {
+			effect.Phase, effect.Reason = Uncertain, reason
+			status.Ready = false
 		}
 		row := r.packageStatus(component, effect, seenKept)
-		if isCheckedEngine(component.ID) {
-			// A package receipt by itself cannot show the checked engine installed
-			// while registration and health checks are unavailable.
-			if checkedNormalInstall(effect) {
-				if ready, err := checkedEngineReadyAt(ctx, r.Journal, state); err != nil || !ready {
-					row.Effect.Phase = Uncertain
-					row.Effect.Reason = errCheckedEngineOff.Error()
-				}
-			}
-			if !checkedNormalInstall(row.Effect) {
-				status.Ready = false
-			}
-		} else if effect.Phase == Requested && effect.Work != nil {
+		if effect.Phase == Requested && effect.Work != nil {
 			observation, err := r.Transfer.Observe(ctx, *effect.Work)
 			if err != nil {
 				observation = TransferObservation{State: "unknown", Failure: err.Error()}
@@ -203,19 +170,7 @@ func (r Runner) status(ctx context.Context, state State) Status {
 }
 
 func (r Runner) packageStatus(component PlannedComponent, effect Effect, seenKept map[string]bool) ComponentStatus {
-	row := ComponentStatus{ID: component.ID, Effect: effect, KeptFiles: r.keptFileNotes(component.Component, effect.Retired, seenKept)}
-	if !isCheckedEngine(component.ID) || effect.Removing || !needsReadinessCheck(effect) {
-		return row
-	}
-	row.Effect.Phase = Failed
-	row.Effect.Reason = checkedEngineTitle + "'s removal stopped. " + errCheckedEngineOff.Error()
-	if a := component.Artifact; a != nil && r.Journal.catalog().knownInstallArtifact(component.ID, *a) {
-		if folder := checkedKeptFolder(*a); folder != "" {
-			row.Effect.Reason = ""
-			row.KeptFiles = append(row.KeptFiles, fmt.Sprintf("%s's removal stopped. Any remaining files were kept in %s. %s", checkedEngineTitle, folder, errCheckedEngineOff.Error()))
-		}
-	}
-	return row
+	return ComponentStatus{ID: component.ID, Effect: effect, KeptFiles: r.keptFileNotes(component.Component, effect.Retired, seenKept)}
 }
 
 // Advance performs at most one recoverable transfer transition. It never
@@ -233,15 +188,6 @@ func (r Runner) Advance(ctx context.Context, componentID string) (Status, error)
 		return r.status(ctx, state), err
 	}
 	effect := state.Effects[componentID]
-	if isCheckedEngine(componentID) {
-		status := r.status(ctx, state)
-		for _, row := range status.Components {
-			if row.ID == componentID && checkedNormalInstall(row.Effect) {
-				return status, nil
-			}
-		}
-		return status, checkedStepRefusal(a)
-	}
 	if err := r.requireEngineFeature(a); err != nil {
 		return r.status(ctx, state), err
 	}
@@ -449,9 +395,6 @@ func (r Runner) Retry(ctx context.Context, componentID string) (Status, error) {
 	a, err := r.Journal.ComponentArtifact(state, componentID)
 	if err != nil {
 		return Status{}, err
-	}
-	if isCheckedEngine(componentID) {
-		return r.status(ctx, state), checkedStepRefusal(a)
 	}
 	if declared, _ := engineInstall(a); declared.StagedInstall == "provider-runtime" && state.Effects[componentID].Phase == Staged {
 		if err := r.requireEngineFeature(a); err != nil {
@@ -776,7 +719,7 @@ var (
 // the component names for it.
 func (r Runner) dependenciesInstalled(state State, componentID string, component PlannedComponent) error {
 	for _, dependency := range component.Dependencies {
-		if effect := state.Effects[dependency]; effect.Phase != Installed || (isCheckedEngine(dependency) && needsReadinessCheck(effect)) {
+		if effect := state.Effects[dependency]; effect.Phase != Installed {
 			return fmt.Errorf("%s waits for %s to be installed", componentID, dependency)
 		}
 		if want := component.DependencyVersions[dependency]; want != "" {

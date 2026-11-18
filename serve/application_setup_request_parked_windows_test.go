@@ -50,6 +50,7 @@ func TestReceiveSetupRequestNativeParkedPastOrdinaryWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, err := rightspolicy.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{ActionApplicationManage, rightspolicy.ActionQuestionAsk})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

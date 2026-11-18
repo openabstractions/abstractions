@@ -41,7 +41,7 @@ function constantOf(file, name) {
  return src.slice(start, src.indexOf('`', start));
 }
 function loadPageScript(file) {
- if (file === 'service_page.go') return commonScript() + constantOf(file, 'appsPageScript');
+ if (file === 'service_page.go') return commonScript() + constantOf(file, 'appsRowScript') + constantOf(file, 'appsPageScript');
  const go = fs.readFileSync(__dirname + '/' + file, 'utf8');
  const script = go.split('<script>')[1].split('</script>')[0];
  const glue = '` + serviceCommonScript + `';
@@ -81,21 +81,13 @@ function element(id) {
  if (!fields.has(id)) fields.set(id, node());
  return fields.get(id);
 }
-function withoutRegistrationSources(context) {
- const fetch=context.fetch;
- context.fetch=(path,...args)=>path.startsWith('/apps/registrations?')?Promise.resolve({ok:true,json:async()=>({outcome:'unsupported',entries:[]})}):fetch(path,...args);
- return context;
-}
 
 (async () => {
- // --- Apps: the registered apps, each opening its app page, and a health banner only on failure. ---
+ // --- Apps: the runtime's rows, and a health banner only on failure. ---
  {
   fields.clear();
-  const entry=(name,title,instances)=>({program:'C:\\Apps\\'+name+'.exe',name,role:'application',state:instances+' current announcements',process_status:instances?undefined:'stopped',application:{Descriptor:{Name:name,Program:'C:\\Apps\\'+name+'.exe',Title:title},Instances:Array.from({length:instances},(_,i)=>({Instance:'i'+i})),Scope:1}});
-  let registry={outcome:'page',cursor:'c1',entries:[entry('zed','Zed editor',0),entry('chat','Chat & Code',1),{program:'C:\\P\\provider.exe',name:'provider',role:'provider'}]};
   let runtime={capabilities:[{name:'Logging',contract:'abstraction.logging/sink@1',status:'resolved'}]};
-  const reads=[],waits=[];let held=null,reconnectAttempts=0;
-  const reconnectFailure="Couldn't update OpenCode's settings. Close OpenCode and back up its settings files. Remove only the OpenAbstractions entry from each affected plugin list, then select Retry.";
+  const reads=[];
   // The shell's runtime banner (runtimeScript, runtime_down_page_test.js):
   // Apps tells it what /runtime said and stays quiet while it shows.
   const marks=[];let runtimeDown=false;
@@ -103,45 +95,22 @@ function withoutRegistrationSources(context) {
    oaRuntimeMark:down=>{marks.push(down);runtimeDown=down},oaRuntimeIsDown:()=>runtimeDown,
    fetch:async(path,opts={})=>{reads.push(path);
     if(path==='/runtime')return {ok:true,json:async()=>runtime};
-    if(path==='/setup/desktop-integration')return {ok:true,json:async()=>({
-     title:'Reconnect OpenCode to OpenAbstractions',available:reconnectAttempts<2,
-     outcome:reconnectAttempts?{step_id:'step-'+reconnectAttempts,failure:reconnectAttempts===1?reconnectFailure:''}:{}
-    })};
-    if(path==='/setup/desktop-integration?reconnect=1'){assert.equal(opts.method,'POST');assert.deepEqual(JSON.parse(opts.body),{confirm:true});reconnectAttempts++;return {ok:true,json:async()=>({step_id:'step-'+reconnectAttempts})}}
-    if(path.startsWith('/apps/registrations?')){const q=new URLSearchParams(path.split('?')[1]);if(q.get('source')==='providers')return q.get('wait_ms')==='0'?{ok:true,json:async()=>({outcome:'page',entries:[]})}:new Promise(()=>{});assert.equal(q.get('source'),'applications');waits.push(q.get('wait_ms'));
-     if(q.get('wait_ms')!=='0')return new Promise((resolve,reject)=>{held={resolve:v=>resolve({ok:true,json:async()=>v}),cursor:q.get('cursor')};opts.signal.addEventListener('abort',()=>reject(Object.assign(Error('aborted'),{name:'AbortError'})),{once:true})});
-     return {ok:true,json:async()=>registry}}
+    if(path==='/apps/rows')return {ok:true,json:async()=>({yours:[],more:[]})};
+    if(path==='/apps/removed')return {ok:true,json:async()=>({entries:[]})};
     throw Error('unexpected '+path)}};
   context.window=context;vm.runInNewContext(plainScript(),context);vm.runInNewContext(loadPageScript('service_page.go'),context);
-  await context.appsHealthReady;await until(()=>held);
-  assert.equal(element('apps-desktop-reconnect').hidden,false);
-  assert.equal(element('apps-desktop-reconnect-title').textContent,'Reconnect OpenCode to OpenAbstractions');
-  assert.equal(reconnectAttempts,0,'listing apps never installs the integration');
-  await element('apps-desktop-reconnect-button').onclick();
-  assert.equal(element('apps-desktop-reconnect').hidden,false);
-  assert.equal(element('apps-desktop-reconnect-button').textContent,'Retry');
-  assert.equal(element('apps-desktop-reconnect-status').textContent,reconnectFailure);
-  await element('apps-desktop-reconnect-button').onclick();
-  assert.equal(element('apps-desktop-reconnect').hidden,true);
-  assert.equal(element('apps-desktop-reconnect-status').textContent,'Connection repaired.');
-  const rows=element('apps').children;
-  assert.deepEqual(rows.map(a=>a.children[0].children[0].textContent),['Chat & Code','Zed editor'],'registered applications only, by registered title');
-  assert.deepEqual(rows.map(a=>a.className),['oa-row oa-row-nav','oa-row oa-row-nav'],'each app is a navigation row');
-  assert.deepEqual(rows.map(a=>a.children[0].children[1].textContent),['Running','Not running']);
-  assert.equal(rows[0].href,'/app/chat?k=test%20key','the row opens the app page by its registered name with the Panel key');
-  assert(!rows.some(a=>JSON.stringify(a).includes('.exe')),'no program path is page text');
+  await context.appsArrived;
+  assert(!reads.some(path=>path.startsWith('/apps/registrations')||path==='/apps/pending'||path==='/setup/integrations'),'Your apps reads only the runtime\'s rows');
+  assert(!reads.some(path=>path.startsWith('/setup/desktop-integration')),'Your apps reads no desktop integration');
   assert.equal(element('apps-health').hidden,true,'no banner while the runtime and its services work');
-  assert.equal(held.cursor,'c1','the list then follows the registry from its cursor');assert.deepEqual(waits,['0','30000']);
-  registry={outcome:'page',cursor:'c2',entries:[]};held.resolve(registry);held=null;await until(()=>held);
-  assert.equal(element('apps').children[0].className,'oa-empty');assert.equal(element('apps').children[0].textContent,'No apps yet.','an empty list shows one sentence');
-  assert.equal(element('apps').children.length,1,'Install apps above the list already offers Setup');
-  assert.equal(element('apps-setup').href,'/?k=test%20key#apps-more','Add more is reachable from Your apps');
+  assert.equal(element('apps-none').hidden,false,'an empty Your apps names Catalog');
+  assert.equal(element('apps-catalog').href,'/catalog?k=test%20key','Open Catalog keeps the key');
   runtime={capabilities:[{name:'Work submission',contract:'abstraction.job/acceptance@1',status:'unavailable'}]};
   await context.appsCheckRuntime();
   assert.equal(element('apps-health').hidden,false,'a failing service shows the banner');
   assert.equal(element('apps-health-label').textContent,"OpenAbstractions is running but doesn't provide background work on this account");
   await element('apps-health-retry').onclick();
-  assert(/^Checked today at .*; the problem remains\.$/.test(element('apps-health-status').textContent),'Check again writes one sentence');
+  assert(/^Checked today at .*; the problem remains\.$/.test(element('apps-health-status').textContent),'Try again writes one sentence');
   runtime={capabilities:[]};await element('apps-health-retry').onclick();
   assert.equal(element('apps-health').hidden,false);assert.equal(element('apps-health-label').textContent,'OpenAbstractions works again');
   assert(element('apps-health-status').textContent.endsWith('everything works.'));
@@ -149,25 +118,7 @@ function withoutRegistrationSources(context) {
   assert.equal(marks[marks.length-1],true,'a runtime that is not running goes to the shell banner');
   assert.equal(element('apps-health').hidden,true,'the Apps banner leaves a stopped runtime to the shell banner');
   context.appsRun.abort();
-  console.log('PASS: Apps lists registered apps as rows opening their app pages, follows the registry, and shows a health banner only on failure');
- }
-
- // --- Apps names a registry it cannot read in the banner and keeps trying. ---
- {
-  fields.clear();let outcome='forbidden';const timers=[];
-  const context={URLSearchParams,AbortController,document:{getElementById:element,createElement:node},location:{search:'?k=test'},console,
-   setTimeout(fn){timers.push(fn);return timers.length},clearTimeout(){},
-   fetch:async path=>{if(path==='/runtime')return {ok:true,json:async()=>({capabilities:[]})};
-    if(path.startsWith('/apps/registrations?')){const q=new URLSearchParams(path.split('?')[1]);if(q.get('source')==='providers')return q.get('wait_ms')==='0'?{ok:true,json:async()=>({outcome:'page',entries:[]})}:new Promise(()=>{});return {ok:true,json:async()=>outcome==='page'?{outcome,cursor:'c',entries:[]}:{outcome,entries:[]}}};throw Error('unexpected '+path)}};
-  context.window=context;vm.runInNewContext(plainScript(),context);vm.runInNewContext(loadPageScript('service_page.go'),context);
-  await context.appsHealthReady;await until(()=>timers.length);
-  assert.equal(element('apps-health').hidden,false);assert.equal(element('apps-health-label').textContent,'This Panel may not read the list of apps');
-  assert.equal(element('apps-status').textContent,'This Panel may not read the list of apps.');
-  outcome='page';await element('apps-health-retry').onclick();
-  assert.equal(element('apps').children[0].textContent,'No apps yet.');
-  assert.equal(element('apps-health-label').textContent,'OpenAbstractions works again','a retry that clears the failure says so');
-  context.appsRun.abort();timers.shift()();
-  console.log('PASS: Apps shows an unreadable registry in the banner and recovers through Check again');
+  console.log('PASS: Apps reads only the runtime rows and shows a health banner only on failure');
  }
 
  // --- Runtime diagnostics stay available on demand in Settings. ---
@@ -241,7 +192,7 @@ function withoutRegistrationSources(context) {
   const context = {URLSearchParams, localStorage:{length:0,key(){},getItem(){return null},setItem(){}}, document:{getElementById:element, createElement:node,createTextNode:text=>({textContent:text})}, location:{search:'?k=test'}, console,
    fetch:async(path,opts)=>{
     if(path==='/card/table') return {ok:true,json:async()=>cardTableReply};
-    if(path==='/apps/registrations?source=applications&wait_ms=0') return {ok:true,json:async()=>registeredApps};
+    if(path==='/apps/registrations?source=applications&wait_ms=0&rules=1') return {ok:true,json:async()=>registeredApps};
     if(path==='/explore') return {ok:true,json:async()=>exploreSelfReply};
     if(path==='/rights/allow'){allowCalls.push(JSON.parse(opts.body));return {ok:true,json:async()=>allowReplies.shift()}}
     // 534211024a: message tool pairs are their own list.
@@ -303,7 +254,7 @@ function withoutRegistrationSources(context) {
   assert.equal(delegationCalls.length,0,'the Panel does not create exact-question delegations');
 
   const history=element('questions-history-list');
-  const retry=itemButtons(history.children[0]).find(button=>button.textContent==='Retry saving permission');
+  const retry=itemButtons(history.children[0]).find(button=>button.textContent==='Try saving permission again');
   assert(retry,'an answered question with an unsaved permission offers a retry');
   assert(descendants(history.children[0]).some(node=>node.textContent.includes('Permission not saved.')));
   await retry.onclick();
@@ -316,7 +267,7 @@ function withoutRegistrationSources(context) {
   questionPage={...questionPage,ruleStates:{q4:'changed'}};
   await context.questions();
   assert(descendants(history.children[0]).some(node=>node.textContent.includes('Permission not saved. A newer setting was kept. Retry replaces it.')));
-  assert(itemButtons(history.children[0]).some(button=>button.textContent==='Retry saving permission'));
+  assert(itemButtons(history.children[0]).some(button=>button.textContent==='Try saving permission again'));
   const keptRule=(Action,Permit)=>context.questionRule({ruleOutcome:'changed',rule:{Action,Permit,Resource:'credential:deepseek',Subject:{Program:'app.exe'}}});
   assert(keptRule('abstraction.model/lookup',true).endsWith('A newer setting was kept. Retry replaces it.'));
   assert(keptRule('abstraction.credentials/apply',false).endsWith('A newer setting was kept.'),'a provider Never has no button that replaces the setting');
@@ -324,7 +275,7 @@ function withoutRegistrationSources(context) {
   await context.questions();
   assert(descendants(history.children[0]).some(node=>node.textContent.includes("Answered through Answering access. Check Permissions to see what's allowed.")));
   assert(!descendants(history.children[0]).some(node=>node.textContent.includes('time-limited')),'Ruling 36: the delegated answer shows no lifetime');
-  assert(!itemButtons(history.children[0]).some(button=>button.textContent==='Retry saving permission'));
+  assert(!itemButtons(history.children[0]).some(button=>button.textContent==='Try saving permission again'));
   assert.strictEqual(context.questionRule({ruleOutcome:'delegated'}),
     "\nAnswered through Answering access. Check Permissions to see what's allowed.");
 

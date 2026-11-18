@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"strings"
 	"testing"
@@ -56,7 +58,7 @@ func TestPopupNamesAnUnregisteredProgramByItsStem(t *testing.T) {
 	choice.Asker = `C:\Tools\fixture-app.exe`
 	check("app choice", trayChoiceView(choice, nil))
 
-	if got := senderName(askclient.NotificationRecord{Program: opencode}, nil); got != "opencode" {
+	if got := senderName(asksapi.NotificationRecord{Program: opencode}, nil); got != "opencode" {
 		t.Fatalf("notification sender %q", got)
 	}
 	// The Panel's pages still say a program is not registered.

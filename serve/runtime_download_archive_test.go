@@ -17,7 +17,7 @@ import (
 	archive "github.com/openabstractions/abstraction-download/go/archive"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
-	"github.com/openabstractions/abstractions/serve/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 func init() {

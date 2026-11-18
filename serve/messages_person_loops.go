@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
@@ -185,7 +186,7 @@ func (r *messagesReceiver) setMessageLoopRepliesForPerson(revision, pair string,
 
 func (r *messagesReceiver) continueMessageLoopForPerson(conversation, generation string) msg.Outcome {
 	return r.withMessageLoopPerson(func(check func() msg.Outcome) msg.Outcome {
-		if !agentHex(conversation, 32) || !agentHex(generation, 24) {
+		if !oasetup.AgentHex(conversation, 32) || !oasetup.AgentHex(generation, 24) {
 			return msg.OutcomeInvalid
 		}
 		reset, err := r.host.messages.resetMessageLoop(r.ctx, r.host.directory.owner, conversation, generation, messageLoopOperatorCommit(check))

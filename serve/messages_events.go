@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 
@@ -68,7 +69,7 @@ func messageEventValid(ref messageEventRef) bool {
 			return false
 		}
 	}
-	return agentHex(ref.Key, 32) && ref.Token != "" && len(ref.Token) <= 128 && ref.Change != "" && len(ref.Change) <= 128 && ref.Version > 0 && ref.ExpiresUnixMs > 0
+	return oasetup.AgentHex(ref.Key, 32) && ref.Token != "" && len(ref.Token) <= 128 && ref.Change != "" && len(ref.Change) <= 128 && ref.Version > 0 && ref.ExpiresUnixMs > 0
 }
 func readMessageEventHead(raw []byte) (messageEventHead, error) {
 	h := messageEventHead{Profile: "messages-events-head@1"}
@@ -79,11 +80,11 @@ func readMessageEventHead(raw []byte) (messageEventHead, error) {
 		return h, errors.New("messages: invalid event head")
 	}
 	for _, p := range []string{h.First, h.Last} {
-		if p != "" && !agentHex(p, 24) {
+		if p != "" && !oasetup.AgentHex(p, 24) {
 			return h, errors.New("messages: invalid event page identity")
 		}
 	}
-	if h.Pending != nil && (!messageEventValid(h.Pending.Ref) || !agentHex(h.Pending.Page, 24)) {
+	if h.Pending != nil && (!messageEventValid(h.Pending.Ref) || !oasetup.AgentHex(h.Pending.Page, 24)) {
 		return h, errors.New("messages: invalid event reservation")
 	}
 	return h, nil
@@ -93,7 +94,7 @@ func readMessageEventPage(raw []byte) (messageEventPage, error) {
 	if raw == nil {
 		return p, errors.New("messages: referenced event page missing")
 	}
-	if err := messageStoredJSON(raw, &p); err != nil || p.Profile != "messages-events-page@1" || p.Entries == nil || len(p.Entries) > messageEventPageEntries || p.Next != "" && !agentHex(p.Next, 24) {
+	if err := messageStoredJSON(raw, &p); err != nil || p.Profile != "messages-events-page@1" || p.Entries == nil || len(p.Entries) > messageEventPageEntries || p.Next != "" && !oasetup.AgentHex(p.Next, 24) {
 		return p, errors.New("messages: invalid event page")
 	}
 	for _, e := range p.Entries {

@@ -1,5 +1,11 @@
 package main
 
+import (
+	"strconv"
+
+	credentials "github.com/openabstractions/abstraction-credentials/go"
+)
+
 // credentialsPage is the Panel's Credentials page. Its words follow
 // research/vocabulary/DECISION.md §4: Saved credentials, Add credential
 // (credentials row 9), Allow and Block (D53); the rule it edits keeps its
@@ -64,7 +70,7 @@ function storeLabel(s){const known={'windows-dpapi-file':'an encrypted file for 
 // instead of the "store: ...; kinds: ...; max secret bytes: ...; max
 // credentials: ..." field dump the person read literally (task 2026-09-23
 // finding 5).
-function limitsText(l){return 'Secrets are kept in '+storeLabel(l.SecureStore)+'. Up to '+l.MaxCredentials+' credentials of kind '+l.SupportedKinds.join(' or ')+', each up to '+l.MaxSecretBytes.toLocaleString()+' bytes.'}
+` + "const fileStoreWords=" + strconv.Quote(credentials.LinuxFileStoreQuestion) + ";\n" + `function limitsText(l){return 'Secrets are kept in '+storeLabel(l.SecureStore)+'.'+(l.SecureStore==='file-0600'?' '+fileStoreWords:'')+' Up to '+l.MaxCredentials+' credentials of kind '+l.SupportedKinds.join(' or ')+', each up to '+l.MaxSecretBytes.toLocaleString()+' bytes.'}
 // metaBox's own row used to concatenate its id, revision, targets, raw
 // consumer contract ids, the full registered-by path and a raw timestamp
 // onto one dense block of text. It now reads one summary line, "<name> ·
@@ -80,12 +86,12 @@ function limitsText(l){return 'Secrets are kept in '+storeLabel(l.SecureStore)+'
 // place that program is recorded in plain text (task 2026-09-23, eleventh
 // first-time visitor, finding 7).
 const credentialServices=new Map(),credentialApps=new Map();
-function appName(program){return credentialApps.get(program)||(/^remote:[0-9a-f]{64}$/.test(program)?'Paired computer':shortName(program))||'Unknown app'}
-// A saved key for a service reads by the service's label ("DeepSeek"),
+function appName(program){return credentialApps.get(program)||(/^remote:[0-9a-f]{64}$/.test(program)?'Paired PC':shortName(program))||'Unknown app'}
+// A saved key for a service reads by the service's label ("Acme AI"),
 // found by the one address the key may be sent to; a person who keeps keys
 // for two accounts of one service reads the name they gave each key
-// ("DeepSeek (work)"). OpenAbstractions' own and generated key names never
-// show (architect ruling C, 2026-11-08).
+// ("Acme AI (work)"). OpenAbstractions' own and generated key names never
+// show.
 function credentialService(m){if(!m||m.Kind==='openabstractions/local-key@1'||!m.Scope||m.Scope.Targets.length!==1)return null;for(const service of credentialServices.values())if(service.target===m.Scope.Targets[0])return service;return null}
 function personKeyName(name,service){return !!name&&name!==service.credential&&name.slice(0,3)!=='oa-'&&!/^[a-z0-9][a-z0-9_-]*-[a-z2-7]{13}$/.test(name)}
 let credentialRecords=[];
@@ -273,8 +279,7 @@ el('add-form').onsubmit=async e=>{e.preventDefault();const secret=el('add-secret
 // default bearer kind, chat use and no expiry, is saved the way its Connect…
 // row saves it (/connect): under the preset's name, with the uses the
 // address for apps needs and with the preset's model server, so its row
-// reads configured (panel audit 2026-11-01: DeepSeek stayed "Not connected"
-// after its key was saved here). Apps still need their own permission to use
+// reads configured once its key is saved here. Apps still need their own permission to use
 // it. Any other choice saves the key alone.
 function addPresetUnchanged(body){const v=el('add-for').value;if(!v||v==='__other__')return null;let c;try{c=JSON.parse(v)}catch(e){return null}if(!c.preset||body.name!==c.name||body.targets.length!==1||body.targets[0]!==c.target||body.kind!=='bearer'||body.expires||body.consumers.length!==1||body.consumers[0]!=='abstraction.inference/chat@1')return null;return c}
 const addConnectWords={conflict:'A key with this name is already saved with other settings; nothing was changed. Replace or remove it under Saved credentials first.',forbidden:'This Panel may not save keys or model servers; nothing was changed.',unavailable:'OpenAbstractions could not save this key right now; nothing was changed.',invalid:'OpenAbstractions refused this key as invalid; nothing was changed.',no_secure_store:outcomeText.no_secure_store,exhausted:outcomeText.exhausted};
@@ -300,14 +305,14 @@ function rightsOutcomeStatus(o){return oaOutcome(rightsOutcomeText,o,'Permission
 // raw full path and the raw account SID with no shortName or accountLabel
 // at all, two different sentences for the same rule (task 2026-09-23,
 // fifteenth first-time visitor, finding 4).
-// An account other than this one reads as "another account on this device";
+// An account other than this one reads as "another account on this PC";
 // its security identifier stays on the row's title, never as text.
-function accountLabel(account){return allowSelf&&account===allowSelf.account?'this account':'another account on this device'}
+function accountLabel(account){return allowSelf&&account===allowSelf.account?'this account':'another account on this PC'}
 // accessSentence is one use rule as the person reads it (architect ruling C):
 // Name the app and the credential account. After Remove, say the app can
 // no longer use the account.
 function credentialAccountName(name){const m=credentialRecords.find(r=>r.Name===name);return m?metaBoxName(m):name}
-function accessSentence(r,removed){const other=accountLabel(r.Subject.Account)==='this account'?'':' on another account on this device';return appName(r.Subject.Program)+(removed?' can no longer use':r.Permit?' can use':' can\'t use')+' your '+credentialAccountName(r.Resource.replace(/^credential:/,''))+' account'+other}
+function accessSentence(r,removed){const other=accountLabel(r.Subject.Account)==='this account'?'':' on another account on this PC';return appName(r.Subject.Program)+(removed?' can no longer use':r.Permit?' can use':' can\'t use')+' your '+credentialAccountName(r.Resource.replace(/^credential:/,''))+' account'+other}
 // ownProgram is one of OpenAbstractions' own programs, whose own key reads are
 // no app's use of the key.
 function ownProgram(program){const title=credentialApps.get(program);return title==='OpenAbstractions'||title===credentialPanelTitle||!!(allowSelf&&allowSelf.program===program)}

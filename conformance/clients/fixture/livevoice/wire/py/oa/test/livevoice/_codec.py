@@ -1192,16 +1192,41 @@ def _service_request(service, method, arguments, timeout_ms=None):
     return frame
 
 
+# identity's ipc_client_max_frame: no client binding sends a larger request in
+# one frame, and a request in parts never carries timeout_ms.
+_SERVICE_CLIENT_MAX_FRAME = 2097152
+_SERVICE_TIMED = []
+
+
+def _service_timed():
+    """The bytes the encoder writes in place of a request's closing LF and }
+    when it carries timeout_ms, up to the value, and the closing bytes."""
+    if not _SERVICE_TIMED:
+        plain = _service_request("a.b/c@1", "M", b"{}")
+        timed = _service_request("a.b/c@1", "M", b"{}", timeout_ms=0)
+        # The encoder writes timeout_ms last; split its known final zero only.
+        if not (plain.endswith(b"\n}") and timed.startswith(plain[:-2]) and timed.endswith(b'"timeout_ms": 0\n}')):
+            raise Refusal("missing_field", 0)
+        _SERVICE_TIMED.extend((timed[len(plain) - 2:-3], timed[-2:]))
+    return _SERVICE_TIMED
+
+
 def _service_exchange(transport, service, method, arguments):
+    # One encoded request is the frame that is sent. A transport that reads
+    # timeout_ms gets its timed form only for a request that fits one frame.
     frame = _service_request(service, method, arguments)
     exchange = getattr(transport, "_exchange_frame_timed", None)
     if exchange is None:
         return transport.exchange_frame(frame)
-    timed = _service_request(service, method, arguments, timeout_ms=0)
-    # The encoder writes timeout_ms last. Split its known final zero only.
-    if not timed.endswith(b'"timeout_ms": 0\n}'):
+    insert, tail = _service_timed()
+    limit = getattr(transport, "max_frame", None)
+    if type(limit) is not int or not 0 < limit <= _SERVICE_CLIENT_MAX_FRAME:
+        limit = _SERVICE_CLIENT_MAX_FRAME
+    if len(frame) + len(insert) + 10 > limit:
+        return transport.exchange_frame(frame)
+    if not frame.endswith(tail):
         raise Refusal("missing_field", 0)
-    return exchange(frame, timed[:-3], timed[-2:])
+    return exchange(frame, frame[:-len(tail)] + insert, tail)
 
 
 def _service_check(kind, value, depth=0):

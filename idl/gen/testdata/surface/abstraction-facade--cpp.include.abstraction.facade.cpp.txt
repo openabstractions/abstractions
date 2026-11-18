@@ -5,6 +5,8 @@ class StartedLogging
   bool warn(std::string message, std::map<std::string, std::string> attributes = { })
   bool error(std::string message, std::map<std::string, std::string> attributes = { })
   abstraction::logging::AsyncHandler& handler()
+  void check(std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt)
+  abstraction::logging::HandlerCounts close()
   abstraction::logging::HandlerCounts close(std::chrono::milliseconds timeout)
 inline StartedLogging start_logging(const ResolutionClient& resolver, std::string program)
 inline StartedLogging start_logging(std::string program)

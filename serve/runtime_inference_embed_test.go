@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 )
 
 // An application resolves abstraction.inference/embed@1 from the runtime and
@@ -86,10 +84,7 @@ func TestRuntimeEmbedsThroughAHostedHost(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	exe = filepath.Clean(exe)
 	out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "127.0.0.1",
 		"--for", inference.EmbedContract, "--for", "abstraction.router/router@1", "--from-stdin", "--use-by", exe, "--endpoint", options.endpoint, "--timeout", "30s")
@@ -105,11 +100,11 @@ func TestRuntimeEmbedsThroughAHostedHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	embeddings := inferenceclient.NewEmbeddingsWithTransport(bound)
+	embeddings := iwire.NewEmbedderClient(bound)
 	request := iwire.EmbedRequest{Model: "text-embedding-3-small", Inputs: []string{"first", "second"}, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Credential: "openrouter"}
 
 	setCompleteRule(t, options.endpoint, exe, "openrouter", false)
-	refused, err := embeddings.Embed(call, request)
+	refused, err := embeddings.WithContext(call).Embed(request)
 	if err != nil || refused.Outcome != iwire.EmbedOutcomeNotPermitted || refused.Reason != "rights:denied" {
 		t.Fatalf("embed with a complete Block: %+v %v", refused, err)
 	}
@@ -121,7 +116,7 @@ func TestRuntimeEmbedsThroughAHostedHost(t *testing.T) {
 	}
 
 	setCompleteRule(t, options.endpoint, exe, "openrouter", true)
-	reply, err := embeddings.Embed(call, request)
+	reply, err := embeddings.WithContext(call).Embed(request)
 	if err != nil || reply.Outcome != iwire.EmbedOutcomeCompleted || reply.Host != "openrouter" || reply.Dimensions != 2 || reply.Usage.Input != 4 {
 		t.Fatalf("embed with a complete rule: %+v %v", reply, err)
 	}

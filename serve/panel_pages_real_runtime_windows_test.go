@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,11 +30,13 @@ func TestEveryPanelPageMeetsTheRealRuntime(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("compile the Panel: %v\n%s", err, output)
 	}
+	// The test's runtime is isolated: it reads no installed runtime of this
+	// PC, so no installed shared gateway is excluded.
+	savedGateway := installedAgentGatewayKey
+	installedAgentGatewayKey = func(context.Context) (string, bool, error) { return "", false, nil }
+	t.Cleanup(func() { installedAgentGatewayKey = savedGateway })
 	options := gatedRuntimeWith(t, func(o *runtimeFlags) { o.operatorProgram = panelPath })
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	cmd := exec.CommandContext(ctx, panelPath, "-test.run=^TestEveryPanelPageMeetsTheRealRuntimeFixture$", "-test.v")
 	cmd.Dir = module
 	// The Panel reads this account's folders through a fresh profile, so the

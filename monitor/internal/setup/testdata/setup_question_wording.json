@@ -71,7 +71,7 @@
     },
     "title": "Set up the account's default chat and picture models?",
     "instruction": "About 49 GB to download.",
-    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 53 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0, MIT."
+    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 53 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this PC. Licences: Apache-2.0, MIT."
   },
   {
     "name": "pytorch/pictures-true",
@@ -108,44 +108,7 @@
     },
     "title": "Set up the account's default chat and picture models?",
     "instruction": "About 42 GB to download.",
-    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 46 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0."
-  },
-  {
-    "name": "alternative/pictures-true",
-    "facts": {
-      "code": "{\"title\":\"Qwen4 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":36078191840,\"peak_bytes\":38225675488}",
-      "code_plan": "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
-      "code_ref": "{\"family\":\"qwen4-35b-a3b\",\"digest\":\"sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b\"}",
-      "code_source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
-      "occurrence": "",
-      "picture": "{\"title\":\"FLUX.2 Klein 4B\",\"configured\":false,\"elevation\":false,\"fallback\":\"\"}",
-      "picture_bytes": "[16132299052,18279782700,0,0]",
-      "picture_licenses": "[\"Apache-2.0\"]",
-      "picture_package_licenses": "null",
-      "picture_permissions": "null",
-      "picture_ref": "{\"family\":\"flux_klein\",\"plan\":\"055c5c156bb3f1610b956b33357c78a0eac86945ecbb29778562bab8f4836a11\"}",
-      "requester": "{\"app\":\"\",\"use\":\"\"}",
-      "target_01": "",
-      "target_02": "",
-      "target_03": "",
-      "target_04": "",
-      "target_05": "",
-      "target_06": "",
-      "target_07": "",
-      "target_08": "",
-      "target_09": "",
-      "target_10": "",
-      "target_11": "",
-      "target_12": "",
-      "target_13": "",
-      "target_14": "",
-      "target_15": "",
-      "target_16": "",
-      "version": "1"
-    },
-    "title": "Set up the account's default chat and picture models?",
-    "instruction": "About 49 GB to download.",
-    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 53 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0."
+    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 46 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this PC. Licences: Apache-2.0."
   },
   {
     "name": "request/code",
@@ -219,6 +182,6 @@
     },
     "title": "Easel Studio wants to set up a picture model for this account. Set it up?",
     "instruction": "About 16 GB to download.",
-    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 18 GB free needed. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0, MIT."
+    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 18 GB free needed. Pictures: FLUX.2 Klein 4B, made on this PC. Licences: Apache-2.0, MIT."
   }
 ]

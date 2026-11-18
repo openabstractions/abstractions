@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -41,13 +43,18 @@ type applicationV3Gateway struct {
 	asks         *runtimeAsks
 	epoch        string
 	owned        map[string]*ownedApplicationSession
-	starting     map[string]chan struct{}
-	start        func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
-	load         func(context.Context, *identity.Peer, string) (*applicationV3Kept, error)
-	list         func(context.Context, *identity.Peer) ([]*applicationV3Kept, error)
-	consent      func(context.Context, applicationV3ConsentRequest) applicationV3ConsentResult
-	audit        func(context.Context, appmodel.CallRecord, string) error
-	auditCheck   func(appmodel.CallRecord, string) error
+	// held keeps, per application, the process trees of its replaced hosts
+	// (application_owned_trees.go).
+	held map[string][]*heldTree
+	// life is the gateway's lifetime: the runtime's own.
+	life       context.Context
+	starting   map[string]chan struct{}
+	start      func(context.Context, oasetup.OwnedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
+	load       func(context.Context, *identity.Peer, string) (*applicationV3Kept, error)
+	list       func(context.Context, *identity.Peer) ([]*applicationV3Kept, error)
+	consent    func(context.Context, applicationV3ConsentRequest) applicationV3ConsentResult
+	audit      func(context.Context, appmodel.CallRecord, string) error
+	auditCheck func(appmodel.CallRecord, string) error
 	// report logs one bounded line for a failed owned start: the
 	// application name and the error, never arguments or payloads.
 	report func(error)
@@ -99,6 +106,7 @@ func (g *applicationV3Gateway) invalidate(application, revision string) {
 		}
 	}
 	g.mu.Unlock()
+	g.holdTrees(retired)
 	for _, s := range retired {
 		s.Close()
 	}
@@ -112,6 +120,7 @@ func (g *applicationV3Gateway) close() error {
 	sessions := g.owned
 	g.owned = map[string]*ownedApplicationSession{}
 	g.mu.Unlock()
+	g.releaseAllHeld()
 	var err error
 	for _, s := range sessions {
 		err = errors.Join(err, s.Close())
@@ -179,7 +188,7 @@ func (g *applicationV3Gateway) permission(ctx context.Context, c applicationV3Ca
 	if g.consent == nil {
 		return "unsupported", "presenter"
 	}
-	result := g.consent(ctx, applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: k.manifest.Title, program: k.program, revision: k.revision, class: class, method: method, recheck: func(ctx context.Context) error {
+	result := g.consent(ctx, applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: g.targetTitle(ctx, k), program: k.program, revision: k.revision, class: class, method: method, recheck: func(ctx context.Context) error {
 		if !c.valid(g.directory.owner) {
 			return errors.New("caller")
 		}
@@ -336,11 +345,11 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	if decision.Outcome == rights.DecisionOutcomeUnavailable {
 		return refuse("unavailable", "rights", v)
 	}
-	// A kept agent applies an edit at the revision it read (architect rulings
-	// 2026-11-22 review item 2 and 2026-11-24 item 37). The class is the kept
-	// manifest's, so the check lists nothing and asks nothing. Other callers,
-	// and an agent whose classification cannot be read, keep FAC-M32's default.
-	if !v.binding && v.class == appmodel.CommandClassEdit && call.ExpectedRevision == "" {
+	// A kept agent applies every change at the revision it read. The class is
+	// the kept manifest's, so the check lists nothing and asks nothing. Other
+	// callers, and an agent whose classification cannot be read, keep the
+	// filled revision, sent once.
+	if !v.binding && applicationV3ChangeClass(v.class) && call.ExpectedRevision == "" {
 		if agent, err := g.agentSubject(ctx, c); err == nil && agent {
 			return refuse("invalid", "expected_revision", v)
 		}
@@ -412,6 +421,7 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 			return *prior
 		}
 	}
+	asked := false
 	if token != nil {
 		// Every answer after admission settles the receipt with that answer,
 		// and a retry with the same key replays it (applications.thrift Call:
@@ -421,6 +431,8 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 		// unknown/receipt, and it holds one of the caller's 16 in-flight
 		// receipts.
 		settled := false
+		// asked marks a call a question admitted: its stale answer is kept
+		// as the answer, so the person's once yes is used up with it.
 		defer func() {
 			if !settled {
 				// Only the gateway's own answers return without persist.
@@ -430,6 +442,14 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 		persist = func(result applications.CallResult) applications.CallResult {
 			settled = true
 			result = boundedApplicationV3CallReply(result)
+			if !asked && applicationV3RetakesStale(v, call, result) {
+				// The call applied nothing at a revision its caller did not
+				// read: the same key sends it again after a fresh read.
+				if err := g.receipts.release(ctx, *token); err != nil {
+					return applications.CallResult{Outcome: applications.OutcomeUnknown, Reason: "receipt"}
+				}
+				return result
+			}
 			if err := g.settleCall(ctx, *token, result, screened, unanswered); err != nil {
 				return applications.CallResult{Outcome: applications.OutcomeUnknown, Reason: "receipt"}
 			}
@@ -444,7 +464,15 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 		}
 		record.IdempotencyKey = v.key
 	}
+	// pin is the revision a change rests on, fixed before any question: the
+	// caller's own, or the context's current one for a caller that names
+	// none. A question the person answers holds the call to it.
+	pin := call.ExpectedRevision
+	if pin == "" && token != nil && applicationV3SentOnce(v, call) {
+		pin = g.pinRevision(ctx, c, k, call.Instance, v.contextName)
+	}
 	authorization := g.authorization(ctx, c, k, v, call, key, canonical, token == nil)
+	asked = authorization.asked
 	if authorization.close != nil {
 		defer authorization.close()
 	}
@@ -518,7 +546,7 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	// context the call names, or the instance's current one, read from the
 	// application's own app_contexts (FAC-M32).
 	sent := call
-	build := func(contextName string, requireRevision bool) (string, string) {
+	build := func(contextName string) (string, string) {
 		entries, err := g.contexts(ctx, k, s, authorization.recheck)
 		if err != nil {
 			return "unavailable", "context"
@@ -530,8 +558,10 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 			}
 			return "not_found", "context:" + contextName
 		}
-		if requireRevision && entry.Revision == "" {
-			return "invalid", "expected_revision"
+		if authorization.asked && !v.binding && v.mode == appmodel.InvokeModeApply && applicationV3ChangeClass(v.class) && entry.Revision != pin {
+			// The app changed while the person decided: nothing is sent,
+			// and the call is asked again.
+			return "stale", "revision"
 		}
 		invocation := appmodelcall.Build(&call, v.mode, entry, v.key)
 		v.invocation, v.context = &invocation, &invocation.Context
@@ -545,7 +575,7 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 		return "", ""
 	}
 	if !v.binding {
-		if outcome, reason := build(v.contextName, false); outcome != "" {
+		if outcome, reason := build(v.contextName); outcome != "" {
 			return refuse(outcome, reason, v)
 		}
 	}
@@ -577,10 +607,8 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 			if err := authorization.recheck(ctx); err != nil {
 				return err
 			}
-			if authorization.exactHighRisk && g.directory.activity != nil {
-				g.directory.activity("application.command.allowed", "Used a command you allowed", map[string]string{
-					"app": k.manifest.Name, "program": c.subject.Program, "command": call.Tool, "title": k.manifest.Title,
-				})
+			if authorization.exactHighRisk {
+				g.noteAllowedCommand(ctx, c, k, call.Tool)
 			}
 			return nil
 		})
@@ -627,14 +655,8 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	} else {
 		send()
 	}
-	// Only the gateway's own revision can be refreshed. Keep the original
-	// context selection even if the application changed its default context.
-	if !v.binding && call.ExpectedRevision == "" && v.invocation.ExpectedRevision != "" &&
-		env.Result != nil && env.Result.Outcome == appmodel.CommandOutcomeStale && gatewayReason == "" {
-		if outcome, _ := build(v.invocation.Context.Context, true); outcome == "" {
-			send()
-		}
-	}
+	// A stale answer is the call's answer: the gateway never sends a call
+	// again at a revision its caller did not read.
 	if gatewayReason == "" {
 		arguments := ""
 		if !v.binding {
@@ -836,4 +858,65 @@ func (g *applicationV3Gateway) contexts(ctx context.Context, k *applicationV3Kep
 		}
 	}
 	return env.Contexts.Contexts, nil
+}
+
+// pinRevision reads the current revision of the named context, or of the
+// instance's current one, before the call's question. It answers "" when the
+// app is not open or does not answer; an answered question then finds no
+// matching revision and the call reads stale.
+func (g *applicationV3Gateway) pinRevision(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, instance, contextName string) string {
+	s := g.session(k.manifest.Name, instance)
+	if s == nil {
+		return ""
+	}
+	entries, err := g.contexts(ctx, k, s, func(ctx context.Context) error {
+		if !c.valid(g.directory.owner) {
+			return errors.New("caller")
+		}
+		return k.recheck(ctx)
+	})
+	if err != nil {
+		slog.Info("applications@3: the revision before the question could not be read", "application", k.manifest.Name, "error", err)
+		return ""
+	}
+	entry, ok := appmodelcall.Context(entries, contextName)
+	if !ok {
+		return ""
+	}
+	return entry.Revision
+}
+
+// noteAllowedCommand writes the Activity line of a command the person's exact
+// rule admitted, naming the target app by targetTitle.
+func (g *applicationV3Gateway) noteAllowedCommand(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, tool string) {
+	if g.directory.activity == nil {
+		return
+	}
+	g.directory.activity("application.command.allowed", "Used a command you allowed", map[string]string{
+		"app": k.manifest.Name, "program": c.subject.Program, "command": tool, "title": g.targetTitle(ctx, k),
+	})
+}
+
+// applicationV3ChangeClass reports a class whose apply changes the
+// application: edit, commit, destroy, spend and send.
+func applicationV3ChangeClass(class appmodel.CommandClass) bool {
+	switch class {
+	case appmodel.CommandClassEdit, appmodel.CommandClassCommit, appmodel.CommandClassDestroy,
+		appmodel.CommandClassSpend, appmodel.CommandClassSend:
+		return true
+	}
+	return false
+}
+
+// applicationV3SentOnce reports a change apply that carries no expected
+// revision: the gateway fills the current one and sends it once.
+func applicationV3SentOnce(v applicationV3Invocation, call appmodel.GatewayCall) bool {
+	return !v.binding && call.ExpectedRevision == "" && v.mode == appmodel.InvokeModeApply && applicationV3ChangeClass(v.class)
+}
+
+// applicationV3RetakesStale reports a stale answer to such a call. It applied
+// nothing, and its receipt is released rather than kept as the answer.
+func applicationV3RetakesStale(v applicationV3Invocation, call appmodel.GatewayCall, result applications.CallResult) bool {
+	return applicationV3SentOnce(v, call) && result.Outcome == applications.OutcomeApplied && result.Answer != nil &&
+		result.Answer.Result != nil && result.Answer.Result.Outcome == appmodel.CommandOutcomeStale
 }

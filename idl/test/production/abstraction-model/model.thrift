@@ -35,6 +35,10 @@ struct Ref {
  5: required string file
  6: optional string credential(omit="zero")
 }(document="true",unknown_fields="refuse",doc="Native model reference: hf uses repository, revision, optional quant or explicit file; ollama uses repository and tag revision. Empty revision means provider default. Custom registry schemes retain the opaque locator in repo. Parsing and provider validation remain native. credential, when present, names a credential registered with abstraction.credentials/holder@1 in the caller's account. The resolver applies it through abstraction.credentials/applier@1 with consumer abstraction.model/resolver@1 to its registry metadata requests, and every source of the resolved request carries the same name.")
+// resolver_operations and registry_operations are published leftovers that
+// name native Go methods: Registry is the native resolver's method returning
+// its registry scheme, and no wire call is named Registry. They travel on no
+// wire and nothing reads them.
 const list<string> resolver_operations = ["Registry", "Resolve"]
 const list<string> registry_operations = ["Add", "SetLocal", "Resolve"]
 // Registry mutation and explicit local/store adapters remain native provider APIs.
@@ -48,7 +52,7 @@ enum LookupOutcome {
 struct LookupResult {
  1: required LookupOutcome outcome
  2: optional request.Request request (omit="absent")
-}(unknown_fields="refuse",doc="Request is present exactly when outcome is resolved. Unavailable reports an unsuccessful lookup without declaring it transient or permanent. Unsupported_mapping preserves the refusal to discard native source metadata, secret values, private locations or destination authority; a Ref credential the applier refuses also reads unsupported_mapping, and an applier that cannot answer reads unavailable. No job is submitted by lookup.")
+}(unknown_fields="refuse",doc="Request is present exactly when outcome is resolved. Unavailable reports an unsuccessful lookup without declaring it transient or permanent; a model the registry does not have reads unavailable. Unsupported_mapping preserves the refusal to discard native source metadata, secret values, private locations or destination authority; a Ref credential the applier refuses also reads unsupported_mapping, and an applier that cannot answer reads unavailable. No job is submitted by lookup.")
 service ModelResolver {
  LookupResult Resolve(1: Ref ref (rust.name = "reference"))(readonly="true",result_present="request",result_when="outcome",result_is="resolved")
 }(wire_name="abstraction.model/resolver@1",doc="Same-account identity-bound model lookup through explicitly configured registry providers. A resolved request contains a nonempty verified-format digest and a complete HTTP(S) mapping, anonymous or naming the [Ref](https://openabstractions.github.io/reference.html#concept-model.ref)'s credential. Providers refuse mappings needing capabilities absent from the portable download request. Local adapters and registry configuration remain explicit provider-side APIs.")
@@ -127,6 +131,10 @@ struct FitEntry {
  11: required string digest(length="0..71")
  12: optional list<Representation> representations(omit="zero",length="0..4")
 }(unknown_fields="grant",doc="One ranked catalogue entry for the asked use. title is the catalogue's display name. family is the model family a runtime's router names. need_bytes is size plus the KV cache at context plus the recorded startup residual plus 1 GiB (MODEL-K2's fit rule). The residual is a curated upper bound for the pinned engine and catalogue context/profile, excluding weights, the main/draft KV term and the separate 1 GiB margin; a missing private catalogue fact contributes zero and preserves the prior estimate. context is the use's context length in tokens (MODEL-K12). machine is empty for this machine and names the paired runtime that serves the entry otherwise; it is empty for download. download_bytes is 0 when served. license is an SPDX license expression. source and digest (sha256:<hex>) name the one file to fetch (MODEL-K4); a source is never a path. representations, when present, lists the forms the catalogue vouches for of that one file (MODEL-K13); absent, the file is plain.")
+enum PoolEvidence {
+ 1: measured
+ 2: estimated
+}(unknown="grant",reader="display",doc="How pool_bytes was found. measured: the instrument read card:0's own capacity and measures every holder's use of it. estimated: pool_bytes is the capacity rule's figure less live leases, and holders' use the instrument cannot see is not subtracted; it is an upper bound.")
 struct FitResult {
  1: required FitOutcome outcome
  2: required string catalog_version(length="0..32")
@@ -134,6 +142,7 @@ struct FitResult {
  4: required list<FitEntry> entries(length="0..64")
  6: optional i64 pick (omit="absent")
  7: optional i64 smallest (omit="absent")
+ 8: optional PoolEvidence pool_evidence(omit="absent")
 }(unknown_fields="grant",doc="fitted carries the catalogue version and every entry of the use in rank order, strongest first. pick is the index of the first entry in rank order that this machine serves or that fits here, and smallest the index of the entry this machine could run with the least need; an entry a paired runtime serves is neither. Each is absent when there is none. pool_bytes is what a new card:0 lease could take now without a yield: the lease book's free amount (RES-L2), net of measured use and the unoccupied part of every live lease. A card carved from memory, or one the instrument cannot read, takes the machine's memory pool. Every other outcome carries an empty version, a zero pool and no entries. invalid is a use the catalogue does not list; unavailable is a pool or offer read that could not answer; forbidden is a receiving boundary or policy refusal.")
 struct RecipeFit {
  1: required string recipe(length="1..128",pattern="no_control")
@@ -151,6 +160,7 @@ struct RecipeFitResult {
  3: required i64 pool_bytes
  4: required list<RecipeFit> recipes(length="0..64")
  5: optional i64 pick(omit="absent")
+ 6: optional PoolEvidence pool_evidence(omit="absent")
 }(unknown_fields="grant",doc="fitted carries the catalogue version and every recipe the catalogue lists for the use, in catalogue rank order. pick is the index of the first recipe that is complete and fits, else the first that is complete and slow, else the first that fits; absent when there is none. Other outcomes carry an empty version, a zero pool and no recipes, as FitResult does.")
 
 service ModelCatalog {

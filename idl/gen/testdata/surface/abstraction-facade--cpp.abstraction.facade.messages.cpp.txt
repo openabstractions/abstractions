@@ -43,6 +43,11 @@ inline constexpr std::string_view kWakeBlockedWakeFailed
 inline constexpr std::string_view kWakeBlockedWakeUnsupported
 inline constexpr std::string_view kWakeBlockedAppClosed
 inline constexpr std::string_view kWakeBlockedHopLimit
+inline constexpr std::string_view kWakeBlockedWorkNotAllowed
+inline const std::vector<std::string> kChatActivityNames
+inline constexpr std::string_view kChatActivityIdle
+inline constexpr std::string_view kChatActivityBusy
+inline constexpr std::string_view kChatActivityWaitingForPerson
 enum class DeliveryObservationOutcome {Observed, Unknown, Invalid, Forbidden, Unavailable}
 inline constexpr std::string_view wire_name(DeliveryObservationOutcome value)
 inline std::optional<DeliveryObservationOutcome> parse_delivery_observation_outcome(std::string_view name)
@@ -182,6 +187,10 @@ struct OriginClaim
 struct RemoteOrigin
   std::string peer_key
   OriginClaim claim
+struct ServiceEvent
+  std::string service
+  std::string subject
+  std::string state
 struct MessageRef
   std::string owner_peer_key
   std::string message_id
@@ -225,6 +234,7 @@ struct SendResult
   std::string chat_title
   std::int64_t loop_replies
   std::optional<std::string> wake_blocked
+  std::optional<std::string> receiver_activity
 struct PrepareRequest
   std::string receiver
   std::string body
@@ -247,6 +257,7 @@ struct Inbox
   std::vector<std::string> hints
   std::int64_t last_exchanged_unix_ms
   std::optional<std::string> wake_blocked
+  std::optional<std::string> activity
 struct PrepareResult
   Outcome outcome
   std::optional<SendRequest> send_request
@@ -293,6 +304,10 @@ struct ChatInboxChange
 struct AgentApplication
   std::string program
   std::string title
+struct AgentApplications
+  Outcome outcome
+  std::vector<AgentApplication> agent_applications
+  std::string reason
 struct ProgramChats
   std::string program
   std::int32_t chats
@@ -345,6 +360,7 @@ struct Header
   std::optional<Delivery> delivery
   std::optional<std::string> undelivered
   std::optional<std::int64_t> count
+  std::optional<ServiceEvent> event
 struct Message
   Header header
   std::string idempotency_key
@@ -437,6 +453,8 @@ inline std::string to_json(const OriginClaim& v)
 inline OriginClaim from_json<OriginClaim>(std::string_view data)
 inline std::string to_json(const RemoteOrigin& v)
 inline RemoteOrigin from_json<RemoteOrigin>(std::string_view data)
+inline std::string to_json(const ServiceEvent& v)
+inline ServiceEvent from_json<ServiceEvent>(std::string_view data)
 inline std::string to_json(const MessageRef& v)
 inline MessageRef from_json<MessageRef>(std::string_view data)
 inline std::string to_json(const InboxQuery& v)
@@ -471,6 +489,8 @@ inline std::string to_json(const Inbox& v)
 inline Inbox from_json<Inbox>(std::string_view data)
 inline std::string to_json(const AgentApplication& v)
 inline AgentApplication from_json<AgentApplication>(std::string_view data)
+inline std::string to_json(const AgentApplications& v)
+inline AgentApplications from_json<AgentApplications>(std::string_view data)
 inline std::string to_json(const ProgramChats& v)
 inline ProgramChats from_json<ProgramChats>(std::string_view data)
 inline std::string to_json(const LoopStop& v)
@@ -560,6 +580,9 @@ struct Messages
   virtual FullToolsResult request_full_tools(const std::string& instance, const std::string& source_context, const FullToolsRequest& request)
   virtual TurnWakeResult turn_wake(const std::string& instance, const std::string& source_context, const std::string& wake)
   virtual TurnWakeResult person_turn(const std::string& instance, const std::string& source_context)
+  virtual TurnWakeResult turn_activity(const std::string& instance, const std::string& source_context, const std::string& activity)
+  virtual StopResult interrupt_turn(const std::string& instance, const std::string& source_context, const std::string& message_id)
+  virtual AgentApplications agent_applications_list()
   virtual LoopPage loops_for_person_with_cursor(const std::optional<std::string>&)
   virtual ChatInboxChange inbox_open_chat_with_predecessor(const std::string& instance, const std::string& source_context, const std::string& status, const ChatBinding& binding, const std::optional<std::string>&)
   virtual TurnWakeResult turn_wake_with_blocked(const std::string& instance, const std::string& source_context, const std::string& wake, const std::optional<std::string>&)
@@ -587,6 +610,9 @@ template<class Transport>struct MessagesClient : Messages
   TurnWakeResult turn_wake(const std::string& instance, const std::string& source_context, const std::string& wake) override
   TurnWakeResult turn_wake_with_blocked(const std::string& instance, const std::string& source_context, const std::string& wake, const std::optional<std::string>& blocked) override
   TurnWakeResult person_turn(const std::string& instance, const std::string& source_context) override
+  TurnWakeResult turn_activity(const std::string& instance, const std::string& source_context, const std::string& activity) override
+  StopResult interrupt_turn(const std::string& instance, const std::string& source_context, const std::string& message_id) override
+  AgentApplications agent_applications_list() override
 struct MessagesService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -626,6 +652,8 @@ inline std::string encode_origin_claim(const OriginClaim& v)
 inline OriginClaim decode_origin_claim(std::string_view in)
 inline std::string encode_remote_origin(const RemoteOrigin& v)
 inline RemoteOrigin decode_remote_origin(std::string_view in)
+inline std::string encode_service_event(const ServiceEvent& v)
+inline ServiceEvent decode_service_event(std::string_view in)
 inline std::string encode_message_ref(const MessageRef& v)
 inline MessageRef decode_message_ref(std::string_view in)
 inline std::string encode_inbox_query(const InboxQuery& v)
@@ -660,6 +688,8 @@ inline std::string encode_inbox(const Inbox& v)
 inline Inbox decode_inbox(std::string_view in)
 inline std::string encode_agent_application(const AgentApplication& v)
 inline AgentApplication decode_agent_application(std::string_view in)
+inline std::string encode_agent_applications(const AgentApplications& v)
+inline AgentApplications decode_agent_applications(std::string_view in)
 inline std::string encode_program_chats(const ProgramChats& v)
 inline ProgramChats decode_program_chats(std::string_view in)
 inline std::string encode_loop_stop(const LoopStop& v)

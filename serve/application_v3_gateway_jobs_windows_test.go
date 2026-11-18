@@ -87,7 +87,12 @@ func (r *jobReach) String() string {
 
 func (f *applicationV3GatewayFixture) jobCall(t *testing.T, n int, tool, arguments string) *appmodel.CommandResult {
 	t.Helper()
-	result, err := f.c.Call(receiptKey(n, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: tool, Arguments: appmodel.Raw(arguments)})
+	call := appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: tool, Arguments: appmodel.Raw(arguments)}
+	if tool == "workflow.download_models" || tool == "job.cancel" {
+		// A kept agent's change names the revision it read.
+		call.ExpectedRevision = "r1"
+	}
+	result, err := f.c.Call(receiptKey(n, time.Now()), call)
 	if err != nil || result.Outcome != applications.OutcomeApplied || result.Answer == nil || result.Answer.Result == nil {
 		t.Fatalf("%s %s: %+v %v", tool, arguments, result, err)
 	}
@@ -174,7 +179,7 @@ func TestApplicationV3ForeignJobOrKeyAsksNobody(t *testing.T) {
 	}
 	// A key another caller sent reads invalid before the commit question.
 	f.s.jobs.claimKey("shared-key", applicationV3Party{account: f.subject.Account, program: "another-agent", desktop: "elsewhere", known: true})
-	result, err := f.c.Call(receiptKey(241, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "workflow.download_models", Arguments: `{"workflow":"user:cats.json"}`, IdempotencyKey: "shared-key"})
+	result, err := f.c.Call(receiptKey(241, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "workflow.download_models", Arguments: `{"workflow":"user:cats.json"}`, IdempotencyKey: "shared-key", ExpectedRevision: "r1"})
 	if err != nil || result.Answer == nil || result.Answer.Result == nil || result.Answer.Result.Outcome != appmodel.CommandOutcomeInvalid || result.Answer.Result.Reason != "idempotency_key" {
 		t.Fatalf("another caller's key: %+v %v", result, err)
 	}
@@ -188,11 +193,11 @@ func TestApplicationV3ForeignJobOrKeyAsksNobody(t *testing.T) {
 func TestApplicationV3KeyOfAnotherCallerIsRefused(t *testing.T) {
 	f, _, reached := jobsFixture(t, true)
 	f.s.jobs.claimKey("shared-key", applicationV3Party{account: f.subject.Account, program: "another-agent", desktop: "elsewhere", known: true})
-	result, err := f.c.Call(receiptKey(250, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "workflow.download_models", Arguments: `{"workflow":"user:cats.json"}`, IdempotencyKey: "shared-key"})
+	result, err := f.c.Call(receiptKey(250, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "workflow.download_models", Arguments: `{"workflow":"user:cats.json"}`, IdempotencyKey: "shared-key", ExpectedRevision: "r1"})
 	if err != nil || result.Answer == nil || result.Answer.Result == nil || result.Answer.Result.Outcome != appmodel.CommandOutcomeInvalid || result.Answer.Result.Reason != "idempotency_key" || reached.of("workflow.download_models") != 0 {
 		t.Fatalf("another caller's key was sent: %+v %v, reached %v", result, err, reached)
 	}
-	own, err := f.c.Call(receiptKey(251, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "workflow.download_models", Arguments: `{"workflow":"user:cats.json"}`, IdempotencyKey: "own-key"})
+	own, err := f.c.Call(receiptKey(251, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "workflow.download_models", Arguments: `{"workflow":"user:cats.json"}`, IdempotencyKey: "own-key", ExpectedRevision: "r1"})
 	if err != nil || own.Answer == nil || own.Answer.Result == nil || own.Answer.Result.Outcome != appmodel.CommandOutcomeAccepted {
 		t.Fatalf("own key: %+v %v", own, err)
 	}

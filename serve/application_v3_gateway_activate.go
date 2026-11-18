@@ -7,6 +7,8 @@ import (
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"io/fs"
 	"log"
 	"log/slog"
 	"strings"
@@ -22,7 +24,7 @@ import (
 
 // closeHeldManifest releases a program image hold. A release that fails
 // writes one log line naming where and why, and the caller carries on.
-func closeHeldManifest(h *heldApplicationManifest, where string) {
+func closeHeldManifest(h *oasetup.HeldApplicationManifest, where string) {
 	if err := h.Close(); err != nil {
 		log.Printf("applications %s: release of the held program image failed: %v", where, err)
 	}
@@ -132,16 +134,19 @@ func (g *applicationV3Gateway) beginIntegrationHost(ctx context.Context, account
 	return g.beginOwnedInstance(ctx, account, desktopOf, k, "", false)
 }
 
-// errHeldProgramReplaced is a held program whose path names another file
-// now: an update put a new file in its place.
-var errHeldProgramReplaced = errors.New("application manifest: program no longer names held file")
+// heldProgramGone reports whether err proves that the held program is no
+// longer the one at its path: replaced, changed, or moved with nothing there
+// yet. A file that could not be read proves nothing.
+func heldProgramGone(err error) bool {
+	return errors.Is(err, oasetup.ErrHeldProgramReplaced) || errors.Is(err, oasetup.ErrHeldProgramChanged) || errors.Is(err, fs.ErrNotExist)
+}
 
 // retireReplacedOwned closes the runtime's own instance s, kept under key,
-// whose program an update replaced. Closing never ends a process: the old
-// helper ends itself when its channel closes, and what it started for the
+// whose program an update replaced, changed or moved away. Closing never ends
+// a process: the old helper ends itself when its channel closes, and what it started for the
 // person keeps running. A caller
 // that finds s already gone leaves it to the one that took it out.
-func (g *applicationV3Gateway) retireReplacedOwned(key string, s *ownedApplicationSession) {
+func (g *applicationV3Gateway) retireReplacedOwned(key string, s *ownedApplicationSession, cause error) {
 	g.mu.Lock()
 	taken := g.owned[key] == s
 	if taken {
@@ -152,7 +157,8 @@ func (g *applicationV3Gateway) retireReplacedOwned(key string, s *ownedApplicati
 		return
 	}
 	b := s.bindingValue()
-	slog.Info("applications: an update replaced the program of the runtime's own instance; its channel closes and the new program starts", "app", b.application, "pid", b.pid)
+	slog.Info("applications: an update replaced the program of the runtime's own instance; its channel closes and the new program starts", "app", b.application, "pid", b.pid, "cause", cause)
+	g.holdTrees([]*ownedApplicationSession{s})
 	s.retire("its program was replaced")
 }
 
@@ -179,9 +185,11 @@ start:
 				default:
 					g.mu.Unlock()
 					// The runtime's own instance runs a program an update
-					// replaced: it ends, and the start below runs the new one.
-					if err := s.guard(ctx, s.bindingValue()); errors.Is(err, errHeldProgramReplaced) {
-						g.retireReplacedOwned(key, s)
+					// replaced, moved aside or changed: it ends, and the start
+					// below runs what is there now. A check that could not read
+					// the file ends nothing; the call's own check decides.
+					if err := s.guard(ctx, s.bindingValue()); heldProgramGone(err) {
+						g.retireReplacedOwned(key, s, err)
 						continue start
 					}
 					return s, false, nil
@@ -215,8 +223,17 @@ start:
 	// Recheck after winning the start slot: a concurrent authorized request may
 	// have published the existing channel while this call waited. A host start
 	// reads only the owned sessions, checked under the lock that claimed the slot.
+	// A copy of the app from before this runtime's start may still announce
+	// itself: the start waits for it at most copyFromBeforeWait, and a
+	// copy that announces answers as any copy the runtime does not own.
 	if unownedRefuses {
-		if s, _, err := g.activationSession(ctx, k, ""); s != nil || err != nil {
+		var s *ownedApplicationSession
+		var err error
+		g.directory.awaitCopyFromBefore(ctx, k.manifest.Name, k.program, func(ctx context.Context) bool {
+			s, _, err = g.activationSession(ctx, k, "")
+			return s != nil || err != nil
+		})
+		if s != nil || err != nil {
 			return s, false, err
 		}
 	}
@@ -242,7 +259,7 @@ start:
 		closeHeldManifest(hold, "activation")
 		return nil, false, errors.New("manifest: held image declares another manifest than the kept one")
 	}
-	image := hold.ownedImage()
+	image := hold.OwnedImage()
 	binding := ownedApplicationBinding{application: k.manifest.Name, account: account, desktop: desktop, runtimeEpoch: g.epoch, manifestRevision: k.revision, imageCode: applicationV3HeldKey(hold)}
 	// The process lifetime guard uses its own source hold and authoritative
 	// registration. It does not retain the activating RPC's temporary peer.
@@ -267,7 +284,7 @@ start:
 		closeHeldManifest(hold, "activation")
 		return nil, false, errors.New("owned host unavailable")
 	}
-	image.env = g.directory.ownedApplicationEnvironment()
+	image.Env = g.directory.ownedApplicationEnvironment()
 	s, err := g.start(ctx, image, binding, append([]string(nil), fresh.Host.Arguments...), authority)
 	if err != nil {
 		return nil, false, err
@@ -447,7 +464,7 @@ func (g *applicationV3Gateway) openAuthorization(ctx context.Context, c applicat
 	if g.asks == nil {
 		return applicationV3ConsentResult{outcome: "unsupported", reason: "presenter"}
 	}
-	result := g.asks.applicationV3OneCall(ctx, applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: k.manifest.Title, program: k.program, revision: k.revision, instance: call.Instance, tool: call.Tool, key: key, bodyDigest: applicationV3BodyDigest(body), method: "Activate", class: v.class, context: v.context, recheck: classRight, stays: stays, wait: wait})
+	result := g.asks.applicationV3OneCall(ctx, applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: g.targetTitle(ctx, k), program: k.program, revision: k.revision, instance: call.Instance, tool: call.Tool, key: key, bodyDigest: applicationV3BodyDigest(body), method: "Activate", class: v.class, context: v.context, recheck: classRight, stays: stays, wait: wait})
 	if answered := result.recheck; result.outcome == "" && answered != nil {
 		result.recheck = func(ctx context.Context) error {
 			if err := g.activationByClass(ctx, c, k); err != nil {
@@ -462,7 +479,7 @@ func (g *applicationV3Gateway) openAuthorization(ctx context.Context, c applicat
 // applicationV3AnswerWait is the longest an open call waits for the person's
 // answer, the wait policy's one default (backlog/RIGHTS-FLOW.md, owner
 // 2026-11-10). Within it the wait lasts as long as the caller waits
-// (CLAUDE.md: timeouts derive from the caller). The question itself stays up
+// (timeouts derive from the caller). The question itself stays up
 // after the wait ends, until the person answers, for at most
 // applicationV3OpenQuestionLife or until the requester's enrollment ends
 // (architect ruling 2026-11-22): the call answers not_ready/consent with the
@@ -519,7 +536,7 @@ func (g *applicationV3Gateway) open(ctx context.Context, c applicationV3Caller, 
 	// The kept application's display name rides on every answer about it,
 	// so an agent's sentence names the app as the person knows it.
 	result := g.activateKept(ctx, c, key, request.Request, k, answerWait, &parked)
-	result.Title = k.manifest.Title
+	result.Title = g.directory.keptDisplayTitle(k.manifest.Name, k.manifest.Title)
 	answer := applications.OpenResult{Result: result}
 	if parked.question != "" && parked.handle != "" {
 		answer.Question, answer.Handle = parked.question, parked.handle
@@ -691,7 +708,7 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 	if !sensitive || token == nil {
 		switch {
 		case operator && !sensitive:
-			// FAC-M32 (done/APP-LAUNCH-JOB.md ruling 2): a caller holding
+			// FAC-M32 (decisions/APP-LAUNCH-JOB.md ruling 2): a caller holding
 			// application.activate, such as the Panel after the person's
 			// Open, is decided by that rule alone. A stored deny on the
 			// verb's class refuses; a class without a rule asks nothing.

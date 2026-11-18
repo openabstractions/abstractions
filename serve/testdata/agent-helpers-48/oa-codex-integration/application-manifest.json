@@ -1,0 +1,47 @@
+{
+  "version": "applications@3",
+  "name": "oa-codex-integration",
+  "title": "Codex integration",
+  "description": "Connects Codex chats to OpenAbstractions messaging.",
+  "offers": {
+    "version": "appmodel@1",
+    "commands": [
+      {
+        "name": "connection.update",
+        "class": "edit"
+      },
+      {
+        "name": "connection.remove",
+        "class": "destroy"
+      }
+    ]
+  },
+  "host": {
+    "arguments": [
+      "--oa-instance"
+    ],
+    "readiness_deadline_ms": 15000
+  },
+  "script_host": false,
+  "requests": [
+    {"action":"abstraction.facade/application.receive","resource":"app:oa-codex-integration","purpose":"Let Codex integration receive the messages other apps send it."},
+    {"action":"abstraction.resource/hold","resource":"card:0","purpose":"Let Codex integration hold the graphics card while its host app loads models."},
+    {"action":"abstraction.resource/hold","resource":"memory","purpose":"Let Codex integration hold system memory while its host app loads models."},
+    {"action":"abstraction.logging/history.read","resource":"abstraction.logging/runtime","purpose":"Let Codex read the popups OpenAbstractions showed and how you answered them."}
+  ],
+  "network": {
+    "hosts": []
+  },
+  "needs": {
+    "files": [],
+    "models": []
+  },
+  "purpose": "",
+  "verbs": [
+    {
+      "name": "wake",
+      "class": "send",
+      "input_schema": {"type":"object","properties":{"context":{"type":"string"},"pointer":{"type":"string"},"chat":{"type":"object"}},"required":["context","pointer"],"additionalProperties":false}
+    }
+  ]
+}

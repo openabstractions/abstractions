@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"os"
@@ -144,7 +145,7 @@ func resetMovedPolicyBeforeRecord(ctx context.Context, journal, policy, record s
 }
 
 func inspectResetManifestDirectory(ctx context.Context, parent string, names []string, inspect func(string) bool) (bool, error) {
-	if err := resetSafePath(ctx, parent); err != nil {
+	if err := oasetup.ResetSafePath(ctx, parent); err != nil {
 		return false, err
 	}
 	before, err := os.Lstat(parent)
@@ -236,14 +237,14 @@ func inspectResetManifest(ctx context.Context, state string, paths []string, pro
 }
 
 func readAccountResetManifest(ctx context.Context, path string) ([]byte, error) {
-	if err := resetSafePath(ctx, path); err != nil {
+	if err := oasetup.ResetSafePath(ctx, path); err != nil {
 		return nil, err
 	}
 	return cas.ReadLimitContext(ctx, path, maxResetManifest)
 }
 
 func savedResetPathExists(ctx context.Context, path string) (bool, error) {
-	if err := resetSafePath(ctx, path); err != nil {
+	if err := oasetup.ResetSafePath(ctx, path); err != nil {
 		return false, err
 	}
 	_, err := os.Lstat(path)

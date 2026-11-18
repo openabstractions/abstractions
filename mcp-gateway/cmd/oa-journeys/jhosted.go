@@ -692,7 +692,7 @@ func runCloudLoss(ctx context.Context, e *env, o *options, r *result) {
 			reason = s
 		}
 	}
-	// done/JOURNEY-SCOPE.md: MCP fallback through a saved selection
+	// decisions/JOURNEY-SCOPE.md: MCP fallback through a saved selection
 	// policy is deferred to 0.9.0; until then OA refuses with a sentence.
 	built := fellBack && strings.Contains(fmt.Sprint(out["model"]), cloudLocalModel) && reason != ""
 	r.deferred("the next request is answered by the local model and names the model and reason (E4)", "0.9.0", built, sentence(res, text, out),

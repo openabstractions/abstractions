@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -67,7 +67,7 @@ func agentReviewRoot(ctx context.Context) (string, error) {
 }
 
 func holdAgentImageForReview(ctx context.Context, root string, party AgentParty) (*AgentImage, error) {
-	if party != AgentClaude && party != AgentCodex && party != AgentOpenCode {
+	if invalidAgentImageParty(party) {
 		return nil, errors.New("unknown integration review target")
 	}
 	return holdAgentImageNamedForReview(ctx, root, agentImageName(party))
@@ -116,7 +116,7 @@ func stageConnectCopy(ctx context.Context, root string, party AgentParty, source
 	links := fileid.Options{Links: fileid.RefuseLinks}
 	if left, err := fileid.Resolve(ctx, fileid.Self, filepath.Join(root, name), links); err == nil && !left.IsDir() {
 		if err := deleteAgentImagePinned(ctx, filepath.Join(root, name), left); err != nil {
-			log.Printf("setup: earlier %s Connect copy kept: %v", party, err)
+			slog.Warn("earlier {app} Connect copy kept: {cause}", "component", "setup", "app", party, "cause", err)
 		}
 	}
 	staged, err := copyAgentImageNamed(ctx, source.Program(), root, party, name)
@@ -129,11 +129,11 @@ func stageConnectCopy(ctx context.Context, root string, party AgentParty, source
 	closeErr := staged.Close()
 	discard = func() {
 		if idErr != nil || id.Key() != staged.FileKey() {
-			log.Printf("setup: %s Connect copy kept: its name no longer names it", party)
+			slog.Warn("{app} Connect copy kept: its name no longer names it", "component", "setup", "app", party)
 			return
 		}
 		if err := deleteAgentImagePinned(context.WithoutCancel(ctx), path, id); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("setup: %s Connect copy kept: %v", party, err)
+			slog.Warn("{app} Connect copy kept: {cause}", "component", "setup", "app", party, "cause", err)
 		}
 	}
 	if err := errors.Join(idErr, pinErr, closeErr); err != nil {

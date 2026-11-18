@@ -16,8 +16,8 @@ import (
 // CORE-INSTALLER-NO-CATALOG-COMPONENTS). installer/catalog_components.json
 // is the list the core packagers and their checks refuse
 // (installer/catalog_components.py). It is the compiled catalog: its app
-// choices, and each engine choice's provider name with the program the
-// product component table ships it in.
+// choices, and each engine choice's provider name with its program
+// (catalogEngineProgram).
 func TestCatalogComponentsRosterMatchesCatalog(t *testing.T) {
 	raw, err := os.ReadFile(privateInput(t, "..", "..", "..", "installer", "catalog_components.json"))
 	if err != nil {
@@ -43,14 +43,9 @@ func TestCatalogComponentsRosterMatchesCatalog(t *testing.T) {
 		if choice.Host == "" {
 			continue
 		}
-		program := ""
-		for _, component := range product.ProviderComponents() {
-			if slices.Contains(component.Names, choice.Host) {
-				program = component.Program
-			}
-		}
+		program := catalogEngineProgram(choice)
 		if program == "" {
-			t.Fatalf("catalog engine %s names provider %s, which no product component ships", choice.ID, choice.Host)
+			t.Fatalf("catalog engine %s names provider %s, which neither its own installer nor a product component ships", choice.ID, choice.Host)
 		}
 		providers = append(providers, provider{Name: choice.Host, Program: program})
 	}
@@ -62,6 +57,21 @@ func TestCatalogComponentsRosterMatchesCatalog(t *testing.T) {
 	}
 }
 
+// catalogEngineProgram is the provider program of a catalog engine: the
+// program its own installer places (installer/engines/engines.tsv), else the
+// program a product component row ships it in.
+func catalogEngineProgram(choice Choice) string {
+	if installer, ok := product.EngineInstallerOf(string(choice.ID)); ok && installer.Program != "" {
+		return strings.TrimSuffix(installer.Program, ".exe")
+	}
+	for _, component := range product.ProviderComponents() {
+		if slices.Contains(component.Names, choice.Host) {
+			return component.Program
+		}
+	}
+	return ""
+}
+
 // Each engine's own installer (installer/engines/engines.tsv) installs the
 // program the Panel looks for, under the title the Panel's sentence names,
 // and the shared installer table carries its row:
@@ -71,13 +81,11 @@ func TestEngineInstallersMatchTheAdaptersSetupReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The shipped engines; TheNoise is not shipped (owner 2026-11-11).
+	// The shipped engines.
 	programs := map[AppID]string{}
 	for _, choice := range compiledCatalog().Choices {
-		for _, component := range product.ProviderComponents() {
-			if choice.Host != "" && choice.ID != TheNoise && slices.Contains(component.Names, choice.Host) {
-				programs[choice.ID] = component.Program + ".exe"
-			}
+		if program := catalogEngineProgram(choice); choice.Host != "" && program != "" {
+			programs[choice.ID] = program + ".exe"
 		}
 	}
 	seen := map[AppID]bool{}
@@ -107,13 +115,10 @@ func TestEngineInstallersMatchTheAdaptersSetupReads(t *testing.T) {
 	if len(seen) != len(programs) || len(product.EngineInstallers()) != len(programs) {
 		t.Fatalf("engines.tsv installs %v; Setup reads adapters for %v", seen, programs)
 	}
-	if _, ok := EngineInstallerOf(TheNoise); ok {
-		t.Fatal("TheNoise has no installer (ruling 2026-11-28 engine installers)")
-	}
 }
 
 // A missing adapter's status names its own installer and carries the release
-// page that publishes it; an installed one, and TheNoise, carry none.
+// page that publishes it; an installed one carries none.
 func TestAMissingAdapterCarriesItsInstallerDownload(t *testing.T) {
 	for _, engine := range []AppID{SelectionEngine, PyTorch} {
 		installer, _ := EngineInstallerOf(engine)
@@ -127,9 +132,6 @@ func TestAMissingAdapterCarriesItsInstallerDownload(t *testing.T) {
 		if elsewhere := withEngineDownload(engine, FeatureStatus{Reason: "Open the installed OpenAbstractions Panel to use " + installer.Title}); elsewhere.Download != "" {
 			t.Fatalf("%s outside the installed Panel = %+v", engine, elsewhere)
 		}
-	}
-	if noise := withEngineDownload(TheNoise, FeatureStatus{Reason: adapterRestoreSentence("TheNoise Image")}); noise.Download != "" {
-		t.Fatalf("TheNoise = %+v", noise)
 	}
 	runner := NewRunner(Journal{Path: filepath.Join(t.TempDir(), "plan.json")}, nil)
 	runner.featureCheck = func() (FeatureStatus, error) { return FeatureStatus{}, nil }

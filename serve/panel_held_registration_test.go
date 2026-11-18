@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,8 +24,8 @@ func TestPanelRegistrationHeldForNameIsListedToThePanelAfterAllow(t *testing.T) 
 	if !statusTransportProvesProgram(t) {
 		t.Skip("the local transport cannot prove the fixture program")
 	}
-	if exe, err := os.Executable(); err == nil {
-		if held, err := fileid.Open(t.Context(), fileid.Self, identity.NormalizeSubjectProgram(exe), fileid.Options{Links: fileid.RefuseLinks}); err == nil {
+	if exe, err := testProgramPath(); err == nil {
+		if held, err := fileid.Open(t.Context(), fileid.Self, exe, fileid.Options{Links: fileid.RefuseLinks}); err == nil {
 			durable := held.FileID().Durability() == fileid.Persistent
 			held.Close()
 			if !durable {
@@ -40,10 +39,7 @@ func TestPanelRegistrationHeldForNameIsListedToThePanelAfterAllow(t *testing.T) 
 			ctx := t.Context()
 			r := testRights(t, t.TempDir())
 			t.Cleanup(r.close)
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			exe := testProgram(t)
 			panel := rwire.Subject{Account: r.owner, Program: identity.NormalizeSubjectProgram(exe)}
 			r.panels.close()
 			if mode != "operator without Panel proof" {

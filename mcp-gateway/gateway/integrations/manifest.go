@@ -1,46 +1,46 @@
 package integrations
 
 import (
-	"embed"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 )
 
-// Each integration ships its own manifest.
-// manifests/ holds byte copies of the shipped sources, keyed by catalogue
-// name; Setup writes the one for a helper beside its image.
-//
-//go:embed manifests/*.json
-var manifests embed.FS
-
 // manifestLimit bounds a manifest read beside a helper image.
 const manifestLimit = 65536
 
-// ManifestSuffix ends the name of the manifest Setup writes beside a helper
-// image: "<helper base>.panel-manifest.json".
+// ManifestSuffix ends the name of the manifest an integration's package
+// places beside its helper image: "<helper base>.panel-manifest.json".
 const ManifestSuffix = ".panel-manifest.json"
 
-// Manifest returns the shipped manifest of the catalogue entry named name.
-func Manifest(name string) ([]byte, bool) {
-	if _, ok := Named(name); !ok {
-		return nil, false
-	}
-	raw, err := fs.ReadFile(manifests, "manifests/"+name+".json")
-	return raw, err == nil
+// InstalledManifest reads the Panel manifest that the integration's package
+// placed beside its helper image at program. Each integration ships its
+// manifest in its own package; the core holds no copy.
+func InstalledManifest(program string) ([]byte, error) {
+	return installedManifest(program, runtime.GOOS)
 }
 
 // ManifestFile is the name of the manifest beside the helper whose base is
 // base.
 func ManifestFile(base string) string { return base + ManifestSuffix }
+
+func installedManifest(program, platform string) ([]byte, error) {
+	stem, _ := helperStem(filepath.Base(program), platform)
+	if stem == "" {
+		return nil, fmt.Errorf("integrations: %s is not a helper image name", filepath.Base(program))
+	}
+	return readBounded(filepath.Join(filepath.Dir(program), ManifestFile(stem)))
+}
 
 // HelperLabel is the routing label of the helper image at program on
 // platform. The helper's name comes from the manifest beside its image;

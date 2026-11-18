@@ -11,7 +11,7 @@ import (
 var devTrustFolder = identity.DevTrustFolder
 
 // devKeysSlot is where Settings' About shows how many development keys
-// this computer trusts.
+// this PC trusts.
 const devKeysSlot = "<!-- development keys -->"
 
 // devKeysRow is the About row naming the number of development keys on

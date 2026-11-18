@@ -10,8 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
-	"mime"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -24,15 +23,10 @@ import (
 	"strings"
 	"time"
 
-	cas "github.com/openabstractions/abstraction-cas/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
-	contentdigest "github.com/openabstractions/abstraction-storage/go/digest"
-	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -126,86 +120,8 @@ func (p *servicePanel) setupCodingModel(w http.ResponseWriter, r *http.Request) 
 	}{status, accepted, c.StageDir})
 }
 
-type modelHostPrograms struct {
-	ModelHost string
-	Inventory string
-}
-
 type modelHostInventoryReader interface {
-	ListStore(context.Context, string, string, int64) (content.InventoryPage, error)
-}
-
-type modelHostPin struct {
-	Release   string `json:"release"`
-	Archive   string `json:"archive"`
-	Size      int64  `json:"size"`
-	SHA256    string `json:"sha256"`
-	URL       string `json:"url"`
-	EngineDir string `json:"engine_dir"`
-	// ArchiveRefused is a pin whose engine folder holds app-local Visual
-	// C++ runtime files: only the reduced bundle carries them, so the
-	// publisher archive cannot stage this engine (MODELHOST-L3) and the
-	// Panel offers the included engine or a Repair instead. A pin with no
-	// archive URL is OA's own build, which only its bundle stages.
-	ArchiveRefused bool               `json:"archive_refused"`
-	Bundle         modelHostBundlePin `json:"-"`
-	Program        string             `json:"-"`
-}
-
-type modelHostBundlePin struct {
-	Name   string
-	Size   int64
-	SHA256 string
-}
-
-type modelHostEnginePinDocument struct {
-	Schema  int    `json:"schema"`
-	Release string `json:"release"`
-	Program string `json:"program"`
-	Archive struct {
-		Name         string `json:"name"`
-		URL          string `json:"url"`
-		SourceCommit string `json:"source_commit"`
-		SizeBytes    int64  `json:"size_bytes"`
-		SHA256       string `json:"sha256"`
-	} `json:"archive"`
-	Bundle struct {
-		Name      string `json:"name"`
-		SizeBytes int64  `json:"size_bytes"`
-		SHA256    string `json:"sha256"`
-	} `json:"bundle"`
-	Files []struct {
-		Path      string `json:"path"`
-		SizeBytes int64  `json:"size_bytes"`
-		SHA256    string `json:"sha256"`
-	} `json:"files"`
-	// Runtime names the app-local Visual C++ runtime files among Files that
-	// the reduced bundle adds; the engine folder holds them like the rest.
-	Runtime struct {
-		Name    string   `json:"name"`
-		Version string   `json:"version"`
-		Folder  string   `json:"folder"`
-		Files   []string `json:"files"`
-	} `json:"runtime"`
-}
-
-type modelHostEngineState struct {
-	Staged         bool                    `json:"staged"`
-	Path           string                  `json:"path,omitempty"`
-	Reason         string                  `json:"reason,omitempty"`
-	Approval       string                  `json:"approval,omitempty"`
-	ApprovalDigest string                  `json:"approval_digest,omitempty"`
-	Bundled        modelHostBundledArchive `json:"bundled"`
-}
-
-type modelHostBundledArchive struct {
-	Available      bool   `json:"available"`
-	Name           string `json:"name,omitempty"`
-	Size           int64  `json:"size,omitempty"`
-	SHA256         string `json:"sha256,omitempty"`
-	Approval       string `json:"approval,omitempty"`
-	ApprovalDigest string `json:"approval_digest,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	ListStorePages(store string, limit int64) func(func(content.InventoryPage, error) bool)
 }
 
 type modelHostChatModel struct {
@@ -238,7 +154,6 @@ type modelHostChatView struct {
 	Unavailable string               `json:"unavailable,omitempty"`
 	PlanID      string               `json:"plan_id,omitempty"`
 	Feature     setup.FeatureStatus  `json:"feature"`
-	Pin         *modelHostPin        `json:"pin,omitempty"`
 	Engine      modelHostEngineState `json:"engine"`
 	Root        *modelHostRootState  `json:"root,omitempty"`
 }
@@ -261,16 +176,6 @@ type modelHostRootRequest struct {
 	Confirm        bool   `json:"confirm"`
 }
 
-type modelHostEngineReceipt struct {
-	Format    int    `json:"format"`
-	Release   string `json:"release"`
-	Archive   string `json:"archive"`
-	SHA256    string `json:"sha256"`
-	EngineDir string `json:"engine_dir"`
-	Engine    string `json:"engine"`
-	Source    string `json:"source,omitempty"`
-}
-
 type modelHostInventoryReceipt struct {
 	Format       int                     `json:"format"`
 	Root         setup.ModelHostChatRoot `json:"root"`
@@ -279,64 +184,6 @@ type modelHostInventoryReceipt struct {
 	Arguments    []string                `json:"arguments"`
 	Contract     string                  `json:"contract"`
 	Permission   string                  `json:"permission"`
-}
-
-func (p *servicePanel) modelHostPrograms() (modelHostPrograms, error) {
-	if p.modelHostProgramPaths != nil {
-		return p.modelHostProgramPaths()
-	}
-	status, err := p.modelHostFeatureStatus()
-	if err != nil {
-		return modelHostPrograms{}, err
-	}
-	if !status.Installed {
-		if status.Reason != "" {
-			return modelHostPrograms{}, errors.New(status.Reason)
-		}
-		return modelHostPrograms{}, errors.New("add the OpenAbstractions ModelHost feature first")
-	}
-	program, err := p.modelHostExecutable()
-	if err != nil {
-		return modelHostPrograms{}, err
-	}
-	// The Panel and the Presenter, which declares the hosted models again
-	// after an upgrade (reconcileSetupModelHost), run beside ModelHost's
-	// programs in the installation's tools folder.
-	tools, ok := setup.InstalledTools(program)
-	if !ok {
-		return modelHostPrograms{}, errors.New("open the installed OpenAbstractions Panel to use ModelHost Setup")
-	}
-	programs := modelHostPrograms{ModelHost: filepath.Join(tools, "modelhostd.exe"), Inventory: filepath.Join(tools, "inventoryd.exe")}
-	for _, path := range []string{programs.ModelHost, programs.Inventory} {
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return modelHostPrograms{}, fmt.Errorf("the installed ModelHost support file is missing: %s", filepath.Base(path))
-		}
-		if err := identity.LocalPath(path); err != nil {
-			return modelHostPrograms{}, err
-		}
-	}
-	return programs, nil
-}
-
-func (p *servicePanel) modelHostCommand(ctx context.Context, program string, args ...string) ([]byte, error) {
-	if p.modelHostCLI != nil {
-		return p.modelHostCLI(ctx, program, args...)
-	}
-	command := childproc.Hidden(exec.CommandContext(ctx, program, args...))
-	var output, failure bytes.Buffer
-	command.Stdout, command.Stderr = &output, &failure
-	if err := command.Run(); err != nil {
-		reason := strings.TrimSpace(failure.String())
-		if reason == "" {
-			reason = strings.TrimSpace(output.String())
-		}
-		if reason == "" {
-			reason = err.Error()
-		}
-		return nil, errors.New(reason)
-	}
-	return output.Bytes(), nil
 }
 
 // modelHostOpenAbstractions runs one openabstractions command against the
@@ -388,187 +235,10 @@ func openAbstractionsCommand(ctx context.Context, args ...string) ([]byte, error
 	return output.Bytes(), nil
 }
 
-func parseModelHostPin(raw []byte, cache string) (modelHostPin, error) {
-	if !filepath.IsAbs(cache) || filepath.Clean(cache) != cache || identity.LocalPath(cache) != nil {
-		return modelHostPin{}, errors.New("Setup has no absolute local engine cache folder")
-	}
-	var document modelHostEnginePinDocument
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&document); err != nil {
-		return modelHostPin{}, fmt.Errorf("the installed ModelHost engine pin is not valid JSON: %w", err)
-	}
-	if decoder.Decode(&struct{}{}) != io.EOF {
-		return modelHostPin{}, errors.New("the installed ModelHost engine pin has trailing data")
-	}
-	if document.Schema != 1 || document.Release == "" || strings.ContainsAny(document.Release, `/\\:`) ||
-		document.Program == "" || filepath.Base(document.Program) != document.Program || strings.ContainsAny(document.Program, `/\\:`) ||
-		document.Archive.SizeBytes <= 0 || document.Archive.SizeBytes > 1<<30 || document.Bundle.SizeBytes <= 0 || document.Bundle.SizeBytes > 1<<30 ||
-		!modelHostArchiveBasename(document.Archive.Name) || !modelHostArchiveBasename(document.Bundle.Name) ||
-		!modelHostLowerSHA256(document.Archive.SHA256) || !modelHostLowerSHA256(document.Bundle.SHA256) ||
-		!modelHostLowerHex(document.Archive.SourceCommit, 40) ||
-		!modelHostArchiveURL(document.Archive.URL, document.Release, document.Archive.Name) ||
-		len(document.Files) == 0 || len(document.Files) > 128 {
-		return modelHostPin{}, errors.New("the installed ModelHost does not publish a usable Windows x64 engine pin and reduced bundle")
-	}
-	seen := map[string]bool{}
-	programListed := false
-	for _, file := range document.Files {
-		nameKey := identity.PathNameKey(file.Path)
-		if file.Path == "" || filepath.Base(file.Path) != file.Path || strings.ContainsAny(file.Path, `/\\:`) ||
-			file.SizeBytes <= 0 || !modelHostLowerSHA256(file.SHA256) || seen[nameKey] {
-			return modelHostPin{}, errors.New("the installed ModelHost engine pin has an invalid file list")
-		}
-		seen[nameKey] = true
-		programListed = programListed || identity.SamePathName(file.Path, document.Program)
-	}
-	if !programListed {
-		return modelHostPin{}, errors.New("the installed ModelHost engine pin does not list its engine program")
-	}
-	return modelHostPin{
-		Release: document.Release, Program: document.Program, Archive: document.Archive.Name,
-		Size: document.Archive.SizeBytes, SHA256: document.Archive.SHA256, URL: document.Archive.URL,
-		Bundle:         modelHostBundlePin{Name: document.Bundle.Name, Size: document.Bundle.SizeBytes, SHA256: document.Bundle.SHA256},
-		EngineDir:      layout.EngineCacheDir(cache, "llama.cpp", document.Release),
-		ArchiveRefused: len(document.Runtime.Files) > 0 || document.Archive.URL == "",
-	}, nil
-}
-
 // modelHostArchiveRefused is the refusal of the publisher-archive upload for a pin
 // that carries the app-local runtime, in one sentence that names the route
 // that works.
 const modelHostArchiveRefused = "The publisher's engine ZIP lacks the Visual C++ runtime this engine needs; stage the engine included with OpenAbstractions, or repair OpenAbstractions in Windows Settings if it is missing."
-
-// modelHostRestage names how to stage the engine again under this pin.
-func modelHostRestage(pin modelHostPin) string {
-	if pin.ArchiveRefused {
-		return "stage the included engine again"
-	}
-	return "choose the pinned archive again"
-}
-
-// modelHostArchiveURL admits the pin's archive address: the upstream
-// release download for an upstream build, or none for OA's own build
-// (b10825-oa.1 onward), which is never downloaded (modelhost host.EnginePin
-// ArchiveURL).
-func modelHostArchiveURL(url, release, archive string) bool {
-	return url == "" || url == "https://github.com/ggml-org/llama.cpp/releases/download/"+release+"/"+archive
-}
-
-func modelHostArchiveBasename(name string) bool {
-	return name != "" && filepath.Base(name) == name && !strings.ContainsAny(name, `/\\:`) && strings.HasSuffix(name, ".zip")
-}
-
-func modelHostLowerSHA256(value string) bool { return modelHostLowerHex(value, 64) }
-
-func modelHostLowerHex(value string, length int) bool {
-	if len(value) != length || strings.Trim(value, "0123456789abcdef") != "" {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
-}
-
-func modelHostEngineApproval(pin modelHostPin) string {
-	facts := fmt.Sprintf("%d bytes, SHA-256 %s", pin.Size, pin.SHA256)
-	if pin.URL != "" {
-		facts = pin.URL + "; " + facts
-	}
-	return fmt.Sprintf("Stage the pinned llama.cpp %s engine from %s (%s) in %s. Setup verifies the archive and writes only the pinned engine files. It will not start the engine or load a model.",
-		pin.Release, pin.Archive, facts, pin.EngineDir)
-}
-
-func modelHostEngineApprovalDigest(pin modelHostPin) string {
-	return setup.ModelHostChatApprovalDigest(modelHostEngineApproval(pin))
-}
-
-func modelHostBundledArchivePath(programs modelHostPrograms, pin modelHostPin) string {
-	return modelhost.LocalCopy(filepath.Dir(programs.ModelHost), modelhost.ChatPackage, pin.Bundle.Name)
-}
-
-func modelHostBundledEngineApproval(pin modelHostPin, archivePath string) string {
-	return fmt.Sprintf("Stage the pinned llama.cpp %s engine from the bundled local archive at %s (%s; %d bytes, SHA-256 %s) in %s. Setup verifies the archive and writes only the pinned engine files. It will not start the engine or load a model.",
-		pin.Release, archivePath, pin.Bundle.Name, pin.Bundle.Size, pin.Bundle.SHA256, pin.EngineDir)
-}
-
-func modelHostBundledEngineApprovalDigest(pin modelHostPin, archivePath string) string {
-	return setup.ModelHostChatApprovalDigest(modelHostBundledEngineApproval(pin, archivePath))
-}
-
-func verifyModelHostPinnedArchive(ctx context.Context, path string, pin modelHostBundlePin) error {
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
-		return errors.New("the bundled llama.cpp archive is currently qualified only for Windows x64")
-	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || identity.LocalPathContext(ctx, path) != nil {
-		return errors.New("the bundled engine archive must be at its local installed-package path")
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() != pin.Size {
-		return errors.New("the installed bundled archive size differs from the pinned engine")
-	}
-	archive, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer archive.Close()
-	opened, err := archive.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() != pin.Size {
-		return errors.New("the bundled engine archive changed while Setup opened it")
-	}
-	h := sha256.New()
-	buf := make([]byte, 64<<10)
-	var total int64
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, readErr := archive.Read(buf)
-		if n > 0 {
-			total += int64(n)
-			if total > pin.Size {
-				return errors.New("the bundled engine archive exceeds its pinned size")
-			}
-			_, _ = h.Write(buf[:n])
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
-	final, err := archive.Stat()
-	if err != nil || !os.SameFile(opened, final) || final.Size() != pin.Size || total != pin.Size ||
-		!modelHostSameDigest(hex.EncodeToString(h.Sum(nil)), pin.SHA256) {
-		return errors.New("the installed bundled archive does not match the pinned engine bytes")
-	}
-	current, err := os.Lstat(path)
-	if err != nil || !os.SameFile(final, current) || !current.Mode().IsRegular() {
-		return errors.New("the bundled engine archive changed during verification")
-	}
-	return nil
-}
-
-func (p *servicePanel) modelHostBundledArchive(ctx context.Context, programs modelHostPrograms, pin modelHostPin) modelHostBundledArchive {
-	state := modelHostBundledArchive{Name: pin.Bundle.Name, Size: pin.Bundle.Size, SHA256: pin.Bundle.SHA256}
-	path := modelHostBundledArchivePath(programs, pin)
-	if err := verifyModelHostPinnedArchive(ctx, path, pin.Bundle); err != nil {
-		state.Reason = "The bundled archive is unavailable or does not match the installed pin: " + err.Error()
-		return state
-	}
-	state.Approval = modelHostBundledEngineApproval(pin, path)
-	state.ApprovalDigest = modelHostBundledEngineApprovalDigest(pin, path)
-	state.Available = true
-	return state
-}
-
-func modelHostSameDigest(a, b string) bool {
-	left := contentdigest.Normalize(a)
-	return left != "" && subtle.ConstantTimeCompare([]byte(left), []byte(contentdigest.Normalize(b))) == 1
-}
 
 func readModelHostRecord(path string, target any) error {
 	data, err := os.ReadFile(path)
@@ -612,14 +282,6 @@ func writeModelHostRecord(path string, data []byte) error {
 
 func modelHostBase(home setup.Home) string { return filepath.Join(home.Config, "modelhost-chat") }
 
-func modelHostEngineReceiptPath(home setup.Home) string {
-	return filepath.Join(modelHostBase(home), "engine.json")
-}
-
-func modelHostProviderState(home setup.Home) string {
-	return filepath.Join(home.Data, "OpenAbstractions", "providers", "modelhost")
-}
-
 func (p *servicePanel) modelHostPlan(ctx context.Context, planID string) (setup.Journal, setup.State, error) {
 	runner, journal, err := p.setupRunnerForPanel()
 	if err != nil {
@@ -646,15 +308,21 @@ func (p *servicePanel) modelHostMutationPlan(ctx context.Context, planID string)
 	return p.modelHostPlan(ctx, planID)
 }
 
-func (p *servicePanel) modelHostFeatureStatus() (setup.FeatureStatus, error) {
+func (p *servicePanel) modelHostFeatureStatus(ctx context.Context) (setup.FeatureStatus, error) {
 	if p.modelHostFeatureCheck != nil {
 		return p.modelHostFeatureCheck()
 	}
-	program, err := p.modelHostExecutable()
+	if _, err := p.enginePackagesFolder(); err != nil {
+		return setup.FeatureStatus{Reason: "Open the installed OpenAbstractions Panel to add the " + chatEngineName() + " feature"}, nil
+	}
+	_, ok, err := p.installedChatPackage(ctx)
 	if err != nil {
 		return setup.FeatureStatus{}, err
 	}
-	return setup.ModelHostFeatureAt(program, p.modelHostCore)
+	if ok {
+		return setup.FeatureStatus{Available: true, Installed: true}, nil
+	}
+	return setup.FeatureStatus{Available: true, Reason: "Add the optional ModelHost feature to this OpenAbstractions installation"}, nil
 }
 
 // modelHostExecutable is the OA program whose installation ModelHost Setup
@@ -664,59 +332,6 @@ func (p *servicePanel) modelHostExecutable() (string, error) {
 		return p.modelHostProgram, nil
 	}
 	return os.Executable()
-}
-
-func (p *servicePanel) modelHostPin(ctx context.Context, programs modelHostPrograms, home setup.Home) (modelHostPin, error) {
-	raw, err := p.modelHostCommand(ctx, programs.ModelHost, "engine", "pin", "--json")
-	if err != nil {
-		return modelHostPin{}, fmt.Errorf("ModelHost engine pin: %w", err)
-	}
-	return parseModelHostPin(raw, home.Data)
-}
-
-func (p *servicePanel) modelHostEngineState(ctx context.Context, home setup.Home, program string, pin modelHostPin) modelHostEngineState {
-	state := modelHostEngineState{Approval: modelHostEngineApproval(pin), ApprovalDigest: modelHostEngineApprovalDigest(pin)}
-	var receipt modelHostEngineReceipt
-	if err := readModelHostRecord(modelHostEngineReceiptPath(home), &receipt); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			state.Reason = "The saved engine receipt cannot be read; " + modelHostRestage(pin) + " to reconcile it."
-		}
-		return state
-	}
-	if receipt.Format != 1 || receipt.Release != pin.Release || receipt.EngineDir != pin.EngineDir || !filepath.IsAbs(receipt.Engine) {
-		state.Reason = "The saved engine receipt does not match the installed ModelHost pin."
-		return state
-	}
-	switch receipt.Source {
-	case "", "archive":
-		if receipt.Archive != pin.Archive || !modelHostSameDigest(receipt.SHA256, pin.SHA256) {
-			state.Reason = "The saved publisher archive receipt does not match the installed ModelHost pin."
-			return state
-		}
-	case "bundle":
-		if receipt.Archive != pin.Bundle.Name || !modelHostSameDigest(receipt.SHA256, pin.Bundle.SHA256) {
-			state.Reason = "The saved bundled archive receipt does not match the installed ModelHost pin."
-			return state
-		}
-	default:
-		state.Reason = "The saved engine receipt names an unknown archive source."
-		return state
-	}
-	if err := identity.LocalPathContext(ctx, receipt.Engine); err != nil {
-		state.Reason = "The saved engine path is not on a local drive."
-		return state
-	}
-	same, err := identity.SameFile(filepath.Dir(receipt.Engine), pin.EngineDir)
-	if err != nil || !same {
-		state.Reason = "The saved engine path is outside the pinned cache folder."
-		return state
-	}
-	if _, err := p.modelHostCommand(ctx, program, "engine", "check", "--engine", receipt.Engine, "--state", modelHostProviderState(home)); err != nil {
-		state.Reason = "The staged engine no longer matches the installed pin: " + err.Error()
-		return state
-	}
-	state.Staged, state.Path = true, receipt.Engine
-	return state
 }
 
 func (p *servicePanel) setupModelHostChat(w http.ResponseWriter, r *http.Request) {
@@ -734,14 +349,14 @@ func (p *servicePanel) setupModelHostChat(w http.ResponseWriter, r *http.Request
 		reply.PlanID = state.Plan.ID
 	}
 	var err error
-	reply.Feature, err = p.modelHostFeatureStatus()
+	reply.Feature, err = p.modelHostFeatureStatus(ctx)
 	if err != nil {
 		reply.Reason = err.Error()
 		panelJSON(w, reply)
 		return
 	}
 	if !reply.Feature.Available {
-		// Only a platform refusal reads "Not supported on this computer": a
+		// Only a platform refusal reads "Not supported on this PC": a
 		// Panel that is not the installed one, or an installation without
 		// the core package, reads as waiting for the installed
 		// OpenAbstractions (agent-ux 2026-11-22: Models said "Not supported"
@@ -760,12 +375,6 @@ func (p *servicePanel) setupModelHostChat(w http.ResponseWriter, r *http.Request
 		panelJSON(w, reply)
 		return
 	}
-	programs, err := p.modelHostPrograms()
-	if err != nil {
-		reply.Reason = err.Error()
-		panelJSON(w, reply)
-		return
-	}
 	home, err := setup.CurrentHome()
 	if err != nil || home.Isolated {
 		if err == nil {
@@ -776,29 +385,13 @@ func (p *servicePanel) setupModelHostChat(w http.ResponseWriter, r *http.Request
 		panelJSON(w, reply)
 		return
 	}
-	pin, err := p.modelHostPin(ctx, programs, home)
-	if err != nil {
-		reply.Reason = err.Error()
-		panelJSON(w, reply)
-		return
-	}
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
-		reply.Available = true
-		reply.Reason = "The reviewed bundled llama.cpp engine is currently available only for Windows x64; this installation has no qualified local engine archive."
-		reply.Engine.Reason = reply.Reason
-		reply.Engine.Bundled.Reason = reply.Reason
-		panelJSON(w, reply)
-		return
-	}
-	reply.Pin = &pin
-	reply.Engine = p.modelHostEngineState(ctx, home, programs.ModelHost, pin)
-	if !reply.Engine.Staged {
-		reply.Engine.Bundled = p.modelHostBundledArchive(ctx, programs, pin)
-	}
+	reply.Engine = p.chatEngineState(ctx)
 	reply.Available = true
 	if reply.Engine.Staged {
-		root, rootErr := p.modelHostSavedRoot(ctx, home, programs, pin, reply.Engine.Path)
-		if rootErr != nil {
+		programs, err := p.modelHostCorePrograms()
+		if err != nil {
+			reply.Reason = err.Error()
+		} else if root, rootErr := p.modelHostSavedRoot(ctx, home, programs); rootErr != nil {
 			reply.Reason = rootErr.Error()
 		} else if root != nil {
 			reply.Root = root
@@ -845,12 +438,11 @@ func (p *servicePanel) setupModelHostFeatureAdd(w http.ResponseWriter, r *http.R
 		panelFail(w, err, http.StatusConflict)
 		return
 	}
-	runner, _, err := p.setupRunnerForPanel()
-	if err != nil {
-		panelError(w, err)
+	if _, err := p.ensureChatPackage(ctx); err != nil {
+		panelFail(w, err, http.StatusConflict)
 		return
 	}
-	feature, err := runner.AddModelHostFeature(ctx)
+	feature, err := p.modelHostFeatureStatus(ctx)
 	if err != nil {
 		panelFail(w, err, http.StatusConflict)
 		return
@@ -864,245 +456,9 @@ func (p *servicePanel) setupModelHostFeatureAdd(w http.ResponseWriter, r *http.R
 	}{Feature: feature})
 }
 
-var createModelHostEngineTemp = os.CreateTemp
-var modelHostSystemTempDir = os.TempDir
-var checkModelHostArchiveCaller = programfiles.RefuseElevated
-
-func modelHostEngineTempDirectory() (string, error) {
-	tempDir := modelHostSystemTempDir()
-	if tempDir == "" || !filepath.IsAbs(tempDir) || identity.LocalPath(tempDir) != nil {
-		return "", errors.New("the system temporary folder must be on a local drive to stage the selected engine archive")
-	}
-	resolved, err := filepath.EvalSymlinks(filepath.Clean(tempDir))
-	if err != nil || identity.LocalPath(resolved) != nil {
-		return "", errors.New("the system temporary folder must resolve to a local drive to stage the selected engine archive")
-	}
-	return resolved, nil
-}
-
-func modelHostEngineForm(w http.ResponseWriter, r *http.Request, maxBytes int64) (values map[string]string, filename, tempPath string, resultErr error) {
-	createdTempPath := ""
-	defer func() {
-		if resultErr != nil && createdTempPath != "" {
-			_ = os.Remove(createdTempPath)
-		}
-	}()
-	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
-		return nil, "", "", errors.New("choose the pinned engine archive")
-	}
-	tempDir, err := modelHostEngineTempDirectory()
-	if err != nil {
-		return nil, "", "", err
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	mr := multipart.NewReader(r.Body, params["boundary"])
-	values = map[string]string{}
-	for {
-		part, nextErr := mr.NextPart()
-		if nextErr == io.EOF {
-			break
-		}
-		if nextErr != nil {
-			return nil, "", "", nextErr
-		}
-		if part.FormName() == "archive" {
-			if filename != "" || part.FileName() == "" {
-				part.Close()
-				return nil, "", "", errors.New("select one engine archive")
-			}
-			filename = filepath.Base(part.FileName())
-			file, err := createModelHostEngineTemp(tempDir, "oa-modelhost-engine-*.zip")
-			if err != nil {
-				part.Close()
-				return nil, "", "", err
-			}
-			tempPath = file.Name()
-			createdTempPath = tempPath
-			written, copyErr := io.Copy(file, io.LimitReader(part, maxBytes+1))
-			closePartErr := part.Close()
-			closeFileErr := file.Close()
-			if err := errors.Join(copyErr, closePartErr, closeFileErr); err != nil {
-				_ = os.Remove(tempPath)
-				return nil, "", "", err
-			}
-			if written > maxBytes {
-				_ = os.Remove(tempPath)
-				return nil, "", "", errors.New("engine archive exceeds the pinned size")
-			}
-			continue
-		}
-		if !slices.Contains([]string{"plan_id", "pin_digest", "approval_digest", "confirm"}, part.FormName()) {
-			part.Close()
-			if tempPath != "" {
-				_ = os.Remove(tempPath)
-			}
-			return nil, "", "", errors.New("unexpected engine form field")
-		}
-		value, err := io.ReadAll(io.LimitReader(part, 2049))
-		part.Close()
-		_, duplicate := values[part.FormName()]
-		if err != nil || len(value) > 2048 || duplicate {
-			if tempPath != "" {
-				_ = os.Remove(tempPath)
-			}
-			return nil, "", "", errors.New("invalid engine form fields")
-		}
-		values[part.FormName()] = string(value)
-	}
-	if filename == "" || tempPath == "" {
-		return nil, "", "", errors.New("choose one local engine archive")
-	}
-	return values, filename, tempPath, nil
-}
-
-func (p *servicePanel) stageModelHostEngine(ctx context.Context, home setup.Home, programs modelHostPrograms, pin modelHostPin, archivePath string) (modelHostEngineReceipt, error) {
-	return p.stageModelHostEngineSource(ctx, home, programs, pin, archivePath, "archive")
-}
-
-func (p *servicePanel) stageModelHostBundledEngine(ctx context.Context, home setup.Home, programs modelHostPrograms, pin modelHostPin, archivePath string) (modelHostEngineReceipt, error) {
-	return p.stageModelHostEngineSource(ctx, home, programs, pin, archivePath, "bundle")
-}
-
-func (p *servicePanel) stageModelHostEngineSource(ctx context.Context, home setup.Home, programs modelHostPrograms, pin modelHostPin, archivePath, source string) (modelHostEngineReceipt, error) {
-	archiveFlag, archiveName, archiveSHA := "--archive", pin.Archive, pin.SHA256
-	statePath := modelHostProviderState(home)
-	if err := identity.LocalPathContext(ctx, statePath); err != nil {
-		return modelHostEngineReceipt{}, fmt.Errorf("ModelHost private state must be on a local drive: %w", err)
-	}
-	if source == "bundle" {
-		archiveFlag, archiveName, archiveSHA = "--bundle", pin.Bundle.Name, pin.Bundle.SHA256
-	} else if source != "archive" {
-		return modelHostEngineReceipt{}, errors.New("unknown ModelHost engine archive source")
-	}
-	output, err := p.modelHostCommand(ctx, programs.ModelHost, "engine", "install", archiveFlag, archivePath, "--dir", pin.EngineDir, "--state", statePath)
-	if err != nil {
-		return modelHostEngineReceipt{}, fmt.Errorf("the pinned engine %s was not staged: %w", source, err)
-	}
-	const marker = "pass --engine "
-	text := string(output)
-	start := strings.LastIndex(text, marker)
-	if start < 0 {
-		return modelHostEngineReceipt{}, errors.New("ModelHost staged the engine but did not return its program path; " + modelHostRestage(pin) + " to reconcile")
-	}
-	enginePath := strings.TrimSpace(strings.SplitN(text[start+len(marker):], "\n", 2)[0])
-	if !filepath.IsAbs(enginePath) {
-		return modelHostEngineReceipt{}, errors.New("ModelHost returned a non-absolute engine path")
-	}
-	same, err := identity.SameFile(filepath.Dir(enginePath), pin.EngineDir)
-	if err != nil || !same {
-		return modelHostEngineReceipt{}, errors.New("ModelHost returned an engine path outside the pinned cache folder")
-	}
-	if _, err := p.modelHostCommand(ctx, programs.ModelHost, "engine", "check", "--engine", enginePath, "--state", statePath); err != nil {
-		return modelHostEngineReceipt{}, fmt.Errorf("the staged engine did not pass its pin check: %w", err)
-	}
-	receipt := modelHostEngineReceipt{Format: 1, Release: pin.Release, Archive: archiveName, SHA256: archiveSHA, EngineDir: pin.EngineDir, Engine: enginePath, Source: source}
-	receiptData, _ := json.MarshalIndent(receipt, "", "  ")
-	receiptData = append(receiptData, '\n')
-	receiptPath := modelHostEngineReceiptPath(home)
-	if err := writeModelHostRecord(receiptPath, receiptData); err != nil {
-		var existing modelHostEngineReceipt
-		if readModelHostRecord(receiptPath, &existing) != nil || existing != receipt {
-			// The receipt Setup holds is an earlier pin's or unreadable:
-			// the engine that just passed this pin's check replaces it.
-			if replaceErr := cas.ReplaceLimit(receiptPath, modelHostReceiptMax, receiptData); replaceErr != nil {
-				return modelHostEngineReceipt{}, fmt.Errorf("the engine passed its pin check but Setup could not save its exact receipt: %w", errors.Join(err, replaceErr))
-			}
-		}
-	}
-	return receipt, nil
-}
-
-func (p *servicePanel) setupModelHostEngine(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-	if err := checkModelHostArchiveCaller(); err != nil {
-		panelFail(w, err, http.StatusForbidden)
-		return
-	}
-	if !p.setupTryStart(w) {
-		return
-	}
-	defer p.setupActionMu.Unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Minute)
-	defer cancel()
-	// The fixed cap accepts the currently pinned Windows archive plus multipart
-	// framing; the pinned byte count is checked again before the public installer.
-	values, filename, archivePath, err := modelHostEngineForm(w, r, 64<<20)
-	if err != nil {
-		panelFail(w, err, http.StatusBadRequest)
-		return
-	}
-	defer os.Remove(archivePath)
-	if values["confirm"] != "true" {
-		http.Error(w, "explicit approval of the pinned engine archive is required", http.StatusBadRequest)
-		return
-	}
-	if _, _, err := p.modelHostMutationPlan(ctx, values["plan_id"]); err != nil {
-		panelFail(w, err, http.StatusConflict)
-		return
-	}
-	feature, err := p.modelHostFeatureStatus()
-	if err != nil || !feature.Installed {
-		if err == nil {
-			err = errors.New("add the OpenAbstractions ModelHost feature first")
-		}
-		panelFail(w, err, http.StatusConflict)
-		return
-	}
-	programs, err := p.modelHostPrograms()
-	if err != nil {
-		panelFail(w, err, http.StatusConflict)
-		return
-	}
-	home, err := setup.CurrentHome()
-	if err != nil || home.Isolated {
-		if err == nil {
-			err = errors.New("ModelHost Setup requires the installed runtime's user state")
-		}
-		panelFail(w, err, http.StatusConflict)
-		return
-	}
-	pin, err := p.modelHostPin(ctx, programs, home)
-	if err != nil {
-		panelFail(w, err, http.StatusConflict)
-		return
-	}
-	if pin.ArchiveRefused {
-		http.Error(w, modelHostArchiveRefused, http.StatusConflict)
-		return
-	}
-	if filename != pin.Archive || !modelHostSameDigest(values["pin_digest"], pin.SHA256) ||
-		subtle.ConstantTimeCompare([]byte(values["approval_digest"]), []byte(modelHostEngineApprovalDigest(pin))) != 1 {
-		http.Error(w, "the selected archive or pin changed; review the installed pin again", http.StatusConflict)
-		return
-	}
-	info, err := os.Stat(archivePath)
-	if err != nil || info.Size() != pin.Size {
-		http.Error(w, "the selected archive size does not match the installed pin", http.StatusBadRequest)
-		return
-	}
-	receipt, err := p.stageModelHostEngine(ctx, home, programs, pin, archivePath)
-	if err != nil {
-		panelFail(w, err, http.StatusConflict)
-		return
-	}
-	panelJSON(w, struct {
-		Staged  bool   `json:"staged"`
-		Path    string `json:"path"`
-		Release string `json:"release"`
-	}{Staged: true, Path: receipt.Engine, Release: pin.Release})
-}
-
 func (p *servicePanel) setupModelHostBundledEngine(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-	if err := checkModelHostArchiveCaller(); err != nil {
-		panelFail(w, err, http.StatusForbidden)
 		return
 	}
 	var request modelHostBundledEngineRequest
@@ -1123,16 +479,20 @@ func (p *servicePanel) setupModelHostBundledEngine(w http.ResponseWriter, r *htt
 		panelFail(w, err, http.StatusConflict)
 		return
 	}
-	receipt, pin, err := p.stageCheckedModelHostBundle(ctx, modelHostApprovedBy(request.ApprovalDigest))
+	if !modelHostApprovedBy(request.ApprovalDigest)(p.chatPackageApproval(ctx)) {
+		writeModelHostError(w, modelHostFail(http.StatusConflict, errors.New("the chat engine package changed; review the operation again")))
+		return
+	}
+	pkg, err := p.ensureChatPackage(ctx)
 	if err != nil {
-		writeModelHostError(w, err)
+		writeModelHostError(w, modelHostFail(http.StatusConflict, err))
 		return
 	}
 	panelJSON(w, struct {
 		Staged  bool   `json:"staged"`
 		Path    string `json:"path"`
 		Release string `json:"release"`
-	}{Staged: true, Path: receipt.Engine, Release: pin.Release})
+	}{Staged: true, Path: pkg.Root, Release: pkg.Name})
 }
 
 // modelHostStatusError carries the HTTP status a ModelHost Setup operation's
@@ -1166,62 +526,53 @@ func modelHostApprovedBy(reviewed string) func(string) bool {
 
 // modelHostInstalled is the installed runtime's user state, the ModelHost
 // feature and its programs, which every ModelHost Setup operation needs.
-func (p *servicePanel) modelHostInstalled(ctx context.Context, needFeature bool) (setup.Home, modelHostPrograms, modelHostPin, error) {
+func (p *servicePanel) modelHostInstalled(ctx context.Context, needFeature bool) (setup.Home, modelHostPrograms, error) {
 	home, err := setup.CurrentHome()
 	if err != nil || home.Isolated {
 		if err == nil {
 			err = errors.New("ModelHost Setup requires the installed runtime's user state")
 		}
-		return setup.Home{}, modelHostPrograms{}, modelHostPin{}, modelHostFail(http.StatusConflict, err)
+		return setup.Home{}, modelHostPrograms{}, modelHostFail(http.StatusConflict, err)
 	}
 	if needFeature {
-		feature, err := p.modelHostFeatureStatus()
+		feature, err := p.modelHostFeatureStatus(ctx)
 		if err != nil || !feature.Installed {
 			if err == nil {
 				err = errors.New("add the OpenAbstractions ModelHost feature first")
 			}
-			return setup.Home{}, modelHostPrograms{}, modelHostPin{}, modelHostFail(http.StatusConflict, err)
+			return setup.Home{}, modelHostPrograms{}, modelHostFail(http.StatusConflict, err)
 		}
 	}
-	programs, err := p.modelHostPrograms()
+	programs, err := p.modelHostCorePrograms()
 	if err != nil {
-		return setup.Home{}, modelHostPrograms{}, modelHostPin{}, modelHostFail(http.StatusConflict, err)
+		return setup.Home{}, modelHostPrograms{}, modelHostFail(http.StatusConflict, err)
 	}
-	pin, err := p.modelHostPin(ctx, programs, home)
-	if err != nil {
-		return setup.Home{}, modelHostPrograms{}, modelHostPin{}, modelHostFail(http.StatusConflict, err)
-	}
-	return home, programs, pin, nil
+	return home, programs, nil
 }
 
-// modelHostStageBundled stages the engine archive the installation bundles.
-// approve admits the operation's approval digest: the Setup page's reviewed
-// one, or the setup step's one answer.
-func (p *servicePanel) modelHostStageBundled(ctx context.Context, approve func(string) bool) (modelHostEngineReceipt, modelHostPin, error) {
-	if err := checkModelHostArchiveCaller(); err != nil {
-		return modelHostEngineReceipt{}, modelHostPin{}, modelHostFail(http.StatusForbidden, err)
+// modelHostCorePrograms are the core programs ModelHost Setup runs, beside
+// this Panel in the installation's tools folder.
+func (p *servicePanel) modelHostCorePrograms() (modelHostPrograms, error) {
+	if p.modelHostProgramPaths != nil {
+		return p.modelHostProgramPaths()
 	}
-	return p.stageCheckedModelHostBundle(ctx, approve)
-}
-
-// stageCheckedModelHostBundle uses the caller check from the HTTP or Setup step entry.
-func (p *servicePanel) stageCheckedModelHostBundle(ctx context.Context, approve func(string) bool) (modelHostEngineReceipt, modelHostPin, error) {
-	home, programs, pin, err := p.modelHostInstalled(ctx, true)
+	program, err := p.modelHostExecutable()
 	if err != nil {
-		return modelHostEngineReceipt{}, modelHostPin{}, err
+		return modelHostPrograms{}, err
 	}
-	archivePath, err := p.modelHostEngineArchive(ctx, home, programs, pin)
-	if err != nil {
-		return modelHostEngineReceipt{}, modelHostPin{}, modelHostFail(http.StatusConflict, err)
+	tools, ok := setup.InstalledTools(program)
+	if !ok {
+		return modelHostPrograms{}, errors.New("open the installed OpenAbstractions Panel to use ModelHost Setup")
 	}
-	if !approve(modelHostBundledEngineApprovalDigest(pin, archivePath)) {
-		return modelHostEngineReceipt{}, modelHostPin{}, modelHostFail(http.StatusConflict, errors.New("the bundled archive, destination or installed pin changed; review the operation again"))
+	programs := modelHostPrograms{Inventory: filepath.Join(tools, "inventoryd.exe")}
+	info, err := os.Lstat(programs.Inventory)
+	if err != nil || !info.Mode().IsRegular() {
+		return modelHostPrograms{}, fmt.Errorf("the installed ModelHost support file is missing: %s", filepath.Base(programs.Inventory))
 	}
-	receipt, err := p.stageModelHostBundledEngine(ctx, home, programs, pin, archivePath)
-	if err != nil {
-		return modelHostEngineReceipt{}, modelHostPin{}, modelHostFail(http.StatusConflict, err)
+	if err := identity.LocalPath(programs.Inventory); err != nil {
+		return modelHostPrograms{}, err
 	}
-	return receipt, pin, nil
+	return programs, nil
 }
 
 func (p *servicePanel) modelHostRoot(path string, home setup.Home) (setup.ModelHostChatRoot, string, string, error) {
@@ -1269,11 +620,7 @@ func modelHostProviderArguments(root setup.ModelHostChatRoot, program string) []
 	return []string{"serve", "--endpoint", "{endpoint}", "--config", root.ConfigPath, "--config-roots-only"}
 }
 
-func modelHostProviderDeclaration(raw []byte, root setup.ModelHostChatRoot, program string) (bool, error) {
-	var list fwire.DeclarationList
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return false, err
-	}
+func modelHostProviderDeclaration(list fwire.DeclarationList, root setup.ModelHostChatRoot, program string) (bool, error) {
 	if list.Outcome != fwire.DeclarationListOutcomePage {
 		return false, fmt.Errorf("provider registry is %s", list.Outcome.String())
 	}
@@ -1293,12 +640,29 @@ func modelHostProviderDeclaration(raw []byte, root setup.ModelHostChatRoot, prog
 	return false, nil
 }
 
-func (p *servicePanel) listModelHostProvider(ctx context.Context, root setup.ModelHostChatRoot, program string) (bool, error) {
+// errProviderListInvalid marks a provider list answer that does not decode.
+var errProviderListInvalid = errors.New("invalid provider registry response")
+
+// providerList is the runtime's provider list. Every reader of the list calls
+// it; an answer that does not decode wraps errProviderListInvalid.
+func (p *servicePanel) providerList(ctx context.Context) (fwire.DeclarationList, error) {
+	var list fwire.DeclarationList
 	raw, err := p.modelHostOpenAbstractions(ctx, "provider", "list", "--json", "--timeout", "30s")
+	if err != nil {
+		return list, err
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return list, fmt.Errorf("%w: %v", errProviderListInvalid, err)
+	}
+	return list, nil
+}
+
+func (p *servicePanel) listModelHostProvider(ctx context.Context, root setup.ModelHostChatRoot, program string) (bool, error) {
+	list, err := p.providerList(ctx)
 	if err != nil {
 		return false, err
 	}
-	return modelHostProviderDeclaration(raw, root, program)
+	return modelHostProviderDeclaration(list, root, program)
 }
 
 func (p *servicePanel) addModelHostInventoryProvider(ctx context.Context, root setup.ModelHostChatRoot, program string) error {
@@ -1328,32 +692,61 @@ func (p *servicePanel) modelHostReadInventory(ctx context.Context) (modelHostInv
 	if p.modelHostInventoryResolve != nil {
 		return p.modelHostInventoryResolve(ctx, requirements)
 	}
-	return panelMachine().ResolveStorageInventory(ctx, requirements)
+	operator, err := panelStorageOperator(ctx, requirements)
+	if err != nil {
+		return nil, err
+	}
+	return operator.WithContext(ctx), nil
 }
 
+// chatEngineName is the name of the catalogue's default chat engine, or
+// "chat" when the catalogue names none.
+func chatEngineName() string {
+	if pkg, ok := setup.DefaultEnginePackage(setup.ModalityChat); ok {
+		return pkg.EngineName()
+	}
+	return "chat"
+}
+
+// modelHostModelApproval is the approval text an earlier release recorded;
+// its digest names the person's answer, so its words stay as recorded.
 func modelHostModelApproval(root setup.ModelHostChatRoot, model modelHostChatModel) string {
 	return fmt.Sprintf("Allow OpenAbstractions ModelHost to load %s (%d bytes; inventory ID %s) from the selected store %s. Setup declares this exact inventory object with the pinned llama.cpp engine; the original model stays where it is. The engine starts only when an approved application asks the runtime to use it.",
 		model.Name, model.Size, model.ID, model.Store)
 }
 
-func (p *servicePanel) modelHostModels(ctx context.Context, root setup.ModelHostChatRoot, enginePath string) ([]modelHostChatModel, error) {
+// modelHostPackageFormats are the model formats installed engine packages
+// read.
+var modelHostPackageFormats = setup.InstalledPackageFormats
+
+func (p *servicePanel) modelHostModels(ctx context.Context, root setup.ModelHostChatRoot) ([]modelHostChatModel, error) {
 	inventory, err := p.modelHostReadInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
+	// The list holds the formats installed packages read, and GGUF while no
+	// installed package is known.
+	formats := modelHostPackageFormats()
+	if len(formats) == 0 {
+		formats = []string{"gguf"}
+	}
 	var manifests []content.ManifestHolders
-	continuation := ""
-	for pages := 0; pages < 512; pages++ {
-		page, err := inventory.ListStore(ctx, root.Store, continuation, 256)
+	pages, continuation := 0, ""
+	for page, err := range inventory.ListStorePages(root.Store, 256) {
+		var restart *content.ListRestart
+		if errors.As(err, &restart) {
+			manifests, pages, continuation = nil, 0, ""
+			continue
+		}
+		if outcome, refused := inventoryRefusal(err); refused {
+			return nil, fmt.Errorf("storage inventory is %s", outcome.String())
+		}
 		if err != nil {
 			return nil, err
 		}
-		if page.Outcome != content.InventoryOutcomePage {
-			return nil, fmt.Errorf("storage inventory is %s", page.Outcome.String())
-		}
 		for _, item := range page.Manifests {
 			m := item.Manifest
-			if m.Store == root.Store && m.Kind == "abstraction.model/descriptor@1" && m.Descriptor["format"] == "gguf" {
+			if m.Store == root.Store && m.Kind == "abstraction.model/descriptor@1" && slices.Contains(formats, m.Descriptor["format"]) {
 				manifests = append(manifests, item)
 			}
 		}
@@ -1364,7 +757,7 @@ func (p *servicePanel) modelHostModels(ctx context.Context, root setup.ModelHost
 			return nil, errors.New("storage inventory returned an invalid continuation")
 		}
 		continuation = page.Continuation
-		if pages == 511 {
+		if pages++; pages == 512 {
 			return nil, errors.New("storage inventory exceeded the Setup model list limit")
 		}
 	}
@@ -1405,7 +798,6 @@ func (p *servicePanel) modelHostModels(ctx context.Context, root setup.ModelHost
 		models = append(models, model)
 	}
 	slices.SortFunc(models, func(a, b modelHostChatModel) int { return strings.Compare(a.Name, b.Name) })
-	_ = enginePath
 	return models, nil
 }
 
@@ -1441,7 +833,7 @@ func modelHostInventoryReceiptBytes(receipt modelHostInventoryReceipt) ([]byte, 
 	return append(data, '\n'), nil
 }
 
-func (p *servicePanel) modelHostSavedRoot(ctx context.Context, home setup.Home, programs modelHostPrograms, pin modelHostPin, enginePath string) (*modelHostRootState, error) {
+func (p *servicePanel) modelHostSavedRoot(ctx context.Context, home setup.Home, programs modelHostPrograms) (*modelHostRootState, error) {
 	entries, err := os.ReadDir(modelHostBase(home))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -1485,7 +877,7 @@ func (p *servicePanel) modelHostSavedRoot(ctx context.Context, home setup.Home, 
 		if !exact {
 			state.Reason = "The runtime no longer has the exact Setup inventory declaration. Re-register this folder after reviewing its permission."
 		} else {
-			state.Models, err = p.modelHostModels(ctx, receipt.Root, enginePath)
+			state.Models, err = p.modelHostModels(ctx, receipt.Root)
 			if err != nil {
 				state.Reason = "The provider is registered, but its inventory is not available yet: " + err.Error()
 			}
@@ -1599,13 +991,37 @@ func (p *servicePanel) setupModelHostRootRegister(w http.ResponseWriter, r *http
 
 // modelHostRegisterRoot registers one model folder as a Setup-owned
 // inventory store. approve admits the folder approval's digest.
+// modelHostRootRegistry reads the provider list once and reports whether it
+// holds root's exact inventory declaration. Another declaration under root's
+// provider name is a conflict: provider add refuses that name instead of
+// replacing it.
+func (p *servicePanel) modelHostRootRegistry(ctx context.Context, root setup.ModelHostChatRoot, program string) (bool, error) {
+	list, err := p.providerList(ctx)
+	if errors.Is(err, errProviderListInvalid) {
+		return false, modelHostFail(http.StatusServiceUnavailable, errors.New("invalid provider registry response"))
+	} else if err != nil {
+		return false, modelHostFail(http.StatusServiceUnavailable, errors.New("could not check the runtime provider registry: "+err.Error()))
+	}
+	exact, err := modelHostProviderDeclaration(list, root, program)
+	if err != nil {
+		return false, modelHostFail(http.StatusServiceUnavailable, err)
+	}
+	if !exact {
+		for _, declaration := range list.Declarations {
+			if declaration.Declaration.Name == root.Provider {
+				return false, modelHostFail(http.StatusConflict, errors.New("the Setup provider name is already used by a different declaration"))
+			}
+		}
+	}
+	return exact, nil
+}
+
 func (p *servicePanel) modelHostRegisterRoot(ctx context.Context, path string, approve func(string) bool) (modelHostRootState, error) {
-	home, programs, pin, err := p.modelHostInstalled(ctx, true)
+	home, programs, err := p.modelHostInstalled(ctx, true)
 	if err != nil {
 		return modelHostRootState{}, err
 	}
-	engine := p.modelHostEngineState(ctx, home, programs.ModelHost, pin)
-	if !engine.Staged {
+	if !p.chatEngineState(ctx).Staged {
 		return modelHostRootState{}, modelHostFail(http.StatusConflict, errors.New("stage and verify the pinned local engine archive first"))
 	}
 	root, approval, digest, err := p.modelHostRoot(path, home)
@@ -1633,29 +1049,9 @@ func (p *servicePanel) modelHostRegisterRoot(ctx context.Context, path string, a
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return modelHostRootState{}, modelHostFail(http.StatusConflict, err)
 	}
-	if _, err := p.modelHostOpenAbstractions(ctx, "provider", "list", "--json", "--timeout", "30s"); err != nil {
-		return modelHostRootState{}, modelHostFail(http.StatusServiceUnavailable, errors.New("could not check the runtime provider registry: "+err.Error()))
-	}
-	exact, err := p.listModelHostProvider(ctx, root, programs.Inventory)
+	exact, err := p.modelHostRootRegistry(ctx, root, programs.Inventory)
 	if err != nil {
-		return modelHostRootState{}, modelHostFail(http.StatusServiceUnavailable, err)
-	}
-	if !exact {
-		// The registry may contain our name with another program or contract.
-		// provider add refuses that name instead of replacing it.
-		raw, listErr := p.modelHostOpenAbstractions(ctx, "provider", "list", "--json", "--timeout", "30s")
-		if listErr != nil {
-			return modelHostRootState{}, modelHostFail(http.StatusServiceUnavailable, listErr)
-		}
-		var declarationList fwire.DeclarationList
-		if json.Unmarshal(raw, &declarationList) != nil {
-			return modelHostRootState{}, modelHostFail(http.StatusServiceUnavailable, errors.New("invalid provider registry response"))
-		}
-		for _, declaration := range declarationList.Declarations {
-			if declaration.Declaration.Name == root.Provider {
-				return modelHostRootState{}, modelHostFail(http.StatusConflict, errors.New("the Setup provider name is already used by a different declaration"))
-			}
-		}
+		return modelHostRootState{}, err
 	}
 	if existing, err := os.ReadFile(root.ConfigPath); errors.Is(err, os.ErrNotExist) {
 		if err := writeModelHostRecord(root.ConfigPath, config); err != nil {
@@ -1695,7 +1091,7 @@ func (p *servicePanel) modelHostRegisterRoot(ctx context.Context, path string, a
 		}
 		return modelHostRootState{}, modelHostFail(http.StatusServiceUnavailable, errors.New("provider registration needs reconciliation: "+err.Error()))
 	}
-	models, modelErr := p.modelHostModels(ctx, root, engine.Path)
+	models, modelErr := p.modelHostModels(ctx, root)
 	rootState := modelHostRootState{ModelHostChatRoot: root, Registered: true, Models: models, Approval: approval, ApprovalDigest: digest}
 	if modelErr != nil {
 		rootState.Reason = "The inventory provider is registered; its first inventory read is still pending: " + modelErr.Error()
@@ -1708,6 +1104,9 @@ type modelHostUnhostRequest struct {
 	Store   string `json:"store"`
 	ID      string `json:"id"`
 	Confirm bool   `json:"confirm"`
+	// Models are the names the removed model goes by; the account defaults
+	// drop them in the same action.
+	Models []string `json:"models,omitempty"`
 }
 
 // setupModelHostUnhost is the Models page's Remove from OA: the model host
@@ -1759,6 +1158,9 @@ func (p *servicePanel) setupModelHostUnhost(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	if err := forgetRemovedModel(ctx, p.modelsNoLongerListed(ctx, request.Models, hosted)); err != nil {
+		slog.Warn("removed model stays in a saved default: {cause}", "component", "models", "models", request.Models, "cause", err)
+	}
 	panelJSON(w, struct {
 		Unhosted bool `json:"unhosted"`
 	}{Unhosted: true})
@@ -1773,15 +1175,14 @@ func modelHostInventoryName(value string) bool {
 // modelHostHostModel declares one inventory object of the Setup-approved
 // store as a hosted model. approve admits the model approval's digest.
 func (p *servicePanel) modelHostHostModel(ctx context.Context, store, id string, approve func(string) bool, engineArgs []string, name string, content ...string) error {
-	home, programs, pin, err := p.modelHostInstalled(ctx, false)
+	home, programs, err := p.modelHostInstalled(ctx, false)
 	if err != nil {
 		return err
 	}
-	engine := p.modelHostEngineState(ctx, home, programs.ModelHost, pin)
-	if !engine.Staged {
+	if !p.chatEngineState(ctx).Staged {
 		return modelHostFail(http.StatusConflict, errors.New("stage and verify the pinned local engine archive first"))
 	}
-	root, err := p.modelHostSavedRoot(ctx, home, programs, pin, engine.Path)
+	root, err := p.modelHostSavedRoot(ctx, home, programs)
 	if err != nil || root == nil || !root.Registered {
 		if err == nil {
 			err = errors.New("register an approved model folder first")
@@ -1791,7 +1192,7 @@ func (p *servicePanel) modelHostHostModel(ctx context.Context, store, id string,
 	if store != root.Store {
 		return modelHostFail(http.StatusConflict, errors.New("the selected model is outside the Setup-approved store"))
 	}
-	model, err := p.findModelHostModel(ctx, *root, engine.Path, id)
+	model, err := p.findModelHostModel(ctx, *root, id)
 	if err != nil {
 		return modelHostFail(http.StatusConflict, err)
 	}
@@ -1799,7 +1200,7 @@ func (p *servicePanel) modelHostHostModel(ctx context.Context, store, id string,
 		return modelHostFail(http.StatusConflict, errors.New("the selected model changed; review its approval again"))
 	}
 	// The Panel writes the declaration the command plans (FAC-R9).
-	err = p.modelHostDeclare(ctx, modelHostHostArgs(store, id, engine.Path, programs.ModelHost, engineArgs, name, content...)...)
+	err = p.modelHostDeclare(ctx, modelHostHostArgs(store, id, engineArgs, name, content...)...)
 	if err != nil {
 		return modelHostFail(http.StatusConflict, errors.New("the model host declaration was not written: "+err.Error()))
 	}
@@ -1816,12 +1217,13 @@ func (p *servicePanel) modelHostHostModel(ctx context.Context, store, id string,
 }
 
 // modelHostHostArgs is the openabstractions models host command for one
-// inventory object, with each engine argument as its own --engine-arg; the
-// command's engine check refuses any outside ModelHost's reviewed list
-// (MODELHOST-L5). A name is the one callers ask for (--as); empty keeps
-// the store's own name for the object.
-func modelHostHostArgs(store, id, enginePath, program string, engineArgs []string, name string, content ...string) []string {
-	args := []string{"models", "host", store + "/" + id, "--engine", enginePath, "--program", program}
+// inventory object, with each engine argument as its own --engine-arg. It
+// names no engine and no program: the command adds the object to the
+// registration of the installed package that serves chat. A name is the one
+// callers ask for (--as); empty keeps the store's own name for the object.
+// This is the one place the engine-neutral models host form is called.
+func modelHostHostArgs(store, id string, engineArgs []string, name string, content ...string) []string {
+	args := []string{"models", "host", store + "/" + id}
 	if name != "" {
 		args = append(args, "--as", name)
 	}
@@ -1834,8 +1236,8 @@ func modelHostHostArgs(store, id, enginePath, program string, engineArgs []strin
 	return append(args, "--json", "--timeout", "30s")
 }
 
-func (p *servicePanel) findModelHostModel(ctx context.Context, root modelHostRootState, enginePath, id string) (modelHostChatModel, error) {
-	models, err := p.modelHostModels(ctx, root.ModelHostChatRoot, enginePath)
+func (p *servicePanel) findModelHostModel(ctx context.Context, root modelHostRootState, id string) (modelHostChatModel, error) {
+	models, err := p.modelHostModels(ctx, root.ModelHostChatRoot)
 	if err != nil {
 		return modelHostChatModel{}, err
 	}
@@ -1861,7 +1263,7 @@ func saveModelHostFolder(ctx context.Context, store, folder string) error {
 		err = setup.WriteStoreRoot(editor, store, folder)
 	}
 	if err != nil {
-		log.Printf("model hosting: the folder for %s was not saved as a model folder: %v", store, err)
+		slog.Warn("the folder for {store} was not saved as a model folder: {cause}", "component", "model hosting", "store", store, "cause", err)
 		return modelHostFail(http.StatusServiceUnavailable, errModelHostFolderNotSaved)
 	}
 	return nil

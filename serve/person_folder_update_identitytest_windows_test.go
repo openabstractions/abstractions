@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,10 +51,9 @@ func personFolderResources() ([]string, [][]byte) {
 	app.Name, app.Title = fixturePanelApp, "Panel sections"
 	app.Offers = appmodel.CommandDeclaration{Version: "appmodel@1", Commands: []appmodel.DeclaredCommand{
 		{Name: "host.connect", Class: appmodel.CommandClassEdit}, {Name: "host.add", Class: appmodel.CommandClassEdit}, {Name: "host.suggest", Class: appmodel.CommandClassPropose}}}
-	return []string{applicationManifestResourceName, applicationPanelResourceName},
+	return []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName},
 		[][]byte{registrationwire.EncodeManifest(app), registrationwire.EncodePanelManifest(fixturePanelManifest())}
 }
-
 
 // newPersonFolderUpdate places build n, registers it, and connects it as the
 // Panel's Connect does. signers maps each tag to its maker; a tag missing
@@ -77,11 +77,11 @@ func newPersonFolderUpdateBuilt(t *testing.T, signers map[string]identity.Code, 
 		}
 	}
 	identity.IdentityTestTrust(t, trust)
-	saved := applicationImagePublisher
-	applicationImagePublisher = func(f *os.File, _ string) (identity.Code, identity.Proof, string, error) {
+	saved := oasetup.ApplicationImagePublisher
+	oasetup.ApplicationImagePublisher = func(f *os.File, _ string) (identity.Code, identity.Proof, string, error) {
 		return identity.VerifyHeldFilePublisher(f, nil)
 	}
-	t.Cleanup(func() { applicationImagePublisher = saved })
+	t.Cleanup(func() { oasetup.ApplicationImagePublisher = saved })
 	self := newSelfRegisteredRun(t)
 	agent1478Attach(t, self)
 	u.run = self
@@ -93,6 +93,7 @@ func newPersonFolderUpdateBuilt(t *testing.T, signers map[string]identity.Code, 
 	self.d.operator = func(program string) bool { return identity.SameSubjectProgram(program, panel) }
 	r := self.f.a.rights
 	r.changedProgramKept = self.f.a.changedProgramKept
+	r.changedProgramWaiting = self.f.a.changedProgramWaiting
 	defaults := grants.RuntimeAccountDefaults()
 	for i := range defaults {
 		if defaults[i].Name == rights.DefaultRegister {

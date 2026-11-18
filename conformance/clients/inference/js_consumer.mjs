@@ -3,6 +3,7 @@
 // async stream().
 import assert from 'node:assert/strict';
 import {Machine, ResolutionError} from '../../../openabstractions-flat/abstraction-facade/javascript/index.js';
+import * as chat1 from './chat1.mjs';
 import {resolveInferenceChat, DeltaKind, PartKind, ReplyOutcome, RequestGuarantee, Role} from '../../../openabstractions-flat/abstraction-inference/javascript/index.js';
 import {PipeTestConnector} from '../js_services/pipe_connector.mjs';
 
@@ -23,21 +24,21 @@ assert.equal(absence.status, 'unavailable');
 
 const chat = await resolveInferenceChat(new Machine(endpoint, {connector, timeout: 10000}), {scope: 'local'});
 if (mode === 'refused') {
-  const reply = await chat.complete(request('fixture-chat:1b', 'hi'));
+  const reply = await chat1.complete(chat, request('fixture-chat:1b', 'hi'));
   assert.equal(reply.outcome, ReplyOutcome.NotPermitted);
   assert.equal(reply.reason, 'rights:not_granted');
   console.log(`PASS javascript refused: absence=unavailable complete=${reply.outcome}`);
   process.exit(0);
 }
 assert.equal(mode, 'served');
-const reply = await chat.complete(request('fixture-chat:1b', 'hi'));
+const reply = await chat1.complete(chat, request('fixture-chat:1b', 'hi'));
 assert.equal(reply.outcome, ReplyOutcome.Completed);
 assert.deepEqual(reply.message.parts.map((p) => p.text), ['Hello from the fixture runtime']);
 assert.equal(reply.host, 'ollama');
 assert.equal(reply.usage.input, 5n);
 const started = performance.now();
 let first = null, text = '', last = null;
-for await (const delta of chat.stream(request('fixture-chat:1b', 'hi'))) {
+for await (const delta of chat1.stream(chat, request('fixture-chat:1b', 'hi'))) {
   if (delta.kind === DeltaKind.Part) {
     first ??= performance.now() - started;
     text += delta.part.text;
@@ -46,10 +47,10 @@ for await (const delta of chat.stream(request('fixture-chat:1b', 'hi'))) {
 }
 assert.equal(text, 'Hello from the fixture runtime');
 assert.equal(last.end.outcome, ReplyOutcome.Completed);
-for await (const delta of chat.stream(request('fixture-chat:1b', 'HOLD'))) {
+for await (const delta of chat1.stream(chat, request('fixture-chat:1b', 'HOLD'))) {
   if (delta.kind === DeltaKind.Part) break;
 }
-const denied = await chat.complete(request('denied-chat', 'hi'));
+const denied = await chat1.complete(chat, request('denied-chat', 'hi'));
 assert.equal(denied.outcome, ReplyOutcome.NotPermitted);
 assert.equal(denied.reason, 'rights:not_granted');
 console.log('PASS javascript served: complete, stream, cancel, refusal');

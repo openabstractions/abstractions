@@ -125,7 +125,7 @@ class Refusal(Exception):
 
 
 INTERPRETER_NAME = "oa_interpreter.py"
-INTERPRETER_SHA256 = "db04cf69a7932bc6f62ed66b76e03dfcbabff87666c2d1de7d5aff6b60fa8746"
+INTERPRETER_SHA256 = "5ea4df32593be9c4606a69452a8354765c0823a84e67eae02b6f9f98d7c9b568"
 
 
 def _interpreter_owner():

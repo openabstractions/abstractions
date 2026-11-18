@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -36,10 +36,7 @@ func TestFacadeResolverTracksLiveMediationGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	image := testProgram(t)
 	server := listen.ServerExpectation{Principal: principal, Program: image, Process: &process}
 	program := filepath.Join(t.TempDir(), "inactive-provider.exe")
 	if err := os.WriteFile(program, []byte("inert provider fixture"), 0600); err != nil {
@@ -238,7 +235,7 @@ func testProviderMediationRetainsOperations(t *testing.T, readinessStage string)
 	}
 	defer provider.Close()
 	endpoint := shortMediationEndpoint(t)
-	host, err := inferenceservice.ListenMediated(endpoint, provider, inference.ExecutionLocal, inference.ExecutionBinding{Host: route.Name, BindingID: route.BindingID})
+	host, err := inferenceservice.ListenMediated(endpoint, provider, inference.ExecutionThisComputer, inference.ExecutionBinding{Host: route.Name, BindingID: route.BindingID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,6 +312,10 @@ func testProviderMediationRetainsOperations(t *testing.T, readinessStage string)
 		}
 	}
 	retained, err := client.Observe(admission.Operation, 0, 256, 65536, 0)
+	if err == nil && retained.Outcome == iwire.PageOutcomeGap {
+		// A reply read to its end keeps only its end.
+		retained, err = client.Observe(admission.Operation, retained.Next, 256, 65536, 0)
+	}
 	if err != nil || retained.Outcome != iwire.PageOutcomePage || !retained.AtEnd {
 		t.Fatalf("retired route lost the named operation: %+v %v", retained, err)
 	}

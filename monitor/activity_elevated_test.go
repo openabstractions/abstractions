@@ -246,3 +246,36 @@ func TestActivitySetAsideRecordsAreOneRowEach(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// The runtime's record of a registration refused for its name reads as an
+// installer's refused registration, with the cause.
+func TestRegistrationRefusedActivityReadsAsInstallerRefusal(t *testing.T) {
+	_, p := appPagePanel(t, false)
+	program := `C:\Users\p\AppData\Local\OtherMaker\b1\b1.exe`
+	record := logwire.Record{Time: "2026-12-30T09:00:00Z", Msg: "B-1 is not connected", Attrs: map[string]string{
+		"oa_event": "application.registration.refused", "app": "b1", "title": "B-1", "program": program,
+		"cause": "only a program this OpenAbstractions trusts holds this name",
+	}}
+	history := &messageHistoryFake{page: logwire.ApplicationLogPage{
+		Outcome: logwire.HistoryPageOutcomePage, AtEnd: true, Records: []logwire.Record{record},
+	}}
+	saved := messageActivityHistory
+	t.Cleanup(func() { messageActivityHistory = saved })
+	messageActivityHistory = func(context.Context) (messageHistoryReader, logwire.ApplicationLogTarget, error) {
+		return history, logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: "native-runtime"}, nil
+	}
+	response := panelRequest(t, p.handler("test-key"), "/activity/elevated", nil)
+	page := decodePanel[activityPage](t, response.Code, response.Body.Bytes())
+	if len(page.Events) != 1 {
+		t.Fatal(page)
+	}
+	row := page.Events[0]
+	// The row names the program by its own name; the claimed name is quoted.
+	if row.App != "b1 (not registered)" || row.Program != program || row.What != "Its installer asked to connect it as \u201cB-1\u201d" ||
+		row.Result != "Couldn't connect: only a program this OpenAbstractions trusts holds this name" {
+		t.Fatal(row)
+	}
+	if sections := runtimeRecordSections(record); len(sections) != 1 || sections[0] != "elevated" {
+		t.Fatal("a refused registration did not select the Activity section", sections)
+	}
+}

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstractions/monitor/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 

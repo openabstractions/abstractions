@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
-	"github.com/openabstractions/abstractions/serve/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"golang.org/x/sys/windows"
 	"io"
 	"os"
@@ -22,6 +22,13 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 4 && os.Args[1] == "serve" && os.Args[2] == "runtime" && os.Args[3] == "--supervised" {
 		mode := os.Args[4]
+		if mode == "again-early" {
+			// Its output ends before readiness; it exits 7 once the parent
+			// closes the pipe, after the parent read the end of the output.
+			os.Stdout.Close()
+			io.Copy(io.Discard, os.Stdin)
+			os.Exit(7)
+		}
 		if mode == "early" {
 			os.Exit(17)
 		}
@@ -105,6 +112,16 @@ func TestReadyCloseWait(t *testing.T) {
 	wg.Wait()
 	if err := h.Wait(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A child whose output ends before readiness and that then exits 7 gives
+// Start's error its exit code: the supervisor reads start again from it.
+func TestAnExitBeforeReadinessKeepsItsCode(t *testing.T) {
+	_, err := Start(context.Background(), options("again-early"))
+	var exit ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 {
+		t.Fatalf("an exit 7 before readiness: %v", err)
 	}
 }
 func TestFailureAndDeadlines(t *testing.T) {

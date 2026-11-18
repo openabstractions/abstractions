@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,10 +57,7 @@ func TestModelsPsPrintsTheRuntimesResidentModel(t *testing.T) {
 	t.Cleanup(func() { declarationEnv = saved })
 	writeStateFile(t, filepath.Join(options.stateDir, "inference", inferenceHostsFile), `{"declared":true}`)
 	startInferenceRuntime(t, options)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	run := func(extra ...string) string {
 		t.Helper()
 		var output, diagnostics bytes.Buffer
@@ -148,10 +146,7 @@ func TestModelsPsPrintsTheModelHostsCardAndIdleTime(t *testing.T) {
 	if err := identity.CanEver(listen.Program); err != nil || runtime.GOOS == "darwin" {
 		t.Skip("Program proof unavailable")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	program := identity.CanonicalProgramPath(filepath.Clean(exe))
 	current, err := user.Current()
 	if err != nil {
@@ -179,7 +174,7 @@ func TestModelsPsPrintsTheModelHostsCardAndIdleTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(leafRelease)
-	leaf, err := inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionLocal, program)
+	leaf, err := inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionThisComputer, program)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,5 +233,34 @@ func TestModelsPsPrintsTheModelHostsCardAndIdleTime(t *testing.T) {
 	if len(row) != 10 || row[0] != "qwen3-8b" || row[1] != "modelhost" || row[2] != "card:0" || row[3] != "6.00" ||
 		!strings.HasPrefix(row[5], "1m") || row[7] != "in" || !strings.HasPrefix(row[8], "3m") {
 		t.Fatalf("models ps row %q", lines[1])
+	}
+}
+
+// models unload, run as the CLI against a test-home runtime, finds the host
+// from the router's residents: a model the host holds without loading it is
+// refused as not loaded, and nothing is asked of residents@1.
+func TestModelsUnloadNamesAModelThatIsNotLoaded(t *testing.T) {
+	upstream := residentOllama(t, time.Now())
+	options, _ := isolatedRuntime(t)
+	saved := declarationEnv
+	declarationEnv = fixtureDeclarations(nil, map[string]string{"OLLAMA_HOST": upstream.URL})
+	t.Cleanup(func() { declarationEnv = saved })
+	writeStateFile(t, filepath.Join(options.stateDir, "inference", inferenceHostsFile), `{"declared":true}`)
+	startInferenceRuntime(t, options)
+	self := testProgram(t)
+	var err error
+	// Each command waits at most a share of the test's own time.
+	wait := "0"
+	if deadline, ok := t.Deadline(); ok {
+		wait = (time.Until(deadline) / 4).Round(time.Second).String()
+	}
+	var ps, output, diagnostics bytes.Buffer
+	if err := modelsCommand([]string{"ps", "--fresh", "--endpoint", options.endpoint, "--runtime-program", self, "--timeout", wait}, &ps, &diagnostics); err != nil {
+		t.Fatalf("models ps: %v\n%s", err, diagnostics.String())
+	}
+	err = modelsCommand([]string{"unload", "fixture-idle:3b", "--endpoint", options.endpoint, "--runtime-program", self, "--timeout", wait}, &output, &diagnostics)
+	exit := assertExit(t, err, oasetup.ExitRefusedCall, "unload of a model that is not loaded")
+	if !strings.Contains(exit.Error(), "not_loaded") {
+		t.Fatalf("models unload: %v", exit)
 	}
 }

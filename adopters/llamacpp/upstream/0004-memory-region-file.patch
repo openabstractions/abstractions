@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 4/7] llama : let a read-only memory region stand in for a
+ model file
+
+llama_file gains a constructor over a read-only memory region the caller
+holds and keeps alive. Reads and seeks stay inside the region, writes are
+refused, and the file has no path and no descriptor. llama_mmap of such a
+file is the region itself: tensors point into it in place. On POSIX the
+rows of lazily read tensors in the region get POSIX_MADV_RANDOM, as a
+mapped file's do. The MoE expert reader, which opens files by path, skips
+a region and reads those experts where they lie.
+
+Nothing constructs a memory-backed file yet; the next change does.
+---
+ src/llama-mmap.cpp      | 110 ++++++++++++++++++++++++++++++++++------
+ src/llama-mmap.h        |  12 +++++
+ src/llama-moe-cache.cpp |   4 ++
+ 3 files changed, 111 insertions(+), 15 deletions(-)
+
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+index 5f158b6af8c026509c4334411bfce415b8745336..3416dd3d53fcd45430ecfaeab7b369448a492611 100644
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -644,17 +644,28 @@ llama_file::llama_file(const char * fname, const char * mode, const bool use_dir
+ 
+ llama_file::llama_file(FILE * file) : pimpl(std::make_unique<impl>(file)) {}
+ 
++llama_file::llama_file(const void * data, size_t size) :
++    mem(static_cast<const uint8_t *>(data)), mem_size(size) {
++    if (data == nullptr || size == 0) {
++        throw std::runtime_error("an empty memory region is no model");
++    }
++}
++
+ llama_file::~llama_file() = default;
+ 
+-size_t llama_file::tell() const { return pimpl->tell(); }
+-size_t llama_file::size() const { return pimpl->size; }
++size_t llama_file::tell() const { return mem ? mem_pos : pimpl->tell(); }
++size_t llama_file::size() const { return mem ? mem_size : pimpl->size; }
+ 
+-size_t llama_file::read_alignment() const { return pimpl->read_alignment(); }
+-bool llama_file::has_direct_io() const { return pimpl->has_direct_io(); }
++size_t llama_file::read_alignment() const { return mem ? 1 : pimpl->read_alignment(); }
++bool llama_file::has_direct_io() const { return mem ? false : pimpl->has_direct_io(); }
+ 
+-const char * llama_file::path() const { return pimpl->fname.c_str(); }
++// A lent region has no path.
++const char * llama_file::path() const { return mem ? "" : pimpl->fname.c_str(); }
+ 
+ int llama_file::file_id() const {
++    if (mem) {
++        return -1;
++    }
+ #ifdef _WIN32
+     return _fileno(pimpl->fp);
+ #else
+@@ -669,14 +680,59 @@ int llama_file::file_id() const {
+ #endif
+ }
+ 
+-void llama_file::seek(size_t offset, int whence) const { pimpl->seek(offset, whence); }
+-void llama_file::read_raw(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
+-void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw_unsafe(ptr, len); }
++void llama_file::seek(size_t offset, int whence) const {
++    if (!mem) {
++        pimpl->seek(offset, whence);
++        return;
++    }
++    size_t base = 0;
++    switch (whence) {
++        case SEEK_SET: base = 0;        break;
++        case SEEK_CUR: base = mem_pos;  break;
++        case SEEK_END: base = mem_size; break;
++        default: throw std::runtime_error("seek error: unknown origin");
++    }
++    if (offset > mem_size - base) {
++        throw std::runtime_error("seek error: past the end of the memory region");
++    }
++    mem_pos = base + offset;
++}
++
++void llama_file::read_raw(void * ptr, size_t len) {
++    if (!mem) {
++        pimpl->read_raw(ptr, len);
++        return;
++    }
++    if (len > mem_size - mem_pos) {
++        throw std::runtime_error("unexpectedly reached end of the memory region");
++    }
++    std::memcpy(ptr, mem + mem_pos, len);
++    mem_pos += len;
++}
++void llama_file::read_raw_unsafe(void * ptr, size_t len) {
++    if (mem) {
++        read_raw(ptr, len);
++        return;
++    }
++    pimpl->read_raw_unsafe(ptr, len);
++}
+ 
+-uint32_t llama_file::read_u32() { return pimpl->read_u32(); }
++uint32_t llama_file::read_u32() {
++    if (!mem) {
++        return pimpl->read_u32();
++    }
++    uint32_t ret;
++    read_raw(&ret, sizeof(ret));
++    return ret;
++}
+ 
+-void llama_file::write_raw(const void * ptr, size_t len) const { pimpl->write_raw(ptr, len); }
+-void llama_file::write_u32(uint32_t val) const { pimpl->write_u32(val); }
++void llama_file::write_raw(const void * ptr, size_t len) const {
++    if (mem) {
++        throw std::runtime_error("write error: a memory region is read-only");
++    }
++    pimpl->write_raw(ptr, len);
++}
++void llama_file::write_u32(uint32_t val) const { write_raw(&val, sizeof(val)); }
+ 
+ // llama_mmap
+ 
+@@ -905,13 +961,37 @@ struct llama_mmap::impl {
+ };
+ 
+ llama_mmap::llama_mmap(struct llama_file * file, size_t prefetch, bool numa,
+-        const ranges & lazy_ranges) : pimpl(std::make_unique<impl>(file, prefetch, numa, lazy_ranges)) {}
++        const ranges & lazy_ranges) {
++    if (file->in_memory()) {
++        // The region is mapped already; tensors point into it in place.
++        mem_addr = const_cast<void *>(file->memory());
++        mem_size = file->size();
++#ifdef _POSIX_MAPPED_FILES
++        // A lent region is a mapping of the model file too: rows of lazily read
++        // tensors are read at random, with no read-ahead around each row.
++        const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
++        for (const auto & range : lazy_ranges) {
++            const uintptr_t beg = ((uintptr_t) mem_addr + range.first) & ~(page - 1);
++            const uintptr_t end = (uintptr_t) mem_addr + std::min(range.second, mem_size);
++            if (beg < end && posix_madvise((void *) beg, end - beg, POSIX_MADV_RANDOM)) {
++                LLAMA_LOG_WARN("warning: posix_madvise(.., POSIX_MADV_RANDOM) failed: %s\n", strerror(errno));
++            }
++        }
++#endif
++        return;
++    }
++    pimpl = std::make_unique<impl>(file, prefetch, numa, lazy_ranges);
++}
+ llama_mmap::~llama_mmap() = default;
+ 
+-size_t llama_mmap::size() const { return pimpl->size; }
+-void * llama_mmap::addr() const { return pimpl->addr; }
++size_t llama_mmap::size() const { return pimpl ? pimpl->size : mem_size; }
++void * llama_mmap::addr() const { return pimpl ? pimpl->addr : mem_addr; }
+ 
+-void llama_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
++void llama_mmap::unmap_fragment(size_t first, size_t last) {
++    if (pimpl) {
++        pimpl->unmap_fragment(first, last);
++    }
++}
+ 
+ #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
+ const bool llama_mmap::SUPPORTED  = true;
+diff --git a/src/llama-mmap.h b/src/llama-mmap.h
+index 6f2645ead2f28fb1baf172fa85556f3dec369cf2..3024f2987fc201c13866c4bc133d75291e966b7d 100644
+--- a/src/llama-mmap.h
++++ b/src/llama-mmap.h
+@@ -20,8 +20,14 @@ using llama_mlocks = std::vector<std::unique_ptr<llama_mlock>>;
+ struct llama_file {
+     llama_file(const char * fname, const char * mode, bool use_direct_io = false);
+     llama_file(FILE * file);
++    // OA: a read-only memory region stands in for a file (oa-loan:<N>,
++    // OpenAbstractions adopters/llamacpp). The region outlives this object.
++    llama_file(const void * data, size_t size);
+     ~llama_file();
+ 
++    bool in_memory() const { return mem != nullptr; }
++    const void * memory() const { return mem; }
++
+     size_t tell() const;
+     size_t size() const;
+ 
+@@ -43,6 +49,9 @@ struct llama_file {
+ private:
+     struct impl;
+     std::unique_ptr<impl> pimpl;
++    const uint8_t * mem = nullptr;
++    size_t mem_size = 0;
++    mutable size_t mem_pos = 0;
+ };
+ 
+ struct llama_mmap {
+@@ -64,6 +73,9 @@ struct llama_mmap {
+ private:
+     struct impl;
+     std::unique_ptr<impl> pimpl;
++    // OA: the mapping of a memory-backed llama_file is its region itself.
++    void * mem_addr = nullptr;
++    size_t mem_size = 0;
+ };
+ 
+ struct llama_mlock {
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 93184e4016f255912a757ac723e42213cbd63341..1e72bb918620cca81941811fdac9dda814dfb7fe 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -529,6 +529,10 @@ struct moe_cache_reader {
+ #if defined(__linux__) || defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_IOS)
+         size_t align_max = 1;
+         for (const auto & m : model.get_mappings()) {
++            if (m.path.empty()) {
++                // a lent region: its experts are read where they lie
++                continue;
++            }
+ #if defined(__APPLE__) && TARGET_OS_IOS
+             // no O_DIRECT: F_NOCACHE skips the page cache, the reads stay page aligned
+             auto f = std::make_unique<llama_file>(m.path.c_str(), "rb", false);

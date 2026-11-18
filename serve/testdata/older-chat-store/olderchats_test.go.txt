@@ -6,7 +6,10 @@
 //	write: OA_OC_DIR, OA_OC_ACCOUNT, OA_OC_PROGRAM, OA_OC_IDENTITY, OA_OC_KEPT_MS,
 //	       OA_OC_SENDER: binds chat-1 "Plan" under the Keep identity (with its
 //	       receipt), chat-2 "Notes" without one, and queues one question from
-//	       the sender to chat-1. It prints the two inboxes as JSON.
+//	       the sender to chat-1. It prints the two inboxes as JSON. With
+//	       OA_OC_PEER, OA_OC_LOCAL, OA_OC_GENERATION, OA_OC_NAMESPACE,
+//	       OA_OC_RECEIVER_KEY and OA_OC_TO the question comes from that
+//	       paired computer to OA_OC_TO.
 //	read:  OA_OC_DIR, OA_OC_ACCOUNT, OA_OC_PROGRAMS (separated by "|"): lists
 //	       retainedChats of each program and prints the rows as JSON.
 //	roster: OA_OC_DIR, OA_OC_ACCOUNT, OA_OC_PROGRAM, OA_OC_IDENTITY, OA_OC_BOX,
@@ -55,6 +58,17 @@ func TestOlderChatStoreWrite(t *testing.T) {
 		actor := messageActor{Account: account, Program: sender, Application: "sender", Context: "source"}
 		request := msg.SendRequest{To: "app:receiver", Context: plan, Kind: msg.KindQuestion, Subject: "question", Body: "waiting before the move",
 			IdempotencyKey: "older-question", ExpiresUnixMs: time.Now().Add(24 * time.Hour).UnixMilli(), AnswerByUnixMs: time.Now().Add(12 * time.Hour).UnixMilli()}
+		if peer := os.Getenv("OA_OC_PEER"); peer != "" {
+			// The question comes from a paired computer, as that release's
+			// paired send accepts it.
+			local, namespace := os.Getenv("OA_OC_LOCAL"), os.Getenv("OA_OC_NAMESPACE")
+			actor = messageActor{Account: account, Program: "remote:" + peer, Application: "sender", Context: "source",
+				Remote: &messageRemoteActor{PeerKey: peer, LocalKey: local, Generation: os.Getenv("OA_OC_GENERATION"), Namespace: namespace, ProgramLabel: "sender.exe", ReceiverKey: os.Getenv("OA_OC_RECEIVER_KEY")}}
+			request.To = os.Getenv("OA_OC_TO")
+			request.PeerKey = local
+			request.PairingEpoch = os.Getenv("OA_OC_GENERATION")
+			request.Origin = &msg.OriginClaim{Namespace: namespace, Application: "sender", ProgramLabel: "sender.exe"}
+		}
 		got := s.accept(ctx, actor, program, request, false, "")
 		if got.Outcome != msg.OutcomeSent {
 			t.Fatalf("older accept: %+v", got)

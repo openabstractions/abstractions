@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,6 +25,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-job/go/abstraction/job/recipes"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -36,18 +36,16 @@ type servicePanel struct {
 	windowTitle     string
 	mu              sync.Mutex
 	programRegistry panelProgramRegistry
-	jobs            *client.JobsClient
-	inventory       *client.InventoryClient
+	jobs            *client.Binding
+	inventory       *client.JobInventoryClient
 	history         api.HistoryWindow
-	// appRequests are the registrations Apps lists as not connected
-	// (application_pending.go); the zero value reads this account's records.
+	// appRequests are Setup's facts an uninstaller's removal is checked
+	// against (application_install_records.go); the zero value reads this
+	// account's Setup records.
 	appRequests applicationRequestRecords
 	// appActivity is the Activity record of what installers' requests did
 	// (activity_app_requests.go); the zero value is this account's record.
 	appActivity applicationActivityLog
-	// appReadRules writes the Panel's read rule on what the person registered
-	// (application_read.go); nil uses the runtime's rights operator.
-	appReadRules applicationReadRules
 	// permissionReview resolves personal feature proposals through the same
 	// native account, inventory and Rights clients; tests provide inert owners.
 	permissionReview          *permissionReviewSources
@@ -93,17 +91,19 @@ type servicePanel struct {
 	packageRestarts map[string][]uint32
 	// ModelHost setup seams keep the guided local-model flow on the same
 	// public commands and inventory client used by the installed Panel.
-	modelHostCLI              func(context.Context, string, ...string) ([]byte, error)
-	modelHostOA               func(context.Context, ...string) ([]byte, error)
-	modelHostProgramPaths     func() (modelHostPrograms, error)
+	modelHostOA           func(context.Context, ...string) ([]byte, error)
+	modelHostProgramPaths func() (modelHostPrograms, error)
+	// enginePackagesDir and enginePackageInstaller replace the engine
+	// packages folder and the one engine installer.
+	enginePackagesDir         func() (string, error)
+	enginePackageInstaller    func(context.Context, setup.CatalogPackage) ([]byte, error)
+	chatPackageRecordPath     string
 	modelHostInventory        modelHostInventoryReader
 	modelHostInventoryResolve func(context.Context, client.Requirements) (modelHostInventoryReader, error)
 	modelHostFeatureCheck     func() (setup.FeatureStatus, error)
-	// modelHostProgram is the OA program whose installation the ModelHost
-	// feature is read from, and modelHostCore reads Windows Installer for
-	// it. Test seams: "" is this process and nil this computer's.
+	// modelHostProgram is the OA program whose installation's engine
+	// packages ModelHost Setup reads. Test seam: "" is this process.
 	modelHostProgram string
-	modelHostCore    setup.CoreProduct
 	// stepModelFolder lists Setup's model folder store and its models for
 	// the setup step; a test seam, nil reads ModelHost's saved root.
 	stepModelFolder func(context.Context) (string, []modelHostChatModel, error)
@@ -114,29 +114,26 @@ type servicePanel struct {
 	downloads downloadWork
 }
 
-func (p *servicePanel) binding(ctx context.Context) (*client.JobsClient, *client.InventoryClient, api.HistoryWindow, error) {
+func (p *servicePanel) binding(ctx context.Context) (client.Binding, *client.JobInventoryClient, api.HistoryWindow, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.jobs != nil {
-		return p.jobs, p.inventory, p.history, nil
+		return *p.jobs, p.inventory, p.history, nil
 	}
 	inventory, err := panelMachine().ResolveJobInventory(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
-		return nil, nil, api.HistoryWindow{}, err
+		return client.Binding{}, nil, api.HistoryWindow{}, err
 	}
-	jobs, err := panelMachine().ResolveJobAcceptance(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	jobs, err := panelMachine().ResolveService(ctx, facade.JobAcceptanceContract, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
-		return nil, nil, api.HistoryWindow{}, err
+		return client.Binding{}, nil, api.HistoryWindow{}, err
 	}
-	history, err := jobs.GetHistoryWindow(ctx)
+	history, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
-		return nil, nil, api.HistoryWindow{}, err
+		return client.Binding{}, nil, api.HistoryWindow{}, err
 	}
-	p.jobs, p.inventory, p.history = jobs, inventory, history
+	p.jobs, p.inventory, p.history = &jobs, inventory, history
 	return jobs, inventory, history, nil
-}
-func panelCall(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithCancel(r.Context())
 }
 func panelJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -156,7 +153,7 @@ func (p *servicePanel) serveBinding(w http.ResponseWriter, r *http.Request) {
 	panelJSON(w, struct {
 		Endpoint string            `json:"endpoint"`
 		History  api.HistoryWindow `json:"history"`
-	}{jobs.Endpoint(), h})
+	}{jobs.Reference().Endpoint, h})
 }
 func (p *servicePanel) serveInventory(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := panelCall(r)
@@ -166,7 +163,7 @@ func (p *servicePanel) serveInventory(w http.ResponseWriter, r *http.Request) {
 		panelError(w, err)
 		return
 	}
-	page, err := inventory.ListWork(ctx, r.URL.Query().Get("cursor"), 32)
+	page, err := inventory.WithContext(ctx).ListWork(r.URL.Query().Get("cursor"), 32)
 	if err != nil {
 		panelError(w, err)
 		return
@@ -205,14 +202,20 @@ func (p *servicePanel) act(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This action is unavailable: the panel offers submit, reconcile, cancel and observe.", 400)
 		return
 	}
-	ctx, cancel := panelCall(r)
+	call := panelCall
+	if action.Action == "observe" {
+		// A read ends with the window.
+		call = panelRead
+	}
+	ctx, cancel := call(r)
+	ctx, cancel = panelStep(ctx, cancel)
 	defer cancel()
 	jobs, _, h, err := p.binding(ctx)
 	if err != nil {
 		panelError(w, err)
 		return
 	}
-	if action.Endpoint != jobs.Endpoint() || action.Owner != h.LogicalOwner || action.Identity.HistoryEpoch != h.HistoryEpoch {
+	if action.Endpoint != jobs.Reference().Endpoint || action.Owner != h.LogicalOwner || action.Identity.HistoryEpoch != h.HistoryEpoch {
 		http.Error(w, "saved operation belongs to another binding; do not resubmit to a new owner", 409)
 		return
 	}
@@ -220,16 +223,17 @@ func (p *servicePanel) act(w http.ResponseWriter, r *http.Request) {
 		p.logAction(ctx, action.Action, map[string]string{"request.key": action.Identity.Key})
 	}
 	var result any
+	acceptance := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx)
 	switch action.Action {
 	case "submit":
 		spec := request.Encode(&request.Request{Artifact: request.Artifact{Digest: action.Digest, Size: action.Size}, Sources: []request.Source{{Scheme: "http", Locator: action.URL}}})
-		result, err = jobs.Submit(ctx, api.Submission{Identity: action.Identity, Kind: "download", Spec: spec})
+		result, err = acceptance.Submit(api.Submission{Identity: action.Identity, Kind: "download", Spec: spec})
 	case "reconcile":
-		result, err = jobs.Reconcile(ctx, action.Identity)
+		result, err = acceptance.Reconcile(action.Identity)
 	case "cancel":
-		result, err = jobs.CancelWork(ctx, action.Identity)
+		result, err = acceptance.CancelWork(action.Identity)
 	case "observe":
-		result, err = jobs.ObserveWork(ctx, action.Identity)
+		result, err = api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ObserveWork(action.Identity)
 	}
 	if err != nil {
 		panelError(w, fmt.Errorf("operation outcome may be unresolved; retain this key and use Reconcile: %w", err))
@@ -247,11 +251,11 @@ func (p *servicePanel) result(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	id := api.RequestIdentity{Key: q.Get("key"), HistoryEpoch: q.Get("epoch")}
-	if q.Get("owner") != h.LogicalOwner || q.Get("endpoint") != jobs.Endpoint() || id.HistoryEpoch != h.HistoryEpoch {
+	if q.Get("owner") != h.LogicalOwner || q.Get("endpoint") != jobs.Reference().Endpoint || id.HistoryEpoch != h.HistoryEpoch {
 		http.Error(w, "saved operation binding differs", 409)
 		return
 	}
-	first, err := jobs.ReadResult(ctx, id, 0, 65536)
+	first, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ReadResult(id, 0, 65536)
 	if err != nil {
 		panelError(w, err)
 		return
@@ -263,7 +267,10 @@ func (p *servicePanel) result(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="operation-result.bin"`)
 	w.Header().Set("Content-Length", strconv.FormatInt(first.Chunk.Total, 10))
-	if _, err = jobs.CopyResult(ctx, id, w); err != nil {
+	// The copy's many reads reuse verified connections to the runtime.
+	transport := jobs.Transport()
+	transport.Sessions = true
+	if _, err = recipes.CopyResult(ctx, transport, recipes.CopyResultInput{Identity: id, Destination: w, Owner: h.LogicalOwner, Parallel: 16}); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -273,6 +280,7 @@ func (p *servicePanel) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := panelCall(r)
+	ctx, cancel = panelStep(ctx, cancel)
 	defer cancel()
 	editor, err := panelMachine().ResolveConfigEditor(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -280,7 +288,7 @@ func (p *servicePanel) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
-		value, err := editor.ReadUserContext(ctx)
+		value, err := editor.WithContext(ctx).ReadUser()
 		if err != nil {
 			panelError(w, err)
 			return
@@ -301,7 +309,7 @@ func (p *servicePanel) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.logAction(ctx, "settings.replace", map[string]string{"settings.revision": value.Revision})
-	result, err := editor.ReplaceUserContext(ctx, value.Revision, value.Values)
+	result, err := editor.WithContext(ctx).ReplaceUser(value.Revision, value.Values)
 	if err != nil {
 		panelError(w, err)
 		return
@@ -354,12 +362,13 @@ func (p *servicePanel) handler(key string) http.Handler {
 // part of it.
 func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux := http.NewServeMux()
+	status := panelHTMLPage(key, "status", "OpenAbstractions apps", servicePage)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		panelHTMLPage(key, "status", "OpenAbstractions apps", servicePage)(w, r)
+		status(w, r)
 	})
 	mux.HandleFunc("/static/", servePanelStatic)
 	mux.HandleFunc("/record-codecs/", servePanelRecordCodecs)
@@ -375,13 +384,13 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/downloads", panelHTMLPage(key, "downloads", "OpenAbstractions downloads", downloadsPage))
 	mux.HandleFunc("/downloads/rows", guard(key, p.downloadsHandler))
 	mux.HandleFunc("/models/free", guard(key, p.freeMemoryHandler))
+	mux.HandleFunc("/catalog", panelHTMLPage(key, "catalog", "Catalog", catalogPage))
 	mux.HandleFunc("/setup", panelHTMLPage(key, "setup", "OpenAbstractions Setup", setupPage))
 	connectionPagesMoved(mux, key)
 	for alias, target := range navAliases {
 		mux.HandleFunc(alias, redirectAlias(target))
 	}
 	mux.HandleFunc("/setup/plan", guard(key, p.setupPlan))
-	mux.HandleFunc("/setup/desktop-integration", guard(key, p.setupApplyDesktopIntegration))
 	mux.HandleFunc("/setup/install", guard(key, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			p.setupInstallState(w, r)
@@ -414,12 +423,11 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/setup/model/configure", guard(key, func(w http.ResponseWriter, r *http.Request) { p.setupModelAction(w, r, "configure") }))
 	mux.HandleFunc("/setup/model/reconcile", guard(key, func(w http.ResponseWriter, r *http.Request) { p.setupModelAction(w, r, "reconcile") }))
 	mux.HandleFunc("/setup/engine/remove", guard(key, p.setupRemoveEngine))
-	mux.HandleFunc("/setup/repair", guard(key, p.setupRepair))
 	mux.HandleFunc("/setup/modelhost/chat", guard(key, p.setupModelHostChat))
 	mux.HandleFunc("/setup/modelhost/coding", guard(key, p.setupCodingModel))
+	mux.HandleFunc("/setup/modelhost/coding-other", guard(key, p.setupOtherCodingModels))
 	mux.HandleFunc("/setup/step", guard(key, p.setupStepState))
 	mux.HandleFunc("/setup/modelhost/feature/add", guard(key, p.setupModelHostFeatureAdd))
-	mux.HandleFunc("/setup/modelhost/engine", guard(key, p.setupModelHostEngine))
 	mux.HandleFunc("/setup/modelhost/engine/bundled", guard(key, p.setupModelHostBundledEngine))
 	mux.HandleFunc("/setup/modelhost/root/preview", guard(key, p.setupModelHostRootPreview))
 	mux.HandleFunc("/setup/modelhost/root", guard(key, p.setupModelHostRootRegister))
@@ -437,6 +445,7 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/rights/observe", guard(key, p.observeRights))
 	mux.HandleFunc("/rights/defaults", guard(key, p.rightsDefaults))
 	mux.HandleFunc("/rights/message-tools", guard(key, p.rightsMessageTools))
+	mux.HandleFunc("/rights/message-interrupt", guard(key, p.rightsMessageInterrupt))
 	mux.HandleFunc("/rights/delegation", guard(key, p.questionDelegation))
 	mux.HandleFunc("/rights/assistant", guard(key, p.assistant))
 	mux.HandleFunc("/rights/answered", guard(key, p.answered))
@@ -493,11 +502,10 @@ func panelAccount(ctx context.Context) string {
 func parsePanelStartPage(name string) (panelStartPage, error) {
 	if application, ok := strings.CutPrefix(name, "agent:"); ok {
 		if !validApplicationName(application) {
-			return panelStartPage{}, errors.New("assistant identity page requires a registered application name")
+			return panelStartPage{}, errors.New("an app page requires a registered application name")
 		}
-		// The name selects the existing operator page. Its native service
-		// supplies current image/enrollment evidence and the person's Keep.
-		return panelStartPage{path: "/app/" + neturl.PathEscape(application) + "/agent", windowTitle: "OpenAbstractions Panel", application: application}, nil
+		// The name opens the app's page, whose Turn on connects it.
+		return panelStartPage{path: "/app/" + neturl.PathEscape(application), windowTitle: "OpenAbstractions Panel", application: application}, nil
 	}
 	switch name {
 	case "overview":
@@ -610,7 +618,7 @@ func (p *servicePanel) requireRegisteredStartApplication(ctx context.Context, na
 	case entry != nil:
 		return nil
 	case err != nil || !readable:
-		log.Printf("panel start page agent:%s: the application directory did not answer; opening the page without a check: %v", name, err)
+		slog.Warn("panel start page agent:{app}: the application directory did not answer; opening the page without a check: {cause}", "component", "panel", "app", name, "cause", err)
 		return nil
 	default:
 		return fmt.Errorf("unknown Panel page %q: no registered application is named %q", "agent:"+name, name)
@@ -673,11 +681,18 @@ func withStartOperation(url string, start panelStartPage) string {
 // it opened, and there is no URL to visit.
 const panelWindowAnnouncement = "window"
 
+// errPanelDeveloperUnavailable refuses the developer page in a build made
+// without it.
+var errPanelDeveloperUnavailable = errors.New("developer HTTP mode is unavailable in the release Panel; it is in builds made with -tags paneldev")
+
 func runServicePanel(address string, open, native bool, pageName string, quiet bool, request applicationStart) error {
 	return runServicePanelWithSetupTransfer(address, open, native, pageName, quiet, request, nil)
 }
 
 func runServicePanelWithSetupTransfer(address string, open, native bool, pageName string, quiet bool, request applicationStart, transfer *setup.PublicTransfer) error {
+	if !native && !panelDeveloperAvailable {
+		return errPanelDeveloperUnavailable
+	}
 	if transfer != nil && (native || open || request != (applicationStart{})) {
 		return errors.New("qualification transport requires developer HTTP mode without automatic opening or application actions")
 	}
@@ -695,25 +710,19 @@ func runServicePanelWithSetupTransfer(address string, open, native bool, pageNam
 		// The native window is served as resources and binds nothing
 		// (panel_resource.go). The loopback HTTP below is the developer and
 		// automation mode, -native=false.
-		return runResourceWindow(run, quiet)
-	}
-	_, server, listener, panelURL, err := run.bindPage(address, transfer)
-	if err != nil {
+		// An interrupt ends the process and every click still running.
+		interrupted, stopInterrupt := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stopInterrupt()
+		// A normal return stops the interrupt context too; that end keeps
+		// panelLifetime running.
+		stopEnding := context.AfterFunc(interrupted, endPanelLifetime)
+		defer stopEnding()
+		endPanelOnSessionEnd()
+		err := runResourceWindow(run, quiet)
+		waitPanelClicks()
 		return err
 	}
-	if err := announcePanelURL(os.Stdout, panelURL, quiet, request); err != nil {
-		server.Close()
-		return err
-	}
-	defer server.Close()
-	if open {
-		launch(panelURL)
-	}
-	err = server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+	return runDeveloperPanel(run, address, open, quiet, request, transfer)
 }
 
 // The browser UI accepts its loopback host and same-origin requests only.
@@ -756,7 +765,7 @@ func (p *servicePanel) pageError(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid page error report", http.StatusBadRequest)
 		return
 	}
-	log.Printf("panel: page=%s call=%s cause=%s", report.Page, report.Call, report.Cause)
+	slog.Warn("a Panel page reported a failed call", "component", "panel", "page", report.Page, "call", report.Call, "cause", report.Cause)
 	_ = p.log.record(r.Context(), slog.LevelWarn, "panel page error", map[string]string{"panel.page": report.Page, "panel.call": report.Call, "panel.cause": report.Cause})
 	w.WriteHeader(http.StatusNoContent)
 }

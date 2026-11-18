@@ -1,8 +1,25 @@
 {
-  "--image-model": "pytorch",
-  "--pytorch-program": "pytorch",
-  "--torch-python": "pytorch",
-  "--torch-source": "pytorch",
-  "--video-kind=torch": "pytorch",
-  "--video-model-option": "pytorch"
+  "options": {
+    "--image-model": "pytorch",
+    "--pytorch-program": "pytorch",
+    "--torch-python": "pytorch",
+    "--torch-source": "pytorch",
+    "--video-kind=torch": "pytorch",
+    "--video-model-option": "pytorch"
+  },
+  "line_defaults": {"--video-kind": "sdcpp"},
+  "hosted_words": [
+    {"word": "--model", "split": "{name}={store}/{object}", "modality": "chat"},
+    {"word": "--model-content", "split": "{store}/{object}={content}", "modality": "chat"}
+  ],
+  "package_words": [
+    {"word": "--video-model", "from": "modelhost", "facet": "modelhost-video", "modality": "video", "unless": "--video-kind=torch"},
+    {"word": "--video-kind", "from": "modelhost", "facet": "modelhost-video"},
+    {"word": "--video-engine", "from": "modelhost", "facet": "modelhost-video"},
+    {"word": "--video-engine-arg", "from": "modelhost", "facet": "modelhost-video"},
+    {"word": "--video-model-option", "from": "modelhost", "facet": "modelhost-video"},
+    {"word": "--state", "from": "modelhost", "facet": "modelhost-video", "copy": true},
+    {"word": "--runtime-program", "from": "modelhost", "facet": "modelhost-video", "copy": true},
+    {"word": "--resource", "from": "modelhost", "facet": "modelhost-video", "copy": true}
+  ]
 }

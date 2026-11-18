@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,6 +20,7 @@ import (
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -39,7 +42,7 @@ func TestCredentialSecretCommandsRequireServerProof(t *testing.T) {
 				input := &unreadCredentialInput{}
 				var diagnostics bytes.Buffer
 				args := credentialWriteArgs(command)
-				wantCode, wantText := exitUsage, "a named endpoint requires --runtime-program"
+				wantCode, wantText := oasetup.ExitUsage, "a named endpoint requires --runtime-program"
 				switch source {
 				case "flag":
 					args = append(args, "--endpoint", endpoint)
@@ -47,7 +50,7 @@ func TestCredentialSecretCommandsRequireServerProof(t *testing.T) {
 					t.Setenv(runtimeEndpointVar, endpoint)
 				case "wrong program":
 					args = append(args, "--endpoint", endpoint, "--runtime-program", filepath.Join(t.TempDir(), "other-runtime"))
-					wantCode, wantText = exitNotResolved, wrongRuntimeFirstLine
+					wantCode, wantText = oasetup.ExitNotResolved, oasetup.WrongRuntimeFirstLine
 				}
 				err := credentialsCommand(args, input, io.Discard, &diagnostics)
 				assertExit(t, err, wantCode, source)
@@ -66,13 +69,11 @@ func TestCredentialSecretCommandsUseVerifiedManagerAndLegacyHolder(t *testing.T)
 			for _, command := range []string{"add", "rotate"} {
 				args := append(credentialWriteArgs(command), "--endpoint", endpoint)
 				if mode == "not ready" {
-					program, err := os.Executable()
-					if err != nil {
-						t.Fatal(err)
-					}
+					program := testProgram(t)
+					var err error
 					input := &unreadCredentialInput{}
 					err = credentialsCommand(append(args, "--runtime-program", program), input, io.Discard, io.Discard)
-					assertExit(t, err, exitNotResolved, command)
+					assertExit(t, err, oasetup.ExitNotResolved, command)
 					if input.called || !strings.Contains(err.Error(), "not_ready") {
 						t.Fatalf("unready manager reached secret input or lost its refusal: %v", err)
 					}
@@ -119,7 +120,7 @@ func TestCredentialSecretCommandsKeepOneInstalledSelection(t *testing.T) {
 				err := credentialsCommandWithInstallation(args, strings.NewReader("fixture-value\n"), io.Discard, io.Discard, installation)
 				if command == "add" {
 					// Reaching the separate Rights resolution proves Store succeeded.
-					assertExit(t, err, exitNotResolved, command)
+					assertExit(t, err, oasetup.ExitNotResolved, command)
 					var refused *client.ResolutionError
 					if !errors.As(err, &refused) || refused.Contract != client.RightsOperatorContract {
 						t.Fatalf("expected Rights resolution after Store: %v", err)
@@ -171,6 +172,12 @@ func TestCredentialSecretCommandsDoNotReadAfterActivationExpires(t *testing.T) {
 		t.Skip("explicit client activation uses the Windows or Linux bootstrap owner")
 	}
 	t.Setenv(runtimeEndpointVar, "")
+	// The process's signal watcher starts with its first Notify and stays
+	// blocked in a system call. Started here, outside the bubble, it leaves
+	// the bubble's clock free to reach the activation deadline.
+	watch := make(chan os.Signal, 1)
+	signal.Notify(watch, os.Interrupt)
+	signal.Stop(watch)
 	cases := []struct {
 		name, command string
 		timeout, want time.Duration
@@ -207,7 +214,7 @@ func TestCredentialSecretCommandsDoNotReadAfterActivationExpires(t *testing.T) {
 					},
 				}
 				err := credentialsCommandWithInstallation(args, input, io.Discard, io.Discard, installation)
-				assertExit(t, err, exitNotResolved, c.command)
+				assertExit(t, err, oasetup.ExitNotResolved, c.command)
 				if !errors.Is(err, context.DeadlineExceeded) || input.called || selects != 1 || activations != 1 {
 					t.Fatalf("expired activation: err=%v input=%t selects=%d activations=%d", err, input.called, selects, activations)
 				}
@@ -236,11 +243,11 @@ func listenCredentialCommandFixture(t *testing.T, mode, endpoint string) (*atomi
 	if err := listen.CanEver(endpoint, listen.Program); err != nil {
 		t.Skipf("native program proof unavailable: %v", err)
 	}
-	reference := func(contract string, ready bool) resolution.Candidate {
-		return resolution.Candidate{Reference: fwire.ServiceReference{Provider: "fixture", Capability: "abstraction.credentials", Contract: contract,
+	reference := func(contract string, ready bool) resolverhost.Candidate {
+		return resolverhost.Candidate{Reference: fwire.ServiceReference{Provider: "fixture", Capability: "abstraction.credentials", Contract: contract,
 			Scope: fwire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: endpoint}, Ready: ready}
 	}
-	candidates := []resolution.Candidate{reference(client.CredentialsHolderContract, true)}
+	candidates := []resolverhost.Candidate{reference(client.CredentialsHolderContract, true)}
 	writes := make(chan string, 8)
 	var services []fwire.ServedService
 	services = append(services, &cwire.HolderDispatcher{Handler: fixtureCredentialHolder{writes: writes}})
@@ -248,7 +255,7 @@ func listenCredentialCommandFixture(t *testing.T, mode, endpoint string) (*atomi
 		candidates = append(candidates, reference(managerContract, mode == "current"))
 		services = append(services, &cwire.ManagerDispatcher{Handler: fixtureCredentialManager{writes: writes}})
 	}
-	catalogue, err := resolution.New(candidates)
+	catalogue, err := resolverhost.New(candidates)
 	if err != nil {
 		t.Fatal(err)
 	}

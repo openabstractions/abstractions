@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,8 @@ import (
 )
 
 // A chat continues its predecessor when the host's own session record says so:
-// a Claude transcript's resume, fork or compaction, or a Codex rollout's
-// forked_from_id. The native adapter reads that record and names the
+// a transcript's resume, fork or compaction, or a fork recorded in the
+// host's session log. The native adapter reads that record and names the
 // predecessor in its claim. The runtime then lets the chat's first binding
 // take the predecessor's address and waiting messages when:
 //   - the predecessor is a chat this store bound for the same account and
@@ -66,7 +67,7 @@ func (s *messageStore) succeededChatKeys() map[string]bool {
 // it, and the predecessor's chat key, or "" to bind the chat at its own
 // address.
 func (s *messageStore) continuePredecessor(ctx context.Context, owner, account, program, chat, predecessor, enrollment string) (string, string, error) {
-	if predecessor == "" || predecessor == chat || !agentHex(enrollment, 24) {
+	if predecessor == "" || predecessor == chat || !oasetup.AgentHex(enrollment, 24) {
 		return "", "", nil
 	}
 	key := s.chatKey(account, program, chat)

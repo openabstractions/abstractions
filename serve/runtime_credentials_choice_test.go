@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ func TestCredentialsBackendChoiceIsLinuxOnly(t *testing.T) {
 		credentialsBackendGOOS = goos
 		state := t.TempDir()
 		err := credentialsBackend(io.Discard, io.Discard, "file", state)
-		assertExit(t, err, exitUsage, "credentials backend on "+goos)
+		assertExit(t, err, oasetup.ExitUsage, "credentials backend on "+goos)
 		if _, err := os.Lstat(filepath.Join(state, "credentials")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s: the refused choice created the credentials directory (%v)", goos, err)
 		}

@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -30,19 +30,6 @@ func TestFixedPictureControllersKeepPanelDefaultCacheAndLivePlan(t *testing.T) {
 		t.Fatalf("default controller = %T, plan %q, error %v", got, plan.ID, err)
 	}
 
-	refused := errors.New("the factory has no Setup home")
-	setup.UseNoState(refused)
-	t.Cleanup(setup.UseUserState)
-	if got, plan, err := panel.setupModelForEngine(context.Background(), setup.TheNoise); got != nil || plan.ID != "" || !errors.Is(err, refused) {
-		t.Fatalf("cached engine factory error = %v, controller %T, plan %q", err, got, plan.ID)
-	}
-	cached := &setupModelControllerFake{}
-	panel.engineControllers = map[setup.AppID]setupModelController{setup.TheNoise: cached}
-	if got, plan, err := panel.setupModelForEngine(context.Background(), setup.TheNoise); got != cached || plan.ID != setup.TheNoiseModelPlan().ID || err != nil {
-		t.Fatalf("cached engine reopened its factory: controller %T, plan %q, error %v", got, plan.ID, err)
-	}
-	setup.UseUserState()
-
 	readLive := func(want setup.ModelPlan) {
 		t.Helper()
 		got, plan, err := panel.setupModelForEngine(context.Background(), setup.PyTorch)
@@ -57,7 +44,7 @@ func TestFixedPictureControllersKeepPanelDefaultCacheAndLivePlan(t *testing.T) {
 }
 
 func TestPreparedEngineDoesNotRequireOrChangeApplicationSelection(t *testing.T) {
-	for _, engine := range []setup.AppID{setup.SelectionEngine, setup.TheNoise, setup.PyTorch} {
+	for _, engine := range []setup.AppID{setup.SelectionEngine, setup.PyTorch} {
 		for _, action := range []string{"configure", "reconcile"} {
 			t.Run(string(engine)+"/"+action, func(t *testing.T) {
 				ctx := context.Background()
@@ -69,10 +56,7 @@ func TestPreparedEngineDoesNotRequireOrChangeApplicationSelection(t *testing.T) 
 				if _, err = journal.SavePlan(ctx, plan); err != nil {
 					t.Fatal(err)
 				}
-				model := setup.TheNoiseModelPlan()
-				if engine == setup.SelectionEngine {
-					model = setup.ApprovedBF16Plan()
-				}
+				model := setup.ApprovedBF16Plan()
 				if engine == setup.PyTorch {
 					model = pyTorchTestPlan("flux2-klein-4b-compact")
 				}
@@ -110,8 +94,9 @@ func (f *readyingController) Configure(context.Context, bool, func(int64, int64)
 }
 
 // The starter model that becomes ready in Setup is marked in the plan's
-// configuration and becomes the account's picture model, once.
-func TestReadyStarterModelBecomesThePictureDefaultOnce(t *testing.T) {
+// configuration, and Setup writes no account default: the runtime picks a
+// served model for a request without one.
+func TestSetupWritesNoAccountDefault(t *testing.T) {
 	ctx := context.Background()
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	plan, err := journal.Catalog().Plan([]setup.AppID{setup.PyTorch})
@@ -129,24 +114,12 @@ func TestReadyStarterModelBecomesThePictureDefaultOnce(t *testing.T) {
 	// The engine's model journal records the prepared model, as the real
 	// controller's Configure leaves it.
 	writeStarterJournal(t, journal, setup.PyTorch, true)
-	var defaults []string
-	fail := true
-	previous := setupImageDefault
-	setupImageDefault = func(_ context.Context, name string) error {
-		defaults = append(defaults, name)
-		if fail {
-			fail = false
-			return errors.New("selection service unavailable")
-		}
-		return nil
-	}
-	t.Cleanup(func() { setupImageDefault = previous })
 	panel := &servicePanel{setupJournal: &journal, engineControllers: map[setup.AppID]setupModelController{setup.PyTorch: controller},
 		setupFeatureCheck: func() (setup.FeatureStatus, error) { return setup.FeatureStatus{Installed: true, Available: true}, nil }}
 	h := panel.handler("setup-test-key")
 	raw, _ := json.Marshal(setupModelRequest{Engine: setup.PyTorch, PlanID: model.ID, SetupPlanID: plan.ID})
-	if out := panelPost(t, h, "/setup/model/configure", string(raw)); out.Code != http.StatusConflict {
-		t.Fatalf("a failed default write reads as done: %d %s", out.Code, out.Body.String())
+	if out := panelPost(t, h, "/setup/model/configure", string(raw)); out.Code != http.StatusOK {
+		t.Fatalf("configure: %d %s", out.Code, out.Body.String())
 	}
 	pending := func() bool {
 		t.Helper()
@@ -161,21 +134,28 @@ func TestReadyStarterModelBecomesThePictureDefaultOnce(t *testing.T) {
 		}
 		return reply.DefaultPending
 	}
-	if !pending() {
-		t.Fatal("a failed default write is not pending for the next step")
-	}
-	// The page's model step asks again with reconcile; then the default is
-	// written once and the person's later choice is never replaced.
 	for _, action := range []string{"reconcile", "configure", "reconcile"} {
 		if out := panelPost(t, h, "/setup/model/"+action, string(raw)); out.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", action, out.Code, out.Body.String())
 		}
 	}
-	if len(defaults) != 2 || defaults[1] != "flux2-klein-4b-compact" || pending() {
-		t.Fatalf("picture default writes: %v", defaults)
+	if pending() {
+		t.Fatal("the picture default stays pending")
 	}
 	state, err := journal.Load(ctx)
 	if err != nil || !state.Configuration["pytorch-model"] {
 		t.Fatalf("the plan does not mark the PyTorch model: %v %v", state.Configuration, err)
+	}
+}
+
+func preparePictureModel(t *testing.T, journal setup.Journal, plan setup.ModelPlan) {
+	t.Helper()
+	state := setup.ModelState{PlanID: plan.ID, Approved: true, Effects: map[string]setup.ModelEffect{}, ProviderConfigured: true}
+	for _, a := range plan.Assets {
+		state.Effects[a.ID] = setup.ModelEffect{Phase: setup.Verified}
+	}
+	raw, _ := json.Marshal(state)
+	if err := os.WriteFile(setup.PictureModelJournal(journal, plan), raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

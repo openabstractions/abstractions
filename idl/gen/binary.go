@@ -46,9 +46,9 @@ func encodeBinary(value []byte) string {
 }
 func(r *reader)binary()([]byte,error){
  text,err:=r.str();if err!=nil{return nil,err}
- if len(text)%4!=0{return nil,r.refuse("bad_binary")}
+@SECRETTEXT@ if len(text)%4!=0{return nil,r.refuse("bad_binary")}
  out:=make([]byte,0,len(text)/4*3)
- for i:=0;i<len(text);i+=4{
+@SECRETBINARY@ for i:=0;i<len(text);i+=4{
   var v uint32; pad:=0
   for j:=0;j<4;j++{c:=text[i+j];digit:=-1
    switch{

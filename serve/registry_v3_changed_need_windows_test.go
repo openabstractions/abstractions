@@ -23,10 +23,7 @@ import (
 // expired.
 func TestChangedProgramIsAskedAgainAtTheNextNeed(t *testing.T) {
 	r, run, caller, _ := registry3UnsignedPersonFixture(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)

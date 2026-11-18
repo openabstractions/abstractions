@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
@@ -44,6 +46,100 @@ func registrationReferences(s registration.RegistrationSpec) []registration.Face
 		out = append(out, registration.FacetReference{Kind: registration.FacetKindApplication, Name: f.Name})
 	}
 	return out
+}
+
+// withoutHostedModels is a facet value less a provider facet's models,
+// recipes and the person's engine words: what a person adds to an installed
+// engine package's facet of program, which its installation does not own.
+func withoutHostedModels(program string, value any) any {
+	if facet, ok := value.(registration.ProviderFacet); ok {
+		facet.Models, facet.Recipes = nil, nil
+		facet.Arguments = withoutModelWords(withoutPersonEngineWords(facet.Arguments, packageDeclaredArguments(program, facet.Name)))
+		return facet
+	}
+	return value
+}
+
+// withoutPersonEngineWords is args less the --engine-arg= words that follow
+// the package's own arguments: the engine words declared, the words its
+// package's declaration.json gives the facet, stay. When a word to leave
+// stands anywhere other than in the closing run of the line, args is
+// returned as written.
+func withoutPersonEngineWords(args, declared []string) []string {
+	kept := withEngineArgs(args, declared, nil)
+	if len(kept) == len(args) || !slices.Equal(args[:len(kept)], kept) {
+		return args
+	}
+	for _, word := range args[len(kept):] {
+		if !strings.HasPrefix(word, "--engine-arg=") {
+			return args
+		}
+	}
+	return kept
+}
+
+// withoutModelWords is a serve line without its --model and --model-content
+// entries, read by walkServeLine as the model host reads the line. An entry
+// leaves only in flag position and only with a full value: NAME=STORE/OBJECT
+// for --model, STORE/OBJECT=PIN for --model-content, neither beginning with
+// "-". When any entry lacks that form, or the walk leaves a word that begins
+// with "-", the line is returned as written.
+func withoutModelWords(args []string) []string {
+	var kept []string
+	whole := true
+	tail := walkServeLine(args, serveFlags, argEmbed, func(name, value string, inline bool) {
+		switch {
+		case name == argModel || name == argModelContent:
+			if !fullModelValue(name, value) {
+				whole = false
+			}
+		case name == argEmbed && inline:
+			kept = append(kept, name+"="+value)
+		case name == argEmbed:
+			kept = append(kept, name)
+		default:
+			kept = append(kept, name, value)
+		}
+	})
+	if !whole || slices.ContainsFunc(tail, func(word string) bool { return strings.HasPrefix(word, "-") }) {
+		return args
+	}
+	var out []string
+	if len(args) > 0 && args[0] == "serve" {
+		out = append(out, "serve")
+	}
+	out = append(out, kept...)
+	return append(out, tail...)
+}
+
+// fullModelValue reports a --model value NAME=STORE/OBJECT or a
+// --model-content value STORE/OBJECT=PIN.
+func fullModelValue(flag, value string) bool {
+	if strings.HasPrefix(value, "-") {
+		return false
+	}
+	if flag == argModel {
+		_, ok := parseHostedModel(value)
+		return ok
+	}
+	object, pin, ok := strings.Cut(value, "=")
+	store, id, found := strings.Cut(object, "/")
+	return ok && found && pin != "" && store != "" && id != ""
+}
+
+// onlyHostedModelsDiffer reports two specs that differ at most in their
+// provider facets' models and recipes.
+func onlyHostedModelsDiffer(a, b registration.RegistrationSpec) bool {
+	if a.Program != b.Program || len(a.Providers) != len(b.Providers) || !reflect.DeepEqual(a.Servers, b.Servers) ||
+		!reflect.DeepEqual(a.Remotes, b.Remotes) || !reflect.DeepEqual(a.Applications, b.Applications) {
+		return false
+	}
+	for i := range a.Providers {
+		if !reflect.DeepEqual(withoutHostedModels(a.Program, a.Providers[i]), withoutHostedModels(b.Program, b.Providers[i])) {
+			return false
+		}
+	}
+	return true
 }
 
 func registrationFacetValue(spec registration.RegistrationSpec, ref registration.FacetReference) any {
@@ -116,6 +212,50 @@ func registrationProtectedSource(source registration.Source) bool {
 	return source == registration.SourceInstallation || source == registration.SourceProductRecord || source == registration.SourceBuiltIn
 }
 
+// editDeclarer is the declarer a registration edit records. An edit that
+// leaves every facet with its protected source changes only the person's
+// hosted models of a declaration its prior declarer made, which keeps that
+// declarer, and with it the host binding of its providers.
+func editDeclarer(prior, editor string, exists bool, sources map[registration.FacetReference]registration.Source) string {
+	if !exists || prior == "" || len(sources) == 0 {
+		return editor
+	}
+	for _, source := range sources {
+		if !registrationProtectedSource(source) {
+			return editor
+		}
+	}
+	return prior
+}
+
+// programHostCarry is one program's identity and host bindings before a
+// pass's edit.
+type programHostCarry struct {
+	identity string
+	hosts    map[string]string
+}
+
+// hostCarryIdentity is what must stay the same for a pass's edit of key to
+// keep the host permits: the program path, the recorded image's file key,
+// publisher and signature proof, its digest when one is recorded, and the
+// declarer. It reports false when the program has no record, or its image
+// has neither a trusted signature nor a digest.
+func (s *applicationV3Registrations) hostCarryIdentity(key string) (string, bool) {
+	record, ok := s.programRecord(key)
+	source, sourced := s.programSources[key]
+	signed := source.Code.Trusted && source.Proof == identity.ProofBound
+	if !ok || !sourced || record.Spec.Program == "" || !signed && source.ImageSHA256 == "" {
+		return "", false
+	}
+	return strings.Join([]string{identity.NormalizeSubjectProgram(record.Spec.Program), identity.NormalizeSubjectProgram(source.Program), source.FileKey,
+		source.Code.Subject, source.Code.Issuer, fmt.Sprint(source.Code.Trusted), fmt.Sprint(source.Proof), source.ImageSHA256, s.programDeclarers[key]}, "\x00"), true
+}
+
+// sameHostNames reports whether two binding views name the same hosts.
+func sameHostNames(a, b map[string]string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(slices.Collect(maps.Keys(a)), func(name string) bool { _, ok := b[name]; return !ok })
+}
+
 // Every registry edit enters the existing descriptors CAS. Callers have already
 // captured native evidence and authorization; no external owner runs under CAS.
 func (d *applicationDirectory) editProgramRegistration(ctx context.Context, edit func(*applicationV3Registrations, map[string]applicationV3Registration) (registration.Change, error)) registration.Change {
@@ -134,6 +274,10 @@ type programRegistrationEffects struct {
 	hostRemovals  []*hostRemoval
 	hostCarryKey  string
 	hostCarryFrom map[string]string
+	// hostCarryKeys are the programs whose models or recipes the runtime's
+	// own pass edits. Each takes the host carry only while its identity
+	// (hostCarryIdentity) and its host names stay the same across the edit.
+	hostCarryKeys []string
 	turnOn        *programRegistrationTurnOn
 }
 
@@ -216,6 +360,16 @@ func (d *applicationDirectory) editProgramRegistrationWithEffects(ctx context.Co
 				}
 			}
 		}
+		carried := map[string]programHostCarry{}
+		if provider != nil && provider.hostAuthorityEdit(ctx) != nil {
+			for _, key := range effects.hostCarryKeys {
+				id, ok := d.v3.hostCarryIdentity(key)
+				projected, readErr := d.v3.projectProgramProviders(ctx, key)
+				if ok && readErr == nil {
+					carried[key] = programHostCarry{identity: id, hosts: hostBindingIDs(projected)}
+				}
+			}
+		}
 		var err error
 		out, err = edit(d.v3, next)
 		if effects.turnOn != nil && effects.turnOn.staged {
@@ -262,6 +416,22 @@ func (d *applicationDirectory) editProgramRegistrationWithEffects(ctx context.Co
 				if out.Reason == standingKeepCarried {
 					provider.recordStandingCarry(previousHosts, current)
 				}
+			}
+		}
+		if indexSaved && err == nil && len(carried) != 0 {
+			before, after := map[string]string{}, []providerFile(nil)
+			for _, key := range slices.Sorted(maps.Keys(carried)) {
+				prior := carried[key]
+				id, ok := d.v3.hostCarryIdentity(key)
+				current, readErr := d.v3.projectProgramProviders(ctx, key)
+				if !ok || readErr != nil || id != prior.identity || !sameHostNames(prior.hosts, hostBindingIDs(current)) {
+					continue
+				}
+				maps.Copy(before, prior.hosts)
+				after = append(after, current...)
+			}
+			if len(before) != 0 {
+				provider.recordHostReplacements(ctx, before, after)
 			}
 		}
 		// Carry only this exact grouped lineage. A failed projection after
@@ -440,10 +610,20 @@ func programRegistrationEdit(expected string, create bool, candidate registratio
 			return registration.Change{Outcome: registration.OutcomeUnavailable, Reason: "bound:registrations"}, nil
 		}
 		served := s.lastServed(candidate.Key, old, exists)
+		// Only the person's own command, an operator caller, changes the
+		// hosted models of a record and keeps its state; a program with the
+		// provider-manage right changes them as any other change.
+		personCommand := p != nil && p.operatorCaller != nil && filepath.IsAbs(declaredBy) && p.operatorCaller(declaredBy)
+		hosted := func(program string, f any) any {
+			if personCommand {
+				return withoutHostedModels(program, f)
+			}
+			return f
+		}
 		if exists {
 			for _, facet := range registrationReferences(old.Spec) {
 				source := registrationFacetSourceOf(s, candidate.Key, facet)
-				if registrationProtectedSource(source) && !reflect.DeepEqual(registrationFacetValue(old.Spec, facet), registrationFacetValue(candidate.Spec, facet)) {
+				if registrationProtectedSource(source) && !reflect.DeepEqual(hosted(old.Spec.Program, registrationFacetValue(old.Spec, facet)), hosted(candidate.Spec.Program, registrationFacetValue(candidate.Spec, facet))) {
 					return registration.Change{Outcome: registration.OutcomeConflict, Reason: "source:" + source.String()}, nil
 				}
 			}
@@ -454,11 +634,16 @@ func programRegistrationEdit(expected string, create bool, candidate registratio
 			if old.Source == registration.SourceSelfRegistration {
 				candidate.State = registration.StatePendingApproval
 			}
-			if needsKeep {
+			hostedWhy := hostedModelsCarry(s, p, personCommand, candidate, old, image)
+			if needsKeep && hostedWhy == "" {
+				// The person's hosted models in an installed package's facets
+				// change nothing the installation's Keep stood for.
+				candidate.State, keep, carried = old.State, false, true
+			} else if needsKeep {
 				if why := s.standingKeepCarries(p, candidate.Key, declaredBy, old, candidate.Spec, image); why == "" {
 					candidate.State, keep, carried = old.State, false, true
 				} else if p != nil && p.report != nil {
-					p.report(fmt.Errorf("registration: %s waits for the person's Keep: %s", candidate.Key, why))
+					p.report(fmt.Errorf("registration: %s waits for the person's Keep: %s; hosted models: %s", candidate.Key, why, hostedWhy))
 				}
 			}
 		}
@@ -540,7 +725,20 @@ func programRegistrationEdit(expected string, create bool, candidate registratio
 			}
 		}
 		s.programFacetDigests[candidate.Key] = digests
-		s.programDeclarers[candidate.Key] = declaredBy
+		priorDeclarer := s.programDeclarers[candidate.Key]
+		s.programDeclarers[candidate.Key] = editDeclarer(priorDeclarer, declaredBy, exists, facetSources)
+		if exists && !keep && candidate.State == old.State && candidate.Source == old.Source &&
+			s.programDeclarers[candidate.Key] == priorDeclarer && reflect.DeepEqual(old.Spec, candidate.Spec) &&
+			sameProgramStanding(priorImage, image) {
+			// A registration that changes nothing keeps its epoch, and with
+			// it every host binding and the permits bound to them.
+			candidate.Epoch, candidate.Accepted = old.Epoch, old.Accepted
+			s.programs[candidate.Key] = candidate
+			if approval := s.programApprovals[candidate.Key]; carried && approval.KeptGeneration != "" {
+				approval.KeptGeneration = candidate.Epoch
+				s.programApprovals[candidate.Key] = approval
+			}
+		}
 		delete(s.programCompatibility, candidate.Key)
 		delete(s.programInputDigests, candidate.Key)
 		if image != nil && !carried {
@@ -563,6 +761,24 @@ func programRegistrationEdit(expected string, create bool, candidate registratio
 // publisher, an edit whose Keep carried; the publisher asks nothing and
 // returns no reason.
 const standingKeepCarried = "kept"
+
+// sameProgramStanding reports that image is the program prior names. An
+// unsigned program is the same when both carry the same image digest; a
+// signed program is the same when both carry a trusted signature bound to the
+// file with the same signer. Other bytes of an unsigned program are another
+// program.
+func sameProgramStanding(prior applicationV3Source, image *applicationV3Source) bool {
+	if image == nil {
+		return prior == (applicationV3Source{})
+	}
+	if prior.FileKey == "" || !identity.SameSubjectProgram(prior.Program, image.Program) || prior.Proof != image.Proof {
+		return false
+	}
+	if prior.Code.Trusted && prior.Proof == identity.ProofBound {
+		return image.Code.Trusted && prior.Code == image.Code
+	}
+	return prior.ImageSHA256 != "" && prior.ImageSHA256 == image.ImageSHA256
+}
 
 func outsideProviderNeedsPanelReview(old registration.Registration, prior applicationV3Source, image *applicationV3Source) bool {
 	if old.Verification == registration.VerificationChanged {
@@ -731,6 +947,15 @@ func (d *applicationDirectory) changeProgramFacetWithRetirement(ctx context.Cont
 			out.Removal = &receipt
 		}
 		s.programs = maps.Clone(s.programs)
+		// The host binding a takeover recorded for the facet goes with it.
+		taken := maps.Clone(s.programHostBindingsFrom[key])
+		delete(taken, facet.Name)
+		s.programHostBindingsFrom = maps.Clone(s.programHostBindingsFrom)
+		if registrationFacetCount(v.Spec) == 0 || len(taken) == 0 {
+			delete(s.programHostBindingsFrom, key)
+		} else {
+			s.programHostBindingsFrom[key] = taken
+		}
 		if registrationFacetCount(v.Spec) == 0 {
 			delete(s.programs, key)
 		} else {
@@ -968,6 +1193,10 @@ func (s *applicationV3Registrations) programProviderProjection(ctx context.Conte
 				legacy.noSavedImage = state.noSavedImage
 				legacy.listProgramChanged = state.listProgramChanged
 				legacy.ProviderFacet = facet
+				// The registration's facet holds what the program starts
+				// with; the recorded declaration adds the fields a facet
+				// does not hold.
+				legacy.Declaration = withFacetWords(legacy.Declaration, state.Declaration)
 				legacy.RegistrationKey = record.Key
 				legacy.explicitOperator = s.explicitLegacyOperatorFacet(key, legacyProviderFacet(legacy))
 				projected[i] = legacy
@@ -1029,4 +1258,37 @@ func (d *applicationDirectory) programImage(ctx context.Context, key string) (*a
 		return nil
 	})
 	return image, revision, err
+}
+
+// packageFacets reports that every provider facet of spec is declared by the
+// installed engine package whose program is the record's at key.
+func (p *runtimeProviders) packageFacets(key string, spec registration.RegistrationSpec) bool {
+	if p == nil || len(spec.Providers) == 0 {
+		return false
+	}
+	for _, f := range spec.Providers {
+		if !p.packageStanding(key, f.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+// hostedModelsCarry is "" when a change of only the hosted models keeps the
+// record's state: the person's own command made it, the record is an
+// installation's, every provider facet is the installed engine package's
+// (packageFacets), and the record is kept as held (keptAsHeld). Otherwise
+// it is the condition that failed.
+func hostedModelsCarry(s *applicationV3Registrations, p *runtimeProviders, personCommand bool, candidate, old registration.Registration, image *applicationV3Source) string {
+	switch {
+	case !personCommand:
+		return "no person's command"
+	case old.Source != registration.SourceInstallation:
+		return "no installation record"
+	case !onlyHostedModelsDiffer(old.Spec, candidate.Spec):
+		return "more than the hosted models changed"
+	case !p.packageFacets(candidate.Key, candidate.Spec):
+		return "no installed engine package's facets"
+	}
+	return s.keptAsHeld(candidate.Key, old, image, true)
 }

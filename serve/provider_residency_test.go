@@ -33,6 +33,7 @@ func buildResidencyd(t *testing.T) string {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build residencyd: %v\n%s", err, out)
 	}
+	signBuilt(t, target)
 	return trustedpathtest.PlaceFile(t, target)
 }
 
@@ -45,10 +46,7 @@ func TestARuntimeStartsTheResidencyLenderAndReadsItReady(t *testing.T) {
 		t.Skip("Program proof unavailable on current shared transport")
 	}
 	binary := buildResidencyd(t)
-	borrower, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	borrower := testProgram(t)
 	options, _ := isolatedRuntime(t)
 	startInferenceRuntime(t, options)
 	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}

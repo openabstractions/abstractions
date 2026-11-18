@@ -15,7 +15,7 @@ import (
 	"time"
 
 	config "github.com/openabstractions/abstraction-config/go"
-	configclient "github.com/openabstractions/abstraction-config/go/client"
+	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 )
 
 // An isolated runtime reads no machine-wide configuration. %ProgramData% points
@@ -117,7 +117,7 @@ func TestIsolatedRuntimeReadsNoMachineConfiguration(t *testing.T) {
 	endpoint := options.configEndpoint
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	snapshot, err := configclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).ReadContext(ctx, configclient.RunOverrides{})
+	snapshot, err := configwire.NewConfigReaderClient(listen.FrameClient{Endpoint: endpoint}).WithContext(ctx).Read(configwire.RunOverrides{})
 	if err != nil {
 		t.Fatalf("isolated config read: %v\n%s", err, stderr.String())
 	}

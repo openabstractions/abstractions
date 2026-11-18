@@ -98,12 +98,12 @@ func TestStepAdoptsThePinnedFileTheInventoryLists(t *testing.T) {
 		t.Fatalf("run = %q, %v", outcome, err)
 	}
 	if q := w.questions[0]; q.Instruction != "Nothing to download." || !strings.HasPrefix(q.Details, "Licence: Apache-2.0. ") ||
-		!strings.Contains(q.Details, "uses the copy already on this computer") {
+		!strings.Contains(q.Details, "uses the copy already on this PC") {
 		t.Fatalf("question = %+v", q)
 	}
 	checks := 0
 	for _, n := range w.notices {
-		if n.Body == "Checking a copy already on this computer." {
+		if n.Body == "Checking a copy already on this PC." {
 			checks++
 		}
 	}
@@ -215,7 +215,7 @@ func TestStepWaitsForACandidateStillBeingHashed(t *testing.T) {
 			}
 			checks := 0
 			for _, n := range w.notices {
-				if n.Body == "Checking a copy already on this computer." {
+				if n.Body == "Checking a copy already on this PC." {
 					checks++
 				}
 			}
@@ -247,39 +247,10 @@ func TestStepWaitsForACandidateStillBeingHashed(t *testing.T) {
 	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepSetUp || w.transfer.reserves != 1 {
 		t.Fatalf("run = %q, %v reserves %d", outcome, err, w.transfer.reserves)
 	}
-	if bound := localCheckBound(25_000_000_000); bound < 170*time.Second || bound > 190*time.Second {
+	if bound := LocalCheckBound(25_000_000_000); bound < 170*time.Second || bound > 190*time.Second {
 		t.Fatalf("bound for 25 GB = %v", bound)
 	}
 	if waits < 3 || waits > 10 {
 		t.Fatalf("waited %d rounds for a tiny file's 30 s bound", waits)
-	}
-}
-
-// Coordinator decision: a copy of the pinned file in a place other accounts
-// can change is not adopted. The step offers the download, and Show details
-// says why in one sentence.
-func TestStepDownloadsWhenTheCopyIsWritableByOthers(t *testing.T) {
-	w := newStepWorld(t)
-	s := w.step()
-	s.Owners.Local = func(context.Context, ModelPlan, *StepLocal) (StepLookup, error) {
-		return StepLookup{Untrusted: true}, nil
-	}
-	s.Owners.Adopt = func(context.Context, StepLocal, StepHosting) error {
-		t.Fatal("an untrusted copy was adopted")
-		return nil
-	}
-	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepSetUp {
-		t.Fatalf("run = %q, %v", outcome, err)
-	}
-	q := w.questions[0]
-	if !strings.Contains(q.Instruction, "to download") || w.transfer.reserves != 1 ||
-		!strings.HasSuffix(q.Details, "Other accounts can change the copy here. OpenAbstractions downloads its own.") {
-		t.Fatalf("question %+v reserves %d", q, w.transfer.reserves)
-	}
-	// A trusted copy is adopted (TestStepAdoptsThePinnedFileTheInventoryLists);
-	// a download with no copy found says nothing about one.
-	w2 := newStepWorld(t)
-	if _, err := w2.step().Run(context.Background()); err != nil || strings.Contains(w2.questions[0].Details, "Other accounts can change") {
-		t.Fatalf("plain download details %q, %v", w2.questions[0].Details, err)
 	}
 }

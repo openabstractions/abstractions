@@ -8,14 +8,35 @@ function source() {
   const marker = 'var setupPageBody = `', start = go.indexOf(marker) + marker.length;
   assert(start >= marker.length, 'setupPageBody not found');
   let script = go.slice(start, go.indexOf('</script>`', start)).split('<script>')[1];
-  const glue = '` + serviceCommonScript + `';
-  assert(script.includes(glue), 'serviceCommonScript glue not found');
+  // The opening glue joins the shared page constants, serviceCommonScript
+  // first; each one is read from the monitor Go file that declares it.
+  const glueMatch = /^` \+ serviceCommonScript((?: \+ \w+)*) \+ `/.exec(script);
+  assert(glueMatch, 'serviceCommonScript glue not found');
+  const glue = glueMatch[0];
+  const glueNames = ['serviceCommonScript', ...glueMatch[1].split(' + ').filter(Boolean)];
   const publishers = '` + setupPublishersJSON + `';
   assert(script.includes(publishers), 'setupPublishersJSON glue not found');
   script = script.replace(publishers, fs.readFileSync(__dirname + '/../setup_publishers.json', 'utf8'));
-  const common = fs.readFileSync(__dirname + '/../service_page.go', 'utf8'), commonMarker = 'const serviceCommonScript = `';
-  const commonStart = common.indexOf(commonMarker) + commonMarker.length;
-  script = script.replace(glue, common.slice(commonStart, common.indexOf('`', commonStart)));
+  // The Setup engines' upstream facts and staged components, as
+  // setupUpstreamJSON and setupStagedComponentsJSON derive them.
+  const engines = Object.values(JSON.parse(fs.readFileSync(__dirname + '/../../mcp-gateway/product/setup_engines.json', 'utf8')));
+  const upstream = {}, staged = [];
+  for (const e of engines) {
+    if (e.upstream && e.install && e.install.feature) upstream[e.install.feature] = e.upstream;
+    if (e.install && e.install.staged_install === 'provider-runtime' && e.component) staged.push(e.component);
+  }
+  for (const [glue, value] of [['` + setupUpstreamJSON() + `', upstream], ['` + setupStagedComponentsJSON() + `', staged.sort()]]) {
+    assert(script.includes(glue), glue + ' glue not found');
+    script = script.replace(glue, JSON.stringify(value));
+  }
+  const goFiles = fs.readdirSync(__dirname + '/..').filter(f => f.endsWith('.go') && !f.endsWith('_test.go')).map(f => fs.readFileSync(__dirname + '/../' + f, 'utf8'));
+  const goConst = name => {
+    const marker = 'const ' + name + ' = `', src = goFiles.find(g => g.includes(marker));
+    assert(src, name + ' not found in the monitor Go files');
+    const start = src.indexOf(marker) + marker.length;
+    return src.slice(start, src.indexOf('`', start));
+  };
+  script = script.replace(glue, () => glueNames.map(goConst).join(''));
   const shell = fs.readFileSync(__dirname + '/../panel_shell.go', 'utf8'), plainMarker = 'const plainScript = `';
   const plainStart = shell.indexOf(plainMarker) + plainMarker.length;
   const plain = shell.slice(plainStart, shell.indexOf('`', plainStart)).split('<script>')[1].split('</script>')[0];
@@ -43,31 +64,31 @@ const lists = ['setup-app-rows', 'setup-chat-rows', 'setup-picture-rows', 'setup
 // engines are pinned; Lemonade, OpenCode's own package and the OA build of
 // ComfyUI are not (OpenAbstractions builds no ComfyUI, owner 2026-11-11).
 const catalog = {choices: [{id: 'comfyui', application: true, title: 'ComfyUI', components: ['comfyui-app']}, {id: 'opencode', application: true, title: 'OpenCode', components: ['opencode-official']},
-  {id: 'lemonade', title: 'Lemonade (OA build)', components: ['lemonade-engine']}, {id: 'thenoise', title: 'TheNoise', components: ['thenoise-engine']}, {id: 'pytorch', title: 'PyTorch', components: ['pytorch-engine']}],
+  {id: 'lemonade', title: 'Lemonade (OpenAbstractions build)', components: ['lemonade-engine']}, {id: 'example', title: 'Example', components: ['example-engine']}, {id: 'pytorch', title: 'PyTorch', components: ['pytorch-engine']}],
   components: [{id: 'comfyui-app', title: 'ComfyUI with OpenAbstractions image tools', pending: 'OpenAbstractions no longer builds ComfyUI'},
     {id: 'lemonade-engine', pending: 'Not available in this release yet'}, {id: 'opencode-official', pending: 'Install OpenCode through OpenAbstractions Setup'},
-    {id: 'thenoise-engine', title: 'TheNoise', artifact: {version: '0.9.1', sha256: 'a'.repeat(64), bytes: 1.1 * GB, publisher: 'lemonade-sdk', license: 'Apache-2.0 and bundled dependency licenses'}},
+    {id: 'example-engine', title: 'Example', artifact: {version: '0.9.1', sha256: 'a'.repeat(64), bytes: 1.1 * GB, publisher: 'lemonade-sdk', license: 'Apache-2.0 and bundled dependency licenses'}},
     {id: 'pytorch-engine', title: 'PyTorch', artifact: {version: '2.11.0', sha256: 'b'.repeat(64), bytes: 1.2 * GB, publisher: 'openabstractions', license: 'PSF-2.0'}}]};
 const model = (id, title, bytes, extra = {}) => ({id, title, name: title, model: id, repository: 'black-forest-labs/' + id, revision: 'f'.repeat(40), source: 'https://huggingface.co/black-forest-labs/' + id,
   licenses: ['Apache-2.0'], download_bytes: bytes, peak_bytes: bytes + 2 * GB, assets: [{id: 'main', license_url: 'https://www.apache.org/licenses/LICENSE-2.0', download: {bytes, label: 'Main weights'}}], recommended: false, prepared: false, selected: false, caption: 'Full precision, larger', ...extra});
-const compact = () => model('klein-compact', 'FLUX.2 Klein 4B compact', 8.27 * GB, {recommended: true, selected: true, caption: 'Recommended for this computer'});
+const compact = () => model('klein-compact', 'FLUX.2 Klein 4B compact', 8.27 * GB, {recommended: true, selected: true, caption: 'Recommended for this PC'});
 const full = () => model('klein-full', 'FLUX.2 Klein 4B full precision', 16.1 * GB);
-const overview = (over = {}) => ({version: '0.8.0', offered: ['thenoise', 'pytorch'], picture_engine: 'pytorch',
+const overview = (over = {}) => ({version: '0.8.0', offered: ['example', 'pytorch'], picture_engine: 'pytorch',
   installed: {}, picture_models: [compact(), full()], picture_needed_by: [],
   coding_model: {...model('qwen', 'Qwen3.6 35B', 22.9 * GB), repository: 'unsloth/Qwen3.6-35B', source: 'https://huggingface.co/unsloth/Qwen3.6-35B', installed: false, used_by: []},
-  desktop_integration: {app: 'opencode', coding: true, installed: false, reason: 'Get opens opencode.ai, where you download and install OpenCode yourself. Then Connect links it to OpenAbstractions.'}, engines: engines(), checked_engine: {id: 'thenoise', component: 'thenoise-engine', title: 'TheNoise'}, ...over});
+  engines: engines(), ...over});
 // engines are the overview's Engines rows on a Strix Halo computer, as
 // setupEngines writes them; withLemonade adds the core's Lemonade provider.
 const engines = (lemonade = null) => [{id: 'modelhost', title: 'llama.cpp', caption: 'Chat and embeddings', kind: 'included'}, ...(lemonade ? [{id: 'lemonade', title: 'Lemonade', caption: 'Pictures, speech and transcription', kind: 'provider', ready: !!lemonade.ready}] : []),
-  {id: 'pytorch', title: 'Diffusers', caption: 'Pictures and video on AMD graphics', kind: 'package', can_remove: true}, {id: 'thenoise', title: 'TheNoise', caption: 'Pictures on the processor', kind: 'package', can_remove: true}];
+  {id: 'pytorch', title: 'Diffusers', caption: 'Pictures and video on AMD graphics', kind: 'package', can_remove: true}, {id: 'example', title: 'Example', caption: 'Pictures on the processor', kind: 'package', can_remove: true}];
 const installedRow = id => ({id, effect: {phase: 'installed'}});
-// ownerState: the owner's computer: the picture engine and TheNoise
+// ownerState: the owner's computer: the picture engine and Example
 // installed under this release's plan, OpenCode with Qwen3.6 35B, no
 // picture model.
-const ownerState = (over = {}) => ({approved: true, current_catalog: true, catalog, plan: {id: 'plan-owner', selected: ['pytorch', 'thenoise'], components: catalog.components.filter(c => ['pytorch-engine', 'thenoise-engine'].includes(c.id))},
-  components: [installedRow('pytorch-engine'), installedRow('thenoise-engine')], ...over});
-const ownerOverview = (over = {}) => overview({installed: {'pytorch-engine': {bytes: 1.67 * GB, folder: 'C:\\pt'}, 'thenoise-engine': {bytes: 4.82 * GB, folder: 'C:\\tn'}},
-  coding_model: {...overview().coding_model, installed: true, used_by: ['OpenCode']}, desktop_integration: {app: 'opencode', coding: true, installed: true}, ...over});
+const ownerState = (over = {}) => ({approved: true, current_catalog: true, catalog, plan: {id: 'plan-owner', selected: ['pytorch', 'example'], components: catalog.components.filter(c => ['pytorch-engine', 'example-engine'].includes(c.id))},
+  components: [installedRow('pytorch-engine'), installedRow('example-engine')], ...over});
+const ownerOverview = (over = {}) => overview({installed: {'pytorch-engine': {bytes: 1.67 * GB, folder: 'C:\\pt'}, 'example-engine': {bytes: 4.82 * GB, folder: 'C:\\tn'}},
+  coding_model: {...overview().coding_model, installed: true, used_by: ['OpenCode']}, coding_needed_by: ['OpenCode'], ...over});
 const freshState = () => ({approved: false, current_catalog: true, catalog, plan: {}, components: []});
 // plan is the server's review of a request: added packages are those not
 // installed at their pins, the picture models those it names.
@@ -87,7 +108,7 @@ function planFor(body, installed = [], over = {}) {
 
 // stateEngines are the release's Setup engine facts, as /setup/state sends
 // them (TestSetupPageEnginesMatchTheScriptsFormerLists).
-const stateEngines = {features: ['lemonade', 'thenoise', 'pytorch'], pictures: ['lemonade', 'pytorch'], starter: 'lemonade'};
+const stateEngines = {features: ['lemonade', 'pytorch'], pictures: ['lemonade', 'pytorch'], starter: 'lemonade'};
 
 // page starts the page with handle(path, body) answering each request and
 // returns the fake DOM, every request and every notice.

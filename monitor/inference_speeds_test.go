@@ -47,3 +47,47 @@ func TestModelsLibraryShowsSpeedLines(t *testing.T) {
 		t.Fatal("the Models page does not draw the speed lines")
 	}
 }
+
+// A chat model's speed line says how long a chat without a saved copy
+// takes to read again: 100,000 words at 75 tokens a second is about 30
+// minutes.
+func TestTheUnloadConfirmationSaysHowLongAChatIsReadAgain(t *testing.T) {
+	chat := speeds.Speed{Model: "qwen", Modality: "chat",
+		Rates: []speeds.Rate{{Unit: speeds.RateUnitInputTokens, Amount: 75, Ms: 1000, Clock: speeds.ClockRuntime}}}
+	lines := speedLines([]speeds.Speed{chat})["qwen"]
+	if len(lines) != 1 {
+		t.Fatalf("lines = %+v", lines)
+	}
+	want := "A chat without a saved copy is read again from the start: 100,000 words take about 30 minutes."
+	if lines[0].Reread != want {
+		t.Fatalf("reread = %q, want %q", lines[0].Reread, want)
+	}
+	if got := speedReread(speeds.Speed{Modality: "chat"}); got != "A chat without a saved copy is read again from the start." {
+		t.Fatalf("without a speed: %q", got)
+	}
+}
+
+// The Models page follows speeds@1 Observe: a new speed answers changed with
+// a new version, and the page script reads the rows again on it.
+func TestModelsPageFollowsNewSpeeds(t *testing.T) {
+	book := inference.NewSpeedBook()
+	prior := observeSpeeds
+	t.Cleanup(func() { observeSpeeds = prior })
+	observeSpeeds = func(ctx context.Context, version string, waitMS int64) (speeds.SpeedObservation, error) {
+		return book.Speeds(ctx, true).Observe(version, waitMS)
+	}
+	h := newTestPanel(t).handler("test-key")
+	first := decodePanel[speedsObservation](t, 200, panelRequest(t, h, "/inference/speeds/observe?version=", nil).Body.Bytes())
+	if first.Outcome != "changed" || first.Version == "" {
+		t.Fatalf("first observation %+v", first)
+	}
+	go book.Add(inference.SpeedSample{Modality: "chat", Model: "qwen3", Server: "llama", End: time.Now(),
+		Rates: []speeds.Rate{{Unit: speeds.RateUnitOutputTokens, Amount: 41, Ms: 1000, Clock: speeds.ClockRuntime}}})
+	next := decodePanel[speedsObservation](t, 200, panelRequest(t, h, "/inference/speeds/observe?version="+first.Version, nil).Body.Bytes())
+	if next.Outcome != "changed" || next.Version == first.Version {
+		t.Fatalf("after a new speed %+v", next)
+	}
+	if !strings.Contains(libraryScript, "if(!first)await libraryRead()") {
+		t.Fatal("the Models page does not read its rows again on a new speed")
+	}
+}

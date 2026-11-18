@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -27,6 +27,7 @@ var downloadsFallbackLogged atomic.Bool
 // The runtime decides every call by a rights rule; the Panel adds none.
 type downloadWork interface {
 	ListDownloads(ctx context.Context, cursor string, limit int64) (operators.DownloadPage, error)
+	ReadDownloadDetails(ctx context.Context, heads []string) (operators.DownloadDetailsPage, error)
 	RaiseOperation(ctx context.Context, id string) (api.OperatorIntent, error)
 	RestartOperation(ctx context.Context, id string) (operators.RestartResult, error)
 	DeletePartial(ctx context.Context, id string) (operators.DeletePartialResult, error)
@@ -70,6 +71,14 @@ func (machineDownloads) ListDownloads(ctx context.Context, cursor string, limit 
 		return operators.DownloadPage{}, err
 	}
 	return operator.ListDownloads(cursor, limit)
+}
+
+func (machineDownloads) ReadDownloadDetails(ctx context.Context, heads []string) (operators.DownloadDetailsPage, error) {
+	operator, err := downloadOperator(ctx)
+	if err != nil {
+		return operators.DownloadDetailsPage{}, err
+	}
+	return operator.ReadDownloadDetails(heads)
 }
 
 func (machineDownloads) RaiseOperation(ctx context.Context, id string) (api.OperatorIntent, error) {
@@ -117,7 +126,7 @@ func (machineDownloads) CancelOperation(ctx context.Context, id string) (api.Ope
 	if err != nil {
 		return api.OperatorCancellation{}, err
 	}
-	return operator.CancelOperation(ctx, id)
+	return operator.WithContext(ctx).CancelOperation(id)
 }
 
 func (machineDownloads) ListAccountUnits(ctx context.Context, cursor string) (api.WorkUnitPage, error) {
@@ -125,15 +134,28 @@ func (machineDownloads) ListAccountUnits(ctx context.Context, cursor string) (ap
 	if err != nil {
 		return api.WorkUnitPage{}, err
 	}
-	return accountUnits(ctx, operator, cursor)
+	return accountUnits(operator.WithContext(ctx), cursor)
 }
 
 // downloadsView is one page of the Downloads page. Activity is true when the
 // runtime predates the download operator: Rows are then Activity's units of
 // work, with no app, class, rate, ETA or reason, and only Cancel applies.
 type downloadsView struct {
-	operators.DownloadPage
+	Outcome  api.InventoryOutcome
+	Rows     []downloadRowView
+	Next     string
+	Complete bool
 	Activity bool `json:",omitempty"`
+}
+
+// downloadRowView is one row with its details (DL-O6). A runtime that reads
+// no details leaves them zero.
+type downloadRowView struct {
+	operators.DownloadRow
+	UpdatedAt    string
+	Digest       string
+	PartialBytes int64
+	Source       string
 }
 
 // downloadAction is one button press on a Downloads row.
@@ -242,24 +264,72 @@ type fmtWord interface{ String() string }
 func listDownloads(ctx context.Context, work downloadWork, cursor string) (downloadsView, error) {
 	page, err := work.ListDownloads(ctx, cursor, 32)
 	if err == nil {
-		return downloadsView{DownloadPage: page}, nil
+		view := downloadsView{Outcome: page.Outcome, Rows: []downloadRowView{}, Next: page.Next, Complete: page.Complete}
+		heads := make([]string, 0, len(page.Rows))
+		for _, row := range page.Rows {
+			heads = append(heads, row.Head)
+		}
+		details := readDownloadDetails(ctx, work, heads)
+		for _, row := range page.Rows {
+			view.Rows = append(view.Rows, withDetails(row, details[row.Head]))
+		}
+		return view, nil
 	}
 	if !olderDownloadRuntime(err) {
 		return downloadsView{}, err
 	}
 	if !downloadsFallbackLogged.Swap(true) {
-		log.Printf("panel: the runtime lists no downloads (abstraction.download/operator@1 answered %v); Downloads shows Activity's units of work", err)
+		slog.Warn("the runtime lists no downloads (abstraction.download/operator@1 answered {cause}); Downloads shows Activity's units of work", "component", "panel", "cause", err)
 	}
 	units, err := work.ListAccountUnits(ctx, cursor)
 	if err != nil {
 		return downloadsView{}, err
 	}
-	view := downloadsView{DownloadPage: operators.DownloadPage{Outcome: units.Outcome, Rows: []operators.DownloadRow{}, Next: units.Next, Complete: units.Complete}, Activity: true}
+	view := downloadsView{Outcome: units.Outcome, Rows: []downloadRowView{}, Next: units.Next, Complete: units.Complete, Activity: true}
 	for _, u := range units.Units {
-		view.Rows = append(view.Rows, operators.DownloadRow{Head: u.Head, Group: u.Group, State: u.State, Progress: u.Progress, Operations: u.Operations, Complete: u.Complete,
-			CancellationRequested: u.CancellationRequested, Label: u.Label, Failure: u.Failure})
+		view.Rows = append(view.Rows, downloadRowView{DownloadRow: operators.DownloadRow{Head: u.Head, Group: u.Group, State: u.State, Progress: u.Progress, Operations: u.Operations, Complete: u.Complete,
+			CancellationRequested: u.CancellationRequested, Label: u.Label, Failure: u.Failure}})
 	}
 	return view, nil
+}
+
+// withDetails is row with the details read for it.
+func withDetails(row operators.DownloadRow, d operators.DownloadDetails) downloadRowView {
+	return downloadRowView{DownloadRow: row, UpdatedAt: d.UpdatedAt, Digest: d.Digest, PartialBytes: d.PartialBytes, Source: d.Source}
+}
+
+// downloadDetailsBatch is the most heads one ReadDownloadDetails call names.
+const downloadDetailsBatch = 64
+
+// downloadDetailsMissingLogged keeps a runtime without details to one log
+// line per Panel process.
+var downloadDetailsMissingLogged atomic.Bool
+
+// readDownloadDetails reads the details of the units with these heads. A
+// runtime that reads none, or a read that fails, leaves rows without
+// details, with one log line.
+func readDownloadDetails(ctx context.Context, work downloadWork, heads []string) map[string]operators.DownloadDetails {
+	out := map[string]operators.DownloadDetails{}
+	for chunk := range slices.Chunk(heads, downloadDetailsBatch) {
+		page, err := work.ReadDownloadDetails(ctx, chunk)
+		if err == nil && page.Outcome != api.InventoryOutcomePage {
+			err = errors.New(page.Outcome.String())
+		}
+		switch {
+		case err != nil && olderDownloadRuntime(err):
+			if !downloadDetailsMissingLogged.Swap(true) {
+				slog.Info("the runtime reads no download details ({cause}); Downloads shows its rows without them", "component", "panel", "cause", err)
+			}
+			return out
+		case err != nil:
+			slog.Warn("the download details could not be read: {cause}", "component", "panel", "cause", err)
+			return out
+		}
+		for _, d := range page.Details {
+			out[d.Head] = d
+		}
+	}
+	return out
 }
 
 // olderDownloadRuntime is an answer from a runtime that serves no download

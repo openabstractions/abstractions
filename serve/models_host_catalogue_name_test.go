@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 // A digest-named download hosted without --as takes a name from what the

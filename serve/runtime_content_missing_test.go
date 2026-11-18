@@ -57,7 +57,7 @@ func TestRuntimeContentMissingAnswersUnderReadRights(t *testing.T) {
 	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)})
 
 	asked := []string{digestOf(present), digestOf(absent), digestOf(unreadable), digestOf(present)}
-	got, err := reader.Missing(ctx, asked)
+	got, err := api.NewContentReaderClient(reader.Transport().WithContext(ctx)).Missing(asked)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,13 +69,13 @@ func TestRuntimeContentMissingAnswersUnderReadRights(t *testing.T) {
 	if content.reading(digestOf(present)) {
 		t.Fatal("Missing marked the digest as being read")
 	}
-	if got, err := reader.Missing(ctx, []string{digestOf(unreadable)}); err != nil || got.Outcome != api.MissingOutcomeForbidden || len(got.Missing) != 0 {
+	if got, err := api.NewContentReaderClient(reader.Transport().WithContext(ctx)).Missing([]string{digestOf(unreadable)}); err != nil || got.Outcome != api.MissingOutcomeForbidden || len(got.Missing) != 0 {
 		t.Fatalf("Missing without a read right = %+v %v", got, err)
 	}
 	if err := rights.policy.Set(subject, contentReadAction, digestOf(present), false); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := reader.Missing(ctx, []string{digestOf(present)}); err != nil || got.Outcome != api.MissingOutcomeForbidden {
+	if got, err := api.NewContentReaderClient(reader.Transport().WithContext(ctx)).Missing([]string{digestOf(present)}); err != nil || got.Outcome != api.MissingOutcomeForbidden {
 		t.Fatalf("Missing after revocation = %+v %v", got, err)
 	}
 	if got, err := api.NewContentReaderClient(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)}.WithDefaults(5*time.Second, 1<<20).WithContext(ctx)).Missing([]string{"sha256:ABC"}); err != nil || got.Outcome != api.MissingOutcomeInvalid {

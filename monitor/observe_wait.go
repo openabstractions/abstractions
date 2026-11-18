@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +13,7 @@ import (
 )
 
 // questionChanges is operator@1 Observe (ASK-O18); tests replace the operator.
-type questionChanges func(ctx context.Context, cursor string, waitMS int64) (askclient.OccurrenceChangePage, error)
+type questionChanges func(ctx context.Context, cursor string, waitMS int64) (asksapi.OccurrenceChangePage, error)
 
 // resolvePanelQuestionChanges binds the asks operator's Observe; its client
 // extends each call's budget by the call's own wait.
@@ -52,7 +54,7 @@ func awaitQuestionAnswer(ctx context.Context, observe questionChanges, id string
 				return err
 			}
 		}
-		var page askclient.OccurrenceChangePage
+		var page asksapi.OccurrenceChangePage
 		page, err = observe(ctx, cursor, wait)
 		if err != nil {
 			return err
@@ -68,7 +70,7 @@ func awaitQuestionAnswer(ctx context.Context, observe questionChanges, id string
 		pending := cursor != ""
 		for _, change := range page.Changes {
 			if change.ID == id {
-				pending = change.State == askclient.OccurrenceStatePending
+				pending = change.State == asksapi.OccurrenceStatePending
 			}
 		}
 		if !pending {

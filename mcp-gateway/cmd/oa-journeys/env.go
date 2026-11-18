@@ -4,8 +4,10 @@ package main
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -149,8 +151,13 @@ func (e *env) startRuntime(ctx context.Context) error {
 	}
 	cmd, endpoint, err := plugtest.StartRuntime(ctx, plugtest.RuntimeStart{
 		Program: e.runtime, Isolated: e.isolated, StateDir: e.state, Operator: self,
-		Stdout: stdout, Stderr: mustLog(e.work, "runtime.stderr.log"),
-		Prepare: func(cmd *exec.Cmd) { childproc.Hidden(cmd) },
+		Stdout: stdout, Stderr: mustLog(e.work, "runtime.stderr.log"), Env: e.installFolderEnv(),
+		Prepare: func(cmd *exec.Cmd) {
+			childproc.Hidden(cmd)
+			if integrations := e.integrationsFolder(); integrations != "" {
+				cmd.Args = append(cmd.Args, "--integrations-folder", integrations)
+			}
+		},
 	})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -177,6 +184,44 @@ func (e *env) restartRuntime(ctx context.Context) error {
 	}
 	_, _ = previous.Process.Wait()
 	return e.startRuntime(ctx)
+}
+
+// The runtime this checkout builds for the journeys carries oa_identitytest:
+// its own folder counts as OpenAbstractions' machine-owned install folder,
+// as on a developer machine. The agent stand-ins are copied into that folder,
+// so the runtime treats them as OpenAbstractions' own integrations and their
+// protected names register. A runtime built without the tag ignores the
+// variables, and an installed build's helpers carry their own trust.
+func (e *env) installFolderEnv() []string {
+	if e.installedMessaging != nil {
+		return nil
+	}
+	dir := filepath.Dir(e.runtime)
+	return []string{"OA_IDENTITYTEST_INSTALL_FOLDER=" + dir, "OA_IDENTITYTEST_MACHINE_OWNED=" + dir}
+}
+
+// integrationsFolder is the isolated runtime's own machine integrations
+// folder, empty, so the integrations installed on this computer stay out of
+// the run; "" for a run against installed messaging images.
+func (e *env) integrationsFolder() string {
+	if e.installedMessaging != nil {
+		return ""
+	}
+	dir := filepath.Join(e.work, "integrations")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		e.logf("integrations folder %s: %v", dir, err)
+		return ""
+	}
+	return dir
+}
+
+// installedAgentsDir is the folder inside the runtime's install folder that
+// holds this run's agent stand-ins, or "" when they stay in the work folder.
+func (e *env) installedAgentsDir() string {
+	if e.installedMessaging != nil || e.runtime == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(e.runtime), "journey-agents", e.isolated)
 }
 
 // isolatedEnvironment is this driver's environment with the runtime
@@ -220,6 +265,7 @@ func (e *env) close() {
 	if e.runtimeCmd != nil && e.runtimeCmd.Process != nil {
 		killDescendants(e.runtimeCmd.Process.Pid, e.logf)
 	}
+	e.keepRecords()
 	for i := len(e.procs) - 1; i >= 0; i-- {
 		p := e.procs[i]
 		if p.Process != nil {
@@ -228,11 +274,54 @@ func (e *env) close() {
 		}
 	}
 	removeIsolatedCredentials(e.isolated, e.logf)
+	if dir := e.installedAgentsDir(); dir != "" {
+		if err := os.RemoveAll(dir); err != nil {
+			e.logf("remove %s: %v", dir, err)
+		}
+	}
 	if e.nasArchiveCleanup != "" {
 		if err := os.RemoveAll(e.nasArchiveCleanup); err != nil {
 			e.logf("J-NAS archive fixture cleanup: %v", err)
 		}
 	}
+}
+
+// keepRecords writes the runtime's log records, its history segments and
+// then its open file, to records.jsonl beside the journey's results.
+func (e *env) keepRecords() {
+	dir := filepath.Join(e.state, "logging")
+	segments, _ := filepath.Glob(filepath.Join(dir, "records.jsonl.history", "*.jsonl.gz"))
+	slices.Sort(segments)
+	dst, err := os.Create(filepath.Join(e.work, "records.jsonl"))
+	if err != nil {
+		e.logf("keep runtime records: %v", err)
+		return
+	}
+	defer dst.Close()
+	for _, name := range append(segments, filepath.Join(dir, "records.jsonl")) {
+		if err := appendRecords(dst, name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			e.logf("keep runtime records from %s: %v", name, err)
+		}
+	}
+}
+
+func appendRecords(dst io.Writer, name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var src io.Reader = f
+	if strings.HasSuffix(name, ".gz") {
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			return err
+		}
+		defer z.Close()
+		src = z
+	}
+	_, err = io.Copy(dst, src)
+	return err
 }
 
 // panel calls one Panel route with the page's key header.
@@ -480,8 +569,71 @@ type agent struct {
 // stands in for an integration that ships its own helper outside the core:
 // the reference agent plug (examples/agent-plug), which the journey suite
 // builds.
-var plugImages = map[string]string{
-	plugBase: "oa-example-integration.test.exe",
+const plugBase = "contract-plug"
+
+// editorBase is a second stand-in app: the same plug test image under its
+// own name, for journeys that pass messages between two apps.
+const editorBase = "example-editor"
+
+var plugImages = func() map[string]string {
+	images := map[string]string{
+		plugBase:   "oa-example-integration.test.exe",
+		editorBase: "oa-example-integration.test.exe",
+	}
+	for base, plug := range adopterPlugs {
+		images[base] = plug.Image
+	}
+	return images
+}()
+
+// adopterPlug is one adopter's plug test image and the environment that puts
+// it in contract mode: each variable takes the stand-in's "program" path or
+// its "dir" of files.
+type adopterPlug struct {
+	Image string            `json:"image"`
+	Env   map[string]string `json:"env"`
+}
+
+// adopterPlugsJSON lists the adopters whose helpers are plugs: their test
+// images run the shipped Host with a stand-in for the adopter's own program.
+//
+//go:embed testdata/adopter-plugs.json
+var adopterPlugsJSON []byte
+
+var adopterPlugs = func() map[string]adopterPlug {
+	var plugs map[string]adopterPlug
+	if err := json.Unmarshal(adopterPlugsJSON, &plugs); err != nil {
+		panic("testdata/adopter-plugs.json: " + err.Error())
+	}
+	return plugs
+}()
+
+// examplePlug reports whether base runs the reference plug's test image,
+// which serves a stand-in name and reads its chat from request metadata.
+func examplePlug(base string) bool {
+	return plugImages[base] == plugImages[plugBase]
+}
+
+// plugContractEnv is the environment that puts an adopter's plug test image
+// in contract mode: the test image is also the adopter program its Host
+// finds, and dir holds that stand-in's files. The image keeps its shipped
+// names, the ones the journey registered it under.
+func plugContractEnv(base, program, dir string) []string {
+	plug, ok := adopterPlugs[base]
+	if !ok {
+		return nil
+	}
+	env := []string{plugOwnNamesVariable + "=1"}
+	for name, value := range plug.Env {
+		switch value {
+		case "program":
+			env = append(env, name+"="+program)
+		case "dir":
+			env = append(env, name+"="+dir)
+		}
+	}
+	slices.Sort(env)
+	return env
 }
 
 // plugChatMeta is the request metadata the reference plug's host reads its
@@ -494,7 +646,7 @@ func plugChatMeta(title string) mcp.Meta {
 // its own on every call.
 func (e *env) connectChat(ctx context.Context, a *agent) (*session, error) {
 	s, err := e.connect(ctx, a, nil)
-	if err == nil && a.base == plugBase {
+	if err == nil && a.plug && examplePlug(a.base) {
 		s.meta = plugChatMeta(a.title)
 	}
 	return s, err
@@ -506,6 +658,13 @@ func (e *env) connectChat(ctx context.Context, a *agent) (*session, error) {
 const (
 	plugRuntimeVariable = "OA_PLUGTEST_RUNTIME"
 	plugLogsVariable    = "OA_PLUGTEST_LOGS"
+	// plugNameVariable and plugTitleVariable are plugtest.NameVariable and
+	// plugtest.TitleVariable: the stand-in name a plug test image serves.
+	plugNameVariable  = "OA_PLUGTEST_NAME"
+	plugTitleVariable = "OA_PLUGTEST_TITLE"
+	// plugOwnNamesVariable is plugtest.OwnNamesVariable: the image serves
+	// its shipped application and Panel names.
+	plugOwnNamesVariable = "OA_PLUGTEST_OWN_NAMES"
 )
 
 // enrollAgent places the gateway under its fixed helper name, registers it
@@ -527,6 +686,9 @@ func (e *env) enrollAgent(ctx context.Context, base, title string) (*agent, erro
 
 func (e *env) enrollAgentOnce(ctx context.Context, base, title string) (*agent, error) {
 	dir := filepath.Join(e.work, "agents", base)
+	if installed := e.installedAgentsDir(); installed != "" {
+		dir = filepath.Join(installed, base)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -629,7 +791,7 @@ type session struct {
 	// agent sending to this chat names it.
 	context string
 	tools   map[string]*mcp.Tool
-	// meta is the host's request metadata on every call: Codex's threadId.
+	// meta is the host's request metadata on every call, such as a thread id.
 	meta mcp.Meta
 	logf func(string, ...any)
 }
@@ -647,6 +809,15 @@ func (e *env) connect(ctx context.Context, a *agent, hostEnv []string) (*session
 		cfg, _ := json.Marshal(map[string]any{"endpoint": e.endpoint, "runtime_program": e.runtime})
 		cmd = childproc.Hidden(exec.Command(a.program))
 		cmd.Env = append(isolatedEnvironment(e.endpoint), plugRuntimeVariable+"="+string(cfg), plugLogsVariable+"="+e.work)
+		if a.base != plugBase && examplePlug(a.base) {
+			cmd.Env = append(cmd.Env, plugNameVariable+"="+a.base, plugTitleVariable+"="+a.title)
+		}
+		if contract := plugContractEnv(a.base, a.program, filepath.Join(e.work, "contract", a.base)); contract != nil {
+			if err := os.MkdirAll(filepath.Join(e.work, "contract", a.base), 0o700); err != nil {
+				return nil, err
+			}
+			cmd.Env = append(cmd.Env, contract...)
+		}
 		cmd.Env = append(cmd.Env, hostEnv...)
 	case e.installedMessaging == nil:
 		cfg, _ := json.Marshal(map[string]any{"endpoint": e.endpoint, "runtime_program": e.runtime, "args": []string{"--state-dir", state}})

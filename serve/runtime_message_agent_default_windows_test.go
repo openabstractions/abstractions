@@ -97,7 +97,7 @@ func TestAgentMessagesDefaultCoversEveryKeptAgentPair(t *testing.T) {
 			}
 		}
 	}
-	access, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "agents-default-on"))
+	access, err := client.WithContext(ctx).Request(messagePermissionIntent("other-agent", "agents-default-on"))
 	if err != nil || access.Outcome != askswire.PermissionOutcomePermitted {
 		t.Fatal("request_access with the switch on", access, err)
 	}

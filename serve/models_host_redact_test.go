@@ -10,27 +10,6 @@ import (
 	"testing"
 )
 
-// engine check's refusal can quote what the engine printed. models host
-// shows it only through redact.Line: a credential the engine printed and a
-// terminal escape never reach the diagnostics, and the refusal still names
-// the engine's words around them.
-func TestModelsHostRedactsTheEngineCheckRefusal(t *testing.T) {
-	program := refusingModelHost(t)
-	var output, diagnostics bytes.Buffer
-	err := modelsHostCommandOn("windows", "models host", []string{"store/object", "--engine", unpinnedEngine(t), "--program", program,
-		"--endpoint", "modelhost-redacted-refusal-no-runtime", "--timeout", "2s"}, &output, &diagnostics)
-	if err == nil {
-		t.Fatal("a refused engine was accepted")
-	}
-	text := err.Error() + diagnostics.String()
-	if strings.Contains(text, "fixtureSECRET") || strings.Contains(text, "fixtureTOKEN") || strings.ContainsRune(text, 0x1b) {
-		t.Fatalf("the refusal carries the engine's credential or an escape: %q", text)
-	}
-	if !strings.Contains(text, "refused engine:none") || !strings.Contains(text, "the engine printed Authorization: [redacted]") {
-		t.Fatalf("the refusal %q does not carry the engine's words", text)
-	}
-}
-
 // The media engine check (video or PyTorch image) shows the model host's
 // first line the same way.
 func TestModelsHostRedactsTheMediaEngineCheckRefusal(t *testing.T) {
@@ -81,5 +60,6 @@ func main() {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build refusing stand-in: %v\n%s", err, out)
 	}
+	signBuilt(t, program)
 	return program
 }

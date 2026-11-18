@@ -1,0 +1,290 @@
+//go:build windows
+
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/privatedir"
+	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
+	"golang.org/x/sys/windows"
+)
+
+// TestHist48Generate starts this version's runtime on each 0.9.0 history in
+// OA_HIST_FIXTURES and copies the state it leaves to OA_HIST090_OUT/after-48-<name>.
+func TestHist48Generate(t *testing.T) {
+	fixtures, out := os.Getenv("OA_HIST_FIXTURES"), os.Getenv("OA_HIST090_OUT")
+	if fixtures == "" || out == "" {
+		t.Skip("OA_HIST_FIXTURES or OA_HIST090_OUT is not set")
+	}
+	for _, name := range []string{"agents", "messages"} {
+		t.Run(name, func(t *testing.T) {
+			from := filepath.Join(fixtures, name)
+			var written struct{ Written time.Time }
+			raw, err := os.ReadFile(filepath.Join(from, "history.json"))
+			if err != nil || json.Unmarshal(raw, &written) != nil {
+				t.Fatalf("history time: %v", err)
+			}
+			owned, err := fileid.Resolve(t.Context(), fileid.Self, privatetest.Dir(t), fileid.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := filepath.Join(owned.Path(), "private")
+			self := probeSelf()
+			began := time.Now()
+			t.Run("start", func(t *testing.T) {
+				gatedRuntimeIn(t, state, func(o *runtimeFlags) {
+					copyAccountHistory(t, from, o.stateDir, map[string]string{
+						"{{STATE}}": o.stateDir, "{{SELF}}": self.Program, "{{SELFDIR}}": filepath.Dir(self.Program), "{{ACCOUNT}}": self.Account,
+						"{{SHARED}}": accountHistoryShared(t),
+					})
+					o.applications = append(o.applications, func(d *applicationDirectory) {
+						d.now = func() time.Time { return written.Written.Add(time.Since(began) + time.Minute) }
+					})
+				})
+			})
+			target := filepath.Join(out, "after-48-"+name)
+			if err := os.RemoveAll(target); err != nil {
+				t.Fatal(err)
+			}
+			hist48CopyOut(t, state, target)
+			if name == "messages" {
+				// The copies in the account folder are gone with the start's
+				// cleanup; the runtime reads them and never changes them.
+				hist48CopyOut(t, filepath.Join(from, "programs", "shared"), filepath.Join(target, "programs", "shared"))
+			}
+			places := state + "\n" + self.Program + "\n" + self.Account + "\n" + written.Written.UTC().Format(time.RFC3339) + "\n" + accountHistoryShared(t) + "\n"
+			if err := os.WriteFile(filepath.Join(target, ".hist090-places"), []byte(places), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func hist48CopyOut(t *testing.T, from, to string) {
+	err := filepath.WalkDir(from, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(from, path)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		target := filepath.Join(to, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(target, b, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// copyAccountHistory writes every file under from into to with each mark
+// replaced, JSON-escaped in .json and .jsonl files. Programs are copied
+// first: {{KEY:<file>}} is the file key of the copy and {{BINDING:<app>}}
+// the enrollment binding of the app's descriptor at its new place. The size
+// and hash of each registration file in the applications@3 index are then
+// the rewritten file's.
+func copyAccountHistory(t *testing.T, from, to string, marks map[string]string) {
+	t.Helper()
+	exes, _ := filepath.Glob(filepath.Join(from, "programs", "*.exe"))
+	shared, _ := filepath.Glob(filepath.Join(from, "programs", "shared", "*.exe"))
+	for _, exe := range append(exes, shared...) {
+		b, err := os.ReadFile(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied, key := filepath.Join(to, "programs", filepath.Base(exe)), filepath.Base(exe)
+		if filepath.Base(filepath.Dir(exe)) == "shared" {
+			copied, key = filepath.Join(marks["{{SHARED}}"], filepath.Base(exe)), "shared/"+filepath.Base(exe)
+			t.Cleanup(func() { os.Remove(copied) })
+		}
+		if key == filepath.Base(exe) && ensurePrivateFolders(to, "programs") != nil {
+			t.Fatal("programs folder")
+		}
+		if err := os.WriteFile(copied, b, 0o700); err != nil {
+			t.Fatal("copy program", err)
+		}
+		held, err := fileid.Open(t.Context(), fileid.Self, copied, fileid.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		marks["{{KEY:"+key+"}}"] = held.FileID().Key()
+		held.Close()
+	}
+	if raw, err := os.ReadFile(filepath.Join(from, "applications", "descriptors.json")); err == nil {
+		var descriptors map[string]wire.ApplicationDescriptor
+		if err := json.Unmarshal(raw, &descriptors); err != nil {
+			t.Fatal(err)
+		}
+		for name, d := range descriptors {
+			for mark, value := range marks {
+				d.Program = strings.ReplaceAll(d.Program, mark, value)
+			}
+			b, _ := json.Marshal(struct {
+				Descriptor wire.ApplicationDescriptor
+				Revision   string
+			}{d, ""})
+			marks["{{BINDING:"+name+"}}"] = applicationV3Hash(b)
+		}
+	}
+	names := map[string]string{}
+	if raw, err := os.ReadFile(filepath.Join(from, "names.json")); err == nil {
+		if err := json.Unmarshal(raw, &names); err != nil {
+			t.Fatal("names.json:", err)
+		}
+	}
+	err := filepath.WalkDir(from, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		relative, err := filepath.Rel(from, path)
+		if err != nil || relative == "history.json" || relative == "names.json" || strings.HasSuffix(relative, ".exe") || strings.HasSuffix(relative, ".py") || strings.HasSuffix(relative, ".txt") {
+			return err
+		}
+		written := relative
+		if long, ok := names[filepath.ToSlash(relative)]; ok {
+			written = filepath.FromSlash(long)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !bytes.HasPrefix(b, []byte("MZ")) {
+			for mark, value := range marks {
+				if strings.Contains(relative, ".json") || strings.HasPrefix(string(bytes.TrimSpace(b)), "{") {
+					quoted, _ := json.Marshal(value)
+					value = string(quoted[1 : len(quoted)-1])
+				}
+				b = bytes.ReplaceAll(b, []byte(mark), []byte(value))
+			}
+		}
+		if err := ensurePrivateFolders(to, filepath.Dir(written)); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(to, written), b, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sortRightsRules(t, to)
+	dir := filepath.Join(to, "applications-v3", "registrations")
+	raw, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var index map[string][]struct {
+		Revision string
+		Hash     string
+		Bytes    int64
+	}
+	_ = json.Unmarshal(raw, &index)
+	out := raw
+	for _, list := range []string{"programs", "removals", "prepared"} {
+		for _, ref := range index[list] {
+			b, err := os.ReadFile(filepath.Join(dir, ref.Revision+".json"))
+			if err != nil {
+				continue
+			}
+			sum := sha256.Sum256(b)
+			out = bytes.Replace(out, []byte(fmt.Sprintf(`"hash":%q,"bytes":%d`, ref.Hash, ref.Bytes)), []byte(fmt.Sprintf(`"hash":%q,"bytes":%d`, hex.EncodeToString(sum[:]), len(b))), 1)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.json"), out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sortRightsRules puts the rules of the state's rights decisions in the
+// order the rights store keeps them: by account, program, action and
+// resource. The writing computer's folders sorted them; marks filled in with
+// this computer's folders can change that order.
+func sortRightsRules(t *testing.T, to string) {
+	t.Helper()
+	path := filepath.Join(to, "rights", "decisions.json")
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Rules []json.RawMessage `json:"rules"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal("rights decisions:", err)
+	}
+	rules := file.Rules
+	key := func(rule json.RawMessage) string {
+		var r struct {
+			Subject          struct{ Account, Program string }
+			Action, Resource string
+		}
+		_ = json.Unmarshal(rule, &r)
+		return r.Subject.Account + "\x00" + r.Subject.Program + "\x00" + r.Action + "\x00" + r.Resource
+	}
+	if sort.SliceIsSorted(rules, func(i, j int) bool { return key(rules[i]) < key(rules[j]) }) {
+		return
+	}
+	// Only the rules array changes, so the file keeps the store's own form.
+	was, _ := json.Marshal(rules)
+	sort.SliceStable(rules, func(i, j int) bool { return key(rules[i]) < key(rules[j]) })
+	now, _ := json.Marshal(rules)
+	if !bytes.Contains(raw, was) {
+		t.Fatal("rights decisions: the rules array is not in the store's form")
+	}
+	if err := os.WriteFile(path, bytes.Replace(raw, was, now, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ensurePrivateFolders makes each folder of relative under root private to
+// this account, as the runtime that wrote the history made them.
+func ensurePrivateFolders(root, relative string) error {
+	dir := root
+	for _, part := range strings.Split(relative, string(filepath.Separator)) {
+		if part == "." || part == "" {
+			continue
+		}
+		dir = filepath.Join(dir, part)
+		if err := privatedir.Ensure(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// accountHistoryShared is the folder of the message history's programs in the
+// account's profile, AppData\Local\Temp\oa-account-history-090: the place
+// the history's writer used, which the account keeps across test runs.
+func accountHistoryShared(t *testing.T) string {
+	t.Helper()
+	profile, err := windows.GetCurrentProcessToken().GetUserProfileDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(profile, "AppData", "Local", "Temp", "oa-account-history-090")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}

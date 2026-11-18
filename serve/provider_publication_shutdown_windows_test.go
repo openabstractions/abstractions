@@ -15,9 +15,10 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -50,6 +51,7 @@ func testGroupedKeepPublicationRestart(t *testing.T, resolverOnly bool) {
 		}
 	}
 	rights, err := composeRights(options)
+	closeRightsAtCleanup(t, rights)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,16 +296,16 @@ func checkGroupedKeepOnRuntimeRestart(t *testing.T, ctx context.Context, options
 
 // The ruling permits this test to read the resolver set by Listen. The test
 // never changes the field or reaches into the resolver's own state.
-func publicationFixtureResolver(t *testing.T, host *facaderuntime.Host) *resolution.Host {
+func publicationFixtureResolver(t *testing.T, host *facaderuntime.Host) *resolverhost.Host {
 	t.Helper()
 	if host == nil {
 		t.Fatal("fixture Host is missing")
 	}
 	field := reflect.ValueOf(host).Elem().FieldByName("resolver")
-	if !field.IsValid() || field.Type() != reflect.TypeFor[*resolution.Host]() || !field.CanAddr() || field.IsNil() {
+	if !field.IsValid() || field.Type() != reflect.TypeFor[*resolverhost.Host]() || !field.CanAddr() || field.IsNil() {
 		t.Fatal("fixture Host has no readable resolver of the ruled type")
 	}
-	return *(**resolution.Host)(unsafe.Pointer(field.UnsafeAddr()))
+	return *(**resolverhost.Host)(unsafe.Pointer(field.UnsafeAddr()))
 }
 
 func closePublicationFixtureResolver(t *testing.T, ctx context.Context, host *facaderuntime.Host, endpoint, logEndpoint string) {
@@ -335,10 +337,7 @@ func closePublicationFixtureResolver(t *testing.T, ctx context.Context, host *fa
 
 func publishShutdownReviewFixture(t *testing.T, run *selfRegisteredRun, name string) shippedImageReviewCandidate {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	file, err := os.CreateTemp(filepath.Dir(self), "grouped-shutdown-*.exe")
 	if err != nil {
 		t.Fatal(err)

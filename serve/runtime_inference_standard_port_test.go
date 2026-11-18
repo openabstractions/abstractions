@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,10 +44,7 @@ func fixtureBrowserProfile(t *testing.T, signed bool) {
 		`{"extensions":{"settings":{"`+id+`":{"path":"`+folder+`","manifest":{"name":"__MSG_extName__","default_locale":"en"}}}}}`)
 	writeStateFile(t, filepath.Join(root, "Default", "Extensions", id, "1.0.0_0", "_locales", "en", "messages.json"),
 		`{"extName":{"message":"Page Assist"}}`)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	stem := strings.ToLower(strings.TrimSuffix(filepath.Base(self), filepath.Ext(self)))
 	knownBrowsers[stem] = browser{name: "Chrome", kind: browserChromium, signers: []string{"Google LLC"}}
 	savedVerified := verifiedBrowser
@@ -120,10 +117,7 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	standardPortAddress, gatewayQuestionWait = standard, 300*time.Millisecond
 	t.Cleanup(func() { standardPortAddress, gatewayQuestionWait = savedStandard, savedWait })
 	fixtureBrowserProfile(t, true)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 
 	engine := startGatewayEngine(t)
 	options := startGatewayFixture(t, engine.home)
@@ -136,7 +130,7 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	}
 	read := func() iwire.OllamaState {
 		t.Helper()
-		state, err := operator.Ollama(ctx)
+		state, err := operator.WithContext(ctx).Ollama()
 		if err != nil || state.Outcome != iwire.ListOutcomePage {
 			t.Fatalf("Ollama: %+v %v", state, err)
 		}
@@ -144,7 +138,7 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	}
 	set := func(state iwire.OllamaState, on bool, origins ...string) iwire.OllamaState {
 		t.Helper()
-		change, err := operator.SetOllama(ctx, state.Revision, on, origins)
+		change, err := operator.WithContext(ctx).SetOllama(state.Revision, on, origins)
 		if err != nil || change.Outcome != iwire.EditOutcomeApplied {
 			t.Fatalf("SetOllama %v %v: %+v %v", on, origins, change, err)
 		}
@@ -157,11 +151,11 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	}
 	// A web origin is never accepted into the list.
 	for _, bad := range []string{"https://example.com", "http://127.0.0.1:3000", "chrome-extension://*", pageAssistOrigin + "/"} {
-		if change, err := operator.SetOllama(ctx, state.Revision, true, []string{bad}); err != nil || change.Outcome != iwire.EditOutcomeInvalid || change.Reason != "extension_origins" {
+		if change, err := operator.WithContext(ctx).SetOllama(state.Revision, true, []string{bad}); err != nil || change.Outcome != iwire.EditOutcomeInvalid || change.Reason != "extension_origins" {
 			t.Fatalf("SetOllama with %q: %+v %v", bad, change, err)
 		}
 	}
-	if change, err := operator.SetOllama(ctx, "ollama-v1:stale", true, nil); err != nil || change.Outcome != iwire.EditOutcomeConflict || change.Revision != state.Revision {
+	if change, err := operator.WithContext(ctx).SetOllama("ollama-v1:stale", true, nil); err != nil || change.Outcome != iwire.EditOutcomeConflict || change.Revision != state.Revision {
 		t.Fatalf("SetOllama at a stale revision: %+v %v", change, err)
 	}
 
@@ -188,7 +182,7 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	// The router does not read the runtime's own address: a host there
 	// reads up=false with why self. The built-in Ollama host is there when
 	// the standard address is Ollama's own; otherwise one is added there.
-	hosts, err := operator.Hosts(ctx)
+	hosts, err := operator.WithContext(ctx).Hosts()
 	if err != nil || hosts.Outcome != iwire.ListOutcomePage {
 		t.Fatalf("hosts: %+v %v", hosts, err)
 	}
@@ -200,13 +194,13 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	}
 	if selfHost == "" {
 		selfHost = "ollama"
-		change, err := operator.AddHost(ctx, hosts.Revision, iwire.HostEntry{Name: selfHost, Kind: "ollama", Base: "http://" + standard})
+		change, err := operator.WithContext(ctx).AddHost(hosts.Revision, iwire.HostEntry{Name: selfHost, Kind: "ollama", Base: "http://" + standard})
 		if err != nil || change.Outcome != iwire.EditOutcomeApplied {
 			t.Fatalf("add a host at the standard address: %+v %v", change, err)
 		}
 	}
 	hostWhy := func() string {
-		hosts, err := operator.Hosts(ctx)
+		hosts, err := operator.WithContext(ctx).Hosts()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +233,7 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 		t.Fatalf("a refused origin reached the model server %d times", chats)
 	}
 	for _, q := range pendingFirstUse(t, options) {
-		if samePrograms(q.About, self) {
+		if oasetup.SamePrograms(q.About, self) {
 			t.Fatalf("a refused origin admitted a question: %+v", q)
 		}
 	}
@@ -260,7 +254,7 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	}
 	var question string
 	for _, q := range pendingFirstUse(t, options) {
-		if samePrograms(q.About, self) {
+		if oasetup.SamePrograms(q.About, self) {
 			if question != "" {
 				t.Fatalf("two questions about the browser: %s and %s", question, q.ID)
 			}
@@ -285,7 +279,7 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	if !ok || pinned != (asks.ExtensionDisplay{Origin: pageAssistOrigin, Title: "Page Assist", Browser: "Chrome"}) {
 		t.Fatalf("the question pins %+v (%v) from slots %v", pinned, ok, content.Content.Slots)
 	}
-	if target := content.Content.Permission.Targets[0]; !samePrograms(target.Program, self) || target.Action != "abstraction.inference/complete" {
+	if target := content.Content.Permission.Targets[0]; !oasetup.SamePrograms(target.Program, self) || target.Action != "abstraction.inference/complete" {
 		t.Fatalf("the question's target %+v, want the browser program's complete", target)
 	}
 	setCompleteRule(t, options.endpoint, self, "lmstudio", true)
@@ -549,10 +543,7 @@ func TestExtensionOriginFromAnUnverifiedBrowserNamesTheProgram(t *testing.T) {
 	gatewayQuestionWait = 300 * time.Millisecond
 	t.Cleanup(func() { gatewayQuestionWait = savedWait })
 	fixtureBrowserProfile(t, false)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 
 	engine := startGatewayEngine(t)
 	options := startGatewayFixture(t, engine.home)
@@ -563,11 +554,11 @@ func TestExtensionOriginFromAnUnverifiedBrowserNamesTheProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := operator.Ollama(ctx)
+	state, err := operator.WithContext(ctx).Ollama()
 	if err != nil || state.Outcome != iwire.ListOutcomePage {
 		t.Fatalf("Ollama: %+v %v", state, err)
 	}
-	if change, err := operator.SetOllama(ctx, state.Revision, false, []string{pageAssistOrigin}); err != nil || change.Outcome != iwire.EditOutcomeApplied {
+	if change, err := operator.WithContext(ctx).SetOllama(state.Revision, false, []string{pageAssistOrigin}); err != nil || change.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("SetOllama: %+v %v", change, err)
 	}
 
@@ -577,7 +568,7 @@ func TestExtensionOriginFromAnUnverifiedBrowserNamesTheProgram(t *testing.T) {
 	}
 	var question string
 	for _, q := range pendingFirstUse(t, options) {
-		if samePrograms(q.About, self) {
+		if oasetup.SamePrograms(q.About, self) {
 			question = q.ID
 			if strings.Contains(q.Asker, "Page Assist") || strings.Contains(q.Asker, " in Chrome") {
 				t.Fatalf("the unverified program's question names %q", q.Asker)

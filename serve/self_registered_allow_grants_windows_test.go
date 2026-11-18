@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -71,10 +72,10 @@ func newAllowRun(t *testing.T, requests []registration.RequestedPermission) *all
 	a.program = seedPendingSelfRegistration(t, run.ctx, run.d, allowApp, program)
 	a.subject = rwire.Subject{Account: run.f.answerer.Account, Program: a.program}
 	run.d.connectRules = run.f.a.rights
-	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
+	run.d.operator = func(program string) bool { return oasetup.SamePrograms(program, run.f.panel.Program) }
 	host := joinPressWork(t, &applicationsHost{directory: run.d, v3: &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}})
 	a.turnOn = func(ctx context.Context, name, revision string, authorize func() error) applications.ConnectResult {
-		return host.turnOn(ctx, run.f.panel, applications.ChangeRequest{Application: name, ExpectedRevision: revision}, authorize)
+		return host.carryOutAllow(ctx, run.f.panel, name, revision, authorize)
 	}
 	run.d.allowTurnOn = a.turnOn
 	return a
@@ -101,7 +102,7 @@ func writeAllowManifestTitled(t *testing.T, program, title string, requests []re
 // publish does, and returns the program as the registration names it.
 func seedPendingSelfRegistration(t *testing.T, ctx context.Context, d *applicationDirectory, name, program string) string {
 	t.Helper()
-	held, err := openSignedApplicationManifest(ctx, fileid.Self, program)
+	held, err := oasetup.OpenSignedApplicationManifest(ctx, fileid.Self, program)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +191,7 @@ func TestAllowGrantsTheManifestItShowed(t *testing.T) {
 	for _, g := range shown {
 		lines = append(lines, g.Words)
 	}
-	if q.Key != asks.SelfRegisteredKey || q.Content == nil || q.Content.Slots["requests"] != strings.Join(lines, asks.SelfRegisteredSeparator) {
+	if q.Key != asks.ConnectKey || q.Content == nil || q.Content.Slots["requests"] != strings.Join(lines, asks.SelfRegisteredSeparator) {
 		t.Fatalf("question %s %+v shows other lines than its list %v", q.Key, q.Content, lines)
 	}
 	if len(shown) != 2 || slices.ContainsFunc(shown, func(g questionGrant) bool { return g.Action == ActionApplicationManage }) {
@@ -393,7 +394,7 @@ func TestAnInterruptedAllowWaitsForTheRightsEpoch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := before.OpenAfterRights(at("epoch-1", nil), everyReceipt); err != nil {
+			if _, err := before.OpenAfterRights(t.Context(), at("epoch-1", nil), everyReceipt); err != nil {
 				t.Fatal(err)
 			}
 			book, err := asks.OpenApplicationBook(dir)
@@ -401,7 +402,7 @@ func TestAnInterruptedAllowWaitsForTheRightsEpoch(t *testing.T) {
 				t.Fatal(err)
 			}
 			a.k.a.book = book
-			if _, err := book.OpenAfterRights(at("", errors.New("the decisions file could not be read")), everyReceipt); err == nil {
+			if _, err := book.OpenAfterRights(t.Context(), at("", errors.New("the decisions file could not be read")), everyReceipt); err == nil {
 				t.Fatal("an unreadable epoch opened the Book")
 			}
 			a.k.finishAllowedAtStart()
@@ -412,7 +413,7 @@ func TestAnInterruptedAllowWaitsForTheRightsEpoch(t *testing.T) {
 			if !same {
 				epoch = "epoch-after-reset"
 			}
-			if _, err := book.OpenAfterRights(at(epoch, nil), everyReceipt); err != nil {
+			if _, err := book.OpenAfterRights(t.Context(), at(epoch, nil), everyReceipt); err != nil {
 				t.Fatal(err)
 			}
 			// The start resumes its questions after the comparison; a second
@@ -484,7 +485,7 @@ func TestChangedRequestListAsksAgain(t *testing.T) {
 	a.subject.Program = a.program
 	q := selfRegisteredQuestion(t, a.f, a.d, allowApp)
 	if !slices.ContainsFunc(a.shownGrants(t, q.ID), func(g questionGrant) bool { return g.Action == grants.CompleteAction }) {
-		t.Fatalf("the question does not list the model on this device: %+v", a.shownGrants(t, q.ID))
+		t.Fatalf("the question does not list the model on this PC: %+v", a.shownGrants(t, q.ID))
 	}
 	local = false
 	answer(t, a.f, q.ID, "keep")
@@ -523,7 +524,21 @@ func TestLookAlikeQuestionTitleShowsTheFileName(t *testing.T) {
 	}
 }
 
-// A title that folds to another live app's title shows as the file name.
+// An unregistered program titled like ComfyUI, an app of the catalogue
+// data, shows its file name in the question.
+func TestQuestionTitleLikeAnotherCatalogueAppShowsTheFileName(t *testing.T) {
+	a := newAllowRun(t, nil)
+	program := filepath.Join(t.TempDir(), "editor.exe")
+	writeAllowManifestTitled(t, program, "Comfy-UI", []registration.RequestedPermission{
+		allowRequest(grants.ContentRemoveAction, grants.ContentRemoveAccount, "To pick a model"),
+	})
+	seedPendingSelfRegistration(t, a.ctx, a.d, allowApp, program)
+	if q := selfRegisteredQuestion(t, a.f, a.d, allowApp); q.Content == nil || q.Content.Slots["title"] != "editor" {
+		t.Fatalf("the question shows %+v", q.Content)
+	}
+}
+
+// A title that folds to another live app's title shows with the file name.
 func TestQuestionTitleOfAnotherLiveAppShowsTheFileName(t *testing.T) {
 	a := newAllowRun(t, nil)
 	sketch := legacy.ApplicationDescriptor{Name: "sketch", Program: a.f.comfy.Program, Title: "Sketch Book", StartGuidance: "Open"}
@@ -535,7 +550,7 @@ func TestQuestionTitleOfAnotherLiveAppShowsTheFileName(t *testing.T) {
 		allowRequest(grants.ContentRemoveAction, grants.ContentRemoveAccount, "To pick a model"),
 	})
 	seedPendingSelfRegistration(t, a.ctx, a.d, allowApp, program)
-	if q := selfRegisteredQuestion(t, a.f, a.d, allowApp); q.Content == nil || q.Content.Slots["title"] != "editor" {
+	if q := selfRegisteredQuestion(t, a.f, a.d, allowApp); q.Content == nil || q.Content.Slots["title"] != "sketch-book (editor)" {
 		t.Fatalf("the question shows %+v", q.Content)
 	}
 }

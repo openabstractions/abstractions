@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 1/4] httplib : serve on an adopted listening socket
+
+Server::listen_on_socket(sock, admit) serves HTTP on a listening socket the
+caller already holds, such as one inherited from a parent process, and keeps
+only the connections admit accepts. A refused connection is shut down and
+closed before any request is read.
+
+On Windows, an accept() that fails because the peer went away
+(WSAECONNRESET, WSAEINTR, WSAEWOULDBLOCK) or because the process is out of
+handles or buffers (WSAEMFILE, WSAENOBUFS) no longer stops the server; the
+loop waits 1 ms and accepts again.
+---
+ thirdparty/httplib.h | 30 ++++++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/thirdparty/httplib.h b/thirdparty/httplib.h
+index 62be061cdaf4dd8003452510e778f002085fb27d..ea585173e2a2cc6a5fa467eb888c004aad24e166 100644
+--- a/thirdparty/httplib.h
++++ b/thirdparty/httplib.h
+@@ -1158,6 +1158,10 @@ public:
+   int bind_to_any_port(const std::string &host, int socket_flags = 0);
+   bool listen_after_bind();
+ 
++  // OA: serves on sock, a listening socket the caller adopted (an inherited
++  // handle), and keeps only the connections admit accepts.
++  bool listen_on_socket(socket_t sock, std::function<bool(socket_t)> admit);
++
+   bool listen(const std::string &host, int port, int socket_flags = 0);
+ 
+   bool is_running() const;
+@@ -1175,6 +1179,7 @@ protected:
+                        const std::function<void(Request &)> &setup_request);
+ 
+   std::atomic<socket_t> svr_sock_{INVALID_SOCKET};
++  std::function<bool(socket_t)> admit_;
+ 
+   std::vector<std::string> trusted_proxies_;
+ 
+@@ -7860,6 +7865,14 @@ inline int Server::bind_to_any_port(const std::string &host, int socket_flags) {
+ 
+ inline bool Server::listen_after_bind() { return listen_internal(); }
+ 
++inline bool Server::listen_on_socket(socket_t sock,
++                                     std::function<bool(socket_t)> admit) {
++  if (sock == INVALID_SOCKET || !admit) { return false; }
++  admit_ = std::move(admit);
++  svr_sock_ = sock;
++  return listen_internal();
++}
++
+ inline bool Server::listen(const std::string &host, int port,
+                            int socket_flags) {
+   return bind_to_port(host, port, socket_flags) && listen_internal();
+@@ -8371,6 +8384,17 @@ inline bool Server::listen_internal() {
+         } else if (errno == EINTR || errno == EAGAIN) {
+           continue;
+         }
++#if defined _WIN32
++        // OA: a peer that went away before its accept ends nothing else.
++        {
++          auto e = WSAGetLastError();
++          if (e == WSAECONNRESET || e == WSAEINTR || e == WSAEWOULDBLOCK ||
++              e == WSAEMFILE || e == WSAENOBUFS) {
++            std::this_thread::sleep_for(std::chrono::milliseconds{1});
++            continue;
++          }
++        }
++#endif
+         if (svr_sock_ != INVALID_SOCKET) {
+           detail::close_socket(svr_sock_);
+           ret = false;
+@@ -8381,6 +8405,12 @@ inline bool Server::listen_internal() {
+         break;
+       }
+ 
++      if (admit_ && !admit_(sock)) {
++        detail::shutdown_socket(sock);
++        detail::close_socket(sock);
++        continue;
++      }
++
+       detail::set_socket_opt_time(sock, SOL_SOCKET, SO_RCVTIMEO,
+                                   read_timeout_sec_, read_timeout_usec_);
+       detail::set_socket_opt_time(sock, SOL_SOCKET, SO_SNDTIMEO,

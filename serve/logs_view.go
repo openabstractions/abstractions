@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"path/filepath"
 	"slices"
@@ -167,10 +168,10 @@ func readLogsView(ctx context.Context, views logsViewReader, request logsViewReq
 				message = "logs: the logging service refused this selection"
 			}
 			fmt.Fprintln(diagnostics, message)
-			return &exitError{exitRefusedCall, errors.New(message)}
+			return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: errors.New(message)}
 		}
 		if request.ask && cursor == "" && len(request.selection.Programs) == 1 && slices.Contains(page.Refused, request.selection.Programs[0]) {
-			return &exitError{exitRefusedCall, errLogsNotPermitted}
+			return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: errLogsNotPermitted}
 		}
 		refused = refused || len(page.Refused) > 0
 		if notice := logsViewNotice(page.Refused, page.Gaps); notice != "" && !said[notice] {

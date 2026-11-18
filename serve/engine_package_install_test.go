@@ -138,8 +138,8 @@ func TestCatalogInstallsAnHTTPServedPackageFromItsPublisherTGZ(t *testing.T) {
 	if installed == nil || installed.Binding.Kind != engine.EngineBindingKindHTTPInherited {
 		t.Fatalf("the installer returned no HTTP-served manifest: %+v", installed)
 	}
-	if fetched != 1 || !admittedEnginePackage(dir) {
-		t.Fatalf("fetched %d publisher archives; admitted %v", fetched, admittedEnginePackage(dir))
+	if _, admitted := admittedAt(dir, entry); fetched != 1 || !admitted {
+		t.Fatalf("fetched %d publisher archives; admitted %v", fetched, admitted)
 	}
 	m, err := modelhost.DecodeEnginePackage([]byte(mustRead(t, filepath.Join(dir, enginePackageManifest))), "installed")
 	if err != nil {
@@ -181,3 +181,10 @@ func TestCatalogRefusesAManifestOtherThanItsPin(t *testing.T) {
 		t.Fatalf("a refused package left its folder: %v", err)
 	}
 }
+
+// openACL stands in for the read-only engine folder ACL, so a test can
+// change a staged file the way another program could.
+type openACL struct{}
+
+func (openACL) Restrict([]string) error                  { return nil }
+func (openACL) Check(string, *programfiles.Handle) error { return nil }

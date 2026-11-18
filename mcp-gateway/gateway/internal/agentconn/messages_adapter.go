@@ -6,13 +6,14 @@ import (
 	"sync"
 )
 
-// The Claude Mod and the OpenCode plugin call oa_messages_watch on the same
+// A host piece (a Mod or plugin inside the agent program) calls
+// oa_messages_watch on the same
 // MCP connection a model uses, and a model can call any listed tool. The
 // watch fields that steer this inbox's wakes and turn chain (turn,
 // reserve_wake, wake_ticket) therefore require a key the host adapter
 // registered for this child before any model turn (AB-1s F2, 2026-11-09).
-// The Mod presents its key on its chat start; the OpenCode plugin
-// passes it in its child's environment. The first key latches for the child's
+// A host piece presents its key on its chat start or passes it in its
+// child's environment. The first key latches for the child's
 // lifetime, so a later model call cannot replace it.
 
 var messagesAdapterKeyPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -52,7 +53,8 @@ func (a *messagesAdapter) latched() bool {
 // admits reports whether a watch call may set the adapter's fields. A turn
 // signal always needs the latched key. A reservation needs it once one is
 // latched. An older plugin can reserve without a key, which extends a live
-// mark without clearing its senders. Codex reserves outside this tool.
+// mark without clearing its senders. A host with a wake ledger reserves
+// outside this tool.
 func (a *messagesAdapter) admits(key string, turn bool) bool {
 	if a == nil {
 		return key == "" && !turn

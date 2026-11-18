@@ -108,13 +108,13 @@ func TestAPIReadReachesListDownloadsUnderOperatorRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := jobs.WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
 	spec := request.Encode(&request.Request{Artifact: request.Artifact{Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("held"))), Size: 4},
 		Sources: []request.Source{{Scheme: "http", Locator: origin.URL + "/weights/held-model.bin"}}})
-	accepted, err := jobs.Submit(ctx, jobwire.Submission{Identity: jobwire.RequestIdentity{Key: "held", HistoryEpoch: window.HistoryEpoch}, Kind: "download", Spec: spec, Label: "Held model"})
+	accepted, err := jobs.WithContext(ctx).Submit(jobwire.Submission{Identity: jobwire.RequestIdentity{Key: "held", HistoryEpoch: window.HistoryEpoch}, Kind: "download", Spec: spec, Label: "Held model"})
 	if err != nil || accepted.Receipt == nil {
 		t.Fatal(accepted, err)
 	}

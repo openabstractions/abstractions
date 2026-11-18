@@ -1,0 +1,38 @@
+{
+ "batch-claude": {
+  "companions": [
+   "{folder}\\batch-claude.exe",
+   "{key:batch-claude:staged}"
+  ],
+  "CompanionsBefore": [
+   "{folder}\\batch-claude.exe",
+   "{key:batch-claude:old}"
+  ],
+  "CompanionsAfter": [
+   "{folder}\\batch-claude.exe",
+   "{key:batch-claude:staged}"
+  ],
+  "CompanionBackup": [
+   "56c45bed73cc1f3a71ade9fef735e8faa725789a3da1c18f",
+   "[\"{folder}\\\\batch-claude.exe\",\"{key:batch-claude:old}\"]"
+  ]
+ },
+ "batch-codex": {
+  "companions": [
+   "{folder}\\batch-codex.exe",
+   "{key:batch-codex:staged}"
+  ],
+  "CompanionsBefore": [
+   "{folder}\\batch-codex.exe",
+   "{key:batch-codex:old}"
+  ],
+  "CompanionsAfter": [
+   "{folder}\\batch-codex.exe",
+   "{key:batch-codex:staged}"
+  ],
+  "CompanionBackup": [
+   "56c45bed73cc1f3a71ade9fef735e8faa725789a3da1c18f",
+   "[\"{folder}\\\\batch-codex.exe\",\"{key:batch-codex:old}\"]"
+  ]
+ }
+}

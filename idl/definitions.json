@@ -1,7 +1,8 @@
 {
  "version": 1,
  "unpackaged_outputs": {
-  "conformance/clients/fixture/livevoice/wire/py/pyproject.toml": "Private transport-measurement fixture imported directly by its runner; no product distribution installs this test protocol."
+  "conformance/clients/fixture/livevoice/wire/py/pyproject.toml": "Private transport-measurement fixture imported directly by its runner; no product distribution installs this test protocol.",
+  "openabstractions-flat/abstraction-facade/package.json": "The App Model --abi-only JavaScript target writes its addon and modules into javascript/appmodel, which javascript/package.json ships as ./appmodel-core; the module root holds no JavaScript package of its own."
  },
  "layers": [
   {
@@ -608,9 +609,12 @@
     {
      "path": "openabstractions-flat/abstraction-asks/responder_wait.thrift",
      "mode": "service",
-     "private": true,
      "languages": [
-      "go"
+      "go",
+      "cpp",
+      "python",
+      "rust",
+      "javascript"
      ]
     }
    ],
@@ -628,25 +632,31 @@
     },
     "cpp": {
      "generated": [
-      "openabstractions-flat/abstraction-asks/asks.thrift"
+      "openabstractions-flat/abstraction-asks/asks.thrift",
+      "openabstractions-flat/abstraction-asks/responder_wait.thrift"
      ],
      "binding": "Generated protocol/client; packaged shared-transport adoption remains separate.",
      "limitation": "Application and operator profiles generated; native Forget/retirement and Via/For evidence remain provider integration."
     },
     "python": {
      "generated": [
-      "openabstractions-flat/abstraction-asks/asks.thrift"
+      "openabstractions-flat/abstraction-asks/asks.thrift",
+      "openabstractions-flat/abstraction-asks/responder_wait.thrift"
      ],
      "binding": "Generated protocol/client; packaged shared-transport adoption remains separate.",
      "limitation": "Application and operator profiles generated; native Forget/retirement and Via/For evidence remain provider integration."
     },
     "rust": {
-     "generated": [],
+     "generated": [
+      "openabstractions-flat/abstraction-asks/responder_wait.thrift"
+     ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "Service backend available; no asks Rust artifact or packaged client committed."
     },
     "javascript": {
-     "generated": [],
+     "generated": [
+      "openabstractions-flat/abstraction-asks/responder_wait.thrift"
+     ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "Service/interface code generation unsupported; record backend available but not committed for this layer."
     }
@@ -674,8 +684,7 @@
    "layer": "credentials",
    "kind": "service",
    "api": [
-    "openabstractions-flat/abstraction-credentials/go/abstraction/credentials/api/rec.go",
-    "openabstractions-flat/abstraction-credentials/go/client/client.go"
+    "openabstractions-flat/abstraction-credentials/go/abstraction/credentials/api/rec.go"
    ],
    "providers": [
     "openabstractions-flat/abstraction-credentials/go/holder.go",
@@ -744,7 +753,7 @@
    "api": [
     "openabstractions-flat/abstraction-inference/inference.thrift",
     "openabstractions-flat/abstraction-inference/go/abstraction/inference/api/rec.go",
-    "openabstractions-flat/abstraction-inference/go/client/client.go"
+    "openabstractions-flat/abstraction-inference/go/client/contract.go"
    ],
    "providers": [
     "openabstractions-flat/abstraction-inference/go/provider.go",
@@ -931,7 +940,7 @@
    "kind": "service",
    "api": [
     "openabstractions-flat/abstraction-model/go/model.go",
-    "openabstractions-flat/abstraction-model/go/client/client.go"
+    "openabstractions-flat/abstraction-model/go/client/contract.go"
    ],
    "providers": [
     "openabstractions-flat/abstraction-model/go/ollama.go",
@@ -1082,8 +1091,10 @@
      "mode": "service",
      "languages": [
       "go",
-      "javascript",
-      "rust"
+      "cpp",
+      "python",
+      "rust",
+      "javascript"
      ]
     },
     {
@@ -1124,7 +1135,10 @@
      "mode": "records",
      "languages": [
       "go",
-      "python"
+      "cpp",
+      "python",
+      "rust",
+      "javascript"
      ]
     }
    ],
@@ -1148,9 +1162,11 @@
      "generated": [
       "openabstractions-flat/abstraction-facade/facade.thrift",
       "openabstractions-flat/abstraction-facade/appmodel.thrift",
+      "openabstractions-flat/abstraction-facade/machines.thrift",
       "openabstractions-flat/abstraction-facade/applications.thrift",
       "openabstractions-flat/abstraction-facade/messages.thrift",
-      "openabstractions-flat/abstraction-facade/registration.thrift"
+      "openabstractions-flat/abstraction-facade/registration.thrift",
+      "openabstractions-flat/abstraction-facade/distribution.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "Generation targets exist. Messages remains private development with no published API freeze; native binding, installed and cross-machine qualification retain their separate evidence."
@@ -1159,6 +1175,7 @@
      "generated": [
       "openabstractions-flat/abstraction-facade/facade.thrift",
       "openabstractions-flat/abstraction-facade/appmodel.thrift",
+      "openabstractions-flat/abstraction-facade/machines.thrift",
       "openabstractions-flat/abstraction-facade/applications.thrift",
       "openabstractions-flat/abstraction-facade/messages.thrift",
       "openabstractions-flat/abstraction-facade/registration.thrift",
@@ -1173,7 +1190,8 @@
       "openabstractions-flat/abstraction-facade/machines.thrift",
       "openabstractions-flat/abstraction-facade/applications.thrift",
       "openabstractions-flat/abstraction-facade/messages.thrift",
-      "openabstractions-flat/abstraction-facade/registration.thrift"
+      "openabstractions-flat/abstraction-facade/registration.thrift",
+      "openabstractions-flat/abstraction-facade/distribution.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "Generation targets exist. Messages remains private development with no published API freeze; native binding, installed and cross-machine qualification retain their separate evidence."
@@ -1184,7 +1202,8 @@
       "openabstractions-flat/abstraction-facade/machines.thrift",
       "openabstractions-flat/abstraction-facade/applications.thrift",
       "openabstractions-flat/abstraction-facade/messages.thrift",
-      "openabstractions-flat/abstraction-facade/registration.thrift"
+      "openabstractions-flat/abstraction-facade/registration.thrift",
+      "openabstractions-flat/abstraction-facade/distribution.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "Generation targets exist. Messages remains private development with no published API freeze; native binding, installed and cross-machine qualification retain their separate evidence."
@@ -1200,7 +1219,7 @@
    "kind": "service",
    "api": [
     "openabstractions-flat/abstraction-resource/resource.thrift",
-    "openabstractions-flat/abstraction-resource/go/client/contract.go"
+    "openabstractions-flat/abstraction-resource/go/abstraction/resource/rec.go"
    ],
    "providers": [
     "openabstractions-flat/abstraction-resource/go/service/host.go",
@@ -1289,6 +1308,14 @@
       "go",
       "cpp"
      ]
+    },
+    {
+     "path": "openabstractions-flat/abstraction-provider-kit/engine_tree.thrift",
+     "mode": "records",
+     "languages": [
+      "go"
+     ],
+     "no_ipc": true
     }
    ],
    "descriptor_status": "defined",
@@ -1297,7 +1324,8 @@
     "go": {
      "generated": [
       "openabstractions-flat/abstraction-provider-kit/engine.thrift",
-      "openabstractions-flat/abstraction-provider-kit/engine_base.thrift"
+      "openabstractions-flat/abstraction-provider-kit/engine_base.thrift",
+      "openabstractions-flat/abstraction-provider-kit/engine_tree.thrift"
      ],
      "binding": "Generated manifest codec, which the provider kit launcher reads in Go, and the engine base's records and handler interfaces.",
      "limitation": "The manifest is records only. The engine base declares engine handlers; OA's engine SDK serves them over OA IPC."

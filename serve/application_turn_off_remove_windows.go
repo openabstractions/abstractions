@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,13 +15,13 @@ import (
 // unelevated desktop session with args and waits for it to end. A run that
 // outlives ctx is stopped through its job and counts as failed. It closes
 // the held image after the start.
-func runConnectionRemove(ctx context.Context, image ownedApplicationImage, binding ownedApplicationBinding, args []string) error {
+func runConnectionRemove(ctx context.Context, image oasetup.OwnedApplicationImage, binding ownedApplicationBinding, args []string) error {
 	defer func() {
-		if image.close != nil {
-			_ = image.close()
+		if image.Close != nil {
+			_ = image.Close()
 		}
 	}()
-	if err := image.admit(ctx); err != nil {
+	if err := image.Admit(ctx); err != nil {
 		return err
 	}
 	if err := ownedApplicationLaunchContext(binding); err != nil {
@@ -34,10 +35,10 @@ func runConnectionRemove(ctx context.Context, image ownedApplicationImage, bindi
 	copied := make(chan struct{})
 	go func() { _, _ = io.Copy(stderr, errRead); errRead.Close(); close(copied) }()
 	// The held image is checked again immediately before the one start.
-	err = image.admit(ctx)
+	err = image.Admit(ctx)
 	var process *supervision.RetainedProcess
 	if err == nil {
-		process, err = supervision.StartRetained(ctx, supervision.Options{Executable: image.program, Args: args, Dir: filepath.Dir(image.program), Env: image.env, Stderr: errWrite})
+		process, err = supervision.StartRetained(ctx, supervision.Options{Executable: image.Program, Args: args, Dir: filepath.Dir(image.Program), Env: image.Env, Stderr: errWrite})
 	}
 	errWrite.Close()
 	if err != nil {
@@ -58,7 +59,7 @@ func runConnectionRemove(ctx context.Context, image ownedApplicationImage, bindi
 			return e.err
 		}
 		if e.code != 0 {
-			return removeExitError(e.code, stderr, image.program)
+			return removeExitError(e.code, stderr, image.Program)
 		}
 		return nil
 	case <-ctx.Done():

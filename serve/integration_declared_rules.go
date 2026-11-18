@@ -51,7 +51,7 @@ func (r *runtimeRights) followIntegrationDeclarations(ctx context.Context, only 
 // an integration that cannot be read leave the rule with holder.
 func (r *runtimeRights) followIntegrationDeclaration(ctx context.Context, holder rwire.Subject, name, revision string) {
 	resource := "app:" + name
-	declarations, unreadable := integrationDeclarations(name)
+	declarations, unreadable := hostDeclarations(ctx, name)
 	if len(unreadable) > 0 {
 		granting := []string(nil)
 		if r.installedHostOnce != nil {

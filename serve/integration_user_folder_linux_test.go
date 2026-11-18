@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log/slog"
 	"os"
@@ -42,9 +43,9 @@ func linuxUserHome(t *testing.T) string {
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
 	t.Setenv("HOME", home)
-	account := integrationAccountRoot
-	integrationAccountRoot = product.UserIntegrationsFolder
-	t.Cleanup(func() { integrationAccountRoot = account })
+	account := oasetup.IntegrationAccountRoot
+	oasetup.IntegrationAccountRoot = product.UserIntegrationsFolder
+	t.Cleanup(func() { oasetup.IntegrationAccountRoot = account })
 	return home
 }
 
@@ -67,9 +68,9 @@ func placeLinuxUserIntegration(t *testing.T, name string, manifest []byte, signe
 		t.Fatal(err)
 	}
 	if signer != nil {
-		writeBeside(t, program, identity.DetachedSignatureSuffix, signer.Sign(t, image))
+		oasetup.WriteBeside(t, program, identity.DetachedSignatureSuffix, signer.Sign(t, image))
 	}
-	writeSignedBeside(t, program, applicationManifestBeside, manifest, signer)
+	oasetup.WriteSignedBeside(t, program, oasetup.ApplicationManifestBeside, manifest, signer)
 	return program
 }
 
@@ -77,7 +78,7 @@ func placeLinuxUserIntegration(t *testing.T, name string, manifest []byte, signe
 // ~/.local/lib/openabstractions/integrations/<helper>/ registers as the app
 // its folder names, through the production discovery pass and folder.
 func TestLinuxUserIntegrationFolderRegistersSignedHelper(t *testing.T) {
-	signer := listedLinuxSigner(t)
+	signer := oasetup.ListedLinuxSigner(t)
 	linuxUserHome(t)
 	run := newSelfRegisteredRun(t)
 	if err := run.d.attachApplicationV3(run.ctx, unsignedLinuxDecoder); err != nil {
@@ -89,7 +90,7 @@ func TestLinuxUserIntegrationFolderRegistersSignedHelper(t *testing.T) {
 	run.d.mu.Lock()
 	f, ok := run.d.v3.files[linuxPanelApp]
 	run.d.mu.Unlock()
-	if !ok || !samePrograms(f.Source.Program, program) {
+	if !ok || !oasetup.SamePrograms(f.Source.Program, program) {
 		t.Fatalf("the per-user helper %s is not registered: %v %+v", program, ok, f.Source)
 	}
 }
@@ -113,8 +114,8 @@ func sourceFile(t *testing.T, parts ...string) []byte {
 // entry goes.
 func TestLinuxPreviewCopyNameMovesToPackage(t *testing.T) {
 	const helper = "oa-claude-integration"
-	signer := listedLinuxSigner(t)
-	asRuntime(t, linuxSignedProgram(t, &signer))
+	signer := oasetup.ListedLinuxSigner(t)
+	oasetup.AsRuntime(t, oasetup.LinuxSignedProgram(t, &signer))
 	linuxUserHome(t)
 	run := newSelfRegisteredRun(t)
 	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{ApplicationLogs: true})
@@ -144,16 +145,16 @@ func TestLinuxPreviewCopyNameMovesToPackage(t *testing.T) {
 	// certificate.
 	run.d.imageTrust = nil
 
-	program := placeLinuxUserIntegration(t, helper, sourceFile(t, "adopters", "claude", "cmd", helper, "application-manifest.json"), &signer)
-	writeSignedBeside(t, program, panelManifestBeside, sourceFile(t, "adopters", "claude", "cmd", helper, "panel-manifest.json"), &signer)
+	program := placeLinuxUserIntegration(t, helper, sourceFile(t, "adopters", "claude", "manifest", "application-manifest.json"), &signer)
+	oasetup.WriteSignedBeside(t, program, oasetup.PanelManifestBeside, sourceFile(t, "adopters", "claude", "manifest", "panel-manifest.json"), &signer)
 	run.d.discoverIntegrations(run.ctx)
 
 	run.d.mu.Lock()
 	defer run.d.mu.Unlock()
-	if f, ok := run.d.v3.files[helper]; !ok || !samePrograms(f.Source.Program, program) {
+	if f, ok := run.d.v3.files[helper]; !ok || !oasetup.SamePrograms(f.Source.Program, program) {
 		t.Fatalf("the package's helper does not hold the name: %v %+v", ok, f.Source)
 	}
-	if legacy, ok := run.d.descriptors[helper]; ok && samePrograms(legacy.Program, preview) {
+	if legacy, ok := run.d.descriptors[helper]; ok && oasetup.SamePrograms(legacy.Program, preview) {
 		t.Fatalf("the preview copy's legacy entry stays: %+v", legacy)
 	}
 }
@@ -169,7 +170,7 @@ func TestLinuxUnsignedPackageRegistersNothing(t *testing.T) {
 	}
 	app, panel := linuxPanelDocuments()
 	program := placeLinuxUserIntegration(t, linuxPanelApp, app, nil)
-	writeSignedBeside(t, program, panelManifestBeside, panel, nil)
+	oasetup.WriteSignedBeside(t, program, oasetup.PanelManifestBeside, panel, nil)
 	var logs bytes.Buffer
 	slogTo(t, &logs)
 	run.d.discoverIntegrations(run.ctx)
@@ -198,13 +199,13 @@ func slogTo(t *testing.T, w io.Writer) {
 // wake registers the new image before it begins, so the first wake after the
 // update starts the new version.
 func TestLinuxUserIntegrationUpdateWakesFirstTime(t *testing.T) {
-	signer := listedLinuxSigner(t)
+	signer := oasetup.ListedLinuxSigner(t)
 	u := connectedLinuxUserIntegration(t, &signer)
 	before := u.registered()
 	u.update(t, &signer, false)
 	u.run.d.followIntegrationBeforeStart(u.run.ctx, linuxPanelApp)
 	after := u.registered()
-	if !samePrograms(after.Source.Program, u.program) || after.Source.FileKey == before.Source.FileKey {
+	if !oasetup.SamePrograms(after.Source.Program, u.program) || after.Source.FileKey == before.Source.FileKey {
 		t.Fatalf("the start did not register the updated helper: before %+v, after %+v", before.Source, after.Source)
 	}
 	if !u.connected() {
@@ -238,7 +239,7 @@ func TestLinuxUserIntegrationUpdateThatIsNotTheSameAppAsks(t *testing.T) {
 			if c.unreadable && os.Geteuid() == 0 {
 				t.Skip("root reads a file whatever its mode")
 			}
-			signer := listedLinuxSigner(t)
+			signer := oasetup.ListedLinuxSigner(t)
 			u := connectedLinuxUserIntegration(t, &signer)
 			pinned := u.rights.policy.PinOf(u.run.ctx, u.subject).Digest
 			by := &signer
@@ -290,7 +291,7 @@ func connectedLinuxUserIntegration(t *testing.T, signer *identity.IdentityTestSi
 	run.d.agentExcluded = func(context.Context, string, string) (bool, error) { return false, nil }
 	app, panel := linuxPanelDocuments()
 	program := placeLinuxUserIntegration(t, linuxPanelApp, app, signer)
-	writeSignedBeside(t, program, panelManifestBeside, panel, signer)
+	oasetup.WriteSignedBeside(t, program, oasetup.PanelManifestBeside, panel, signer)
 	record := `{"format":3,"program":"` + program + `","install":"0123456789abcdef0123456789abcdef"}`
 	if err := os.WriteFile(filepath.Join(filepath.Dir(program), "connect.json"), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
@@ -356,7 +357,7 @@ func (u *linuxUserIntegration) update(t *testing.T, signer *identity.IdentityTes
 	}
 	sig := u.program + identity.DetachedSignatureSuffix
 	if signer != nil {
-		writeBeside(t, u.program, identity.DetachedSignatureSuffix, signer.Sign(t, image))
+		oasetup.WriteBeside(t, u.program, identity.DetachedSignatureSuffix, signer.Sign(t, image))
 	} else if err := os.Remove(sig); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +394,7 @@ func TestLinuxUnsignedUserFolderInstallDoesNotConnect(t *testing.T) {
 	run.d.agentExcluded = func(context.Context, string, string) (bool, error) { return false, nil }
 	app, panel := linuxPanelDocuments()
 	program := placeLinuxUserIntegration(t, linuxPanelApp, app, nil)
-	writeSignedBeside(t, program, panelManifestBeside, panel, nil)
+	oasetup.WriteSignedBeside(t, program, oasetup.PanelManifestBeside, panel, nil)
 	record := `{"format":3,"program":"` + program + `","install":"0123456789abcdef0123456789abcdef"}`
 	if err := os.WriteFile(filepath.Join(filepath.Dir(program), "connect.json"), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
@@ -411,7 +412,7 @@ func TestLinuxUnsignedUserFolderInstallDoesNotConnect(t *testing.T) {
 // per-user integrations folder that every account may write does not
 // register through a discovery pass.
 func TestLinuxIntegrationOthersMayChangeIsNotRegistered(t *testing.T) {
-	signer := listedLinuxSigner(t)
+	signer := oasetup.ListedLinuxSigner(t)
 	linuxUserHome(t)
 	run := newSelfRegisteredRun(t)
 	if err := run.d.attachApplicationV3(run.ctx, unsignedLinuxDecoder); err != nil {
@@ -436,7 +437,7 @@ func TestLinuxIntegrationOthersMayChangeIsNotRegistered(t *testing.T) {
 // never held an app's name.
 func freshPackageRun(t *testing.T, signer *identity.IdentityTestSigner) *selfRegisteredRun {
 	t.Helper()
-	asRuntime(t, linuxSignedProgram(t, signer))
+	oasetup.AsRuntime(t, oasetup.LinuxSignedProgram(t, signer))
 	linuxUserHome(t)
 	run := newSelfRegisteredRun(t)
 	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{ApplicationLogs: true})
@@ -466,7 +467,7 @@ func installPackage(t *testing.T, folder string, from []string, signer *identity
 	t.Helper()
 	documents := func(file string) []byte { return sourceFile(t, append(append([]string{"adopters"}, from...), file)...) }
 	program := placeLinuxUserIntegration(t, folder, documents("application-manifest.json"), signer)
-	writeSignedBeside(t, program, panelManifestBeside, documents("panel-manifest.json"), signer)
+	oasetup.WriteSignedBeside(t, program, oasetup.PanelManifestBeside, documents("panel-manifest.json"), signer)
 	record := `{"format":3,"program":"` + program + `","install":"0123456789abcdef0123456789abcdef"}`
 	if err := os.WriteFile(filepath.Join(filepath.Dir(program), "connect.json"), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
@@ -475,9 +476,9 @@ func installPackage(t *testing.T, folder string, from []string, signer *identity
 }
 
 var packageDocuments = map[string][]string{
-	"oa-claude-integration":   {"claude", "cmd", "oa-claude-integration"},
-	"oa-codex-integration":    {"codex", "cmd", "oa-codex-integration"},
-	"oa-opencode-integration": {"opencode", "integration", "cmd", "oa-opencode-integration"},
+	"oa-claude-integration":   {"claude", "manifest"},
+	"oa-codex-integration":    {"codex", "manifest"},
+	"oa-opencode-integration": {"opencode", "integration", "manifest"},
 }
 
 // nameHolder is the program holding name's receive permit, or "".
@@ -498,7 +499,7 @@ func nameHolder(t *testing.T, run *selfRegisteredRun, name string) string {
 // account that never held their names, registers each helper with no
 // question and writes each name's permit to it.
 func TestLinuxFirstPackageInstallTakesItsUnheldName(t *testing.T) {
-	signer := listedLinuxSigner(t)
+	signer := oasetup.ListedLinuxSigner(t)
 	run := freshPackageRun(t, &signer)
 	programs := map[string]string{}
 	for name, from := range packageDocuments {
@@ -510,7 +511,7 @@ func TestLinuxFirstPackageInstallTakesItsUnheldName(t *testing.T) {
 		f, ok := run.d.v3.files[name]
 		_, waiting := run.d.unconfirmed[name]
 		run.d.mu.Unlock()
-		if !ok || !samePrograms(f.Source.Program, program) || waiting {
+		if !ok || !oasetup.SamePrograms(f.Source.Program, program) || waiting {
 			t.Errorf("%s is not registered: %v %+v, waits for the person %v", name, ok, f.Source, waiting)
 		}
 		if holder := nameHolder(t, run, name); !identity.SameSubjectProgram(holder, identity.NormalizeSubjectProgram(program)) {
@@ -537,7 +538,7 @@ func TestLinuxPackageInAnotherAppsFolderTakesNoName(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			signer := listedLinuxSigner(t)
+			signer := oasetup.ListedLinuxSigner(t)
 			run := freshPackageRun(t, &signer)
 			installPackage(t, folder, c.from, c.signer(t, &signer))
 			run.d.discoverIntegrations(run.ctx)
@@ -559,7 +560,7 @@ func TestLinuxPackageInAnotherAppsFolderTakesNoName(t *testing.T) {
 // restart, and a package update write no permit.
 func TestLinuxRefusedNameStaysRefusedAfterInstall(t *testing.T) {
 	const name = "oa-codex-integration"
-	signer := listedLinuxSigner(t)
+	signer := oasetup.ListedLinuxSigner(t)
 	run := freshPackageRun(t, &signer)
 	program := installPackage(t, name, packageDocuments[name], &signer)
 	subject := rwire.Subject{Account: run.d.owner, Program: identity.NormalizeSubjectProgram(program)}
@@ -580,7 +581,7 @@ func TestLinuxRefusedNameStaysRefusedAfterInstall(t *testing.T) {
 // signed package is installed in this account and nobody holds the name.
 func TestLinuxTurnedOffAppTakesNoUnheldName(t *testing.T) {
 	const name = "oa-codex-integration"
-	signer := listedLinuxSigner(t)
+	signer := oasetup.ListedLinuxSigner(t)
 	run := freshPackageRun(t, &signer)
 	installPackage(t, name, packageDocuments[name], &signer)
 	if err := run.d.v3.recordRemoval(run.ctx, applicationRemoval{Application: name, Title: name, RemovedAt: time.Now().UTC()}); err != nil {
@@ -599,7 +600,7 @@ func TestLinuxTurnedOffAppTakesNoUnheldName(t *testing.T) {
 func TestLinuxInstalledNameForSelf(t *testing.T) {
 	const name = "oa-codex-integration"
 	t.Run("admitted", func(t *testing.T) {
-		signer := listedLinuxSigner(t)
+		signer := oasetup.ListedLinuxSigner(t)
 		run := freshPackageRun(t, &signer)
 		program := installPackage(t, name, packageDocuments[name], &signer)
 		if err := run.d.installedNameForSelf(run.ctx, name, program); err != nil {
@@ -613,7 +614,7 @@ func TestLinuxInstalledNameForSelf(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root reads a folder whatever its mode")
 		}
-		signer := listedLinuxSigner(t)
+		signer := oasetup.ListedLinuxSigner(t)
 		run := freshPackageRun(t, &signer)
 		program := installPackage(t, name, packageDocuments[name], &signer)
 		// The folder above the integrations root stays passable and stops

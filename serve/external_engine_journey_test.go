@@ -76,10 +76,7 @@ func externalEngineModelNativeJourney(t *testing.T, kind string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	executable := testProgram(t)
 	program := identity.NormalizeSubjectProgram(executable)
 	account, err := me.Account()
 	if err != nil {

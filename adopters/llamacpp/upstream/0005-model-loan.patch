@@ -1,0 +1,513 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 5/7] llama : load model weights lent through an inherited
+ handle or a view
+
+A model argument oa-loan:<N> names a handle the process inherited. It
+carries one encoded storage loan, which a generated receiver reads and
+maps read-only. The loader reads the GGUF metadata with
+gguf_init_from_buffer from the loan's "weights" part and loads its tensors
+from that region through a memory-backed llama_file. A lent model is one
+GGUF; a split model is refused. A lent region aligned for ggml is mapped
+already, so its CPU tensors point into it under every load mode.
+
+llama_oa_view_set names a region the caller already holds, and the model
+path oa-view:<id> loads from it the same way.
+
+LLAMA_OA_INCLUDE names the folder with the receiver headers. An empty
+value, the default, builds no loan support and leaves llama unchanged.
+---
+ include/llama.h             |   6 +
+ src/CMakeLists.txt          |  15 +++
+ src/llama-model-loader.cpp  |  67 +++++++++++-
+ src/llama-model-loader.h    |  10 ++
+ src/llama-model.cpp         |   8 +-
+ src/llama-oa-loan-handles.c |   6 +
+ src/llama-oa-loan.cpp       | 213 ++++++++++++++++++++++++++++++++++++
+ src/llama-oa-loan.h         |  49 +++++++++
+ 8 files changed, 371 insertions(+), 3 deletions(-)
+ create mode 100644 src/llama-oa-loan-handles.c
+ create mode 100644 src/llama-oa-loan.cpp
+ create mode 100644 src/llama-oa-loan.h
+
+diff --git a/include/llama.h b/include/llama.h
+index efe1b76da037a630a02f7a03f7dc948894c1dc2f..41ef1b4aff60205df2d66416e4e0e00ab55e3db2 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1774,6 +1774,12 @@ extern "C" {
+             ggml_opt_epoch_callback   callback_train,
+             ggml_opt_epoch_callback   callback_eval);
+ 
++    // OpenAbstractions: llama_oa_view_set names a read-only GGUF region the
++    // caller already holds, such as a part of a model OA lent the engine. A
++    // model path "oa-view:<id>" then loads its weights from that region,
++    // which must stay mapped while any model loaded from it lives.
++    LLAMA_API void llama_oa_view_set(const char * name, const void * data, size_t size);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 426c487411eeead95e75076f936ab4c1e2518e2a..393da23b7c63a6c13a1290ddf6033f8d9f45e24f 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -77,3 +77,18 @@ if (BUILD_SHARED_LIBS)
+     target_compile_definitions(llama PRIVATE LLAMA_BUILD)
+     target_compile_definitions(llama PUBLIC  LLAMA_SHARED)
+ endif()
++
++# OpenAbstractions model loans (adopters/llamacpp): the model argument
++# oa-loan:<N> names an inherited handle carrying one encoded storage Loan.
++# LLAMA_OA_INCLUDE holds OA's generated receiver
++# (abstraction/storage/lend2/rec.h) and its handle primitives
++# (oa_model_bytes.h).
++set(LLAMA_OA_INCLUDE "" CACHE PATH "OpenAbstractions loan receiver headers; empty builds no loan support")
++if (LLAMA_OA_INCLUDE)
++    if (NOT EXISTS "${LLAMA_OA_INCLUDE}/abstraction/storage/lend2/rec.h" OR NOT EXISTS "${LLAMA_OA_INCLUDE}/oa_model_bytes.h")
++        message(FATAL_ERROR "LLAMA_OA_INCLUDE lacks abstraction/storage/lend2/rec.h or oa_model_bytes.h")
++    endif()
++    target_sources(llama PRIVATE llama-oa-loan.cpp llama-oa-loan-handles.c)
++    target_include_directories(llama PRIVATE "${LLAMA_OA_INCLUDE}")
++    target_compile_definitions(llama PRIVATE LLAMA_OA_LOANS)
++endif()
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index ca75d5830c3c51d3a2145ea0ace9770abb5e698a..fd3c424f9f46b960bb22e8c4e5263b433e201128 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -4,6 +4,9 @@
+ #include "ggml.h"
+ #include "gguf.h"
+ #include "llama-hparams.h"
++#ifdef LLAMA_OA_LOANS
++#include "llama-oa-loan.h"
++#endif
+ #include "llama.h"
+ 
+ #include <algorithm>
+@@ -564,6 +567,57 @@ llama_model_loader::llama_model_loader(
+     this->use_mmap      = load_mode == LLAMA_LOAD_MODE_MMAP || load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK || load_mode == LLAMA_LOAD_MODE_AUTO;
+     this->use_direct_io = load_mode == LLAMA_LOAD_MODE_DIRECT_IO;
+ 
++#ifdef LLAMA_OA_LOANS
++    if (llama_oa_loan_named(fname)) {
++        // OA model loan: the weights are a read-only region OA mapped into
++        // this process; no path and no file handle reach the engine.
++        const void * data = nullptr;
++        size_t       size = 0;
++        llama_oa_loan_part(fname, "weights", &data, &size);
++        // ggml places a CPU buffer over the region only at a 32-byte boundary.
++        if ((uintptr_t) data % 32 != 0) {
++            throw std::runtime_error(format("%s: the loaned weights do not start on a 32-byte boundary", __func__));
++        }
++        oa_loan = fname;
++
++        struct ggml_context * ctx = NULL;
++        struct gguf_init_params params = {
++            /*.no_alloc = */ true,
++            /*.ctx      = */ &ctx,
++        };
++
++        metadata_ptr.reset(gguf_init_from_buffer(data, size, params));
++        metadata = metadata_ptr.get();
++        if (metadata == nullptr) {
++            throw std::runtime_error(format("%s: the loaned weights are not a GGUF model", __func__));
++        }
++        // A file aligned for ggml keeps its CPU tensors in the region under
++        // every load mode; any other file copies them unless it is mapped.
++        oa_loan_mapped = gguf_get_alignment(metadata) % 32 == 0;
++
++        get_key(llm_kv(LLM_KV_GENERAL_ARCHITECTURE), arch_name, false);
++        llm_kv = LLM_KV(llm_arch_from_string(arch_name));
++
++        uint16_t n_split = 0;
++        get_key(llm_kv(LLM_KV_SPLIT_COUNT), n_split, false);
++        if (n_split > 1) {
++            throw std::runtime_error(format("%s: a loaned model is one GGUF, not %d splits", __func__, n_split));
++        }
++
++        files.emplace_back(new llama_file(data, size));
++        contexts.emplace_back(ctx);
++
++        for (ggml_tensor * cur = ggml_get_first_tensor(ctx); cur; cur = ggml_get_next_tensor(ctx, cur)) {
++            std::string tensor_name = std::string(cur->name);
++            if (weights_map.find(tensor_name) != weights_map.end()) {
++                throw std::runtime_error(format("invalid model: tensor '%s' is duplicated", ggml_get_name(cur)));
++            }
++            n_elements += ggml_nelements(cur);
++            n_bytes    += ggml_nbytes(cur);
++            weights_map.emplace(tensor_name, llama_tensor_weight(files.back().get(), 0, metadata, cur));
++        }
++    } else
++#endif
+     if (!fname.empty()) {
+         // Load the main GGUF
+         struct ggml_context * ctx = NULL;
+@@ -1590,7 +1644,8 @@ void llama_model_loader::done_getting_tensors(bool partial) const {
+ 
+ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps) {
+     // note: read_lazy also requires mmap; this condition make sure it's usable even when --load-mode is not set to mmap
+-    if (use_mmap || lazy.any()) {
++    // a lent model is mapped already (OA loan): its tensors in CPU buffers stay where they lie
++    if (use_mmap || lazy.any() || !oa_loan.empty()) {
+         mappings.reserve(files.size());
+         mmaps_used.reserve(files.size());
+         for (uint32_t idx = 0; idx < files.size(); idx++) {
+@@ -1879,7 +1934,15 @@ bool llama_model_loader::load_all_data(
+ 
+         size_t n_size = ggml_nbytes(cur);
+ 
+-        const bool from_mapping = use_mmap || lazy.has(cur);
++        bool from_mapping = use_mmap || lazy.has(cur);
++        if (!from_mapping && !oa_loan.empty() && cur->data == nullptr) {
++            // a lent model's tensor in a buffer over the lent region stays where it lies
++            const uint8_t * data = (const uint8_t *) mappings.at(weight->idx)->addr() + weight->offs;
++            for (const auto & buf : bufs) {
++                const uint8_t * base = (const uint8_t *) ggml_backend_buffer_get_base(buf);
++                from_mapping = from_mapping || (base && base <= data && data + n_size <= base + ggml_backend_buffer_get_size(buf));
++            }
++        }
+ 
+         if (from_mapping) {
+             const auto & mapping = mappings.at(weight->idx);
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index e2db7395bcf7db282b8b34d744a65b9ed9e1292d..f74fb231b869e5eaa64e04204805f11a935bfd33 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -15,6 +15,7 @@
+ #include <set>
+ #include <stdexcept>
+ #include <unordered_map>
++#include <unordered_set>
+ 
+ // lists of buffer types used for each layer
+ using buft_list_t = std::vector<std::pair<ggml_backend_dev_t, ggml_backend_buffer_type_t>>;
+@@ -79,6 +80,15 @@ struct llama_model_loader {
+ 
+     bool use_mmap = false;
+     bool use_direct_io = false;
++    // OA (adopters/llamacpp, KIT-MB8): the oa-loan argument this model came
++    // from, empty otherwise, and the tensors placed in memory the loan lent
++    // on the device, which load_all_data leaves as they are.
++    std::string oa_loan;
++    // true when the lent tensors lie at the 32-byte boundaries ggml maps
++    bool oa_loan_mapped = false;
++    std::unordered_set<const ggml_tensor *> oa_placed;
++    // A tensor lies in a promised device part: the first graph waits for it.
++    bool oa_promised = false;
+     bool check_tensors;
+     bool no_alloc;
+     bool load_mtp;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 61c9fe626a416faa87864af9669dcc5a52ed69a9..e4cf913ea4ecc79220cae5cd04a1d89ef895171d 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -7,6 +7,9 @@
+ #include "llama-mmap.h"
+ #include "llama-cparams.h"
+ #include "llama-model-loader.h"
++#ifdef LLAMA_OA_LOANS
++#include "llama-oa-loan.h"
++#endif
+ 
+ #include "llama-kv-cache.h"
+ #include "llama-kv-cache-iswa.h"
+@@ -2069,8 +2072,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+ 
+         // a lazy context is mapped whatever the load mode, but the memory-fit pass maps nothing
+         const bool is_lazy_mapped = ctx_key.lazy && !ml.no_alloc;
++        // a lent model is mapped already: a CPU context points into it whatever the load mode
++        const bool is_lent_mapped = ml.oa_loan_mapped && !ml.no_alloc &&
++            ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
+ 
+-        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
++        if ((ml.use_mmap || is_lazy_mapped || is_lent_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
+             GGML_ASSERT(!ml.no_alloc);
+             const size_t max_size = ggml_get_max_tensor_size(ctx);
+ 
+diff --git a/src/llama-oa-loan-handles.c b/src/llama-oa-loan-handles.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..1887f4be5a35dfae6e49b428e35932fa2a3f89e3
+--- /dev/null
++++ b/src/llama-oa-loan-handles.c
+@@ -0,0 +1,6 @@
++// The definitions of OpenAbstractions' generated loan receiver and its handle
++// primitives, compiled once as C (adopters/llamacpp; llama-oa-loan.cpp).
++#define OA_MODEL_BYTES_IMPLEMENTATION
++#include "oa_model_bytes.h"
++#define ABSTRACTION_STORAGE_LEND2_IMPLEMENTATION
++#include "abstraction/storage/lend2/rec.h"
+diff --git a/src/llama-oa-loan.cpp b/src/llama-oa-loan.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d87e80662c8bde1b5fc4d8214e7d7ca5590112ad
+--- /dev/null
++++ b/src/llama-oa-loan.cpp
+@@ -0,0 +1,213 @@
++#include "llama-oa-loan.h"
++
++#include "llama-impl.h"
++#include "llama.h"
++
++// The generated receiver of OpenAbstractions' lend2.thrift and the handle
++// primitives it takes (idl/EXCEPTIONS.md, class E2). build_native.py places
++// both from the OpenAbstractions checkout under LLAMA_OA_INCLUDE; their
++// definitions compile in llama-oa-loan-handles.c.
++#include "abstraction/storage/lend2/rec.h"
++#include "oa_model_bytes.h"
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <mutex>
++#include <stdexcept>
++
++static const char oa_loan_prefix[] = "oa-loan:";
++static const char oa_view_prefix[] = "oa-view:";
++
++namespace {
++
++struct oa_view {
++    const void * data;
++    size_t size;
++};
++
++std::mutex & oa_view_mutex() {
++    static std::mutex m;
++    return m;
++}
++
++std::map<std::string, oa_view> & oa_views() {
++    static auto * views = new std::map<std::string, oa_view>();
++    return *views;
++}
++
++bool oa_view_named(const std::string & name) {
++    return name.compare(0, sizeof(oa_view_prefix) - 1, oa_view_prefix) == 0;
++}
++
++} // namespace
++
++void llama_oa_view_set(const char * name, const void * data, size_t size) {
++    std::lock_guard<std::mutex> lock(oa_view_mutex());
++    oa_views()[std::string(oa_view_prefix) + name] = { data, size };
++}
++
++bool llama_oa_loan_named(const std::string & name) {
++    return name.compare(0, sizeof(oa_loan_prefix) - 1, oa_loan_prefix) == 0 || oa_view_named(name);
++}
++
++namespace {
++
++// One received loan, or the refusal its receipt answered. A loan is received
++// once: the receiver closes its handle, so a second read would name whatever
++// handle later reused the value.
++struct oa_loan_entry {
++    abstraction_storage_lend2_received_loan received {};
++    std::string refusal;
++    // Held while a context waits for a promised part: the reader reads each
++    // ready pipe once, and other loan lookups go on meanwhile.
++    std::mutex wait;
++};
++
++std::mutex & oa_loan_mutex() {
++    static std::mutex m;
++    return m;
++}
++
++// The loans live until the process exits. Their mappings back the model's
++// tensors, and the engine's exit ends each lease (KIT-MB4).
++std::map<int64_t, oa_loan_entry *> & oa_loans() {
++    static auto * loans = new std::map<int64_t, oa_loan_entry *>();
++    return *loans;
++}
++
++// oa_loan_handle parses the decimal handle after the prefix: 1 to 19 digits,
++// no sign, at most INT64_MAX, nothing after it.
++bool oa_loan_handle(const std::string & name, int64_t * out) {
++    const size_t start = sizeof(oa_loan_prefix) - 1;
++    const size_t n = name.size() - start;
++    if (!llama_oa_loan_named(name) || n == 0 || n > 19) {
++        return false;
++    }
++    uint64_t v = 0;
++    for (size_t i = start; i < name.size(); i++) {
++        const char c = name[i];
++        if (c < '0' || c > '9') {
++            return false;
++        }
++        v = v * 10 + (uint64_t) (c - '0');
++    }
++    if (v > (uint64_t) INT64_MAX) {
++        return false;
++    }
++    *out = (int64_t) v;
++    return true;
++}
++
++const char * oa_loan_word(int code) {
++    if (code == ABSTRACTION_STORAGE_LEND2_ENOMEM) {
++        return "out of memory";
++    }
++    const char * word = abstraction_storage_lend2_word(code);
++    return word != nullptr ? word : "refused";
++}
++
++} // namespace
++
++void llama_oa_loan_part(const std::string & name, const char * role, const void ** data, size_t * size) {
++    if (oa_view_named(name)) {
++        std::lock_guard<std::mutex> lock(oa_view_mutex());
++        const auto it = oa_views().find(name);
++        if (it == oa_views().end() || std::strcmp(role, "weights") != 0) {
++            throw std::runtime_error("no region is set for " + name);
++        }
++        *data = it->second.data;
++        *size = it->second.size;
++        return;
++    }
++    int64_t handle = 0;
++    if (!oa_loan_handle(name, &handle)) {
++        throw std::runtime_error("the model argument is not oa-loan:<handle>");
++    }
++    std::lock_guard<std::mutex> lock(oa_loan_mutex());
++    oa_loan_entry *& entry = oa_loans()[handle];
++    if (entry == nullptr) {
++        entry = new oa_loan_entry();
++        const int rc = abstraction_storage_lend2_receive_loan(handle, oa_handles_ops(), &entry->received);
++        if (rc != 0) {
++            entry->refusal = oa_loan_word(rc);
++            LLAMA_LOG_ERROR("%s: the model loan was refused: %s\n", __func__, entry->refusal.c_str());
++        } else {
++            const auto * doc = entry->received.document;
++            LLAMA_LOG_INFO("%s: received loan %s of %s: %zu parts, proven %s\n", __func__,
++                    doc->id.data, doc->object.data, doc->parts_count, doc->proven ? "yes" : "not yet");
++        }
++    }
++    if (!entry->refusal.empty()) {
++        throw std::runtime_error("the model loan was refused: " + entry->refusal);
++    }
++    const void * region = nullptr;
++    uint64_t length = 0;
++    if (!abstraction_storage_lend2_received_loan_mapped(&entry->received, role, &region, &length) || length > SIZE_MAX) {
++        throw std::runtime_error(std::string("the model loan carries no mapped ") + role + " part");
++    }
++    *data = region;
++    *size = (size_t) length;
++}
++
++std::vector<llama_oa_device_part> llama_oa_loan_device_parts(const std::string & name, const char * role) {
++    if (oa_view_named(name)) {
++        return {};
++    }
++    const void * data = nullptr;
++    size_t size = 0;
++    // Receives the loan once, as the mapping read does, and refuses alike.
++    llama_oa_loan_part(name, role, &data, &size);
++    int64_t handle = 0;
++    oa_loan_handle(name, &handle);
++    std::lock_guard<std::mutex> lock(oa_loan_mutex());
++    const auto * doc = oa_loans()[handle]->received.document;
++    const size_t n = std::strlen(role);
++    std::vector<llama_oa_device_part> parts;
++    for (size_t i = 0; i < doc->parts_count; i++) {
++        const auto & p = doc->parts[i];
++        const bool promised = p.delivery == ABSTRACTION_STORAGE_LEND2_DELIVERY_PROMISE;
++        if ((p.delivery != ABSTRACTION_STORAGE_LEND2_DELIVERY_DEVICE && !promised) || !p.has_device ||
++                p.device != ABSTRACTION_STORAGE_LEND2_DEVICE_HANDLE_VK_NT ||
++                p.role.length != n || std::memcmp(p.role.data, role, n) != 0) {
++            continue;
++        }
++        if ((uint64_t) p.offset > SIZE_MAX || (uint64_t) p.length > SIZE_MAX) {
++            continue;
++        }
++        parts.push_back({ (void *) (intptr_t) p.handle, (size_t) p.offset, (size_t) p.length, promised });
++    }
++    return parts;
++}
++
++void llama_oa_loan_wait(const std::string & name, const char * role) {
++    int64_t handle = 0;
++    oa_loan_entry * entry = nullptr;
++    if (!oa_view_named(name) && oa_loan_handle(name, &handle)) {
++        std::lock_guard<std::mutex> lock(oa_loan_mutex());
++        const auto it = oa_loans().find(handle);
++        if (it != oa_loans().end() && it->second != nullptr && it->second->refusal.empty()) {
++            entry = it->second;
++        }
++    }
++    // A loan lives until the process exits; the entry outlives the wait.
++    int rc = -1;
++    const int64_t t0 = ggml_time_us();
++    if (entry != nullptr) {
++        std::lock_guard<std::mutex> lock(entry->wait);
++        // The generated reader answers 1 at once for a part already waited on.
++        rc = abstraction_storage_lend2_received_loan_wait_part(&entry->received, role);
++    }
++    if (rc == 1) {
++        LLAMA_LOG_INFO("%s: the %s part is in place after %.1f ms\n", __func__, role, (ggml_time_us() - t0) / 1000.0);
++        return;
++    }
++    // A part that never arrives, or a promise with no received loan to wait
++    // on, would compute from memory still being filled. The logger may write
++    // from a thread that dies with the process.
++    std::fprintf(stderr, "%s: the %s part of %s will not be in place; exiting\n", __func__, role, name.c_str());
++    std::fflush(stderr);
++    std::_Exit(1);
++}
+diff --git a/src/llama-oa-loan.h b/src/llama-oa-loan.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9bad85007d0becaf69f88876a129f5529a44248f
+--- /dev/null
++++ b/src/llama-oa-loan.h
+@@ -0,0 +1,49 @@
++#pragma once
++
++// OpenAbstractions model loans (adopters/llamacpp in the OpenAbstractions
++// repository; storage CONTRACT.md STO-N4, provider kit KIT-MB7).
++//
++// OA's build of llama.cpp takes a model as `oa-loan:<N>`, where N is an
++// inherited read handle carrying one encoded storage Loan. The generated
++// receiver of loan.thrift reads the document, closes the handle, checks each
++// part against its handle and maps it read-only. The engine then loads the
++// `weights` part from that memory: it holds no path and no file handle.
++
++#include <cstddef>
++#include <string>
++#include <vector>
++
++// llama_oa_loan_named is true when name is an oa-loan argument, or an
++// oa-view name llama_oa_view_set registered.
++bool llama_oa_loan_named(const std::string & name);
++
++// llama_oa_loan_part answers the read-only region of role in the loan name
++// names. The loan is received once per process, on its first use, and stays
++// mapped until the process exits; its lease ends with the process. A refused
++// loan, a malformed name and a loan with no such role throw
++// std::runtime_error naming the refusal word.
++void llama_oa_loan_part(const std::string & name, const char * role, const void ** data, size_t * size);
++
++// One exported device allocation a loan lends for a role (STO-N7): it holds
++// bytes offset..offset+length of the role's object from its own byte 0.
++// handle is the allocation's opaque NT handle in this process.
++struct llama_oa_device_part {
++    void * handle;
++    size_t offset;
++    size_t length;
++    // promised: the lender is still filling the allocation and says when on
++    // the part's ready pipe; llama_oa_loan_wait waits for that.
++    bool   promised;
++};
++
++// llama_oa_loan_device_parts answers the vk_nt device parts the loan name
++// names lends for role, in ascending offset (the generated receiver checked
++// their order and bounds). A loan with none answers an empty list.
++std::vector<llama_oa_device_part> llama_oa_loan_device_parts(const std::string & name, const char * role);
++
++// llama_oa_loan_wait returns once every promised part of role in the loan
++// name names holds its bytes. When the lender ends the loan first, or its
++// ready pipe cannot be read, it writes one line to stderr and ends the
++// process: the bytes will never come. It sets no timer of its own; the
++// lender's exit ends the pipe.
++void llama_oa_loan_wait(const std::string & name, const char * role);

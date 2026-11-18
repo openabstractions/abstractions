@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 // package; a real view passes.
 func TestVirtualizedProfileRefusesWithExitThree(t *testing.T) {
 	real := func() (bootstrap.ProfileView, error) { return bootstrap.ProfileView{}, nil }
-	if err := refuseVirtualizedProfile("serve runtime", real); err != nil {
+	if err := oasetup.RefuseVirtualizedProfile("serve runtime", real); err != nil {
 		t.Fatalf("real view refused: %v", err)
 	}
 	for name, probe := range map[string]func() (bootstrap.ProfileView, error){
@@ -22,9 +23,9 @@ func TestVirtualizedProfileRefusesWithExitThree(t *testing.T) {
 		},
 		"unknown": func() (bootstrap.ProfileView, error) { return bootstrap.ProfileView{}, errors.New("probe failed") },
 	} {
-		err := refuseVirtualizedProfile("serve runtime", probe)
-		var exit *exitError
-		if !errors.As(err, &exit) || exit.code != exitVirtualizedProfile || !strings.Contains(err.Error(), wrongRuntimeFirstLine) {
+		err := oasetup.RefuseVirtualizedProfile("serve runtime", probe)
+		var exit *oasetup.ExitError
+		if !errors.As(err, &exit) || exit.Code != oasetup.ExitVirtualizedProfile || !strings.Contains(err.Error(), oasetup.WrongRuntimeFirstLine) {
 			t.Fatalf("%s view: %v", name, err)
 		}
 		if name == "virtualized" && !strings.Contains(err.Error(), "Claude_pzs8sxrjxfjjc") {
@@ -42,8 +43,8 @@ func TestServeRuntimeRefusesAVirtualizedDefaultState(t *testing.T) {
 		t.Skipf("profile view %s %v: not inside a packaged app", view, err)
 	}
 	err = serveRuntime([]string{})
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitVirtualizedProfile || !strings.Contains(err.Error(), view.Family) {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitVirtualizedProfile || !strings.Contains(err.Error(), view.Family) {
 		t.Fatalf("serve runtime: %v", err)
 	}
 }
@@ -64,8 +65,8 @@ func TestDefaultStateWritersRefuseAVirtualizedView(t *testing.T) {
 		"credentials backend": func() error { return credentialsBackend(io.Discard, io.Discard, "file", "") },
 	} {
 		err := run()
-		var exit *exitError
-		if !errors.As(err, &exit) || exit.code != exitVirtualizedProfile {
+		var exit *oasetup.ExitError
+		if !errors.As(err, &exit) || exit.Code != oasetup.ExitVirtualizedProfile {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}

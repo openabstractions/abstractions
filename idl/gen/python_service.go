@@ -63,7 +63,7 @@ func validatePythonServices(s *Definition) error {
 	if len(s.Services) == 0 {
 		return nil
 	}
-	reserved := "bytes bytearray memoryview str int bool list dict set type len isinstance getattr hasattr super object Exception TypeError ValueError UnicodeError NotImplementedError Refusal DispatchError ServiceError dataclasses enum decode encode _refusal_rank _REFUSALS _member _micros_timestamp _wide_timestamp _esc _esc_byte _num _pad _strs _raw _rawmap _strmap _write_list _read_list _derive _Reader _StrEnum _closed_enum _open_enum _service_decode _service_request _service_exchange _service_response _service_encode _service_check _SERVICE_RECORDS _service_payload _service_reply _service_result _handler_failed _describe_endpoint serve_endpoint CallContext call_context _CALL _call_context _contextvars"
+	reserved := "bytes bytearray memoryview str int bool list dict set type len isinstance getattr hasattr super object Exception TypeError ValueError UnicodeError NotImplementedError Refusal DispatchError ServiceError dataclasses enum decode encode _refusal_rank _REFUSALS _member _micros_timestamp _wide_timestamp _esc _esc_byte _num _pad _strs _raw _rawmap _strmap _write_list _read_list _derive _Reader _StrEnum _closed_enum _open_enum _service_decode _service_request _service_exchange _service_timed _SERVICE_TIMED _SERVICE_CLIENT_MAX_FRAME _service_response _service_encode _service_check _SERVICE_RECORDS _service_payload _service_reply _service_result _handler_failed _describe_endpoint serve_endpoint CallContext call_context _CALL _call_context _contextvars"
 	used := map[string]string{}
 	for _, n := range strings.Fields(reserved) {
 		used[n] = "the generated module"
@@ -194,6 +194,10 @@ func pyService(b *strings.Builder, s *Definition) {
 		common = strings.Replace(common, "    if kind == \"string\":", "    if kind == \"binary\":\n        valid = type(value) is bytes\n    elif kind == \"string\":", 1)
 	}
 	b.WriteString(common)
+	if goHasCallWait(s) {
+		b.WriteString(pyCallWait)
+	}
+	pyListTypes(b, s)
 	if len(s.Services) > 1 {
 		fmt.Fprintf(b, `
 def service_name(frame):
@@ -241,6 +245,7 @@ def _session_description_arguments(description, contract):
 		for _, m := range svc.Methods {
 			pyClientMethod(b, s, svc, m)
 			pyObserve(b, s, svc, m)
+			pyList(b, s, svc, m)
 		}
 		pyCrashHook(b, s, svc)
 		pyDispatcher(b, s, svc)
@@ -419,7 +424,16 @@ func pyClientMethod(b *strings.Builder, s *Definition, svc Service, m Method) {
 		fmt.Fprintf(b, "        self._transport.write_frame(%s)\n        return None\n", request)
 		return
 	}
-	fmt.Fprintf(b, "        %s = _service_response(_service_exchange(%s, %q, %q, %s), %q, %q)\n        %s = _service_decode(%s, %s, 1)\n", payload, transport, svc.WireName, m.Name, arguments, svc.WireName, m.Name, result, pyReader(resultName(svc, m)), payload)
+	if f := callWaitField(m); f != nil {
+		transport = "_with_call_wait(" + transport + ", " + f.Ident("python") + ")"
+	}
+	if older, ok := olderMethod(svc, m); ok {
+		fmt.Fprintf(b, "        try:\n            %s = _service_response(_service_exchange(%s, %q, %q, %s), %q, %q)\n", payload, transport, svc.WireName, m.Name, arguments, svc.WireName, m.Name)
+		fmt.Fprintf(b, "        except ServiceError as _older:\n            if _older.code != \"unknown_method\":\n                raise\n            # An earlier receiver answers before it acts; it serves %s once.\n            return self.%s(%s)\n", older.Name, pyMethodName(older), olderArgs(m, older, func(f Field) string { return f.Ident("python") }))
+		fmt.Fprintf(b, "        %s = _service_decode(%s, %s, 1)\n", result, pyReader(resultName(svc, m)), payload)
+	} else {
+		fmt.Fprintf(b, "        %s = _service_response(_service_exchange(%s, %q, %q, %s), %q, %q)\n        %s = _service_decode(%s, %s, 1)\n", payload, transport, svc.WireName, m.Name, arguments, svc.WireName, m.Name, result, pyReader(resultName(svc, m)), payload)
+	}
 	if m.Result.Type == "void" {
 		b.WriteString("        return None\n")
 	} else {
@@ -427,6 +441,19 @@ func pyClientMethod(b *strings.Builder, s *Definition, svc Service, m Method) {
 		fmt.Fprintf(b, "        return %s.value\n", result)
 	}
 }
+
+// pyCallWait widens a transport's own time limit by the wait a call declares.
+const pyCallWait = `
+
+def _with_call_wait(transport, wait_ms):
+    # The transport with its own time limit widened by wait_ms, the time the
+    # receiver may hold this call's reply, when it offers with_call_wait as
+    # abstraction.ipc.FrameTransport does; any other transport is unchanged.
+    widen = getattr(transport, "with_call_wait", None)
+    if widen is None or type(wait_ms) is not int or wait_ms <= 0:
+        return transport
+    return widen(wait_ms)
+`
 
 const pyServiceCommon = `
 
@@ -474,16 +501,41 @@ def _service_request(service, method, arguments, timeout_ms=None):
     return frame
 
 
+# identity's ipc_client_max_frame: no client binding sends a larger request in
+# one frame, and a request in parts never carries timeout_ms.
+_SERVICE_CLIENT_MAX_FRAME = 2097152
+_SERVICE_TIMED = []
+
+
+def _service_timed():
+    """The bytes the encoder writes in place of a request's closing LF and }
+    when it carries timeout_ms, up to the value, and the closing bytes."""
+    if not _SERVICE_TIMED:
+        plain = _service_request("a.b/c@1", "M", b"{}")
+        timed = _service_request("a.b/c@1", "M", b"{}", timeout_ms=0)
+        # The encoder writes timeout_ms last; split its known final zero only.
+        if not (plain.endswith(b"\n}") and timed.startswith(plain[:-2]) and timed.endswith(b'"timeout_ms": 0\n}')):
+            raise Refusal("missing_field", 0)
+        _SERVICE_TIMED.extend((timed[len(plain) - 2:-3], timed[-2:]))
+    return _SERVICE_TIMED
+
+
 def _service_exchange(transport, service, method, arguments):
+    # One encoded request is the frame that is sent. A transport that reads
+    # timeout_ms gets its timed form only for a request that fits one frame.
     frame = _service_request(service, method, arguments)
     exchange = getattr(transport, "_exchange_frame_timed", None)
     if exchange is None:
         return transport.exchange_frame(frame)
-    timed = _service_request(service, method, arguments, timeout_ms=0)
-    # The encoder writes timeout_ms last. Split its known final zero only.
-    if not timed.endswith(b'"timeout_ms": 0\n}'):
+    insert, tail = _service_timed()
+    limit = getattr(transport, "max_frame", None)
+    if type(limit) is not int or not 0 < limit <= _SERVICE_CLIENT_MAX_FRAME:
+        limit = _SERVICE_CLIENT_MAX_FRAME
+    if len(frame) + len(insert) + 10 > limit:
+        return transport.exchange_frame(frame)
+    if not frame.endswith(tail):
         raise Refusal("missing_field", 0)
-    return exchange(frame, timed[:-3], timed[-2:])
+    return exchange(frame, frame[:-len(tail)] + insert, tail)
 
 
 def _service_check(kind, value, depth=0):

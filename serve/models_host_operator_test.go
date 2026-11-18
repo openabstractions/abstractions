@@ -149,10 +149,7 @@ func TestModelHostOperatorConfiguredDefaultJourney(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	calls, endCalls := testWaitContext(t, t.Context())
 	t.Cleanup(endCalls)
 	legacy, observed, err := providerDescribeEndpoint((listen.FrameClient{Endpoint: endpoint, MaxFrame: providerDescriptionFrameLimit, Server: &listen.ServerExpectation{Principal: principal, Program: program}}).WithContext(calls))
@@ -301,10 +298,7 @@ func TestModelHostOperatorUnsignedNativePersonKeep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	native := modelHostOperatorNative{listen.FrameClient{Endpoint: endpoint, MaxFrame: 1 << 20, Server: &listen.ServerExpectation{Principal: principal, Program: self}}}
 	// The writer reads its registrations within the test's wait deadline;
 	// each later edit carries its own call's deadline.

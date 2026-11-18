@@ -44,6 +44,7 @@ dataclass FitResult
   entries: list[FitEntry]
   pick: int | None
   smallest: int | None
+  pool_evidence: PoolEvidence | None
 enum LookupOutcome
   RESOLVED = 'resolved'
   INVALID = 'invalid'
@@ -102,6 +103,9 @@ class ModelResolverDispatcher
   describe_service_metadata()
   write_frame(frame)
   exchange_frame(frame, closed)
+enum PoolEvidence
+  MEASURED = 'measured'
+  ESTIMATED = 'estimated'
 const REGISTRY_OPERATIONS
 const RESOLVER_OPERATIONS
 dataclass RecipeFit
@@ -119,6 +123,7 @@ dataclass RecipeFitResult
   pool_bytes: int
   recipes: list[RecipeFit]
   pick: int | None
+  pool_evidence: PoolEvidence | None
 dataclass Ref
   registry: str
   repo: str

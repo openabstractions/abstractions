@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,10 +141,7 @@ func TestNativeChat3AcceptsBeforeProviderReady(t *testing.T) {
 	if err := identity.CanEver(listen.Program); err != nil {
 		t.Skipf("native listener program proof unavailable: %v", err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	process, err := identity.SelfProcess()
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +185,7 @@ func TestNativeChat3AcceptsBeforeProviderReady(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = provider.Close() })
 			options, _ := isolatedRuntime(t)
-			server, err := inferenceservice.ListenForPlacement(options.endpoint, provider, inference.ExecutionLocal)
+			server, err := inferenceservice.ListenForPlacement(options.endpoint, provider, inference.ExecutionThisComputer)
 			if err != nil {
 				t.Fatal(err)
 			}

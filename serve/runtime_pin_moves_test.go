@@ -9,8 +9,10 @@ import (
 
 // The runtime's own start makes a moved image pin wake message progress.
 func TestRuntimeStartWakesMessagesOnAPinMove(t *testing.T) {
+	skipWithoutScreenSession(t)
 	options, _ := isolatedRuntime(t)
 	policy, err := composeRights(options)
+	closeRightsAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

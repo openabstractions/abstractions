@@ -49,10 +49,6 @@ func TestProgramThroughJunctionToToolsFolderIsNotOwn(t *testing.T) {
 	if got := titler.name(linked); got == oaProductTitle {
 		t.Errorf("%s reads %q", linked, got)
 	}
-	records := &applicationRequestRecords{publisher: func(string) string { return "Publisher: not verified." }}
-	if got := records.ownApplicationPublisher(linked); got != "Publisher: not verified." {
-		t.Errorf("%s lost its Publisher line: %q", linked, got)
-	}
 	if oaPanelProgram(filepath.Join(link, "Abstraction Panel.exe")) {
 		t.Error("a Panel through a junction reads as this Panel")
 	}

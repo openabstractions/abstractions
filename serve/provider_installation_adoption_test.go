@@ -17,6 +17,11 @@ func TestInstallationPassRegistersAfterHostAdoption(t *testing.T) {
 	_, directory, program, dir := newStandingInstallation(t)
 	providers := directory.hostBindingOwner.Load()
 	bindings := providers.hostBindings
+	// A pass the fixture's start requested holds the adoption lock and takes
+	// the binding state's lock; it ends before the test holds that lock.
+	if err := providers.installationDiscovery.Load().RequestAndWait(); err != nil {
+		t.Fatal(err)
+	}
 	// The startup adoption owns the binding state's lock while it holds the
 	// writers, and no refresh publishes a view meanwhile.
 	bindings.mu.Lock()

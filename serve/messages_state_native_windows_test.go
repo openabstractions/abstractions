@@ -182,10 +182,7 @@ func TestMessagesNativeWithdrawalExactOwnerReplayAndConflict(t *testing.T) {
 	if got, err := sibling.Send(siblingInstance, "sibling", withdraw); err != nil || got.Outcome != msg.OutcomeForbidden {
 		t.Fatal("sibling context withdrew source question", got, err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

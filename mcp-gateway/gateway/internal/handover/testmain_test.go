@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain runs the relay's tests with every per-user folder inside a

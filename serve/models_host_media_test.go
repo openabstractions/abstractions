@@ -29,7 +29,7 @@ func declarationsNamed(t *testing.T, w *waiting, registry *wire.RegistryClient) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return existingDeclaration(list, modelHostName), existingDeclaration(list, pytorchName)
+	return existingDeclaration(list, modelHostName), existingDeclaration(list, pytorchTestName)
 }
 
 // A configuration that cannot run is a flag mistake before anything is
@@ -48,8 +48,8 @@ func TestModelsHostRefusesAnIncompleteMediaEngine(t *testing.T) {
 		{[]string{"--image-model", "flux2-klein-4b", "--torch-python", filepath.Join(os.TempDir(), "python.exe"),
 			"--video-model", "fastwan2.2-ti2v-5b", "--video-engine", filepath.Join(os.TempDir(), "sd-server.exe")}, "moved to OpenAbstractions for Diffusers Image: run `pytorchd declare --help`"},
 		{[]string{"--video-kind", "torch", "--video-model", "hummingbird-xt-i2v"}, "moved to OpenAbstractions for Diffusers Image: run `pytorchd declare --help`"},
-		{[]string{"--video-model", "fastwan2.2-ti2v-5b"}, "--video-engine names the sd-server"},
-		{[]string{"--video-kind", "cuda"}, "--video-kind is sdcpp"},
+		{[]string{"--video-model", "fastwan2.2-ti2v-5b"}, "--video-engine names the video engine"},
+		{[]string{"--video-kind", "Two Words"}, "--video-kind is one lowercase word"},
 		{[]string{"--image-model", "flux2-klein-4b", "--pytorch-program", "pytorchd"}, "moved to OpenAbstractions for Diffusers Image: run `pytorchd declare --help`"},
 	} {
 		var output, diagnostics bytes.Buffer
@@ -101,10 +101,7 @@ func TestModelsHostRefusedReplacementKeepsTheDeclaration(t *testing.T) {
 	existing := existingHostDeclaration(list)
 	// The registry refuses a declaration of the program asking for it
 	// (program:self): this test executable.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	settings := hostSettings{program: self, endpoint: "modelhost-video", resource: "leases",
 		media: hostMedia{videoModel: "fastwan2.2-ti2v-5b", videoEngine: program}}
 	err = declareHost(w, pinnedModelHostEditor(t, w, options), list, settings, nil, "models host", &bytes.Buffer{}, false, "serving")
@@ -265,7 +262,7 @@ func TestEngineLife1676LastManagedModelKeepsOtherServices(t *testing.T) {
 				host.Resources = append(host.Resources, "profile:speech")
 				host.Models = append(host.Models, "speech:kept")
 			}
-			torch := wire.Declaration{Name: pytorchName, Program: filepath.Join(t.TempDir(), "provider.exe"), Endpoint: "torch",
+			torch := wire.Declaration{Name: pytorchTestName, Program: filepath.Join(t.TempDir(), "provider.exe"), Endpoint: "torch",
 				Arguments: []string{"serve"}, Contracts: []string{inference.SpeechContract},
 				Resources: []string{"profile:speech", "card:3"}, Models: []string{"speech:torch-kept"},
 				Activation: wire.ActivationAttach, Transport: wire.DeclarationTransportNative, Role: wire.DeclarationRoleProvider}

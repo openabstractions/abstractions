@@ -7,8 +7,7 @@ import (
 	download "github.com/openabstractions/abstraction-download/go"
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	"github.com/openabstractions/abstraction-download/go/archive"
-	modelservice "github.com/openabstractions/abstraction-model/go/service"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+	router "github.com/openabstractions/abstraction-router/go"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -23,15 +22,16 @@ type chosenOfferKeeps struct {
 
 func compiledArchiveModelPins() map[string]bool {
 	pins := make(map[string]bool)
-	for _, pin := range modelservice.CatalogModelDigests() {
-		pins[pin] = true
-	}
-	for _, set := range modelhost.ModelSets {
-		for _, file := range set.Files {
-			pins["sha256:"+file.SHA256] = true
-			if source, ok := modelhost.Derived(file); ok {
-				pins["sha256:"+source.SHA256] = true
+	for _, entry := range engineCatalog {
+		for _, offer := range entry.Offers {
+			for _, file := range offer.Files {
+				pins[file.Artifact.Digest] = true
 			}
+		}
+	}
+	for _, offer := range product.DefaultPackageOffers(router.ProfileVideo) {
+		for _, file := range offer.Files {
+			pins[file.Artifact.Digest] = true
 		}
 	}
 	for id := range product.EngineInstallers() {

@@ -61,6 +61,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait Models
   type Error
   fn list(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<ModelList, Self::Error>
@@ -68,7 +72,10 @@ pub trait Models
 pub struct ModelsClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_pages(&self, version: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ModelListObservation,CallError<T::Error>>> + '_
+  pub fn observe_pages(&self, version: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ModelListObservation,ListError<CallError<T::Error>,ModelListObservation>>> + '_
+  pub fn list_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<ServedModel>, ListError<CallError<T::Error>, ModelList>>
 pub fn encode_served_model_document(v: &ServedModel) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_served_model_document(data: &[u8]) -> ::std::result::Result<ServedModel, Refusal>
 pub fn encode_model_list_document(v: &ModelList) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>

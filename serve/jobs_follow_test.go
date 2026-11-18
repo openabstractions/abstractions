@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +11,6 @@ import (
 
 	"context"
 	"errors"
-	"github.com/openabstractions/abstraction-facade/go/client"
 	"testing"
 	"time"
 
@@ -125,8 +125,8 @@ func TestFollowRestartsOnGapAndRefusesUnsupported(t *testing.T) {
 	}
 	f = &scriptedFollower{pages: []api.WorkObservation{{Outcome: api.WorkObservationOutcomeUnsupported, Mechanism: api.WorkObservationMechanismPolled}}}
 	_, err = follow(testWaiting(t.Context()), "jobs wait", f, api.RequestIdentity{Key: "k", HistoryEpoch: "e"}, nil)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitRefusedCall || len(f.reads) != 1 {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitRefusedCall || len(f.reads) != 1 {
 		t.Fatal(err, f.reads)
 	}
 }
@@ -144,8 +144,8 @@ func TestFollowEndsWhenTheBudgetEnds(t *testing.T) {
 		return page, err
 	})
 	_, err := follow(w, "jobs wait", follower, api.RequestIdentity{Key: "k", HistoryEpoch: "e"}, nil)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitWaiting || len(f.reads) != 1 {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitWaiting || len(f.reads) != 1 {
 		t.Fatal(err, f.reads)
 	}
 }
@@ -164,14 +164,14 @@ func (f followerFunc) FollowWork(ctx context.Context, id api.RequestIdentity, af
 // after the download starts is in flight when the runtime stops, so its
 // connection closes under it; the runtime then starts again.
 type restartingFollower struct {
-	jobs    *client.JobsClient
+	jobs    operationsFollower
 	started <-chan struct{}
 	restart func()
 	done    bool
 }
 
 func (f *restartingFollower) read(ctx context.Context, id api.RequestIdentity, after string, waitMS int64,
-	call func(*client.JobsClient, context.Context, api.RequestIdentity, string, int64) (api.WorkObservation, error)) (api.WorkObservation, error) {
+	call func(operationsFollower, context.Context, api.RequestIdentity, string, int64) (api.WorkObservation, error)) (api.WorkObservation, error) {
 	if f.done || after == "" {
 		return call(f.jobs, ctx, id, after, waitMS)
 	}
@@ -196,11 +196,11 @@ func (f *restartingFollower) read(ctx context.Context, id api.RequestIdentity, a
 }
 
 func (f *restartingFollower) FollowJob(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
-	return f.read(ctx, id, after, waitMS, (*client.JobsClient).FollowJob)
+	return f.read(ctx, id, after, waitMS, operationsFollower.FollowJob)
 }
 
 func (f *restartingFollower) FollowWork(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
-	return f.read(ctx, id, after, waitMS, (*client.JobsClient).FollowWork)
+	return f.read(ctx, id, after, waitMS, operationsFollower.FollowWork)
 }
 
 // A wait that loses its connection mid-download, through the real runtime
@@ -233,16 +233,16 @@ func TestJobsWaitOutlivesALostConnection(t *testing.T) {
 	jobs := groupJobs(t, options.endpoint)
 	ctx, cancel := context.WithDeadline(t.Context(), testWaitDeadline(t))
 	defer cancel()
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
 	member := downloadMember(t, window.HistoryEpoch, "follow/model", origin.URL+"/model", body)
-	accepted, err := jobs.Submit(ctx, member.Submission)
+	accepted, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).Submit(member.Submission)
 	if err != nil || accepted.Outcome != api.AcceptanceOutcomeAccepted {
 		t.Fatalf("submit: %+v %v", accepted, err)
 	}
-	follower := &restartingFollower{jobs: jobs, started: started, restart: func() {
+	follower := &restartingFollower{jobs: operationsFollower{jobs}, started: started, restart: func() {
 		stop()
 		stop = startGroupRuntime(t, options)
 	}}

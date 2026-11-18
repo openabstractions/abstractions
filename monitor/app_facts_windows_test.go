@@ -45,14 +45,14 @@ type factsInference struct {
 	hosts   []iclient.HostState
 }
 
-func (f factsInference) Audit(_ context.Context, cursor, _ int64) (iclient.AuditPage, error) {
+func (f factsInference) Audit(cursor, _ int64) (iclient.AuditPage, error) {
 	if cursor != 0 {
 		return iclient.AuditPage{}, errors.New("one page only")
 	}
 	return iclient.AuditPage{Outcome: iclient.AuditOutcomePage, Entries: f.entries, Next: int64(len(f.entries)), AtEnd: true}, nil
 }
 
-func (f factsInference) Hosts(context.Context) (iclient.HostList, error) {
+func (f factsInference) Hosts() (iclient.HostList, error) {
 	return iclient.HostList{Outcome: iclient.ListOutcomePage, Hosts: f.hosts}, nil
 }
 

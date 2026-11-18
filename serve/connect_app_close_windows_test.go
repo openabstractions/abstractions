@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -20,7 +21,7 @@ func TestCloseWaitsForTurnOnSettingsWrite(t *testing.T) {
 	}
 	host := closableHost(&applicationsHost{directory: run.d, v3: &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}})
 	allow := func() error { return nil }
-	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
+	run.d.operator = func(program string) bool { return oasetup.SamePrograms(program, run.f.panel.Program) }
 	removed := run.d.removeForPerson(run.ctx, run.f.panel, applications.ChangeRequest{Application: "comfyui", ExpectedRevision: entry.Revision}, allow)
 	if removed.Outcome != applications.OutcomeApplied {
 		t.Fatalf("turn off: %+v", removed)

@@ -58,7 +58,7 @@ const views = [
  remote:[{Host:'lab/openrouter',Domain:'lab',Hosted:true,Wire:'openai-compatible',DeclaredBy:'operator',Profiles:['chat'],Up:true,Why:''}]},
  {hosts:{Outcome:'forbidden', Hosts:[]}, providers:{Outcome:'page', Declarations:[]}, remote:[], remote_error:'router not resolved: forbidden', paired:true},
 ];
-// The model inventory is the Models page's On this computer
+// The model inventory is the Models page's On this PC
 // (models_library.go); Providers keeps servers, providers and remotes.
 assert(!go.includes('Model inventory') && !go.includes('id="models"'), 'one place for models: the Models page');
 // read() now also runs once, unclicked, as soon as the page's own script
@@ -114,7 +114,7 @@ async function chooserSnapshots() {
  assert.strictEqual(get('host-wire').value,'openai-compatible','no local kind known: a hosted API');
  const settle=()=>new Promise(r=>setTimeout(r,0));
  await settle();await settle();
- assert(get('hosts').children[0].parts.c2.textContent.includes('Name clash with a paired computer'),'the arriving host reading exposes the clash without a click');
+ assert(get('hosts').children[0].parts.c2.textContent.includes('Name clash with a paired PC'),'the arriving host reading exposes the clash without a click');
  hostReply={...hostReply,Hosts:hostReply.Hosts.map(h=>({...h,Why:'unreachable'}))};await c.serversRefresh.hosts();
  assert(!get('hosts').children[0].parts.c2.textContent.includes('Name clash'),'a new reading clears the resolved clash');
  const names=()=>get('host-name-select').children.map(n=>n.value);
@@ -215,9 +215,9 @@ async function registryFollows() {
  const rowText = r => { const t = r.children[0]; return [t.children[0].textContent, t.children[1].textContent] };
  const providerRows = element('providers').children[0].children;
  const firstProvider = lastView.providers.Declarations[0];
- assert.deepStrictEqual(rowText(providerRows[0]), ['local-stores', 'storage inventory source · Not started']);
+ assert.deepStrictEqual(rowText(providerRows[0]), ['local-stores', 'Storage inventory source · Not started']);
  assert(providerRows[0].children[0].children[0].title.includes('abstraction.storage/inventory-source@1'), 'the contract id sits on the title, never the visible text');
- const providerDetails = providerRows[0].children[0].children[2];
+ const providerDetails = providerRows[0].children[providerRows[0].children.length - 1];
  assert.equal(providerDetails.children[0].textContent, 'Technical details');
  assert.strictEqual(providerDetails.children[0].className, 'oa-row-caption');
  assert.strictEqual(providerDetails.children[0].children[0].className, 'oa-row-chevron');
@@ -235,24 +235,24 @@ async function registryFollows() {
  ];
  for (const [Readiness, Why, caption] of knownStates) {
   const row = context.providersTable([{...firstProvider, Readiness, Why}], 'observed').children[0];
-  assert.equal(rowText(row)[1], 'storage inventory source · ' + caption);
+  assert.equal(rowText(row)[1], 'Storage inventory source · ' + caption);
   if(caption==='Turned off')assert.strictEqual(row.children[1].children[0].textContent,'Turn on');
  }
  const off = {...firstProvider, Readiness:'disabled', Why:'registration:disabled'};
  const noRevision = context.providersTable([off], '').children[0];
  assert.match(rowText(noRevision)[1], /Turned off\. The current registration could not be confirmed/);
- assert.strictEqual(noRevision.children.length, 1, 'a stale page cannot turn anything on or remove it');
+ assert.strictEqual(Array.from(noRevision.children).filter(c => c.className === 'oa-row-control').length, 0, 'a stale page cannot turn anything on or remove it');
  const nonlocal = context.providersTable([{...off, Role:'remote'}], 'observed').children[0];
  assert.match(rowText(nonlocal)[1], /Turned off\. This page can turn on local engines only/);
- assert.strictEqual(nonlocal.children.length, 1, 'a remote row does not get a local authority action');
+ assert.strictEqual(Array.from(nonlocal.children).filter(c => c.className === 'oa-row-control').length, 0, 'a remote row does not get a local authority action');
  const preparing = context.providersTable([{...firstProvider, Readiness:'not_ready', Why:'registration:preparing',
    Declaration:{...firstProvider.Declaration, Program:'', Contracts:[]}}], 'observed').children[0];
  assert.deepStrictEqual(rowText(preparing), ['local-stores', 'Preparing']);
- assert.strictEqual(preparing.children.length, 1, 'discovery controls the preparing row');
+ assert.strictEqual(Array.from(preparing.children).filter(c => c.className === 'oa-row-control').length, 0, 'discovery controls the preparing row');
  assert.strictEqual(providerRows[0].children[1].children[0].textContent,'Remove','provider registration exposes a removal action');
- assert.deepStrictEqual(rowText(providerRows[1]), ['lab', 'Remote runtime: inference chat, router · Ready']);
+ assert.deepStrictEqual(rowText(providerRows[1]), ['lab', 'Remote runtime: Chat, Router · Ready']);
  assert.deepStrictEqual(rowText(providerRows[2]), ['ollama-engine', 'Model server (ollama) · Ready']);
- assert.strictEqual(providerRows[2].children.length, 1, 'a row with no action has no empty action cell');
+ assert.strictEqual(Array.from(providerRows[2].children).filter(c => c.className === 'oa-row-control').length, 0, 'a row with no action has no empty action cell');
  for (const r of providerRows) for (const word of ['attach', 'profile:', 'operator', 'managed process']) assert(!rowText(r).join(' ').includes(word), word + ' is not page text');
  assert.deepStrictEqual(rowText(element('remote').children[0]), ['lab/openrouter', 'lab · hosted: openai-compatible · chat · Up']);
  // The first select writes what the second does and changes nothing.
@@ -302,6 +302,17 @@ async function registryFollows() {
   await settle();
   assert.deepStrictEqual(registrationPayload,{edit:'turn_on',revision:'observed-off',name:off.Declaration.Name});
   assert.strictEqual(element('provider-edit-status').textContent,'Turned on.');
+ }
+ {
+  // A provider that is on has Turn off beside its Remove; two selects send
+  // the person's Turn off.
+  const row = context.providersTable([firstProvider], 'observed-on').children[0];
+  const off = row.children[1].children[1];
+  assert.strictEqual(off.textContent, 'Turn off');
+  views.unshift(JSON.parse(JSON.stringify(lastView)));
+  off.onclick(); off.onclick(); await settle(); await settle();
+  assert.deepStrictEqual(registrationPayload,{edit:'turn_off',revision:'observed-on',name:firstProvider.Declaration.Name});
+  assert.strictEqual(element('provider-edit-status').textContent,'Turned off.');
  }
  // Remote runtimes (a raw backend string that happens to share the word
  // "forbidden") refuses; Providers succeeds (an empty page). The refusal

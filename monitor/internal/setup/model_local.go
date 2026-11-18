@@ -13,7 +13,7 @@ import (
 // through ModelHost.
 
 // StepLocal is an inventory object that holds a plan's pinned file, byte for
-// byte, on this computer.
+// byte, on this PC.
 type StepLocal struct {
 	Store  string `json:"store"`
 	Object string `json:"object"`

@@ -38,6 +38,10 @@ var coreTools = map[string]bool{
 	ToolApplicationsDescribe:     true,
 	ToolToolsMore:                true,
 	ToolToolsCall:                true,
+	// A turn started for an action approval may call only these two, so
+	// they are listed from the start.
+	"oa_asks_list_action_approvals":  true,
+	"oa_asks_answer_action_approval": true,
 }
 
 // CoreCatalogueCeiling is the most bytes the core's catalogue JSON may hold:

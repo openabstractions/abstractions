@@ -9,7 +9,7 @@ const go = fs.readFileSync(__dirname + '/storage_page.go', 'utf8');
 const script = go.split('<script>')[1].split('</script>')[0];
 {
  const markup = go.slice(go.indexOf('var storagePage')).split('<script>')[0];
- assert(markup.includes(`"Space apps and models use on this device."`), 'the page caption');
+ assert(markup.includes(`"Space apps and models use on this PC."`), 'the page caption');
  assert(!/Refresh/.test(markup), 'no Refresh button');
  assert(markup.includes('<option value="">Off</option>'), 'the per-app limit starts at Off');
 }

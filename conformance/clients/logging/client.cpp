@@ -1,4 +1,5 @@
-#include <abstraction/logging/client.hpp>
+#include <abstraction/ipc/frame.hpp>
+#include <abstraction/logging/rec.h>
 #include <cstdlib>
 #include <iostream>
 
@@ -23,7 +24,8 @@ int main(int argc, char** argv) {
     // endpoint its runner hands it. The separate facade fixture proves runtime
     // resolution.
     const char* endpoint = std::getenv("ABSTRACTION_LOG_ENDPOINT");
-    auto client = abstraction::logging::Logger(endpoint ? endpoint : "");
+    abstraction::ipc::FrameTransport transport(endpoint ? endpoint : "", 2000, abstraction::ipc::kDefaultMaxFrame);
+    abstraction::logging::SinkClient<abstraction::ipc::FrameTransport> client(transport);
     const std::string mode = argv[1];
     if (mode == "write") {
         client.write(record_of("from cpp\nsecond line \xE2\x98\x83", {{"language", "cpp"}, {"empty", ""}}));

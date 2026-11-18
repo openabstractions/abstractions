@@ -44,7 +44,7 @@ func TestIsolatedRuntimeConfigObserverDeliversASnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve abstraction.config/observer@1: %v", err)
 	}
-	snapshot, err := observer.ObserveContext(ctx, wire.RunOverrides{}, "", 0)
+	snapshot, err := observer.WithContext(ctx).Observe(wire.RunOverrides{}, "", 0)
 	if err != nil || snapshot.Outcome.String() != "snapshot" || snapshot.Snapshot == nil {
 		t.Fatalf("observe: %+v %v", snapshot, err)
 	}

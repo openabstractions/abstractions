@@ -154,6 +154,7 @@ func jsService(b *strings.Builder, s *Definition) {
   else if (kind === "json")`, 1)
 	}
 	b.WriteString(common)
+	jsListTypes(b, s)
 	b.WriteString("\nconst _serviceRecords = Object.create(null);\n")
 	for _, st := range s.Structs {
 		fmt.Fprintf(b, "_serviceRecords[%q] = [", st.Name)
@@ -171,19 +172,44 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
 `)
 	if hasReplies(s) {
 		b.WriteString(`
-// The frame is encoded once. Its arguments were checked before encoding;
-// the receiver decodes them.
+// identity's ipc_client_max_frame: no client binding sends a larger request in
+// one frame, and a request in parts never carries timeout_ms.
+const _serviceClientMaxFrame = 2097152;
+let _serviceTimed;
+// The bytes the depth-zero writer puts in place of a request's closing LF and }
+// when it carries timeout_ms, up to the value, and the closing bytes. The
+// writer puts timeout_ms last and ends it with 0, LF, and }.
+function _serviceTimedParts() {
+  if (_serviceTimed === undefined) {
+    const empty = new TextEncoder().encode("{}");
+    const plain = _serviceRequest("a.b/c@1", "M", empty);
+    const timed = _serviceRequest("a.b/c@1", "M", empty, 0n);
+    const cut = plain.length - 2, at = timed.length - 3;
+    let same = cut >= 0 && plain[cut] === 0x0a && plain[cut+1] === 0x7d &&
+      timed[at] === 0x30 && timed[at+1] === 0x0a && timed[at+2] === 0x7d;
+    for (let i = 0; same && i < cut; i++) same = plain[i] === timed[i];
+    if (!same) throw new Refusal("malformed", Math.max(0,at));
+    _serviceTimed = [timed.slice(cut, at), timed.slice(at+1)];
+  }
+  return _serviceTimed;
+}
+// The frame is encoded once and is the frame that is sent. Its arguments were
+// checked before encoding; the receiver decodes them. A transport that reads
+// timeout_ms gets the timed form only for a request that fits one frame.
 function _serviceExchange(transport, service, method, argumentsBytes) {
   const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
-  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  // The generated depth-zero writer ends its last member with 0, LF, and }.
-  const at = timed.length - 3;
-  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
-    throw new Refusal("malformed", Math.max(0,at));
-  }
-  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+  const [insert, tail] = _serviceTimedParts();
+  const max = transport.maxFrame;
+  const limit = Number.isInteger(max) && max > 0 && max <= _serviceClientMaxFrame ? max : _serviceClientMaxFrame;
+  if (frame.length + insert.length + 10 > limit) return transport.exchangeFrame(frame);
+  const cut = frame.length - tail.length;
+  if (cut < 0 || frame[cut] !== tail[0] || frame[cut+1] !== tail[1]) throw new Refusal("malformed", Math.max(0,cut));
+  const head = new Uint8Array(cut + insert.length);
+  head.set(frame.subarray(0,cut));
+  head.set(insert, cut);
+  return timedExchange.call(transport, frame, head, tail);
 }
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
@@ -199,6 +225,17 @@ function _serviceResponse(frame, service, method) {
 }
 `)
 	}
+	if goHasCallWait(s) {
+		b.WriteString(`
+// The transport with its own time limit widened by waitMs, the time the
+// receiver may hold this call's reply, when it offers withCallWait as a facade
+// Binding does; any other transport is unchanged.
+function _withCallWait(transport, waitMs) {
+  const widen = transport?.withCallWait;
+  return typeof widen === "function" && waitMs > 0 ? widen.call(transport, waitMs) : transport;
+}
+`)
+	}
 	if hasServiceExtension(s) {
 		b.WriteString(`
 function _sessionDescriptionArguments(description, contract) {
@@ -210,7 +247,7 @@ function _sessionDescriptionArguments(description, contract) {
 `)
 	}
 	for _, svc := range s.Services {
-		fmt.Fprintf(b, "\nexport class %sClient {\n  constructor(transport) { this._transport = transport; }\n", pascalCase(svc.Name))
+		fmt.Fprintf(b, "\nexport class %sClient {\n  constructor(transport) { this._transport = transport; }\n  /** The frame transport the client calls through, the one its constructor received. */\n  get transport() { return this._transport; }\n", pascalCase(svc.Name))
 		if svcHasExtension(svc) {
 			fmt.Fprintf(b, "  #describedArguments = new Set();\n  #describedTransport;\n  /** Use the Describe result of this retained session. */\n  withDescription(description) {\n    const transport = this._transport;\n    const client = new %sClient(transport);\n    client.#describedArguments = _sessionDescriptionArguments(description, %q);\n    client.#describedTransport = transport;\n    return client;\n  }\n", pascalCase(svc.Name), svc.WireName)
 		}
@@ -249,7 +286,14 @@ function _sessionDescriptionArguments(description, contract) {
 			if m.Oneway {
 				fmt.Fprintf(b, "    await this._transport.writeFrame(_serviceRequest(%q, %q, _payload));\n", svc.WireName, m.Name)
 			} else {
-				fmt.Fprintf(b, "    const _frame = await _serviceExchange(%s, %q, %q, _payload);\n    const _reply = _serviceResponse(_frame, %q, %q);\n    const _result = _serviceDecode(read%s, _reply, 1);\n", transport, svc.WireName, m.Name, svc.WireName, m.Name, jsStem(resultName(svc, m)))
+				if f := callWaitField(m); f != nil {
+					transport = "_withCallWait(" + transport + ", " + f.Ident("javascript") + ")"
+				}
+				if older, ok := olderMethod(svc, m); ok {
+					fmt.Fprintf(b, "    let _reply;\n    try {\n      _reply = _serviceResponse(await _serviceExchange(%s, %q, %q, _payload), %q, %q);\n    } catch (error) {\n      // An earlier receiver answers before it acts; it serves %s once.\n      if (error instanceof ServiceError && error.code === \"unknown_method\") return this.%s(%s);\n      throw error;\n    }\n    const _result = _serviceDecode(read%s, _reply, 1);\n", transport, svc.WireName, m.Name, svc.WireName, m.Name, older.Name, camelCase(older.Name), olderArgs(m, older, func(f Field) string { return f.Ident("javascript") }), jsStem(resultName(svc, m)))
+				} else {
+					fmt.Fprintf(b, "    const _frame = await _serviceExchange(%s, %q, %q, _payload);\n    const _reply = _serviceResponse(_frame, %q, %q);\n    const _result = _serviceDecode(read%s, _reply, 1);\n", transport, svc.WireName, m.Name, svc.WireName, m.Name, jsStem(resultName(svc, m)))
+				}
 				if m.Result.Type != "void" {
 					emitClientResultPostcondition(b, m, "javascript", "_result.value")
 					b.WriteString("    return _result.value;\n")
@@ -257,6 +301,7 @@ function _sessionDescriptionArguments(description, contract) {
 			}
 			b.WriteString("  }\n")
 			jsObserve(b, s, svc, m)
+			jsList(b, s, svc, m)
 		}
 		b.WriteString("}\n")
 		jsCrashHook(b, s, svc)

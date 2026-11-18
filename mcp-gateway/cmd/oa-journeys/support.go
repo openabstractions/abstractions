@@ -20,8 +20,16 @@ var (
 
 // freezeRuntime stops the isolated runtime this run started from answering
 // for d, then lets it continue: every call in flight waits, as on a machine
-// too busy to answer within a call's budget.
-func (e *env) freezeRuntime(d time.Duration) error {
+// too busy to answer within a call's budget. frozen closes once the runtime
+// is stopped, or when the freeze fails.
+func (e *env) freezeRuntime(d time.Duration, frozen chan<- struct{}) error {
+	signal := func() {
+		if frozen != nil {
+			close(frozen)
+			frozen = nil
+		}
+	}
+	defer signal()
 	if e.runtimeCmd == nil || e.runtimeCmd.Process == nil {
 		return fmt.Errorf("no runtime process")
 	}
@@ -34,6 +42,7 @@ func (e *env) freezeRuntime(d time.Duration) error {
 		return fmt.Errorf("NtSuspendProcess 0x%x", status)
 	}
 	e.logf("runtime frozen for %s", d)
+	signal()
 	time.Sleep(d)
 	if status, _, _ := resumeProcess.Call(uintptr(h)); status != 0 {
 		return fmt.Errorf("NtResumeProcess 0x%x", status)

@@ -36,10 +36,7 @@ func testGroupedProgramReplaceRetainsOwner(t *testing.T, consecutive, firstUncle
 	if firstUnclear {
 		registration1459Publish(t, run.d, "replace-role-witness", run.f.comfy.Program, "Fixture role", "operator", "")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	var candidates []shippedImageReviewCandidate
 	for _, name := range []string{"replace-target", "retained-sibling"} {
 		data := []byte("inert grouped provider fixture " + name)

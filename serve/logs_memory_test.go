@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -51,9 +50,7 @@ func (b *lockedBuffer) String() string {
 // them. configure adjusts the options before the runtime listens.
 func memoryRuntime(t *testing.T, ctx context.Context, configure func(*host.Options)) (host.Options, *logstore.FileSink, *rights.DecisionPolicy) {
 	t.Helper()
-	if runtime.GOOS == "darwin" && !overXPC() {
-		t.Skip("Program proof on macOS needs XPC (ruling 11)")
-	}
+	skipWithoutScreenSession(t)
 	root := t.TempDir()
 	sink, closeSink, err := runtimeLogSink(filepath.Join(root, "logging", "records.jsonl"))
 	if err != nil {
@@ -65,6 +62,7 @@ func memoryRuntime(t *testing.T, ctx context.Context, configure func(*host.Optio
 		t.Fatal(err)
 	}
 	policy, err := rights.LoadDecisionPolicyWithDefinitions(filepath.Join(root, "rights.json"), []string{host.LogHistoryAction}, catalog)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,10 +104,7 @@ func TestLogsShowInfoRecordsAtTheWarnDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	image := testProgram(t)
 	target := logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: identity.NormalizeSubjectProgram(image)}
 	if err := log.WithContext(ctx).Write(logRecord(int64(logstore.LevelInfo), "listed info "+id, nil)); err != nil {
 		t.Fatal(err)

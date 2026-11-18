@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"testing"
 	"time"
 
@@ -12,10 +13,10 @@ import (
 // forces the child, with a second left for the other services to close, and
 // both fit inside the service manager's stop wait.
 func TestTheJobDrainFitsTheSupervisorsShutdownWait(t *testing.T) {
-	if host.JobDrainBound+time.Second > runtimeShutdownWait {
-		t.Fatalf("the job drain (%s) leaves under a second of the supervisor's %s shutdown wait", host.JobDrainBound, runtimeShutdownWait)
+	if host.JobDrainBound+time.Second > oasetup.RuntimeShutdownWait {
+		t.Fatalf("the job drain (%s) leaves under a second of the supervisor's %s shutdown wait", host.JobDrainBound, oasetup.RuntimeShutdownWait)
 	}
-	if runtimeShutdownWait+runtimeForceWait > hostStopWait {
-		t.Fatalf("the child's shutdown (%s) and force (%s) waits exceed the service stop wait %s", runtimeShutdownWait, runtimeForceWait, hostStopWait)
+	if oasetup.RuntimeShutdownWait+oasetup.RuntimeForceWait > oasetup.HostStopWait {
+		t.Fatalf("the child's shutdown (%s) and force (%s) waits exceed the service stop wait %s", oasetup.RuntimeShutdownWait, oasetup.RuntimeForceWait, oasetup.HostStopWait)
 	}
 }

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	configservice "github.com/openabstractions/abstraction-config/go/service"
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-identity/go/budget"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/user"
@@ -32,7 +35,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	"github.com/openabstractions/abstraction-model/go/releasefiles"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
@@ -54,6 +56,15 @@ const (
 // the in-process decision point its resource services ask, the operator
 // programs that administer it, and the installation rules those programs hold.
 type runtimeRights struct {
+	// allowsWake asks the runtime to complete the recorded operator Allows
+	// again; nil without asks.
+	allowsWake func()
+	// allowsRemoved releases the waiting Allows of a removed program; nil
+	// without asks.
+	allowsRemoved func(name, program string) error
+	// allowsReady reports whether the registrations are read, so a
+	// completion judges the entries they hold; nil reads ready.
+	allowsReady func() bool
 	// pinMoves tells its followers when Rights moves an image pin.
 	pinMoves pinMoves
 	// keptWakes is the kept-wake record beside the rights file.
@@ -63,6 +74,20 @@ type runtimeRights struct {
 	// permits has run.
 	startupCarried     chan struct{}
 	startupCarriedOnce sync.Once
+	// messageThreads reads the chats one chat exchanged messages with; nil
+	// while messaging is not served.
+	messageThreads func(context.Context, string, messageChat) ([]messageThreadPeer, error)
+	// approvalWake charges telling application's chat of one action
+	// approval to that app's hourly start setting; false refuses the wake.
+	// nil wakes nobody.
+	approvalWake func(ctx context.Context, application, askingProgram string, wake approvalWakeRow) bool
+	// approvalAsked wakes the chats' message watches after an approval an
+	// agent may answer is recorded, so the told chat reads it.
+	approvalAsked func()
+	// serviceEvent puts a service's record into one chat's inbox: account,
+	// application and chat name the party, from the app whose act it is.
+	// nil puts none.
+	serviceEvent func(ctx context.Context, account, application, contextName, from string, e msg.ServiceEvent)
 	// fullTools lists removed senders whose full-tools rules are still to go.
 	fullTools *fullToolsRemovals
 	// fullToolsSenderRegistered reports whether a sender app is registered;
@@ -107,18 +132,26 @@ type runtimeRights struct {
 	adoptionReadPredecessor bool
 	adoptionResetHeld       bool
 	policyOutage            bool
-	policy                  *rights.DecisionPolicy
-	automaticReceipts       automaticPermissionReceipts
-	installedPredecessor    func(context.Context) (*predecessorProviderRoster, error)
-	path                    string
-	marker                  string
-	owner                   string
-	kind                    string
-	endpoint                string
-	operators               []string
-	operatorsSettled        sync.Once
-	panels                  panelRoster
-	applications            *applicationDirectory
+	// unreadYet is why the decision state could not be read yet at this
+	// start, or nil: the run follows a state that reads later and starts again
+	// when it reads (followHeldStores, exit 7). A damaged state leaves it nil.
+	unreadYet            error
+	policy               *rights.DecisionPolicy
+	automaticReceipts    automaticPermissionReceipts
+	installedPredecessor func(context.Context) (*predecessorProviderRoster, error)
+	path                 string
+	marker               string
+	owner                string
+	kind                 string
+	endpoint             string
+	operators            []string
+	operatorsSettled     sync.Once
+	// packageImages lists the unsigned programs of engine package roots in
+	// the administrator-only engines folder whose new image the registry
+	// admitted (runtimeProviders.admittedPackageImages); nil lists none.
+	packageImages func(context.Context) []admittedPackageImage
+	panels        panelRoster
+	applications  *applicationDirectory
 	// savedKeyNamed reports whether account holds a saved key of that name;
 	// the credentials composition sets it before the runtime serves.
 	savedKeyNamed  func(account, name string) bool
@@ -135,6 +168,17 @@ type runtimeRights struct {
 	// decision (runtime_asks.go) and returns the id of the question that is
 	// pending for it, or "". Nil admits none. Assign before serving.
 	firstUse func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string
+	// connectAsk admits or joins the app's connect question for a
+	// registration that waits for its name, and reports whether it holds a
+	// keep (runtime_connect_question.go). Nil admits none.
+	connectAsk func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, name string, facts connectFacts) (string, bool)
+	// awaitConnect waits for a connect question's answer; handled is false
+	// for another question.
+	awaitConnect func(ctx context.Context, id string) (allowed, handled bool)
+	// awaitBook waits within ctx for the asks Book to take questions and
+	// returns the cause it still takes none, or nil; a first use it leaves
+	// without a question reads unavailable. Nil reads open.
+	awaitBook func(context.Context) error
 	// firstUseAnswered reports that the person answered a first-use
 	// question of subject for action on resource.
 	firstUseAnswered func(subject rwire.Subject, action, resource string) (bool, error)
@@ -166,7 +210,10 @@ type runtimeRights struct {
 	changedProgramKept func(program, image string) bool
 	// changedProgramStands reports whether a changed-program question about
 	// program at image stands: open, or answered Not now or Allow.
-	changedProgramStands    func(program, image string) bool
+	changedProgramStands func(program, image string) bool
+	// changedProgramWaiting lists the new images of program whose
+	// changed-program question is open or answered Not now.
+	changedProgramWaiting   func(program string) []string
 	pendingQuestionsContext func(context.Context, rwire.Subject, []string) ([]string, error)
 	// pairedInput admits the paired input-profile question a consuming request
 	// raised. Nil admits none. Assign before serving.
@@ -217,6 +264,8 @@ type runtimeRights struct {
 	// the policy on each change (runtime_rights_recovery.go). A writer holds
 	// it; the watch's read holds it shared through checkState.
 	setup sync.RWMutex
+	// boxOwn is the set of box applications whose boxes keep their own chats.
+	boxOwn boxOwnState
 }
 
 // decideRemote maps the live paired key for each evaluation. The optional
@@ -229,7 +278,7 @@ func (r *runtimeRights) decideRemote(ctx context.Context, peer remote.Peer, admi
 	if err != nil {
 		return rwire.Decision{Outcome: rwire.DecisionOutcomeForbidden}
 	}
-	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
+	ctx, cancel := decisionStep(ctx)
 	defer cancel()
 	return r.policy.DecideForAtLeastRevisionContext(ctx, rwire.Subject{Account: r.owner, Program: mapped.Program()}, action, resource, minimum).Decision
 }
@@ -262,6 +311,12 @@ func composeRights(options runtimeFlags) (*runtimeRights, error) {
 	return composeRightsBeforeLoad(nil, options)
 }
 
+// rightsStartRead bounds the start's read of the permission list: the default
+// call budget (ipc_default_call_budget_ms). The start is the caller, and
+// nothing listens yet: a client meanwhile hears the runtime not ready and
+// tries again, as the presenter does every runtimeRetry.
+const rightsStartRead = listen.DefaultFrameTimeout
+
 func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retained *runtimeRights, _ error) {
 	state, err := credentialsState(options)
 	if err != nil || state == "" {
@@ -283,7 +338,7 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 		return nil, err
 	}
 	r := &runtimeRights{owner: account.Uid, kind: "posix", endpoint: endpoint, operators: operators, panels: panels, adoptionPrivateState: options.stateDir != "", fixtureRoaming: options.resetRoaming,
-		path: filepath.Join(state, "rights", "decisions.json"), marker: filepath.Join(state, "rights", defaultsMarkerFile)}
+		path: rightsDecisionPath(state), marker: filepath.Join(state, "rights", defaultsMarkerFile)}
 	defer func() {
 		if retained == nil {
 			r.close()
@@ -309,8 +364,22 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 			return nil, err
 		}
 	}
-	if start == nil || r.adoptionReadPolicy || r.adoptionInitialize {
+	// The start reads the permission list within one read step of the
+	// default call budget: a file another program holds for a few seconds
+	// opens in this start.
+	read := start
+	if start != nil {
+		var cancelRead context.CancelFunc
+		read, cancelRead = budget.Within(start, rights.DecisionReadBudget, rightsStartRead)
+		defer cancelRead()
+	}
+	if start == nil {
 		r.policy, err = rights.LoadDecisionPolicyWithDefinitions(r.path, rwire.ResourceActions, catalog)
+		if r.policy == nil {
+			return nil, err
+		}
+	} else if r.adoptionReadPolicy || r.adoptionInitialize {
+		r.policy, err = rights.LoadDecisionPolicyWithDefinitionsContext(read, r.path, rwire.ResourceActions, catalog)
 		if r.policy == nil {
 			return nil, err
 		}
@@ -319,7 +388,7 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 		if r.policy != nil && r.adoptionReadPolicy {
 			r.policy.StateRequired = true
 			if err == nil {
-				err = r.policy.CheckState(start)
+				err = r.policy.CheckState(read)
 			}
 		}
 		if r.policy == nil || err != nil {
@@ -335,7 +404,12 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 			// Close seals decision and edit admission for this start. A file
 			// restored after the startup check is first used on a new start.
 			r.policy.Close()
-			slog.Warn("rights: decision state unavailable at startup; rights stay off for this run", "cause", cause)
+			if err != nil && notReadYet(err) {
+				// A held file: the run follows it and starts again once it reads.
+				r.unreadYet = err
+			} else {
+				slog.Warn("rights: decision state unavailable at startup; rights stay off for this run", "cause", cause)
+			}
 			err = nil
 		} else if r.adoptionReadPredecessor {
 			r.adoptPriorPermissionTargets(start)
@@ -372,6 +446,11 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 		if repairErr := r.policy.PersistAnsweringRights(start); repairErr != nil {
 			slog.Warn("rights: answering rights repair failed", "error", repairErr)
 		}
+	}
+	if start != nil && !r.policyOutage {
+		// Permits follow an app's update to its package address or its new version folder
+		// before integration discovery reads them.
+		r.carryProgramPermits(start)
 	}
 	r.policy.BeforeRemoval = r.recordAutomaticPermissionRemoval
 	r.stopDevTrust = followDevTrust(start)
@@ -428,7 +507,7 @@ func (r *runtimeRights) ownProgramPeer(peer *identity.Peer) bool {
 		return false
 	}
 	subject, err := credservice.SubjectFromPeer(peer)
-	return err == nil && subject.Account == r.owner && !identity.ValidOneBoxSubject(subject.Program) && samePrograms(subject.Program, r.operators[0])
+	return err == nil && subject.Account == r.owner && !identity.ValidOneBoxSubject(subject.Program) && oasetup.SamePrograms(subject.Program, r.operators[0])
 }
 
 // testOperatorDirect is this package's tests' default for operatorDirect:
@@ -498,7 +577,7 @@ func (r *runtimeRights) agentMessageCovered(_ context.Context, s rwire.Subject, 
 	sender, receiver := false, false
 	for _, agent := range facts.agents {
 		other := identity.NormalizeSubjectProgram(agent.program)
-		same := identity.SameNormalizedSubjectProgramKeyed(other, program, func() string { return identity.ProgramKey(other) }, subjectKey)
+		same := fileid.SubjectPlace(other).SameSubject(fileid.SubjectPlace(program), nil, subjectKey)
 		if agent.name == name {
 			if same {
 				return false
@@ -646,6 +725,48 @@ type panelRoster struct {
 	// presenterPaths the paths they were opened from.
 	presenters     []fileid.Handle
 	presenterPaths []string
+	// configured are the Panel paths this runtime is configured with, the
+	// installed name beside an installed runtime and the isolated Panel,
+	// whether or not their images opened at start. Only a recorded Allow's
+	// setter reads them, and only after the image opens and passes the
+	// Panel checks; live calls use images.
+	configured []configuredPanel
+}
+
+// configuredPanel is one configured Panel path and whether a file was at
+// it when the runtime started.
+type configuredPanel struct {
+	path    string
+	present bool
+}
+
+// setterPanel names the Panel for a recorded Allow that kept no operator:
+// the first Panel image held since start, else the first configured Panel
+// path whose image opens now and passes the same checks as at start.
+// configured reports whether any Panel is configured: a path with no file
+// at start and none now, a definite answer, configures none.
+func (r *runtimeRights) setterPanel(ctx context.Context) (string, bool) {
+	if len(r.panels.imagePaths) > 0 {
+		return r.panels.imagePaths[0], true
+	}
+	configured := false
+	for _, c := range r.panels.configured {
+		program := c.path
+		if _, err := os.Stat(program); !c.present && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		configured = true
+		held, err := openPanelImage(ctx, fileid.Self, program, fileid.FollowLocalLinks)
+		if err != nil {
+			continue
+		}
+		excluded := r.panels.excludes(ctx, held.FileID())
+		held.Close()
+		if !excluded {
+			return identity.CanonicalProgramPath(program), true
+		}
+	}
+	return "", configured
 }
 
 // currentImage reports whether image is one of held and is still the file at
@@ -726,7 +847,8 @@ func (p panelRoster) excludes(ctx context.Context, image fileid.FileID) bool {
 
 // presenterWithheld are the operator installation rules the question
 // presenter does not hold.
-var presenterWithheld = map[string]bool{routerservice.ActionResidentLoad: true, routerservice.ActionResidentUnload: true}
+var presenterWithheld = map[string]bool{routerservice.ActionResidentLoad: true, routerservice.ActionResidentUnload: true,
+	storageservice.OperatorReadAction: true}
 
 // isPanel matches a stored program subject against this runtime's admitted
 // native images. At live ingress, isPanelPeer also requires the peer view.
@@ -967,7 +1089,29 @@ func (r *runtimeRights) settleOperatorImages(ctx context.Context) {
 				slog.Warn("rights: an updated operator's permits could not be settled; its first check asks again", "program", program, "err", err)
 			}
 		}
+		r.settlePackageImages(ctx)
 	})
+}
+
+// settlePackageImages moves the image pin of each unsigned engine package
+// program the registry admitted after an update to exactly that image, so
+// its permits stay. It runs at a start, beside the operators, and after an
+// installation pass that rebound such a program while the runtime runs. The
+// pin moves only while the registry still admits the same file.
+func (r *runtimeRights) settlePackageImages(ctx context.Context) {
+	if r == nil || r.policyOutage || r.packageImages == nil {
+		return
+	}
+	for _, image := range r.packageImages(ctx) {
+		program := rights.ConnectProgram{Path: image.program, SHA256: image.digest, Size: image.size, Code: identity.Code{}, Proof: identity.ProofUnsigned}
+		moved, err := r.policy.PinConnectedImage(ctx, program, image.admitted)
+		switch {
+		case err != nil:
+			slog.Warn("rights: an updated engine package's permits could not be settled; its first check asks again", "program", image.program, "err", err)
+		case moved:
+			slog.Info("rights: an updated unsigned engine package in the administrator-only engines folder keeps its permits", "program", image.program, "image", image.digest[:12])
+		}
+	}
 }
 
 // returnOperatorRules gives an operator program back the rules a publisher
@@ -1339,13 +1483,9 @@ func installationRules(o host.Options, registries []string) []installationRule {
 		// through the composed storage inventory, as the Models page reads
 		// the router's inventory.
 		rules = append(rules, installationRule{inventoryReadAction, storageservice.InventoryResource})
-		// The composed inventory hides a record that carries a digest from a
-		// reader without content.read on that exact digest. Setup looks for
-		// a copy of each release model file before it asks the person, so
-		// operators read exactly those digests and no other.
-		for _, digest := range releasefiles.ModelDigests() {
-			rules = append(rules, installationRule{contentReadAction, "sha256:" + digest})
-		}
+		// Setup and the Models and Storage pages read every record through
+		// operator@1; bytes stay behind content.read per digest.
+		rules = append(rules, installationRule{storageservice.OperatorReadAction, storageservice.OperatorResource})
 	}
 	if o.ResourceTable != nil {
 		rules = append(rules, installationRule{host.ResourceTableReadAction, host.ResourceTableReadResource})
@@ -1377,6 +1517,12 @@ func installationRules(o host.Options, registries []string) []installationRule {
 // configure publishes the decision point, its operator profile and every
 // action the composed capabilities register.
 func (r *runtimeRights) configure(o *host.Options, actions []string) error {
+	return r.configureContext(context.Background(), o, actions)
+}
+
+// configureContext is configure within ctx's time: the policy's first
+// order and state read end when ctx ends.
+func (r *runtimeRights) configureContext(ctx context.Context, o *host.Options, actions []string) error {
 	if r == nil {
 		return nil
 	}
@@ -1428,13 +1574,12 @@ func (r *runtimeRights) configure(o *host.Options, actions []string) error {
 	for _, action := range refused {
 		slog.Warn("rights: installation action could not be reserved", "action", action)
 	}
-	err = r.policy.EnableRevisionDecisions(rightsRevisionLabel(r.policy.BoxOwnApplications()))
+	err = r.policy.EnableRevisionDecisionsContext(ctx, rightsRevisionLabel(r.policy.BoxOwnApplications()))
 	if r.adoptionInitialize {
 		if err != nil {
 			return fmt.Errorf("rights: initialize the new policy: %w", err)
 		}
 		r.policy.StateRequired = true
-		ctx := context.Background()
 		if err := r.policy.CheckState(ctx); err != nil {
 			return fmt.Errorf("rights: read the new policy: %w", err)
 		}
@@ -1460,7 +1605,7 @@ func (r *runtimeRights) CheckBatchContext(ctx context.Context, subject rwire.Sub
 	if subject.Account != r.owner {
 		return rwire.BatchDecision{Outcome: rwire.BatchCheckOutcomeForbidden, Outcomes: []rwire.DecisionOutcome{}}
 	}
-	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
+	ctx, cancel := decisionStep(ctx)
 	defer cancel()
 	ctx, note := r.bindCaller(ctx, subject)
 	decision := r.policy.CheckBatchContext(ctx, subject, request)
@@ -1476,7 +1621,7 @@ func (r *runtimeRights) CheckLegacyOperationContext(ctx context.Context, subject
 	if subject.Account != r.owner {
 		return rwire.Decision{Outcome: rwire.DecisionOutcomeForbidden}
 	}
-	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
+	ctx, cancel := decisionStep(ctx)
 	defer cancel()
 	ctx, note := r.bindCaller(ctx, subject)
 	decision := r.servingStanding(ctx, subject, request.LegacyAction, request.LegacyResource, r.policy.CheckLegacyOperationContext(ctx, subject, request))

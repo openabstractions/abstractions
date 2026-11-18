@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,7 +21,7 @@ func TestUpgradeCensusMetadataWaitRetainsIdentityAndBudget(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
 			defer cancel()
 			reads := 0
-			ops.image = func(h windows.Handle) (string, error) {
+			ops.Image = func(h windows.Handle) (string, error) {
 				if h != 1 {
 					t.Fatal("metadata changed query handle", h)
 				}
@@ -39,7 +40,7 @@ func TestUpgradeCensusMetadataWaitRetainsIdentityAndBudget(t *testing.T) {
 				}
 				return "", windows.ERROR_ACCESS_DENIED
 			}
-			ops.exited = func(h windows.Handle) (bool, error) {
+			ops.Exited = func(h windows.Handle) (bool, error) {
 				if h != 1 {
 					t.Fatal("wait changed query handle", h)
 				}
@@ -48,13 +49,13 @@ func TestUpgradeCensusMetadataWaitRetainsIdentityAndBudget(t *testing.T) {
 				}
 				return outcome == "exit" && reads >= 2, nil
 			}
-			p, row, err := admitUpgradeCandidateContext(ctx, upgradeCandidate{PID: 42, Name: "openabstractionsw.exe"}, nil, ops)
+			p, row, err := oasetup.AdmitUpgradeCandidateContext(ctx, oasetup.UpgradeCandidate{PID: 42, Name: "openabstractionsw.exe"}, nil, ops)
 			switch outcome {
 			case "image":
 				if err != nil || p == nil || reads != 2 {
 					t.Fatal(p, row, err, reads)
 				}
-				p.close()
+				p.Close()
 			case "exit":
 				if err != nil || p != nil || reads != 2 || row.Stage != "exited-during-query-image" {
 					t.Fatal(p, row, err, reads)
@@ -87,31 +88,31 @@ func TestUpgradeCensusMetadataWaitRetainsIdentityAndBudget(t *testing.T) {
 	}
 }
 
-func inertUpgradeCensusOps() (upgradeCensusOps, *[]string) {
+func inertUpgradeCensusOps() (oasetup.UpgradeCensusOps, *[]string) {
 	events := &[]string{}
-	ops := upgradeCensusOps{
-		list: func() ([]upgradeCandidate, error) {
-			return []upgradeCandidate{{PID: 42, Name: "openabstractionsw.exe"}}, nil
+	ops := oasetup.UpgradeCensusOps{
+		List: func() ([]oasetup.UpgradeCandidate, error) {
+			return []oasetup.UpgradeCandidate{{PID: 42, Name: "openabstractionsw.exe"}}, nil
 		},
-		open: func(pid, access uint32) (windows.Handle, error) {
+		Open: func(pid, access uint32) (windows.Handle, error) {
 			*events = append(*events, fmt.Sprintf("open:%x", access))
 			if access&windows.PROCESS_TERMINATE != 0 {
 				return 2, nil
 			}
 			return 1, nil
 		},
-		image: func(windows.Handle) (string, error) {
+		Image: func(windows.Handle) (string, error) {
 			*events = append(*events, "image")
 			return `C:\owned\tools\openabstractionsw.exe`, nil
 		},
-		created: func(windows.Handle) (int64, error) { return 77, nil },
-		exited:  func(windows.Handle) (bool, error) { return false, nil },
-		sameObject: func(windows.Handle, windows.Handle) (bool, error) {
+		Created: func(windows.Handle) (int64, error) { return 77, nil },
+		Exited:  func(windows.Handle) (bool, error) { return false, nil },
+		SameObject: func(windows.Handle, windows.Handle) (bool, error) {
 			*events = append(*events, "same-object")
 			return true, nil
 		},
-		close:    func(h windows.Handle) error { *events = append(*events, fmt.Sprintf("close:%d", h)); return nil },
-		classify: func(string, []string) (bool, error) { *events = append(*events, "classify"); return true, nil },
+		Close:    func(h windows.Handle) error { *events = append(*events, fmt.Sprintf("close:%d", h)); return nil },
+		Classify: func(string, []string) (bool, error) { *events = append(*events, "classify"); return true, nil },
 	}
 	return ops, events
 }
@@ -119,7 +120,7 @@ func inertUpgradeCensusOps() (upgradeCensusOps, *[]string) {
 func TestUpgradeCensusClassifiesBeforeStopRightsAndReadonlyCloses(t *testing.T) {
 	for _, installed := range []bool{false, true} {
 		ops, events := inertUpgradeCensusOps()
-		ops.classify = func(string, []string) (bool, error) { *events = append(*events, "classify"); return installed, nil }
+		ops.Classify = func(string, []string) (bool, error) { *events = append(*events, "classify"); return installed, nil }
 		var output bytes.Buffer
 		if err := inspectUpgradeCensus([]string{`C:\owned`}, ops, &output); err != nil {
 			t.Fatal(err)
@@ -144,35 +145,35 @@ func TestUpgradeCensusNamedRefusalsPreserveErrorIdentityAndCloseEveryHandle(t *t
 			denied := windows.ERROR_ACCESS_DENIED
 			switch stage {
 			case "open-query":
-				ops.open = func(uint32, uint32) (windows.Handle, error) { return 0, denied }
+				ops.Open = func(uint32, uint32) (windows.Handle, error) { return 0, denied }
 			case "query-birth":
-				ops.created = func(windows.Handle) (int64, error) { return 0, denied }
+				ops.Created = func(windows.Handle) (int64, error) { return 0, denied }
 			case "query-image":
-				ops.image = func(windows.Handle) (string, error) { return "", denied }
+				ops.Image = func(windows.Handle) (string, error) { return "", denied }
 			case "classify-file":
-				ops.classify = func(string, []string) (bool, error) { return false, denied }
+				ops.Classify = func(string, []string) (bool, error) { return false, denied }
 			case "open-stop-rights":
-				base := ops.open
-				ops.open = func(pid, access uint32) (windows.Handle, error) {
+				base := ops.Open
+				ops.Open = func(pid, access uint32) (windows.Handle, error) {
 					if access&windows.PROCESS_TERMINATE != 0 {
 						return 0, denied
 					}
 					return base(pid, access)
 				}
 			case "stop-birth":
-				ops.created = func(h windows.Handle) (int64, error) {
+				ops.Created = func(h windows.Handle) (int64, error) {
 					if h == 2 {
 						return 0, denied
 					}
 					return 77, nil
 				}
 			case "stop-object":
-				ops.sameObject = func(windows.Handle, windows.Handle) (bool, error) { return false, denied }
+				ops.SameObject = func(windows.Handle, windows.Handle) (bool, error) { return false, denied }
 			case "wait-before-stop-rights":
-				ops.exited = func(windows.Handle) (bool, error) { return false, denied }
+				ops.Exited = func(windows.Handle) (bool, error) { return false, denied }
 			case "close-query":
-				base := ops.close
-				ops.close = func(h windows.Handle) error {
+				base := ops.Close
+				ops.Close = func(h windows.Handle) error {
 					base(h)
 					if h == 1 {
 						return denied
@@ -199,13 +200,13 @@ func TestUpgradeCensusExitNeedsRetainedSignalOrFreshPIDAbsence(t *testing.T) {
 	for _, gone := range []bool{false, true} {
 		ops, _ := inertUpgradeCensusOps()
 		calls := 0
-		ops.open = func(uint32, uint32) (windows.Handle, error) { return 0, windows.ERROR_INVALID_PARAMETER }
-		ops.list = func() ([]upgradeCandidate, error) {
+		ops.Open = func(uint32, uint32) (windows.Handle, error) { return 0, windows.ERROR_INVALID_PARAMETER }
+		ops.List = func() ([]oasetup.UpgradeCandidate, error) {
 			calls++
 			if calls > 1 && gone {
 				return nil, nil
 			}
-			return []upgradeCandidate{{PID: 42, Name: "openabstractionsw.exe"}}, nil
+			return []oasetup.UpgradeCandidate{{PID: 42, Name: "openabstractionsw.exe"}}, nil
 		}
 		_, err := censusUpgradeProcesses(nil, ops, nil)
 		if (err == nil) != gone || calls != 2 {
@@ -214,9 +215,9 @@ func TestUpgradeCensusExitNeedsRetainedSignalOrFreshPIDAbsence(t *testing.T) {
 	}
 	for _, exited := range []bool{false, true} {
 		ops, _ := inertUpgradeCensusOps()
-		ops.image = func(windows.Handle) (string, error) { return "", windows.ERROR_ACCESS_DENIED }
-		ops.exited = func(windows.Handle) (bool, error) { return exited, nil }
-		_, row, err := admitUpgradeCandidate(upgradeCandidate{PID: 42, Name: "openabstractionsw.exe"}, nil, ops)
+		ops.Image = func(windows.Handle) (string, error) { return "", windows.ERROR_ACCESS_DENIED }
+		ops.Exited = func(windows.Handle) (bool, error) { return exited, nil }
+		_, row, err := admitUpgradeCandidate(oasetup.UpgradeCandidate{PID: 42, Name: "openabstractionsw.exe"}, nil, ops)
 		if (err == nil) != exited {
 			t.Fatal(exited, err)
 		}
@@ -230,19 +231,19 @@ func TestUpgradeCensusRejectsChangedBirthOrObjectAndCollectsAllRefusals(t *testi
 	for _, birth := range []bool{false, true} {
 		ops, _ := inertUpgradeCensusOps()
 		if birth {
-			ops.created = func(h windows.Handle) (int64, error) { return int64(h), nil }
+			ops.Created = func(h windows.Handle) (int64, error) { return int64(h), nil }
 		} else {
-			ops.sameObject = func(windows.Handle, windows.Handle) (bool, error) { return false, nil }
+			ops.SameObject = func(windows.Handle, windows.Handle) (bool, error) { return false, nil }
 		}
 		if processes, err := censusUpgradeProcesses(nil, ops, nil); err == nil || len(processes) != 0 {
 			t.Fatal(birth, processes, err)
 		}
 	}
 	ops, _ := inertUpgradeCensusOps()
-	ops.list = func() ([]upgradeCandidate, error) {
-		return []upgradeCandidate{{PID: 42, Name: "openabstractionsw.exe"}, {PID: 43, Name: "jobd.exe"}}, nil
+	ops.List = func() ([]oasetup.UpgradeCandidate, error) {
+		return []oasetup.UpgradeCandidate{{PID: 42, Name: "openabstractionsw.exe"}, {PID: 43, Name: "jobd.exe"}}, nil
 	}
-	ops.open = func(uint32, uint32) (windows.Handle, error) { return 0, windows.ERROR_ACCESS_DENIED }
+	ops.Open = func(uint32, uint32) (windows.Handle, error) { return 0, windows.ERROR_ACCESS_DENIED }
 	_, err := censusUpgradeProcesses(nil, ops, nil)
 	if err == nil || !strings.Contains(err.Error(), "pid=42") || !strings.Contains(err.Error(), "pid=43") {
 		t.Fatal(err)
@@ -251,7 +252,7 @@ func TestUpgradeCensusRejectsChangedBirthOrObjectAndCollectsAllRefusals(t *testi
 
 func TestUpgradeExclusionErrorsNameStorageAndHolderStages(t *testing.T) {
 	x := newTestExclusion(t)
-	x.env.write = func(string, string, []byte) error { return windows.ERROR_ACCESS_DENIED }
+	x.env.Write = func(string, string, []byte) error { return windows.ERROR_ACCESS_DENIED }
 	err := holdAndStopUpgrade("machine", []string{testFolder}, holderFor(77), x.env, func(context.Context, []string) error { t.Fatal("stop dispatched after failed write"); return nil })
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) || !strings.Contains(err.Error(), "stage=hold") || !strings.Contains(err.Error(), "holder_pid=77") {
 		t.Fatal(err)
@@ -264,13 +265,13 @@ func (w upgradeInspectionBrokenWriter) Write([]byte) (int, error) { return 0, w.
 
 func TestUpgradeInspectionArgumentsAndOutputFailureRetainNoHandles(t *testing.T) {
 	for _, scope := range []string{"user", "machine"} {
-		request, err := serviceArguments([]string{"inspect-upgrade", "--" + scope, `C:\owned`})
-		if err != nil || request.command != "inspect-upgrade" || request.scope != scope {
+		request, err := oasetup.ServiceArguments([]string{"inspect-upgrade", "--" + scope, `C:\owned`})
+		if err != nil || request.Command != "inspect-upgrade" || request.Scope != scope {
 			t.Fatal(request, err)
 		}
 	}
 	for _, args := range [][]string{{"inspect-upgrade", "--system", `C:\owned`}, {"inspect-upgrade", "--machine", ""}, {"inspect-upgrade", "--machine", `C:\owned`, "extra"}} {
-		if _, err := serviceArguments(args); err == nil {
+		if _, err := oasetup.ServiceArguments(args); err == nil {
 			t.Fatal(args)
 		}
 	}

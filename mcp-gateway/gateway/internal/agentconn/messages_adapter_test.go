@@ -128,6 +128,8 @@ func TestWakeSenderNamesAgentsOnlyForSetupConnectors(t *testing.T) {
 		{gateway.Application{Name: "spoof", Title: "Сlaude", Scope: "local"}, ""},
 		{gateway.Application{Name: "spoof", Title: "open code", Scope: "local"}, ""},
 		{gateway.Application{Name: "spoof", Title: "OpenAbstractions", Scope: "local"}, ""},
+		{gateway.Application{Name: "spoof", Title: "OpenAbstractions for Lemonade", Scope: "local"}, ""},
+		{gateway.Application{Name: "oa-claude-integration", Title: "OpenAbstractions for Claude", Scope: "local", Program: connector}, "Claude"},
 		{gateway.Application{Name: "lemon", Title: "Pretend Lemonade", Scope: "local"}, "Pretend Lemonade"},
 	} {
 		if got := wakeSenderTitle(tc.app); got != tc.want {

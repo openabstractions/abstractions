@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
@@ -46,7 +47,7 @@ func operatorAdministration(action string) bool {
 // person gave carries another reason.
 func runtimeWrittenWhy(why string) bool {
 	switch why {
-	case installationWhy, installMovedWhy, hostAddWhy, credentialStoreWhy, hostedApplyStartWhy, providerAddWhy, keptHoldWhy, registeredSelfWhy, registeredPanelWhy, registeredApplicationWhy, engineCheckWhy:
+	case installationWhy, installMovedWhy, hostAddWhy, credentialStoreWhy, hostedApplyStartWhy, providerAddWhy, keptHoldWhy, registeredSelfWhy, registeredPanelWhy, registeredPanelWhyBefore, registeredApplicationWhy, engineCheckWhy:
 		return true
 	}
 	return false
@@ -69,7 +70,7 @@ func runtimeImageOf(ctx context.Context, own, program string) bool {
 	if identity.SameCallSubjectProgram(ctx, program, own) {
 		return true
 	}
-	for _, name := range oaProgramFiles(oaRuntimeProgramStems) {
+	for _, name := range oasetup.OaProgramFiles(oasetup.OaRuntimeProgramStems) {
 		if identity.SameCallSubjectProgram(ctx, program, filepath.Join(filepath.Dir(own), name)) {
 			return true
 		}
@@ -175,7 +176,18 @@ func (r *runtimeRights) servingStanding(ctx context.Context, subject rwire.Subje
 	}
 	read := r.policy.ReadRule(subject, action, resource)
 	if read.Outcome == rwire.RuleReadOutcomeFound && read.Record != nil && read.Record.Rule.Permit && runtimeWrittenWhy(read.Record.Why) {
+		if r.engineCheckJobStanding(ctx, action, read.Record.Why) {
+			return decision
+		}
 		return rwire.Decision{Outcome: rwire.DecisionOutcomeNotGranted, PolicyRevision: decision.PolicyRevision}
 	}
 	return decision
+}
+
+// engineCheckJobStanding reports a job submit permit that engine check wrote
+// on its own runtime, decided again with no bound peer: the claim and the
+// rechecks of a job the check's command submitted. That runtime's policy is
+// the check's, in its scratch folder, and ends with the check.
+func (r *runtimeRights) engineCheckJobStanding(ctx context.Context, action, why string) bool {
+	return r.engineCheck && why == engineCheckWhy && action == host.JobSubmitAction && decidingPeer(ctx) == nil
 }

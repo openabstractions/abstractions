@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -23,10 +22,7 @@ func TestModelHostDeclarationBindsTheServedCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	programs, err := modelHostRuntimePrograms()
 	if err != nil {
 		t.Fatal(err)

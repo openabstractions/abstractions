@@ -5,4 +5,6 @@ edition="2021"
 [dependencies]
 abstraction-facade-native={path="../../../openabstractions-flat/abstraction-facade/rust-native"}
 abstraction-facade-jobs={path="../../../openabstractions-flat/abstraction-facade/rust-jobs"}
+abstraction-facade-service={path="../../../openabstractions-flat/abstraction-facade/rust"}
 abstraction-ipc={path="../../../openabstractions-flat/abstraction-identity/rust"}
+abstraction-job-recipes={path="../../../openabstractions-flat/abstraction-job/rust-recipes"}

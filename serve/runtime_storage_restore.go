@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	resclient "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -439,7 +440,7 @@ func (c *runtimeContent) archiveRestoreWake(subject rwire.Subject) job.Holder {
 }
 
 type archiveRestoreWake struct {
-	leases  downloadLeases
+	leases  *resclient.LeasesClient
 	subject rwire.Subject
 }
 

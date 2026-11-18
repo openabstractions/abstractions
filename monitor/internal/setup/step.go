@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,7 +72,7 @@ type StepState struct {
 	// DeclinedPlanID is the plan a Not now answered; that offer stays hidden.
 	DeclinedPlanID string `json:"declined_plan_id,omitempty"`
 	Hosted         bool   `json:"hosted,omitempty"`
-	// Adopted is the copy already on this computer the answer adopted, in
+	// Adopted is the copy already on this PC the answer adopted, in
 	// place of the download; nil when the model was downloaded or served.
 	Adopted  *StepLocal `json:"adopted,omitempty"`
 	Selected bool       `json:"selected,omitempty"`
@@ -108,7 +108,7 @@ type StepState struct {
 	// update stops it until the person's Set up.
 	Build string `json:"build,omitempty"`
 	// Kept is why the model an earlier release's plan set up stays the
-	// chat default: the current plan's model does not fit this computer or
+	// chat default: the current plan's model does not fit this PC or
 	// its disk. Settings shows it; empty otherwise.
 	Kept string `json:"kept,omitempty"`
 }
@@ -179,9 +179,9 @@ func stoppedReason(stage string) string {
 	case stageJournal:
 		return "Setup progress couldn't be read. Try again."
 	case stageFit:
-		return "OpenAbstractions cannot tell now which model fits this computer."
+		return "OpenAbstractions cannot tell now which model fits this PC."
 	case stagePlan:
-		return "No download is available for the model that fits this computer."
+		return "No download is available for the model that fits this PC."
 	case stageQuestion:
 		return "The setup question could not be shown."
 	case stageAnswer:
@@ -191,7 +191,7 @@ func stoppedReason(stage string) string {
 	case stageHost:
 		return "The downloaded model could not be prepared to run."
 	case stageAdopt:
-		return "The model already on this computer could not be used."
+		return "The model already on this PC could not be used."
 	case stageSelect:
 		return "The model could not be made the default chat model."
 	case stagePictures:
@@ -223,7 +223,7 @@ func (s StepState) Ready() bool    { return s.Progress == stepReady }
 func (s StepState) Approved() bool { return s.Progress == stepApproved }
 func (s StepState) Declined() bool { return s.Progress == stepDeclined }
 
-// StepPick is the catalogue's first entry that fits this computer or is
+// StepPick is the catalogue's first entry that fits this PC or is
 // already served, as catalog@1 Fit answered it.
 type StepPick struct {
 	Title          string
@@ -238,12 +238,9 @@ type StepPick struct {
 	// Context is the catalogue's context for the use, in tokens: the
 	// window Fit sized the pick's memory for (MODEL-K12).
 	Context int64
-	// Local is the pinned file already on this computer (Owners.Local);
+	// Local is the pinned file already on this PC (Owners.Local);
 	// Setup adopts it and downloads nothing.
 	Local *StepLocal
-	// Untrusted: a copy is on this computer, in a place other accounts can
-	// change, so Setup downloads its own and Show details says why.
-	Untrusted bool
 	// Hosted: Fit read the pick as served because ModelHost hosts the model
 	// the journal's answer set up. It stays Setup's own model; the question
 	// says nothing needs downloading.
@@ -295,12 +292,12 @@ type StepNotice struct {
 }
 
 // StepPictures binds the picture part: the reviewed picture model on the
-// picture engine this computer fits (Runner.StepPictureEngine), made the
+// picture engine this PC fits (Runner.StepPictureEngine), made the
 // account's default picture model. Each function is the existing owner One
 // Install drives. Every function honours ctx and is idempotent; only Offer
 // and Selected run before the person's answer.
 type StepPictures struct {
-	// Offer reads the picture part on this computer.
+	// Offer reads the picture part on this PC.
 	Offer func(ctx context.Context) (StepPictureOffer, error)
 	// Engine makes one transition of the engine package and its feature
 	// through Setup's runner and answers true once both are installed. nil
@@ -314,12 +311,12 @@ type StepPictures struct {
 	Model StepModel
 	// Configure prepares the verified picture model in the engine.
 	Configure func(ctx context.Context) error
-	// Installed answers a picture model this computer serves now, or ""
+	// Installed answers a picture model this PC serves now, or ""
 	// when it serves none. nil reads none.
 	Installed func(ctx context.Context) (string, error)
 }
 
-// StepPictureOffer is the picture part on this computer, as Offer read it.
+// StepPictureOffer is the picture part on this PC, as Offer read it.
 type StepPictureOffer struct {
 	// Reason says why the part is not offered here; empty when it is.
 	Reason string
@@ -339,7 +336,7 @@ type StepPictureOffer struct {
 	// the engine holds the reviewed picture model.
 	EngineReady bool
 	Configured  bool
-	// Fallback is the one sentence Show details gives when this computer's
+	// Fallback is the one sentence Show details gives when this PC's
 	// card fits a faster engine the step cannot use yet
 	// (Runner.StepPictureEngine).
 	Fallback string
@@ -368,7 +365,7 @@ type StepOwners struct {
 	// public jobs).
 	Model StepModel
 	// Local asks the model inventory for the reviewed plan's pinned file
-	// already on this computer (storage inventory Find by its SHA-256, size
+	// already on this PC (storage inventory Find by its SHA-256, size
 	// checked), and whether a file of the pinned size is still being hashed;
 	// nil, or an answer with neither, plans the download.
 	Local func(ctx context.Context, plan ModelPlan, prior *StepLocal) (StepLookup, error)
@@ -586,6 +583,18 @@ func (s SetupStep) Pending(ctx context.Context) (bool, error) {
 	return state.Approved() && state.Build == PanelBuild() && state.ApprovalOccurrence != "", err
 }
 
+// SetupAddOccurrence is the approval occurrence the page after the
+// installation records for its Finish under the nonce chain.
+func SetupAddOccurrence(chain string) string { return setupAddPrefix + chain }
+
+const setupAddPrefix = "setup-add:"
+
+// AddedFromSetup reports approved work the page after the installation of
+// this Panel build started.
+func AddedFromSetup(state StepState) bool {
+	return strings.HasPrefix(state.ApprovalOccurrence, setupAddPrefix) && state.Build == PanelBuild()
+}
+
 // stopForUpdate is the installer's Finish finding earlier answered work
 // left to do: the installer's update or repair ended the run that drove it.
 // The work stays as it is, stopped, with one notice, until the person's Set
@@ -699,6 +708,9 @@ func (s SetupStep) failureNotice(err error, subject StepTitles) StepNotice {
 	var missing *EngineMissing
 	if errors.As(err, &missing) {
 		who := subject.Chat
+		if missing.Pictures {
+			who = subject.Pictures
+		}
 		if who == "" {
 			who = subject.All()
 		}
@@ -750,6 +762,11 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 		return "", subject, atStage(stageJournal, err)
 	}
 	if s.Finish {
+		if state.Approved() && AddedFromSetup(state) {
+			// The page after the installation approved this work for this
+			// build; the run that adds it, or the next sign-in, continues it.
+			return stepDeferredByFinish, subject, nil
+		}
 		if state.Approved() {
 			outcome, err := s.stopForUpdate(ctx)
 			return outcome, subject, err
@@ -786,7 +803,7 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 	if r != nil && r.Use == UseImage && pictures == nil {
 		return stepCannotRun, subject, s.notify(ctx, StepNotice{Title: "Pictures are unavailable", Body: r.App + " asked for pictures. Install a reviewed picture engine from Setup first.", Tag: "setup"})
 	}
-	// removed: the person took the coding model this computer hosted out of
+	// removed: the person took the coding model this PC hosted out of
 	// OA (the Models page's Remove from OA). ModelHost's list decides, not
 	// the journal. Nothing runs the step for it at sign-in (Pending), so the
 	// removal holds until a new Set up answer. An existing copy of the
@@ -877,7 +894,7 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 		}
 		if pick = localPick(fit); pick == nil {
 			body := asks.SetupCannotRunSentence(fit.PoolBytes, fit.SmallestTitle, fit.SmallestNeed)
-			title := "This computer cannot run a coding model"
+			title := "This PC cannot run a coding model"
 			if subject.Chat != "" {
 				title = subject.Chat + " cannot run a model here"
 			}
@@ -897,7 +914,7 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 			if err != nil {
 				return "", subject, atStage(stageAdopt, err)
 			}
-			pick.Local, pick.Untrusted = found.Local, found.Untrusted
+			pick.Local = found.Local
 		}
 		// Hosting again after an app's request: Setup's own verified
 		// download is hosted where Setup stored it; a copy the inventory
@@ -937,16 +954,15 @@ type StepLookup struct {
 	// Hashing: the inventory lists a weights file of the pinned size with no
 	// digest yet, and was asked to hash it, so it may still be the file.
 	Hashing bool
-	// Untrusted: the inventory holds the pinned file, but other accounts can
-	// change it or a folder above it (trustedpath, LS-12's check), so it is
-	// not adopted.
-	Untrusted bool
+	// Unknown: the inventory could not answer yet, such as while one of its
+	// sources starts, so the file may still be on this PC.
+	Unknown bool
 }
 
-// localCheckBound is how long the step waits for the inventory to finish
+// LocalCheckBound is how long the step waits for the inventory to finish
 // hashing a candidate of size bytes before it offers the download: at
 // least half a minute, and about three minutes for 25 GB.
-func localCheckBound(size int64) time.Duration {
+func LocalCheckBound(size int64) time.Duration {
 	const rate = 140_000_000 // bytes a second the bound assumes
 	bound := time.Duration(size/rate) * time.Second
 	if bound < 30*time.Second {
@@ -956,44 +972,53 @@ func localCheckBound(size int64) time.Duration {
 }
 
 // findLocal asks Owners.Local for the plan's pinned file. A same-size
-// candidate still being hashed is waited for, within localCheckBound, with
-// one notice; the step never offers the download while it may be the file.
-// A store that cannot be read, or no candidate, leaves the download: the
-// person loses only the saved time.
+// candidate still being hashed is waited for, within LocalCheckBound, with
+// one notice; so is an inventory that cannot answer yet (Unknown). The step
+// never offers the download while it may be the file, and offers it with a
+// log line at the bound. Owners.Local reads within the same bound. A store
+// that cannot be read, or no candidate, leaves the download: the person
+// loses only the saved time.
 func (s SetupStep) findLocal(ctx context.Context, plan ModelPlan, subject StepTitles, prior *StepLocal) (StepLookup, error) {
 	clock := time.Now
 	if s.Owners.Now != nil {
 		clock = s.Owners.Now
 	}
-	deadline := clock().Add(localCheckBound(plan.DownloadBytes))
+	bound := LocalCheckBound(plan.DownloadBytes)
+	deadline := clock().Add(bound)
+	lookup, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
 	announced := false
 	for {
-		found, err := s.Owners.Local(ctx, plan, prior)
+		found, err := s.Owners.Local(lookup, plan, prior)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return StepLookup{}, ctxErr
 			}
+			if lookup.Err() != nil {
+				slog.Warn("the model inventory did not answer within {bound}; offering the download", "component", "setup", "bound", bound)
+			}
 			return StepLookup{}, nil
 		}
-		if found.Untrusted {
-			return StepLookup{Untrusted: true}, nil
-		}
-		if found.Local != nil || !found.Hashing || !clock().Before(deadline) {
+		if found.Local != nil || !found.Hashing && !found.Unknown {
 			return StepLookup{Local: found.Local}, nil
 		}
+		if !clock().Before(deadline) || lookup.Err() != nil {
+			slog.Warn("the model inventory did not confirm a copy on this PC within {bound}; offering the download", "component", "setup", "bound", bound, "hashing", found.Hashing, "unknown", found.Unknown)
+			return StepLookup{}, nil
+		}
 		if !announced {
-			if err := s.notify(ctx, StepNotice{Title: "Setting up " + orApps(subject.Chat), Body: "Checking a copy already on this computer.", Tag: "setup"}); err != nil {
+			if err := s.notify(ctx, StepNotice{Title: "Setting up " + orApps(subject.Chat), Body: "Checking a copy already on this PC.", Tag: "setup"}); err != nil {
 				return StepLookup{}, err
 			}
 			announced = true
 		}
-		if err := s.wait(ctx); err != nil {
-			return StepLookup{}, err
+		if err := s.wait(lookup); err != nil && ctx.Err() != nil {
+			return StepLookup{}, ctx.Err()
 		}
 	}
 }
 
-// installedPicture makes a picture model this computer already serves the
+// installedPicture makes a picture model this PC already serves the
 // account's default and answers its name. It answers "" when none is served
 // or the default cannot be written; each failure writes a log line and the
 // step goes on to its question.
@@ -1004,7 +1029,7 @@ func (s SetupStep) installedPicture(ctx context.Context) string {
 	}
 	model, err := p.Installed(ctx)
 	if err != nil {
-		log.Printf("setup: installed picture models cannot be read: %v", err)
+		slog.Warn("installed picture models cannot be read: {cause}", "component", "setup", "cause", err)
 		return ""
 	}
 	if model == "" {
@@ -1016,7 +1041,7 @@ func (s SetupStep) installedPicture(ctx context.Context) string {
 		}
 	}
 	if err := p.Select(ctx, model); err != nil {
-		log.Printf("setup: %s cannot become the default picture model: %v", model, err)
+		slog.Warn("{model} cannot become the default picture model: {cause}", "component", "setup", "model", model, "cause", err)
 		return ""
 	}
 	return model
@@ -1027,7 +1052,7 @@ func (s SetupStep) installedPicture(ctx context.Context) string {
 // engine is installed.
 const PictureProviderLate = "the picture engine did not answer in time"
 
-// pictureWork is the picture part on this computer: the reviewed picture
+// pictureWork is the picture part on this PC: the reviewed picture
 // model on an installed picture engine, or nil when none is installed or
 // its provider did not answer in time (late).
 func (s SetupStep) pictureWork(ctx context.Context) (work *stepPictureWork, late bool, err error) {
@@ -1045,7 +1070,7 @@ func (s SetupStep) pictureWork(ctx context.Context) (work *stepPictureWork, late
 	return &stepPictureWork{offer: offer, plan: p.Model.ReviewedPlan()}, false, nil
 }
 
-// localPick is Fit's pick when this computer runs or serves it. Slice 1
+// localPick is Fit's pick when this PC runs or serves it. Slice 1
 // writes a local chat candidate only, so a model a paired machine serves is
 // no pick yet (slice 2 offers it as a choice with the binding's credential).
 func localPick(fit StepFit) *StepPick {
@@ -1396,7 +1421,7 @@ func (s SetupStep) inPlace(ctx context.Context, state StepState, code bool, pict
 			return false, err
 		}
 	}
-	// A model this computer hosts must still be hosted: ModelHost's list
+	// A model this PC hosts must still be hosted: ModelHost's list
 	// decides, not the journal.
 	if removed || misnamed {
 		return false, nil
@@ -1424,7 +1449,7 @@ func (s SetupStep) upgradeBlocked(ctx context.Context) (string, error) {
 	}
 	pick := localPick(fit)
 	if pick == nil || len(plan.Assets) != 1 || pick.Digest != "sha256:"+plan.Assets[0].Download.SHA256 {
-		return plan.Title + " needs more memory for models than this computer has.", nil
+		return plan.Title + " needs more memory for models than this PC has.", nil
 	}
 	if pick.Served {
 		return "", nil
@@ -1455,7 +1480,7 @@ func (s SetupStep) keepEarlier(ctx context.Context, state StepState, why string)
 	if state.Kept == why {
 		return state, nil
 	}
-	log.Printf("setup: %s stays the chat default: %s", state.Title, why)
+	slog.Info("{app} stays the chat default: {why}", "component", "setup", "app", state.Title, "why", why)
 	state, err = s.save(ctx, func(st *StepState) error { st.Kept = why; return nil })
 	return state, atStage(stageJournal, err)
 }
@@ -1538,11 +1563,11 @@ const readyTitle = "Apps are ready"
 func readySentence(title string, pictures bool) string {
 	switch {
 	case title != "" && pictures:
-		return "Apps use " + title + " and make pictures on this computer."
+		return "Apps use " + title + " and make pictures on this PC."
 	case pictures:
-		return "Apps make pictures on this computer."
+		return "Apps make pictures on this PC."
 	}
-	return "Apps use " + title + " on this computer."
+	return "Apps use " + title + " on this PC."
 }
 
 func accountReadyNotice(state StepState, pictures *stepPictureWork) StepNotice {
@@ -1583,7 +1608,7 @@ func stepQuestionForRequester(pick *StepPick, plan ModelPlan, pictures *stepPict
 		if pick.Local != nil && !pick.Hosted {
 			state = "local"
 		}
-		f.Code = &asks.SetupCodeFact{Title: pick.Title, License: pick.License, Source: plan.Source, State: state, Untrusted: pick.Untrusted, DownloadBytes: plan.DownloadBytes, PeakBytes: plan.PeakBytes, Ref: asks.SetupModelFact{Family: pick.Family, CatalogVersion: pick.CatalogVersion, Digest: pick.Digest, Plan: plan.ID, Context: pick.Context}}
+		f.Code = &asks.SetupCodeFact{Title: pick.Title, License: pick.License, Source: plan.Source, State: state, DownloadBytes: plan.DownloadBytes, PeakBytes: plan.PeakBytes, Ref: asks.SetupModelFact{Family: pick.Family, CatalogVersion: pick.CatalogVersion, Digest: pick.Digest, Plan: plan.ID, Context: pick.Context}}
 	}
 	if p := pictures; p != nil {
 		fallback, err := asks.SetupFallbackFact(p.offer.Fallback)

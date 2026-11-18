@@ -44,10 +44,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "abstraction-job-recipes"
+version = "0.0.0"
+dependencies = [
+ "abstraction-frame",
+ "abstraction-job-api",
+]
+
+[[package]]
 name = "rust-jobs-consumer"
 version = "0.0.0"
 dependencies = [
  "abstraction-facade-jobs",
  "abstraction-facade-native",
+ "abstraction-facade-service",
  "abstraction-ipc",
+ "abstraction-job-recipes",
 ]

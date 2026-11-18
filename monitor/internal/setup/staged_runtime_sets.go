@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,7 +49,7 @@ func (rt stagedRuntime) modelStage(home Home) string {
 // imageSets are the package's picture offers, in the package's order.
 func (rt stagedRuntime) imageSets() []string {
 	var names []string
-	for _, offer := range product.CatalogEngineOffers(rt.pkg) {
+	for _, offer := range product.SetupOffers(context.Background(), rt.pkg) {
 		if slices.Contains(offer.Modalities, "image") {
 			names = append(names, offer.Model)
 		}
@@ -72,7 +72,7 @@ func (rt stagedRuntime) owned(ctx context.Context, journal Journal) (State, Arti
 	if !rt.installedEffect(state) {
 		return state, a, root, errors.New("the owned " + rt.title + " component has not completed installation")
 	}
-	ready, err := rt.componentReady(state.Effects[rt.component], root)
+	ready, err := rt.installedReady(state.Effects[rt.component], root)
 	if err != nil || !ready {
 		return state, a, "", errors.New("the journal-owned " + rt.title + " component is not Ready at its original identity")
 	}
@@ -111,7 +111,7 @@ func (rt stagedRuntime) installedPackage(ctx context.Context, journal Journal) (
 	if ok, err := archiveInstalled(a, inputs); err != nil || !ok {
 		return state, a, errors.New("the journal-owned " + rt.title + " input package changed")
 	}
-	ready, err := rt.componentReady(effect, root)
+	ready, err := rt.installedReady(effect, root)
 	if err != nil || !ready {
 		return state, a, errors.New("the journal-owned " + rt.title + " component is not Ready at its original identity")
 	}
@@ -157,7 +157,7 @@ func (rt stagedRuntime) declarationAt(inputs, root, state string) (fwire.Declara
 	if err != nil {
 		return fwire.DeclarationWithExtensions{}, err
 	}
-	declaration, ok := product.EngineDeclaration(rt.pkg, filepath.Dir(panel))
+	declaration, ok := product.EngineDeclaration(context.Background(), rt.pkg, filepath.Dir(panel))
 	if !ok {
 		return fwire.DeclarationWithExtensions{}, errors.New("the " + rt.title + " package has no declaration in the catalog")
 	}
@@ -489,7 +489,7 @@ func (rt stagedRuntime) proveSets(ctx context.Context, journal Journal, a Artifa
 	onDisk := pictureSetsOnDisk(home)
 	held, storeErr := pictureSetsInstalled(ctx, home)
 	if storeErr != nil {
-		log.Printf("setup: %s sets: model store unreadable, keeping earlier proofs: %v", rt.pkg, storeErr)
+		slog.Warn("{pkg} sets: model store unreadable, keeping earlier proofs: {cause}", "component", "setup", "pkg", rt.pkg, "cause", storeErr)
 		held = nil
 		for _, name := range sets {
 			if current.SetsProved[name] == a.SHA256 {
@@ -565,7 +565,7 @@ func (rt stagedRuntime) heldSets(ctx context.Context, state State, a Artifact, s
 	installed, err := pictureSetsInstalled(ctx, home)
 	if err != nil {
 		// Fail open: a set whose files are packages stays held.
-		log.Printf("setup: the %s sets count by their files: %v", rt.pkg, err)
+		slog.Warn("the {pkg} sets count by their files: {cause}", "component", "setup", "pkg", rt.pkg, "cause", err)
 		installed = append(pictureSetsOnDisk(home), served...)
 		for set, pkg := range state.SetsProved {
 			if proved && pkg == a.SHA256 {
@@ -637,6 +637,7 @@ func (rt stagedRuntime) ready(ctx context.Context, journal Journal, model string
 func stagedPictureRecipe(engine AppID) starterPictureRecipe {
 	return starterPictureRecipe{
 		engine: engine, plan: recommendedOfferPlan(engine), fixedController: livePictureController,
+		standalone: true, accountDefault: true,
 		fixedFactory: func(journal Journal) (ModelController, error) {
 			return ServedPictureController(context.Background(), journal, engine)
 		},
@@ -671,7 +672,7 @@ func stagedPicturePackageProof(_ context.Context, journal Journal, state State, 
 	if err != nil || !receipt {
 		return catalogPicturePackage{}, errors.New("The current " + rt.title + " package receipt could not be checked.")
 	}
-	owned, err := rt.componentReady(effect, root)
+	owned, err := rt.installedReady(effect, root)
 	if err != nil || !owned {
 		return catalogPicturePackage{}, errors.New("The installed " + rt.title + " component does not match its saved root and sandbox.")
 	}

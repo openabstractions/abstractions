@@ -181,6 +181,11 @@ func (h *inventoryChildFixtureHandler) Snapshot(continuation string, _ int64) (c
 	return page, nil
 }
 
+func (h *inventoryChildFixtureHandler) Recheck(digest, target string) (content.SourcePage, error) {
+	h.calls = append(h.calls, "recheck:"+digest)
+	return inventoryChildFixturePage(), nil
+}
+
 func (h *inventoryChildFixtureHandler) Verify(target string) (content.SourcePage, error) {
 	h.calls = append(h.calls, "verify:"+target)
 	return inventoryChildFixturePage(), nil

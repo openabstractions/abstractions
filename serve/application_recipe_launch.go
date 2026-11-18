@@ -16,5 +16,5 @@ func (d *applicationDirectory) launchRegisteredRecipe(ctx context.Context, descr
 	if err := recheck(ctx); err != nil {
 		return err
 	}
-	return d.launch(descriptor.Program, append([]string{}, descriptor.Activation.Arguments...))
+	return d.launch(ctx, descriptor.Program, append([]string{}, descriptor.Activation.Arguments...))
 }

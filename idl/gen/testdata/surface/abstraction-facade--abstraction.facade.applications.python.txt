@@ -90,6 +90,7 @@ dataclass ApplicationConnection
   connected_by: ConnectedBy | None
   integration_version: str
   app_version: str
+  host: str
 dataclass ApplicationConnectionPage
   outcome: Outcome | None
   cursor: str
@@ -279,6 +280,7 @@ enum ConnectionState
   TURNED_OFF = 'turned_off'
   NOT_TURNED_ON = 'not_turned_on'
   APP_MISSING = 'app_missing'
+  WAITING_FOR_YOU = 'waiting_for_you'
 dataclass DeclareLocalHostResult
   outcome: Outcome | None
   reason: str
@@ -288,10 +290,6 @@ dataclass DescribeResult
   reason: str
 class DispatchError(ValueError)
   __init__(code)
-dataclass FormerStartProfile
-  name: str
-  chat_settings_wake: bool
-  receives_before_chat_named: bool
 enum HostActivationOutcome
   APPLIED = 'applied'
   REFUSED = 'refused'
@@ -304,12 +302,12 @@ dataclass Integration
   title: str
   signer: str
   self_registers: bool
-  helper_images: dict[str, str]
   download: str
   core_min: str
   core_below: str
   labels: list[str]
-  former_start_profile: FormerStartProfile | None
+  application: str
+  replaces: list[str]
 dataclass Integrations
   integrations: list[Integration]
 dataclass LocalHost
@@ -368,6 +366,7 @@ dataclass OwnRegistration
   revision: str
   state: OwnRegistrationState | None
   keep: OwnRegistrationKeep | None
+  providers: list[_dependency_registration.ProviderFacet]
 dataclass OwnRegistrationKeep
   question: str
   requested_revision: str
@@ -500,7 +499,6 @@ def decode_connect_expectation(data)
 def decode_connect_result(data)
 def decode_declare_local_host_result(data)
 def decode_describe_result(data)
-def decode_former_start_profile(data)
 def decode_host_activation_result(data)
 def decode_integration(data)
 def decode_integrations(data)
@@ -559,7 +557,6 @@ def encode_connect_expectation(v)
 def encode_connect_result(v)
 def encode_declare_local_host_result(v)
 def encode_describe_result(v)
-def encode_former_start_profile(v)
 def encode_host_activation_result(v)
 def encode_integration(v)
 def encode_integrations(v)

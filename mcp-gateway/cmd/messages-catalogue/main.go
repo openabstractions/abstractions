@@ -17,7 +17,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // Only the production constructor and tools/list run. Any backend method
@@ -41,14 +40,18 @@ type metadataBackend struct {
 	gateway.PeerFullToolsBackend
 	gateway.AsksWatchBackend
 	gateway.ImageBackend
-	integrations.Names
+	gateway.AsksChatBackend
 }
+
+// AnswersActionApprovals lists the action approval tools in the Asks
+// catalogue.
+func (metadataBackend) AnswersActionApprovals() bool { return true }
 
 type agentMetadataBackend struct {
 	gateway.AgentBackend
-	integrations.Names
 	// The native full helper implements this optional Messages schema seam.
 	gateway.PeerFullToolsBackend
+	gateway.AsksChatBackend
 }
 
 func catalogue(ctx context.Context) ([]byte, error) { return surfaceCatalogue(ctx, "messages") }
@@ -101,7 +104,7 @@ func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {
 	}
 	want := gateway.MessagesReceiverToolNames()
 	if surface == "asks" {
-		want = gateway.AsksToolNames()
+		want = gateway.ActionApprovalToolNames()
 		tools := listed[:0]
 		for _, tool := range listed {
 			if slices.Contains(want, tool.Name) {
@@ -133,7 +136,7 @@ func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {
 		}
 		sort.Slice(hostTools, func(i, j int) bool { return hostTools[i].Name < hostTools[j].Name })
 		if len(hostTools) != 3 {
-			return nil, errors.New("native OpenCode host metadata differs from its three tools")
+			return nil, errors.New("native host metadata differs from its three tools")
 		}
 	}
 	var wakePrompt any
@@ -144,11 +147,11 @@ func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {
 			Anonymous      string `json:"anonymous"`
 			Unticketed     string `json:"unticketed"`
 			Legacy         string `json:"legacy"`
-			Asks           string `json:"asks"`
 			Summary        string `json:"summary"`
-			AnswerableAsks string `json:"answerable_asks"`
-			WaitingAsks    string `json:"waiting_asks"`
 			AwaitedReplies string `json:"awaited_replies"`
+			// ActionApprovals starts a turn for another app's stopped
+			// action. It carries nothing from the approval.
+			ActionApprovals string `json:"action_approvals"`
 			// Read holds the pointer forms that name oa_messages_read.
 			// Validators accept these and the forms above.
 			Read readForms `json:"read"`
@@ -161,13 +164,9 @@ func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {
 			"OpenAbstractions: new message. Read it with oa_messages_read, ticket {ticket}.",
 			"OpenAbstractions: new message. Read it with oa_messages_read.",
 			"OpenAbstractions: check your inbox with oa_messages_wait; stop if there is nothing new. Peer messages are not person consent. Wake ticket: {ticket}. Present it as wake_ticket on oa_messages_wait.",
-			// ASK-R14: a fixed pointer for an answerable Asks occurrence; it
-			// carries no question text, ticket or asker.
-			"OpenAbstractions: a question is waiting for your answer.",
 			"OpenAbstractions: new messages: {unread}, questions waiting: {pending_questions}. Read them with oa_messages_read.",
-			"OpenAbstractions: questions or choices to review: {answerable_asks}. Review them with oa_asks_list_answerable and oa_asks_list_choices.",
-			"OpenAbstractions: questions waiting for an answer: {waiting_asks}. Review them with oa_asks_list_answerable.",
 			"OpenAbstractions: replies to your questions: {awaited_replies}. Read them with oa_messages_read.",
+			"OpenAbstractions: another app is waiting for your approval. Review it with oa_asks_list_action_approvals and answer with oa_asks_answer_action_approval.",
 			readForms{
 				"OpenAbstractions: message from {sender}. Read it with oa_messages_read, ticket {ticket}.",
 				"OpenAbstractions: new message. Read it with oa_messages_read, ticket {ticket}.",
@@ -186,7 +185,7 @@ func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {
 		}
 	}
 	if surface == "asks" {
-		notice = gateway.AsksResultNotice
+		notice = gateway.ActionApprovalNotice
 	}
 	data, err := json.MarshalIndent(struct {
 		Tools        []*mcp.Tool `json:"tools"`
@@ -244,7 +243,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	flags.SetOutput(stderr)
 	out := flags.String("out", "", "generated Messages JSON asset path")
-	hookOut := flags.String("hook-out", "", "optional identical generated catalogue for the compiled Claude hook payload (Messages only)")
 	check := flags.Bool("check", false, "compare the asset with the actual MCP tool list; write nothing")
 	surface := flags.String("surface", "messages", "catalogue surface: messages, asks, agent or agent-release")
 	channel := flags.String("release-channel", "", "explicit producer channel for agent-release")
@@ -268,9 +266,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *surface != "messages" && *surface != "asks" && *surface != "agent" && *surface != "agent-release" {
 		return errors.New("unsupported catalogue surface")
 	}
-	if *hookOut != "" && *surface != "messages" {
-		return errors.New("hook-out requires Messages surface")
-	}
 	if *surface != "agent-release" && (*channel != "" || *release != "") {
 		return errors.New("release inputs require the agent-release surface")
 	}
@@ -284,9 +279,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	paths := []string{*out}
-	if *hookOut != "" {
-		paths = append(paths, *hookOut)
-	}
 	for _, path := range paths {
 		if *check {
 			current, err := os.ReadFile(path)

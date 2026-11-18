@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net"
 	"net/netip"
 	"runtime"
@@ -25,7 +26,7 @@ var unknownInterface = windows.GUID{Data4: [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}
 
 //go:uintptrescapes
 func remoteCOMCall(object unsafe.Pointer, index int, args ...uintptr) error {
-	return comCall(object, index, args...)
+	return oasetup.ComCall(object, index, args...)
 }
 
 type networkEventSink struct {
@@ -147,28 +148,28 @@ func systemRemoteExposure(ip netip.Addr) (remoteExposureSource, error) {
 			terminalErr = err
 			return
 		}
-		defer coUninitialize.Call()
+		defer oasetup.CoUninitialize.Call()
 		var manager, container, point unsafe.Pointer
-		hr, _, _ := coCreateInstance.Call(uintptr(unsafe.Pointer(&nlmClass)), 0, 5, uintptr(unsafe.Pointer(&nlmManager)), uintptr(unsafe.Pointer(&manager)))
+		hr, _, _ := oasetup.CoCreateInstance.Call(uintptr(unsafe.Pointer(&nlmClass)), 0, 5, uintptr(unsafe.Pointer(&nlmManager)), uintptr(unsafe.Pointer(&manager)))
 		if int32(hr) < 0 || manager == nil {
 			err := fmt.Errorf("NLM creation HRESULT 0x%08X", uint32(hr))
 			ready <- result{err}
 			terminalErr = err
 			return
 		}
-		defer comRelease(manager)
+		defer oasetup.ComRelease(manager)
 		if err := remoteCOMCall(manager, 0, uintptr(unsafe.Pointer(&connectionPoints)), uintptr(unsafe.Pointer(&container))); err != nil {
 			ready <- result{err}
 			terminalErr = err
 			return
 		}
-		defer comRelease(container)
+		defer oasetup.ComRelease(container)
 		if err := remoteCOMCall(container, 4, uintptr(unsafe.Pointer(&nlmEvents)), uintptr(unsafe.Pointer(&point))); err != nil {
 			ready <- result{err}
 			terminalErr = err
 			return
 		}
-		defer comRelease(point)
+		defer oasetup.ComRelease(point)
 		object, err := windows.LocalAlloc(0, uint32(unsafe.Sizeof(uintptr(0))))
 		if err != nil {
 			ready <- result{err}
@@ -277,7 +278,7 @@ func snapshotRemoteNetwork(manager unsafe.Pointer, ip netip.Addr) error {
 	if err := remoteCOMCall(manager, 9, uintptr(unsafe.Pointer(&enumeration))); err != nil {
 		return err
 	}
-	defer comRelease(enumeration)
+	defer oasetup.ComRelease(enumeration)
 	return checkRemoteNetworkSnapshot(adapter, func() (state remoteNetworkState, more bool, err error) {
 		var connection unsafe.Pointer
 		var fetched uint32
@@ -290,7 +291,7 @@ func snapshotRemoteNetwork(manager unsafe.Pointer, ip netip.Addr) error {
 		if fetched != 1 || connection == nil {
 			return state, false, errors.New("invalid NLM connection enumeration")
 		}
-		defer comRelease(connection)
+		defer oasetup.ComRelease(connection)
 		if err = remoteCOMCall(connection, 12, uintptr(unsafe.Pointer(&state.adapter))); err != nil {
 			return
 		}
@@ -310,7 +311,7 @@ func snapshotRemoteNetwork(manager unsafe.Pointer, ip netip.Addr) error {
 		if err = remoteCOMCall(connection, 7, uintptr(unsafe.Pointer(&network))); err != nil {
 			return
 		}
-		defer comRelease(network)
+		defer oasetup.ComRelease(network)
 		err = remoteCOMCall(network, 18, uintptr(unsafe.Pointer(&state.category)))
 		return
 	})

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"testing"
 )
@@ -164,7 +165,7 @@ func TestDeadEndpointGetsFriendlyMessage(t *testing.T) {
 		err := probeCommand(withRuntimeProgram(t, []string{"all", "--endpoint", endpoint, "--timeout", "2s"}), &out, &diag)
 		// A dead runtime fails the command (backlog O-2) after printing
 		// every result.
-		assertExit(t, err, exitNotResolved, "probe all")
+		assertExit(t, err, oasetup.ExitNotResolved, "probe all")
 		text := out.String()
 		if !strings.Contains(text, endpoint) || !strings.Contains(text, "no runtime listens at") {
 			t.Fatalf("probe all: %q does not carry the friendly sentence", text)

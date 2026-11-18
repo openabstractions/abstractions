@@ -41,6 +41,9 @@ object ModelManifestService {wireName, Client}
 class ModelResolverClient
   resolve(ref)
 object ModelResolverService {wireName, Client}
+enum PoolEvidence
+  Measured
+  Estimated
 class Refusal
 enum RepresentationKind
   Plain
@@ -96,6 +99,7 @@ function newFitResult()
   entries
   pick
   smallest
+  poolEvidence
 function newLookupResult()
   outcome
   request
@@ -118,6 +122,7 @@ function newRecipeFitResult()
   poolBytes
   recipes
   pick
+  poolEvidence
 function newRef()
   registry
   repo

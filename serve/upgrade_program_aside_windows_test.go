@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,29 +14,29 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func testUpgradeProgramAside(t *testing.T) (*os.File, *upgradeExclusion, upgradeProgramLedger) {
+func testUpgradeProgramAside(t *testing.T) (*os.File, *oasetup.UpgradeExclusion, oasetup.UpgradeProgramLedger) {
 	t.Helper()
 	return testUpgradeProgramAsideIn(t, t.TempDir())
 }
 
-func testUpgradeProgramAsideIn(t *testing.T, folder string) (*os.File, *upgradeExclusion, upgradeProgramLedger) {
+func testUpgradeProgramAsideIn(t *testing.T, folder string) (*os.File, *oasetup.UpgradeExclusion, oasetup.UpgradeProgramLedger) {
 	t.Helper()
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tools, release, err := holdUpgradeDirectory(folder)
+	tools, release, err := oasetup.HoldUpgradeDirectory(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(release)
 	x := newUpgradeLibraryExclusion(t)
-	path, unlock, err := x.env.lockScope(t.Context(), "user")
+	path, unlock, err := x.env.LockScope(t.Context(), "user")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(unlock)
-	return tools, &upgradeExclusion{Installer: holderFor(41), Begun: x.env.now()},
-		upgradeProgramLedger{env: x.env, scope: "user", path: path}
+	return tools, &oasetup.UpgradeExclusion{Installer: holderFor(41), Begun: x.env.Now()},
+		oasetup.UpgradeProgramLedger{Env: x.env, Scope: "user", Path: path}
 }
 
 func testAdmitUpgradeProgram() error { return nil }
@@ -47,27 +48,27 @@ func TestStageUpgradeProgramSavesProofBeforeMovingAndKeepsOccupiedName(t *testin
 	const oldConsole, oldSupervisor = "earlier console", "earlier supervisor"
 	consoleDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(oldConsole)))
 	supervisorDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(oldSupervisor)))
-	origins := upgradeProgramOrigins{console: {consoleDigest: {}}, supervisor: {supervisorDigest: {}}}
+	origins := oasetup.UpgradeProgramOrigins{console: {consoleDigest: {}}, supervisor: {supervisorDigest: {}}}
 	installed := filepath.Join(tools.Name(), console)
 	writeAsideFile(t, installed, oldConsole)
-	if err := stageUpgradeProgram(tools, console, record, mover, ledger, origins, testAdmitUpgradeProgram); err != nil {
+	if err := oasetup.StageUpgradeProgram(tools, console, record, mover, ledger, origins, testAdmitUpgradeProgram); err != nil {
 		t.Fatal(err)
 	}
-	nameOfRecord := upgradeAsideName(record)
-	proof, err := ledger.load(nameOfRecord)
+	nameOfRecord := oasetup.UpgradeAsideName(record)
+	proof, err := ledger.Load(nameOfRecord)
 	if err != nil || proof == nil || proof.Programs[console].Digest != consoleDigest {
 		t.Fatalf("program move did not retain the exact proof: %+v, %v", proof, err)
 	}
-	aside := filepath.Join(tools.Name(), upgradeProgramAsideFolder, nameOfRecord)
+	aside := filepath.Join(tools.Name(), oasetup.UpgradeProgramAsideFolder, nameOfRecord)
 	if _, err := os.Stat(installed); !errors.Is(err, os.ErrNotExist) || readAsideFile(t, filepath.Join(aside, console)) != oldConsole {
 		t.Fatalf("the exact program was not moved to the free name: %v", err)
 	}
 	writeAsideFile(t, filepath.Join(tools.Name(), supervisor), oldSupervisor)
 	writeAsideFile(t, filepath.Join(aside, supervisor), "occupied")
-	if err := stageUpgradeProgram(tools, supervisor, record, mover, ledger, origins, testAdmitUpgradeProgram); err == nil {
+	if err := oasetup.StageUpgradeProgram(tools, supervisor, record, mover, ledger, origins, testAdmitUpgradeProgram); err == nil {
 		t.Fatal("moved over an existing entry")
 	}
-	proof, err = ledger.load(nameOfRecord)
+	proof, err = ledger.Load(nameOfRecord)
 	if err != nil || proof == nil || proof.Programs[supervisor].Digest != supervisorDigest {
 		t.Fatalf("attempted move did not retain its exact intent: %+v, %v", proof, err)
 	}
@@ -83,29 +84,29 @@ func TestStageUpgradeProgramLeavesFilesInPlaceWhenOriginOrSaveIsUnavailable(t *t
 	const name, body = "openabstractions.exe", "earlier console"
 	installed := filepath.Join(tools.Name(), name)
 	writeAsideFile(t, installed, body)
-	if err := stageUpgradeProgram(tools, name, record, mover, ledger, nil, testAdmitUpgradeProgram); err == nil {
+	if err := oasetup.StageUpgradeProgram(tools, name, record, mover, ledger, nil, testAdmitUpgradeProgram); err == nil {
 		t.Fatal("moved without earlier package origin")
 	}
-	root := filepath.Join(tools.Name(), upgradeProgramAsideFolder)
+	root := filepath.Join(tools.Name(), oasetup.UpgradeProgramAsideFolder)
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unproved program created an aside folder: %v", err)
 	}
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
-	origins := upgradeProgramOrigins{name: {digest: {}}}
-	save := ledger.env.writeContext
+	origins := oasetup.UpgradeProgramOrigins{name: {digest: {}}}
+	save := ledger.Env.WriteContext
 	refused := errors.New("fixture save refused")
-	ledger.env.writeContext = func(context.Context, string, string, []byte) error { return refused }
-	if err := stageUpgradeProgram(tools, name, record, mover, ledger, origins, testAdmitUpgradeProgram); !errors.Is(err, refused) {
+	ledger.Env.WriteContext = func(context.Context, string, string, []byte) error { return refused }
+	if err := oasetup.StageUpgradeProgram(tools, name, record, mover, ledger, origins, testAdmitUpgradeProgram); !errors.Is(err, refused) {
 		t.Fatalf("move ignored failed proof save: %v", err)
 	}
-	ledger.env.writeContext = save
-	if err := stageUpgradeProgram(tools, name, record, mover, ledger, origins, testAdmitUpgradeProgram); err == nil {
+	ledger.Env.WriteContext = save
+	if err := oasetup.StageUpgradeProgram(tools, name, record, mover, ledger, origins, testAdmitUpgradeProgram); err == nil {
 		t.Fatal("claimed an existing aside folder without its proof")
 	}
 	if readAsideFile(t, installed) != body {
 		t.Fatal("a refused move changed the installed copy")
 	}
-	if _, err := os.Stat(filepath.Join(root, upgradeAsideName(record), name)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(root, oasetup.UpgradeAsideName(record), name)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a refused move has a program in the aside folder: %v", err)
 	}
 }
@@ -116,43 +117,43 @@ func TestSettleUpgradeProgramCommitsBeforeChangingFiles(t *testing.T) {
 	const oldConsole, oldSupervisor = "earlier console", "earlier supervisor"
 	consoleDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(oldConsole)))
 	supervisorDigest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(oldSupervisor)))
-	origins := upgradeProgramOrigins{console: {consoleDigest: {}}, supervisor: {supervisorDigest: {}}}
+	origins := oasetup.UpgradeProgramOrigins{console: {consoleDigest: {}}, supervisor: {supervisorDigest: {}}}
 	mover := holderFor(42)
 	installedConsole := filepath.Join(tools.Name(), console)
 	installedSupervisor := filepath.Join(tools.Name(), supervisor)
 	writeAsideFile(t, installedConsole, oldConsole)
 	writeAsideFile(t, installedSupervisor, oldSupervisor)
 	for _, name := range []string{console, supervisor} {
-		if err := stageUpgradeProgram(tools, name, record, mover, ledger, origins, testAdmitUpgradeProgram); err != nil {
+		if err := oasetup.StageUpgradeProgram(tools, name, record, mover, ledger, origins, testAdmitUpgradeProgram); err != nil {
 			t.Fatal(err)
 		}
 	}
 	writeAsideFile(t, installedConsole, "new console")
-	nameOfRecord := upgradeAsideName(record)
-	proof, err := ledger.load(nameOfRecord)
+	nameOfRecord := oasetup.UpgradeAsideName(record)
+	proof, err := ledger.Load(nameOfRecord)
 	if err != nil || proof == nil || proof.Committed {
 		t.Fatalf("expected the uncommitted program record: %+v, %v", proof, err)
 	}
-	root := filepath.Join(tools.Name(), upgradeProgramAsideFolder)
+	root := filepath.Join(tools.Name(), oasetup.UpgradeProgramAsideFolder)
 	aside := filepath.Join(root, nameOfRecord)
-	save := ledger.env.writeContext
+	save := ledger.Env.WriteContext
 	refused := errors.New("commit marker save refused")
-	ledger.env.writeContext = func(_ context.Context, _, scope string, data []byte) error {
-		pending, err := decodeUpgradeProgramProof(data, scope, nameOfRecord)
+	ledger.Env.WriteContext = func(_ context.Context, _, scope string, data []byte) error {
+		pending, err := oasetup.DecodeUpgradeProgramProof(data, scope, nameOfRecord)
 		if err != nil || pending == nil || !pending.Committed {
 			t.Fatalf("did not save the committed occurrence first: %+v, %v", pending, err)
 		}
 		return refused
 	}
-	if err := settleUpgradeProgramAside(tools, proof, ledger, false, testAdmitUpgradeProgram); !errors.Is(err, refused) {
+	if err := oasetup.SettleUpgradeProgramAside(tools, proof, ledger, false, testAdmitUpgradeProgram); !errors.Is(err, refused) {
 		t.Fatalf("commit ignored failed save: %v", err)
 	}
 	if readAsideFile(t, filepath.Join(aside, console)) != oldConsole ||
 		readAsideFile(t, filepath.Join(aside, supervisor)) != oldSupervisor {
 		t.Fatal("an intent save failure changed an aside file")
 	}
-	ledger.env.writeContext = save
-	if err := settleUpgradeProgramAside(tools, proof, ledger, false, testAdmitUpgradeProgram); err != nil {
+	ledger.Env.WriteContext = save
+	if err := oasetup.SettleUpgradeProgramAside(tools, proof, ledger, false, testAdmitUpgradeProgram); err != nil {
 		t.Fatal(err)
 	}
 	if readAsideFile(t, installedConsole) != "new console" || readAsideFile(t, installedSupervisor) != oldSupervisor {
@@ -161,7 +162,7 @@ func TestSettleUpgradeProgramCommitsBeforeChangingFiles(t *testing.T) {
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the exact empty v2 folders were not removed: %v", err)
 	}
-	if got, err := ledger.load(nameOfRecord); got != nil || err != nil {
+	if got, err := ledger.Load(nameOfRecord); got != nil || err != nil {
 		t.Fatalf("the completed proof was not retired: %+v, %v", got, err)
 	}
 }
@@ -172,24 +173,24 @@ func TestSettleUpgradeProgramRollbackKeepsBothAtAnOccupiedName(t *testing.T) {
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
 	installed := filepath.Join(tools.Name(), name)
 	writeAsideFile(t, installed, body)
-	origins := upgradeProgramOrigins{name: {digest: {}}}
-	if err := stageUpgradeProgram(tools, name, record, holderFor(42), ledger, origins, testAdmitUpgradeProgram); err != nil {
+	origins := oasetup.UpgradeProgramOrigins{name: {digest: {}}}
+	if err := oasetup.StageUpgradeProgram(tools, name, record, holderFor(42), ledger, origins, testAdmitUpgradeProgram); err != nil {
 		t.Fatal(err)
 	}
-	nameOfRecord := upgradeAsideName(record)
-	proof, err := ledger.load(nameOfRecord)
+	nameOfRecord := oasetup.UpgradeAsideName(record)
+	proof, err := ledger.Load(nameOfRecord)
 	if err != nil || proof == nil {
 		t.Fatalf("expected the program record: %+v, %v", proof, err)
 	}
 	writeAsideFile(t, installed, "occupied")
-	if err := settleUpgradeProgramAside(tools, proof, ledger, true, testAdmitUpgradeProgram); err == nil {
+	if err := oasetup.SettleUpgradeProgramAside(tools, proof, ledger, true, testAdmitUpgradeProgram); err == nil {
 		t.Fatal("an occupied program name was reported restored")
 	}
-	aside := filepath.Join(tools.Name(), upgradeProgramAsideFolder, nameOfRecord, name)
+	aside := filepath.Join(tools.Name(), oasetup.UpgradeProgramAsideFolder, nameOfRecord, name)
 	if readAsideFile(t, aside) != body || readAsideFile(t, installed) != "occupied" {
 		t.Fatal("rollback changed an occupied name or discarded the earlier program")
 	}
-	if got, err := ledger.load(nameOfRecord); err != nil || got == nil || got.Committed {
+	if got, err := ledger.Load(nameOfRecord); err != nil || got == nil || got.Committed {
 		t.Fatalf("incomplete rollback changed the program record: %+v, %v", got, err)
 	}
 }
@@ -198,7 +199,7 @@ func TestStageUpgradeProgramRechecksTheOwnerAfterSavingIntent(t *testing.T) {
 	tools, record, ledger := testUpgradeProgramAside(t)
 	const name, body = "openabstractions.exe", "earlier console"
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
-	origins := upgradeProgramOrigins{name: {digest: {}}}
+	origins := oasetup.UpgradeProgramOrigins{name: {digest: {}}}
 	installed := filepath.Join(tools.Name(), name)
 	writeAsideFile(t, installed, body)
 	departed := errors.New("fixture installer ended")
@@ -209,21 +210,21 @@ func TestStageUpgradeProgramRechecksTheOwnerAfterSavingIntent(t *testing.T) {
 		}
 		return nil
 	}
-	save := ledger.env.writeContext
-	ledger.env.writeContext = func(ctx context.Context, path, scope string, data []byte) error {
+	save := ledger.Env.WriteContext
+	ledger.Env.WriteContext = func(ctx context.Context, path, scope string, data []byte) error {
 		err := save(ctx, path, scope, data)
 		saved = err == nil
 		return err
 	}
-	if err := stageUpgradeProgram(tools, name, record, holderFor(42), ledger, origins, admit); !errors.Is(err, departed) {
+	if err := oasetup.StageUpgradeProgram(tools, name, record, holderFor(42), ledger, origins, admit); !errors.Is(err, departed) {
 		t.Fatalf("program move did not recheck the lost installer occurrence: %v", err)
 	}
-	nameOfRecord := upgradeAsideName(record)
-	proof, err := ledger.load(nameOfRecord)
+	nameOfRecord := oasetup.UpgradeAsideName(record)
+	proof, err := ledger.Load(nameOfRecord)
 	if err != nil || proof == nil || proof.Programs[name].Digest != digest {
 		t.Fatalf("the durable intent was lost: %+v, %v", proof, err)
 	}
-	aside := filepath.Join(tools.Name(), upgradeProgramAsideFolder, nameOfRecord, name)
+	aside := filepath.Join(tools.Name(), oasetup.UpgradeProgramAsideFolder, nameOfRecord, name)
 	if _, err := os.Stat(aside); !errors.Is(err, os.ErrNotExist) || readAsideFile(t, installed) != body {
 		t.Fatalf("program moved after the proved installer ended: %v", err)
 	}
@@ -234,33 +235,33 @@ func TestRecoverEarlierUpgradeProgramsRequiresBothProcessOccurrencesToHaveEnded(
 	mover := holderFor(42)
 	const name, body = "openabstractions.exe", "earlier console"
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
-	origins := upgradeProgramOrigins{name: {digest: {}}}
+	origins := oasetup.UpgradeProgramOrigins{name: {digest: {}}}
 	installed := filepath.Join(tools.Name(), name)
 	writeAsideFile(t, installed, body)
-	if err := stageUpgradeProgram(tools, name, record, mover, ledger, origins, testAdmitUpgradeProgram); err != nil {
+	if err := oasetup.StageUpgradeProgram(tools, name, record, mover, ledger, origins, testAdmitUpgradeProgram); err != nil {
 		t.Fatal(err)
 	}
-	nameOfRecord := upgradeAsideName(record)
-	root := filepath.Join(tools.Name(), upgradeProgramAsideFolder)
+	nameOfRecord := oasetup.UpgradeAsideName(record)
+	root := filepath.Join(tools.Name(), oasetup.UpgradeProgramAsideFolder)
 	aside := filepath.Join(root, nameOfRecord, name)
 	unknown := filepath.Join(root, "88-1", name)
 	writeAsideFile(t, unknown, "folder without a proof")
-	ended := map[processIdentity]bool{record.Installer: true}
-	ledger.env.ended = func(id processIdentity) bool { return ended[id] }
-	if notes := recoverEarlierUpgradePrograms(tools, "99-1", ledger, testAdmitUpgradeProgram); len(notes) != 0 {
+	ended := map[oasetup.ProcessIdentity]bool{record.Installer: true}
+	ledger.Env.Ended = func(id oasetup.ProcessIdentity) bool { return ended[id] }
+	if notes := oasetup.RecoverEarlierUpgradePrograms(tools, "99-1", ledger, testAdmitUpgradeProgram); len(notes) != 0 {
 		t.Fatalf("read earlier upgrade isolation: %q", notes)
 	}
 	if _, err := os.Stat(installed); !errors.Is(err, os.ErrNotExist) || readAsideFile(t, aside) != body {
 		t.Fatalf("a mover still running did not keep its file aside: %v", err)
 	}
 	ended[mover] = true
-	if notes := recoverEarlierUpgradePrograms(tools, "99-1", ledger, testAdmitUpgradeProgram); len(notes) != 0 {
+	if notes := oasetup.RecoverEarlierUpgradePrograms(tools, "99-1", ledger, testAdmitUpgradeProgram); len(notes) != 0 {
 		t.Fatalf("recover exact earlier program: %q", notes)
 	}
 	if readAsideFile(t, installed) != body || readAsideFile(t, unknown) != "folder without a proof" {
 		t.Fatal("recovery returned other bytes or changed the unproved folder")
 	}
-	if got, err := ledger.load(nameOfRecord); got != nil || err != nil {
+	if got, err := ledger.Load(nameOfRecord); got != nil || err != nil {
 		t.Fatalf("recovery retained the completed program record: %+v, %v", got, err)
 	}
 }
@@ -269,38 +270,38 @@ func TestUpgradeProgramOwnerRechecksCurrentOccurrenceUnderTheScopeLock(t *testin
 	x := newTestExclusion(t)
 	caller := holderFor(41)
 	x.alive[caller.PID] = true
-	if err := x.env.begin("user", []string{testFolder}, caller); err != nil {
+	if err := x.env.Begin("user", []string{testFolder}, caller); err != nil {
 		t.Fatal(err)
 	}
-	path, unlock, err := x.env.lockScope(t.Context(), "user")
+	path, unlock, err := x.env.LockScope(t.Context(), "user")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
-	current, _, err := x.env.load("user")
+	current, _, err := x.env.Load("user")
 	if err != nil || current == nil {
 		t.Fatalf("read the fixture exclusion: %+v, %v", current, err)
 	}
-	ledger := upgradeProgramLedger{env: x.env, scope: "user", path: path}
-	if err := checkCurrentUpgradeProgramOwner(t.Context(), ledger, current, caller, false); err != nil {
+	ledger := oasetup.UpgradeProgramLedger{Env: x.env, Scope: "user", Path: path}
+	if err := oasetup.CheckCurrentUpgradeProgramOwner(t.Context(), ledger, current, caller, false); err != nil {
 		t.Fatal(err)
 	}
 	changed := *current
 	changed.Begun = current.Begun.Add(time.Second)
-	if err := checkCurrentUpgradeProgramOwner(t.Context(), ledger, &changed, caller, false); err == nil {
+	if err := oasetup.CheckCurrentUpgradeProgramOwner(t.Context(), ledger, &changed, caller, false); err == nil {
 		t.Fatal("an exclusion from another upgrade generation authorized a file effect")
 	}
-	strict := ledger.env.proveLive
-	ledger.env.proveLive = func(processIdentity) bool { return false }
-	if !ledger.env.alive(caller, current.Begun) {
+	strict := ledger.Env.ProveLive
+	ledger.Env.ProveLive = func(oasetup.ProcessIdentity) bool { return false }
+	if !ledger.Env.Alive(caller, current.Begun) {
 		t.Fatal("the legacy guard must still consider this fixture active")
 	}
-	if err := checkCurrentUpgradeProgramOwner(t.Context(), ledger, current, caller, false); err == nil {
+	if err := oasetup.CheckCurrentUpgradeProgramOwner(t.Context(), ledger, current, caller, false); err == nil {
 		t.Fatal("the legacy grace period authorized a program file effect")
 	}
-	ledger.env.proveLive = strict
+	ledger.Env.ProveLive = strict
 	delete(x.alive, caller.PID)
-	if err := checkCurrentUpgradeProgramOwner(t.Context(), ledger, current, caller, false); err == nil {
+	if err := oasetup.CheckCurrentUpgradeProgramOwner(t.Context(), ledger, current, caller, false); err == nil {
 		t.Fatal("an ended installer authorized a file effect")
 	}
 }
@@ -327,8 +328,8 @@ func TestUpgradeProgramInstallerLivenessRequiresExactNativeReadback(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			closed := false
-			ops := upgradeCensusOps{
-				open: func(pid, access uint32) (windows.Handle, error) {
+			ops := oasetup.UpgradeCensusOps{
+				Open: func(pid, access uint32) (windows.Handle, error) {
 					if pid != installer.PID || access != windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE {
 						t.Fatalf("unexpected native process request: %d %#x", pid, access)
 					}
@@ -337,19 +338,19 @@ func TestUpgradeProgramInstallerLivenessRequiresExactNativeReadback(t *testing.T
 					}
 					return handle, nil
 				},
-				created: func(process windows.Handle) (int64, error) {
+				Created: func(process windows.Handle) (int64, error) {
 					if process != handle {
 						t.Fatalf("birth read used another handle: %v", process)
 					}
 					return row.birth, row.birthErr
 				},
-				exited: func(process windows.Handle) (bool, error) {
+				Exited: func(process windows.Handle) (bool, error) {
 					if process != handle {
 						t.Fatalf("wait used another handle: %v", process)
 					}
 					return row.ended, row.waitErr
 				},
-				close: func(process windows.Handle) error {
+				Close: func(process windows.Handle) error {
 					if process != handle || closed {
 						t.Fatalf("invalid handle close: %v, closed=%v", process, closed)
 					}
@@ -357,7 +358,7 @@ func TestUpgradeProgramInstallerLivenessRequiresExactNativeReadback(t *testing.T
 					return row.closeErr
 				},
 			}
-			if got := proveUpgradeInstallerLive(installer, ops); got != row.want || closed != (row.openErr == nil) {
+			if got := oasetup.ProveUpgradeInstallerLive(installer, ops); got != row.want || closed != (row.openErr == nil) {
 				t.Fatalf("live=%v, close=%v", got, closed)
 			}
 		})
@@ -372,46 +373,46 @@ func TestUpgradeRollbackKeepsTheExclusionWhenTheRecordedProgramFolderStays(t *te
 	writeAsideFile(t, installed, body)
 	caller := holderFor(41)
 	x.alive[caller.PID] = true
-	if err := x.env.begin("user", []string{folder}, caller); err != nil {
+	if err := x.env.Begin("user", []string{folder}, caller); err != nil {
 		t.Fatal(err)
 	}
-	scope, unlock, err := x.env.lockScope(t.Context(), "user")
+	scope, unlock, err := x.env.LockScope(t.Context(), "user")
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, _, err := x.env.load("user")
+	record, _, err := x.env.Load("user")
 	if err != nil || record == nil {
 		unlock()
 		t.Fatalf("read the fixture exclusion: %+v, %v", record, err)
 	}
-	tools, release, err := holdUpgradeDirectory(filepath.Join(folder, "tools"))
+	tools, release, err := oasetup.HoldUpgradeDirectory(filepath.Join(folder, "tools"))
 	if err != nil {
 		unlock()
 		t.Fatal(err)
 	}
-	ledger := upgradeProgramLedger{env: x.env, scope: "user", path: scope}
+	ledger := oasetup.UpgradeProgramLedger{Env: x.env, Scope: "user", Path: scope}
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
-	notes := moveOwnedUpgradePrograms(t.Context(), tools, record, caller, ledger,
-		upgradeProgramOrigins{name: {digest: {}}})
+	notes := oasetup.MoveOwnedUpgradePrograms(t.Context(), tools, record, caller, ledger,
+		oasetup.UpgradeProgramOrigins{name: {digest: {}}})
 	release()
 	unlock()
 	if len(notes) != 0 {
 		t.Fatalf("stage sole original tools folder: %q", notes)
 	}
-	nameOfRecord := upgradeAsideName(record)
-	foreign := filepath.Join(folder, "tools", upgradeProgramAsideFolder, nameOfRecord, "other.txt")
+	nameOfRecord := oasetup.UpgradeAsideName(record)
+	foreign := filepath.Join(folder, "tools", oasetup.UpgradeProgramAsideFolder, nameOfRecord, "other.txt")
 	writeAsideFile(t, foreign, "unrecorded inert file")
-	prepare := func(*upgradeExclusion) error {
+	prepare := func(*oasetup.UpgradeExclusion) error {
 		t.Fatal("an incomplete rollback reached start preparation")
 		return nil
 	}
-	if _, _, err := settleUpgradeAsideBeforeRelease(t.Context(), x.env, "user", true, caller, true, nil, prepare); err == nil {
+	if _, _, err := oasetup.SettleUpgradeAsideBeforeRelease(t.Context(), x.env, "user", true, caller, true, nil, prepare); err == nil {
 		t.Fatal("rollback reported success with a nonempty recorded folder")
 	}
-	if saved, _, err := x.env.load("user"); err != nil || saved == nil || saved.Installer != caller {
+	if saved, _, err := x.env.Load("user"); err != nil || saved == nil || saved.Installer != caller {
 		t.Fatalf("incomplete rollback released its exclusion: %+v, %v", saved, err)
 	}
-	if proof, err := ledger.load(nameOfRecord); err != nil || proof == nil || proof.Committed {
+	if proof, err := ledger.Load(nameOfRecord); err != nil || proof == nil || proof.Committed {
 		t.Fatalf("incomplete rollback changed its retained record: %+v, %v", proof, err)
 	}
 	if readAsideFile(t, foreign) != "unrecorded inert file" || readAsideFile(t, installed) != body {
@@ -429,56 +430,125 @@ func TestSettleCurrentUpgradeProgramsFindsOnlyTheRecordedToolsFolder(t *testing.
 	writeAsideFile(t, otherProgram, "different admitted exclusion folder")
 	caller := holderFor(41)
 	x.alive[caller.PID] = true
-	if err := x.env.begin("user", []string{root, other}, caller); err != nil {
+	if err := x.env.Begin("user", []string{root, other}, caller); err != nil {
 		t.Fatal(err)
 	}
-	scope, unlock, err := x.env.lockScope(t.Context(), "user")
+	scope, unlock, err := x.env.LockScope(t.Context(), "user")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
-	record, _, err := x.env.load("user")
+	record, _, err := x.env.Load("user")
 	if err != nil || record == nil {
 		t.Fatalf("read the fixture exclusion: %+v, %v", record, err)
 	}
-	tools, release, err := holdUpgradeDirectory(filepath.Join(root, "tools"))
+	tools, release, err := oasetup.HoldUpgradeDirectory(filepath.Join(root, "tools"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
-	ledger := upgradeProgramLedger{env: x.env, scope: "user", path: scope}
-	notes := moveOwnedUpgradePrograms(t.Context(), tools, record, caller, ledger,
-		upgradeProgramOrigins{name: {digest: {}}})
+	ledger := oasetup.UpgradeProgramLedger{Env: x.env, Scope: "user", Path: scope}
+	notes := oasetup.MoveOwnedUpgradePrograms(t.Context(), tools, record, caller, ledger,
+		oasetup.UpgradeProgramOrigins{name: {digest: {}}})
 	release()
 	if len(notes) != 0 {
 		t.Fatalf("stage sole original tools folder: %q", notes)
 	}
-	nameOfRecord := upgradeAsideName(record)
-	foreignDir := filepath.Join(other, "tools", upgradeProgramAsideFolder, nameOfRecord)
+	nameOfRecord := oasetup.UpgradeAsideName(record)
+	foreignDir := filepath.Join(other, "tools", oasetup.UpgradeProgramAsideFolder, nameOfRecord)
 	foreign := filepath.Join(foreignDir, name)
 	writeAsideFile(t, foreign, "unrecorded sibling program")
-	if err := settleCurrentUpgradePrograms(t.Context(), record, caller, ledger, true); err == nil {
+	if err := oasetup.SettleCurrentUpgradePrograms(t.Context(), record, caller, ledger, true); err == nil {
 		t.Fatal("an earlier matching tools home hid the unrecorded sibling state")
 	}
-	if fileExists(installed) || readAsideFile(t, filepath.Join(root, "tools", upgradeProgramAsideFolder, nameOfRecord, name)) != body ||
+	if fileExists(installed) || readAsideFile(t, filepath.Join(root, "tools", oasetup.UpgradeProgramAsideFolder, nameOfRecord, name)) != body ||
 		readAsideFile(t, foreign) != "unrecorded sibling program" {
 		t.Fatal("settlement changed an exact original or an unrecorded sibling")
 	}
 	if err := errors.Join(os.Remove(foreign), os.Remove(foreignDir)); err != nil {
 		t.Fatal(err)
 	}
-	if err := settleCurrentUpgradePrograms(t.Context(), record, caller, ledger, true); err != nil {
+	if err := oasetup.SettleCurrentUpgradePrograms(t.Context(), record, caller, ledger, true); err != nil {
 		t.Fatal(err)
 	}
 	if readAsideFile(t, installed) != body || readAsideFile(t, otherProgram) != "different admitted exclusion folder" {
 		t.Fatal("settlement touched another folder in the exclusion")
 	}
-	unknown := filepath.Join(root, "tools", upgradeProgramAsideFolder, nameOfRecord, name)
+	unknown := filepath.Join(root, "tools", oasetup.UpgradeProgramAsideFolder, nameOfRecord, name)
 	writeAsideFile(t, unknown, "unknown current program")
-	if err := settleCurrentUpgradePrograms(t.Context(), record, caller, ledger, true); err == nil {
+	if err := oasetup.SettleCurrentUpgradePrograms(t.Context(), record, caller, ledger, true); err == nil {
 		t.Fatal("unproved current program state was reported settled")
 	}
 	if readAsideFile(t, installed) != body || readAsideFile(t, unknown) != "unknown current program" {
 		t.Fatal("unclear program custody changed an installed or unproved copy")
+	}
+}
+
+// A rollback after a power cut finds the program record of an update whose
+// installer ended before it committed: it returns the programs, releases the
+// exclusion and starts the restored runtime.
+func TestRollbackSettlesAnEndedUpgradeAndStartsTheRestoredRuntime(t *testing.T) {
+	x := newUpgradeLibraryExclusion(t)
+	folder := t.TempDir()
+	const name, body = "openabstractions.exe", "earlier console"
+	installed := filepath.Join(folder, "tools", name)
+	writeAsideFile(t, installed, body)
+	ended := holderFor(41)
+	x.alive[ended.PID] = true
+	if err := x.env.Begin("user", []string{folder}, ended); err != nil {
+		t.Fatal(err)
+	}
+	scope, unlock, err := x.env.LockScope(t.Context(), "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, _, err := x.env.Load("user")
+	if err != nil || record == nil {
+		unlock()
+		t.Fatalf("read the fixture exclusion: %+v, %v", record, err)
+	}
+	tools, release, err := oasetup.HoldUpgradeDirectory(filepath.Join(folder, "tools"))
+	if err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	ledger := oasetup.UpgradeProgramLedger{Env: x.env, Scope: "user", Path: scope}
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
+	notes := oasetup.MoveOwnedUpgradePrograms(t.Context(), tools, record, ended, ledger,
+		oasetup.UpgradeProgramOrigins{name: {digest: {}}})
+	release()
+	unlock()
+	if len(notes) != 0 || fileExists(installed) {
+		t.Fatalf("stage the program aside: %q", notes)
+	}
+	// The power cut: the installer is gone and a later installer rolls back.
+	x.alive[ended.PID] = false
+	x.env.Ended = func(id oasetup.ProcessIdentity) bool { return id == ended }
+	later := holderFor(50)
+	x.alive[later.PID] = true
+	activated := 0
+	if _, _, err := oasetup.ReleaseUnprovedUpgradeRollback(t.Context(), x.env, "user", later, func(context.Context) error {
+		activated++
+		return nil
+	}); err != nil {
+		t.Fatalf("the rollback of the ended update: %v", err)
+	}
+	if readAsideFile(t, installed) != body || activated != 1 {
+		t.Fatalf("the program returned %v, activation ran %d times", fileExists(installed), activated)
+	}
+	if saved, _, err := x.env.Load("user"); err != nil || saved != nil {
+		t.Fatalf("the ended update's exclusion stayed: %+v, %v", saved, err)
+	}
+}
+
+// Every instance starts though an earlier one fails; the failures join.
+func TestEveryInstanceStartsAfterOneFails(t *testing.T) {
+	second := false
+	err := oasetup.StartEachUpgradeInstance(t.Context(), "test", []func(context.Context) error{
+		func(context.Context) error { return errors.New("signed out") },
+		func(context.Context) error { second = true; return nil },
+	})
+	if err == nil || !second {
+		t.Fatalf("the second instance started %v; result %v", second, err)
 	}
 }

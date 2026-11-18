@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -88,12 +90,36 @@ func (s *providerSupervisor) isSetupInventorySource(store string) bool {
 		d.Transport != transportNative || d.role() != wire.DeclarationRoleProvider ||
 		!slices.Contains(d.Contracts, storageInventorySource) ||
 		!slices.Equal(d.resources("store"), []string{store}) ||
-		s.p.installation == "" || s.unavailableReason() != "" {
+		s.unavailableReason() != "" {
 		return false
 	}
-	sibling := filepath.Join(filepath.Dir(s.p.installation), oaProgramFiles([]string{"inventoryd"})[0])
+	sibling := s.p.setupInventoryProgram()
+	if sibling == "" {
+		return false
+	}
 	same, err := identity.SameFile(d.Program, sibling)
 	return err == nil && same
+}
+
+// setupInventoryProgram is the one inventoryd that may provide a store of
+// Setup's: the one beside the installation, and on engine check's own
+// runtime, which serves no installation, the one beside the runtime's own
+// program, where the check holds an offer's files in its own picture store.
+func (p *runtimeProviders) setupInventoryProgram() string {
+	dir := ""
+	switch {
+	case p.installation != "":
+		dir = filepath.Dir(p.installation)
+	case p.packagesByPath:
+		self, err := os.Executable()
+		if err != nil {
+			return ""
+		}
+		dir = filepath.Dir(filepath.Clean(self))
+	default:
+		return ""
+	}
+	return filepath.Join(dir, oasetup.OaProgramFiles([]string{"inventoryd"})[0])
 }
 
 // filterSetupInventory rechecks Setup's reserved stores before using a

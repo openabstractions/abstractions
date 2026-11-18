@@ -2,12 +2,14 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"sort"
 	"strings"
 	"testing"
 
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
@@ -33,41 +35,30 @@ func showRuntimeRecordsOnFailure(t *testing.T, o *runtimeFlags) {
 		if !t.Failed() {
 			return
 		}
-		if _, err := os.Stat(out); errors.Is(err, fs.ErrNotExist) {
+		// A tiered store keeps its records in out's history folder.
+		_, plain := os.Stat(out)
+		if _, err := os.Stat(out + ".history"); errors.Is(err, fs.ErrNotExist) && errors.Is(plain, fs.ErrNotExist) {
 			t.Logf("runtime records: the runtime wrote none to %s", out)
 			return
 		}
-		sink, err := logstore.OpenTieredFileSink(out, logstore.ResolvedLogsRetention{}, logstore.TierPolicy{})
+		records, err := stoppedRuntimeRecords(out)
 		if err != nil {
 			t.Logf("runtime records %s: %v", out, err)
-			return
 		}
-		defer sink.Close()
 		var kept []string
-		for cursor := ""; ; {
-			page, err := sink.Read(cursor, 1000, 4<<20)
-			if err != nil {
-				t.Logf("runtime records %s: %v", out, err)
-				break
+		for _, r := range records {
+			if r.Level < 0 {
+				continue
 			}
-			for _, r := range page.Records {
-				if r.Level < 0 {
-					continue
-				}
-				attrs := make([]string, 0, len(r.Attrs))
-				for k, v := range r.Attrs {
-					attrs = append(attrs, k+"="+v)
-				}
-				sort.Strings(attrs)
-				kept = append(kept, strings.TrimSpace(r.Time+" "+levelName(r.Level)+" "+r.Msg+" "+strings.Join(attrs, " ")))
-				if len(kept) > runtimeRecordsShown {
-					kept = kept[1:]
-				}
+			attrs := make([]string, 0, len(r.Attrs))
+			for k, v := range r.Attrs {
+				attrs = append(attrs, k+"="+v)
 			}
-			if page.AtEnd || page.Next == "" || page.Next == cursor {
-				break
+			sort.Strings(attrs)
+			kept = append(kept, strings.TrimSpace(r.Time+" "+levelName(r.Level)+" "+r.Msg+" "+strings.Join(attrs, " ")))
+			if len(kept) > runtimeRecordsShown {
+				kept = kept[1:]
 			}
-			cursor = page.Next
 		}
 		t.Logf("runtime records %s, last %d at info or above:", out, len(kept))
 		for _, line := range kept {
@@ -75,6 +66,39 @@ func showRuntimeRecordsOnFailure(t *testing.T, o *runtimeFlags) {
 		}
 	})
 }
+
+// stoppedRuntimeRecords is every record the stopped runtime with log file
+// out kept, oldest first. The runtime's tiered store keeps them in out's
+// history folder, records.jsonl.history, and answers at most
+// logReadRecords records and logReadBytes bytes a page.
+func stoppedRuntimeRecords(out string) ([]logwire.Record, error) {
+	sink, err := logstore.OpenTieredFileSink(out, logstore.ResolvedLogsRetention{}, logstore.TierPolicy{})
+	if err != nil {
+		return nil, err
+	}
+	defer sink.Close()
+	var records []logwire.Record
+	for cursor := ""; ; {
+		page, err := sink.Read(cursor, logReadRecords, logReadBytes)
+		if err != nil {
+			return records, err
+		}
+		if page.Outcome != logwire.PageOutcomePage {
+			return records, fmt.Errorf("history read: %s", page.Outcome)
+		}
+		records = append(records, page.Records...)
+		if page.AtEnd || page.Next == "" || page.Next == cursor {
+			return records, nil
+		}
+		cursor = page.Next
+	}
+}
+
+// logReadRecords and logReadBytes are the largest page a history read takes.
+const (
+	logReadRecords = 256
+	logReadBytes   = 64 << 10
+)
 
 func levelName(level int64) string {
 	switch {

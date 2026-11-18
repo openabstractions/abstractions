@@ -3,21 +3,31 @@ package setup
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"path/filepath"
 	"strings"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 )
 
 // Facts the Setup page shows beside its ticks that no plan carries: the
 // release's version, an installed package's size and folder, and whether
 // the download archive already holds a download.
 
-// ReleaseVersion is this release's version, such as 0.8.0: the tag the
-// release's adopter pins name.
+// ReleaseVersion is this core's version, such as 0.8.0: the release of the
+// integrations table Setup installed beside it, else the tag the release's
+// adopter pins name. A preview's pins name the last published release and
+// its installed table the release it precedes.
 func ReleaseVersion() (string, error) {
+	if core, ok := installedCore(); ok {
+		return core, nil
+	}
 	pins, err := parseAdopterAssets(adopterAssetsJSON)
 	return strings.TrimPrefix(pins.ReleaseTag, "v"), err
 }
+
+// installedCore is releases.InstalledCore; tests replace it.
+var installedCore = releases.InstalledCore
 
 // InstalledSize is the folder an installed package a occupies and the bytes
 // its install receipt records. It reads the receipt alone: it hashes no
@@ -54,7 +64,7 @@ func InstalledEngineOverview(ctx context.Context, journal Journal, engine AppID)
 	}
 	ready, err = starterPictureConfigured(ctx, journal, engine)
 	if err != nil {
-		log.Printf("setup: %s picture model journal: %v", ApplicationName(engine), err)
+		slog.Warn("{engine} picture model journal: {cause}", "component", "setup", "engine", ApplicationName(engine), "cause", err)
 	}
 	return true, ready
 }

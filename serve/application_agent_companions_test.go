@@ -2,181 +2,188 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 )
 
-// Native producer facts are injected here. The producer corpus independently
-// exercises the actual receipt, vendor registry and cache readback owners.
-type agentCompanionFixture struct {
-	current           bool
-	fail              bool
-	changed           string
-	backupUnavailable bool
-	successorFails    bool
-	refused           string
-}
-
-func (p *agentCompanionFixture) Read(_ context.Context, program, key string) ([]byte, error) {
-	return json.Marshal([]string{program, key + p.changed})
-}
-
-func TestAgentMaintenanceIdempotentKeepPreservesCompanionMembership(t *testing.T) {
-	run, request := agentMaintenanceFixture(t)
-	member := request.Members[0]
-	before := companionDeclarationDigest(run.d.unconfirmed[member.Application].Agent.Companions)
-	run.d.agentCompanionProducer.(*agentCompanionFixture).changed = "different membership"
-	agent1478Set(t, run, member.Application, member.ExpectedRevision, true)
-	if got := companionDeclarationDigest(run.d.unconfirmed[member.Application].Agent.Companions); got != before {
-		t.Fatal("idempotent Keep replaced original membership")
+// recordedCompanions is a companion declaration in the form 0.9.0 and the
+// 0.9.1 previews kept in a mark: the helper's path and its file key.
+func recordedCompanions(t *testing.T, program, key string) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal([]string{program, key})
+	if err != nil {
+		t.Fatal(err)
 	}
-	refused := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if refused.Outcome != applications.OutcomeConflict {
-		t.Fatal("changed declaration reused original Keep", refused)
+	return raw
+}
+
+// editMarks rewrites the stored self marks as an earlier release left them.
+func editMarks(t *testing.T, run *selfRegisteredRun, edit func(marks map[string]selfMark)) {
+	t.Helper()
+	if !run.d.lock(run.ctx) {
+		t.Fatal("directory lock")
+	}
+	err := run.d.withRegistrationStorageLocked(run.ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		marks, base, err := run.d.readSelfMarksAtDescriptorLocked(run.ctx)
+		if err != nil {
+			return err
+		}
+		edit(marks)
+		run.d.selfBase = base
+		return run.d.persistUnconfirmedAtDescriptorLocked(run.ctx, marks, legacy)
+	})
+	run.d.unlock()
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestAgentMaintenanceRevocationBeforeReadyWins(t *testing.T) {
+// A connection kept with a companion declaration updates its helper as an
+// image-only maintenance update: no question, Ready on the helper, and the
+// declaration is no longer carried. No Undo is offered.
+func TestAKeptCompanionDeclarationIsIgnoredByTheUpdate(t *testing.T) {
 	run, request := agentMaintenanceFixture(t)
+	editMarks(t, run, func(marks map[string]selfMark) {
+		for _, m := range request.Members {
+			mark := marks[m.Application]
+			a := *mark.Agent
+			a.Companions = recordedCompanions(t, mark.Program, mark.ProgramKey)
+			mark.Agent = &a
+			marks[m.Application] = mark
+		}
+	})
 	prepared := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
+	if prepared.Outcome != applications.OutcomeApplied || prepared.Reason != "update_ready" || prepared.Question != "" {
+		t.Fatalf("prepare: %+v", prepared)
+	}
 	publishAgentUpdateFixture(t, request)
-	committed := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
-	if len(committed.Enrollments) == 0 {
-		t.Fatal(committed)
+	ready := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
+	if ready.Phase == nil || *ready.Phase != applications.AgentUpdatePhaseReady {
+		t.Fatalf("ready: %+v", ready)
 	}
-	entry := committed.Enrollments[0]
-	agent1478Set(t, run, entry.Application, entry.Revision, false)
-	run.d.agentCompanionProducer.(*agentCompanionFixture).current = true
-	got := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
-	if got.Phase != nil && *got.Phase == applications.AgentUpdatePhaseReady {
-		t.Fatal("revocation admitted Ready", got)
-	}
-	notices, _, err := run.f.a.book.NotificationHistory()
-	if err != nil || len(notices) != 0 {
-		t.Fatal("revocation emitted notice", notices, err)
-	}
-}
-func (p *agentCompanionFixture) Successor(ctx context.Context, _ []byte, program, key string) ([]byte, error) {
-	if p.successorFails {
-		return nil, errors.New("injected successor derivation failure")
-	}
-	return p.Read(ctx, program, key)
-}
-
-// A successor companion declaration that cannot be derived answers
-// unavailable; the maintenance update never turns into a question.
-func TestAgentMaintenanceSuccessorFailureIsUnavailable(t *testing.T) {
-	run, request := agentMaintenanceFixture(t)
-	run.d.agentCompanionProducer.(*agentCompanionFixture).successorFails = true
-	got := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if got.Outcome != applications.OutcomeUnavailable || got.Reason != "registration" || got.Question != "" || got.Intent != "" {
-		t.Fatal("a failed successor derivation became a question", got)
-	}
-}
-func (p *agentCompanionFixture) Rebind(ctx context.Context, _ []byte, program, key string) ([]byte, error) {
-	return p.Read(ctx, program, key)
-}
-func (p *agentCompanionFixture) CaptureBackup(_ context.Context, raw []byte, id string, authorize func() error) ([]byte, error) {
-	if p.backupUnavailable {
-		return nil, errors.New("unsupported closed recipe or backup capacity")
-	}
-	if err := authorize(); err != nil {
-		return nil, err
-	}
-	return json.Marshal([]string{id, string(raw)})
-}
-
-func TestAgentMaintenanceMissingBackupRetainsFreshNativeReview(t *testing.T) {
-	run, request := agentMaintenanceFixture(t)
-	run.d.agentCompanionProducer.(*agentCompanionFixture).backupUnavailable = true
-	got := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if got.Outcome != applications.OutcomeApplied || got.Reason != "permission_pending" || got.Question == "" {
-		t.Fatal("missing retention silently authorized maintenance", got)
-	}
-	retry := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if retry.Intent != got.Intent || retry.Question != got.Question {
-		t.Fatal("missing retention renewed native review", retry)
-	}
-	for _, member := range request.Members {
-		current := run.d.currentAgentEnrollment(run.ctx, member.Application)
-		if current.Enrollment == nil || current.Enrollment.Revision != member.ExpectedRevision {
-			t.Fatal("review changed existing Keep", current)
+	for _, m := range request.Members {
+		if got := run.d.unconfirmed[m.Application].Agent.Companions; len(got) != 0 {
+			t.Fatalf("%s still carries %s", m.Application, got)
 		}
 	}
-}
-func (*agentCompanionFixture) ValidateBackup(raw []byte) error {
-	if !json.Valid(raw) {
-		return errors.New("fixture backup invalid")
-	}
-	return nil
-}
-func (p *agentCompanionFixture) RestoreBackup(_ context.Context, _, _, _ []byte, authorize func() error) error {
-	if err := authorize(); err != nil {
-		return err
-	}
-	p.current = true
-	return nil
-}
-func (p *agentCompanionFixture) Validate(raw []byte) error {
-	var v []string
-	if json.Unmarshal(raw, &v) != nil || len(v) != 2 || v[0] == "" || v[1] == "" {
-		return errors.New("fixture declaration missing")
-	}
-	if p.refused != "" && bytes.Contains(raw, []byte(p.refused)) {
-		return errors.New("fixture declaration refused")
-	}
-	return nil
-}
-func (p *agentCompanionFixture) Observe(context.Context, []byte) (cacheproducer.CopyReading, error) {
-	if p.fail {
-		return cacheproducer.CopyReading{}, errors.New("native readback unavailable")
-	}
-	if p.current {
-		return cacheproducer.CopyReading{State: cacheproducer.CopyCurrent}, nil
-	}
-	return cacheproducer.CopyReading{}, nil
+	undoUpdate(t, run, run.d.unconfirmed[prepared.StagedImages[0].Application].Agent.Update.ID, ready)
 }
 
-func TestAgentMaintenanceReadyRequiresActualCompanionReadback(t *testing.T) {
+// companions090 reads testdata/companions-090/unfinished.json: the companion
+// fields of two members of an update the code at cca2f3d2ef committed and left
+// short of Ready, written by print090_companions_test.go.txt beside it run
+// there with OA_PRINT_090_OUT naming a folder:
+//
+//	git worktree add --detach .forks/w/print-090-companions cca2f3d2ef
+//	cp serve/testdata/companions-090/print090_companions_test.go.txt .forks/w/print-090-companions/serve/print090_companions_test.go
+//	cd .forks/w/print-090-companions/serve && go test -run '^TestPrint090Companions$' -count=1 .
+//
+// The helper folder and file keys are written as {folder} and
+// {key:<application>:old|staged}; c's own take their place.
+func companions090(t *testing.T, c agentUpdateCapture) map[string]json.RawMessage {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "companions-090", "unfinished.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+	fields, ok := all[c.Application]
+	if !ok {
+		t.Fatalf("no 0.9.0 record for %s", c.Application)
+	}
+	folder := filepath.Dir(c.Old.Program)
+	for name, value := range fields {
+		text := string(value)
+		escaped := strings.ReplaceAll(folder, `\`, `\\`)
+		if name == "CompanionBackup" {
+			escaped = strings.ReplaceAll(escaped, `\`, `\\`)
+		}
+		text = strings.ReplaceAll(text, "{folder}", escaped)
+		text = strings.ReplaceAll(text, "{key:"+c.Application+":old}", c.Old.Key)
+		text = strings.ReplaceAll(text, "{key:"+c.Application+":staged}", c.Staged.Key)
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(text)); err != nil {
+			t.Fatal(err)
+		}
+		fields[name] = compact.Bytes()
+	}
+	return fields
+}
+
+// An update the code at cca2f3d2ef committed with companions and left short
+// of Ready finishes on this release: Ready on the helper alone, its records
+// kept as written, and no Undo is offered.
+func TestAnUnfinishedUpdateWithCompanionsFinishes(t *testing.T) {
 	run, request := agentMaintenanceFixture(t)
 	prepared := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
 	if prepared.Reason != "update_ready" {
-		t.Fatal(prepared)
+		t.Fatalf("prepare: %+v", prepared)
 	}
 	publishAgentUpdateFixture(t, request)
-	before := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
-	if before.Phase == nil || *before.Phase != applications.AgentUpdatePhaseCommitted || before.ReadyUnixMs != nil {
-		t.Fatal(before)
+	if committed := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent); committed.Reason != "updated" {
+		t.Fatalf("commit: %+v", committed)
 	}
-	producer := run.d.agentCompanionProducer.(*agentCompanionFixture)
-	producer.current = true
+	anchor := prepared.StagedImages[0].Application
+	written := map[string]map[string]json.RawMessage{}
+	editMarks(t, run, func(marks map[string]selfMark) {
+		update := *marks[anchor].Agent.Update
+		update.ReadyAt = 0
+		update.Members = append([]agentUpdateCapture(nil), update.Members...)
+		for i, c := range update.Members {
+			fields := companions090(t, c)
+			written[c.Application] = fields
+			update.Members[i].CompanionsBefore = fields["CompanionsBefore"]
+			update.Members[i].CompanionsAfter = fields["CompanionsAfter"]
+			update.Members[i].CompanionBackup = fields["CompanionBackup"]
+			if update.Members[i].Maintenance != nil {
+				kept := *update.Members[i].Maintenance
+				kept.CompanionDigest = companionDeclarationDigest(fields["CompanionsBefore"])
+				update.Members[i].Maintenance = &kept
+			}
+		}
+		for _, c := range update.Members {
+			mark := marks[c.Application]
+			a := *mark.Agent
+			a.Companions = written[c.Application]["companions"]
+			if c.Application == anchor {
+				a.Update = &update
+			}
+			mark.Agent = &a
+			marks[c.Application] = mark
+		}
+	})
 	ready := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
-	if ready.Phase == nil || *ready.Phase != applications.AgentUpdatePhaseReady || ready.ReadyUnixMs == nil {
-		t.Fatal(ready)
+	if ready.Phase == nil || *ready.Phase != applications.AgentUpdatePhaseReady {
+		t.Fatalf("ready: %+v", ready)
 	}
-	encoded := applications.EncodeAgentUpdateResult(&ready)
-	if !bytes.Contains(encoded, []byte(`"ready_unix_ms"`)) || bytes.Contains(encoded, []byte(`"ready_at"`)) {
-		t.Fatal("ready result has the wrong time field", string(encoded))
+	parent := run.d.unconfirmed[anchor].Agent.Update
+	for _, c := range parent.Members {
+		want := written[c.Application]
+		if string(c.CompanionsAfter) != string(want["CompanionsAfter"]) || string(c.CompanionBackup) != string(want["CompanionBackup"]) {
+			t.Fatalf("%s: after %s backup %s", c.Application, c.CompanionsAfter, c.CompanionBackup)
+		}
 	}
-	if _, err := applications.DecodeAgentUpdateResult(bytes.ReplaceAll(encoded, []byte(`"ready_unix_ms"`), []byte(`"ready_at"`))); err == nil {
-		t.Fatal("unpublished result accepted the superseded time field")
-	}
-	again := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
-	if again.ReadyUnixMs == nil || *again.ReadyUnixMs != *ready.ReadyUnixMs {
-		t.Fatal("Ready replay changed time", again)
-	}
+	undoUpdate(t, run, parent.ID, ready)
+}
+
+// undoUpdate checks that the update's notice offers no Undo and that an
+// Undo request answers unavailable.
+func undoUpdate(t *testing.T, run *selfRegisteredRun, parent string, _ applications.AgentUpdateResult) {
+	t.Helper()
 	notices, _, err := run.f.a.book.NotificationHistory()
-	if err != nil || len(notices) != 1 {
-		t.Fatal("Ready must own one notification", len(notices), err)
+	if err != nil || len(notices) == 0 || len(notices[len(notices)-1].Request.Actions) != 0 {
+		t.Fatalf("notices %+v (%v)", notices, err)
 	}
-	producer.fail = true
-	lost := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
-	if lost.Outcome != applications.OutcomeUnavailable {
-		t.Fatal("lost readback retained actionable Ready", lost)
+	if child := run.d.prepareAgentUpdate(run.ctx, run.f.panel, applications.AgentUpdateRequest{UndoOf: parent}); child.Outcome != applications.OutcomeUnavailable {
+		t.Fatalf("undo prepare: %+v", child)
 	}
 }

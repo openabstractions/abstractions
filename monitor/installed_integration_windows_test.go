@@ -13,7 +13,7 @@ import (
 // integrations folder, as Claude's and Codex's do: without the installed
 // helper both fail naming that path and make no per-account copy.
 func TestOpenCodeConnectTakesTheInstalledHelper(t *testing.T) {
-	path, ok := setup.InstalledAgentImagePath(setup.AgentOpenCode)
+	path, ok := setup.InstalledAgentImagePath(setup.AgentParty("opencode"))
 	if !ok || !strings.HasSuffix(path, `\integrations\oa-opencode-integration\oa-opencode-integration.exe`) {
 		t.Fatalf("installed helper path %q", path)
 	}
@@ -22,10 +22,10 @@ func TestOpenCodeConnectTakesTheInstalledHelper(t *testing.T) {
 	}
 	for name, prepare := range map[string]func() (installerIntegrationImage, error){
 		"connect": func() (installerIntegrationImage, error) {
-			return prepareInstalledAgentInstallerImage(t.Context(), setup.AgentOpenCode)
+			return prepareInstalledAgentInstallerImage(t.Context(), setup.AgentParty("opencode"))
 		},
 		"plugin": func() (installerIntegrationImage, error) {
-			return preparePhysicalIntegrationImage(t.Context(), setup.AgentOpenCode)
+			return preparePhysicalIntegrationImage(t.Context(), setup.AgentParty("opencode"))
 		},
 	} {
 		image, err := prepare()

@@ -1,0 +1,777 @@
+{
+  "doc": "One stand-in test/book@1 ListEntries for the generated list helpers of every language (idl/gen/list_test.go). A row with method ListShelves reads a list whose pages carry two lists, books and notes, through the pages helper, and reports each page as page:<books>|<notes>. Each call names the cursor the helper must send with limit 2 and the reply the stand-in gives: a page, or error, a service error with that code. A runner reads the items helper and the all helper against a fresh stand-in each, and reports items as item:<id>, restart, refused:<outcome> (refused:stalled for a page whose next cursor is the one just asked for, or a gap directly after a restart), error:<code>, end or stopped. stop_after stops the caller after that many items.",
+  "limit": 2,
+  "scenarios": [
+    {
+      "name": "empty",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "items": [
+        "end"
+      ],
+      "items_calls": 1,
+      "all": "all:"
+    },
+    {
+      "name": "one page",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a",
+              "b"
+            ],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "item:b",
+        "end"
+      ],
+      "items_calls": 1,
+      "all": "all:a,b"
+    },
+    {
+      "name": "many pages",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a",
+              "b"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "page",
+            "entries": [],
+            "next": "c2",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c2",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "c",
+              "d"
+            ],
+            "next": "c3",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c3",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "e"
+            ],
+            "next": "",
+            "complete": false
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "item:b",
+        "item:c",
+        "item:d",
+        "item:e",
+        "end"
+      ],
+      "items_calls": 4,
+      "all": "all:a,b,c,d,e"
+    },
+    {
+      "name": "complete ends the list",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": true
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "end"
+      ],
+      "items_calls": 1,
+      "all": "all:a"
+    },
+    {
+      "name": "gap in the middle",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a",
+              "b"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a",
+              "x"
+            ],
+            "next": "c9",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c9",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "b"
+            ],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "item:b",
+        "restart",
+        "item:a",
+        "item:x",
+        "item:b",
+        "end"
+      ],
+      "items_calls": 4,
+      "all": "all:a,x,b"
+    },
+    {
+      "name": "gap on the first page",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "end"
+      ],
+      "items_calls": 2,
+      "all": "all:a"
+    },
+    {
+      "name": "gap after an empty page",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "end"
+      ],
+      "items_calls": 3,
+      "all": "all:a"
+    },
+    {
+      "name": "cancelled caller",
+      "stop_after": 3,
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a",
+              "b"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "c",
+              "d"
+            ],
+            "next": "c2",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c2",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "e"
+            ],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "item:b",
+        "item:c",
+        "stopped"
+      ],
+      "items_calls": 2,
+      "all": "all:a,b,c,d,e"
+    },
+    {
+      "name": "error on page three",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a",
+              "b"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "c",
+              "d"
+            ],
+            "next": "c2",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c2",
+          "error": "unavailable"
+        }
+      ],
+      "items": [
+        "item:a",
+        "item:b",
+        "item:c",
+        "item:d",
+        "error:unavailable"
+      ],
+      "items_calls": 3,
+      "all": "error:unavailable"
+    },
+    {
+      "name": "refused",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "forbidden",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "refused:forbidden"
+      ],
+      "items_calls": 2,
+      "all": "refused:forbidden"
+    },
+    {
+      "name": "stalled cursor",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "b"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "item:b",
+        "refused:stalled"
+      ],
+      "items_calls": 2,
+      "all": "refused:stalled"
+    },
+    {
+      "name": "gap after a restart",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "restart",
+        "refused:stalled"
+      ],
+      "items_calls": 3,
+      "all": "refused:stalled"
+    },
+    {
+      "name": "changes all the time",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c2",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c2",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "b"
+            ],
+            "next": "c3",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c3",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c4",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c4",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "b",
+              "c"
+            ],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "items": [
+        "item:a",
+        "restart",
+        "item:a",
+        "item:b",
+        "restart",
+        "item:a",
+        "item:b",
+        "item:c",
+        "end"
+      ],
+      "items_calls": 7,
+      "all": "all:a,b,c"
+    },
+    {
+      "name": "pages: two lists per page, gap in the middle",
+      "method": "ListShelves",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "books": [
+              "a",
+              "b"
+            ],
+            "notes": [
+              "n1"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "page",
+            "books": [
+              "c"
+            ],
+            "notes": [],
+            "next": "c2",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c2",
+          "page": {
+            "outcome": "gap",
+            "books": [],
+            "notes": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "books": [
+              "a"
+            ],
+            "notes": [
+              "n1",
+              "n2"
+            ],
+            "next": "c7",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c7",
+          "page": {
+            "outcome": "page",
+            "books": [
+              "b"
+            ],
+            "notes": [],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "pages": [
+        "page:a,b|n1",
+        "page:c|",
+        "restart",
+        "page:a|n1,n2",
+        "page:b|",
+        "end"
+      ],
+      "pages_calls": 5
+    },
+    {
+      "name": "pages: gap on the first page",
+      "method": "ListShelves",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "gap",
+            "books": [],
+            "notes": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "books": [],
+            "notes": [
+              "n1"
+            ],
+            "next": "",
+            "complete": true
+          }
+        }
+      ],
+      "pages": [
+        "page:|n1",
+        "end"
+      ],
+      "pages_calls": 2
+    },
+    {
+      "name": "pages: refused",
+      "method": "ListShelves",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "books": [
+              "a"
+            ],
+            "notes": [],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "forbidden",
+            "books": [],
+            "notes": [],
+            "next": "",
+            "complete": false
+          }
+        }
+      ],
+      "pages": [
+        "page:a|",
+        "refused:forbidden"
+      ],
+      "pages_calls": 2
+    },
+    {
+      "name": "pages: stalled cursor",
+      "method": "ListShelves",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "books": [
+              "a"
+            ],
+            "notes": [],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "page",
+            "books": [
+              "b"
+            ],
+            "notes": [
+              "n1"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        }
+      ],
+      "pages": [
+        "page:a|",
+        "page:b|n1",
+        "refused:stalled"
+      ],
+      "pages_calls": 2
+    },
+    {
+      "name": "pages: gap after a restart",
+      "method": "ListShelves",
+      "calls": [
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "books": [
+              "a"
+            ],
+            "notes": [],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "gap",
+            "books": [],
+            "notes": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "gap",
+            "books": [],
+            "notes": [],
+            "next": "",
+            "complete": false
+          }
+        }
+      ],
+      "pages": [
+        "page:a|",
+        "restart",
+        "refused:stalled"
+      ],
+      "pages_calls": 3
+    }
+  ]
+}

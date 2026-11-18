@@ -16,7 +16,7 @@ import (
 // shippedAgentPrograms builds the programs an installation has: the gateway,
 // and the Claude and Codex helpers their integrations install. The helpers'
 // one change is the runtime they look for, an endpoint nothing serves, so a
-// test never reaches this computer's OpenAbstractions.
+// test never reaches this PC's OpenAbstractions.
 func shippedAgentPrograms(t *testing.T) (gateway, claude, codex, vendor string) {
 	t.Helper()
 	root, err := filepath.Abs("..")
@@ -58,6 +58,7 @@ func shippedAgentPrograms(t *testing.T) (gateway, claude, codex, vendor string) 
 		if said, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", name, err, said)
 		}
+		signBuilt(t, out)
 		return out
 	}
 	gateway = build("openabstractions-mcp", "./mcp-gateway")

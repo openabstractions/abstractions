@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -42,7 +44,7 @@ func TestInstalledPackageOverAnEarlierCopyConnectsOnlyAKeptEnrollment(t *testing
 					return
 				}
 				old := perAccountHelper(t, helper)
-				if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+				if err := privatedir.Ensure(filepath.Dir(old)); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(old, []byte("0.9.0 per-account helper"), 0o600); err != nil {
@@ -63,7 +65,7 @@ func TestInstalledPackageOverAnEarlierCopyConnectsOnlyAKeptEnrollment(t *testing
 				agent1478Set(t, run.selfRegisteredRun, helper, read.Enrollment.Revision, false)
 			}, func(*unsignedRun) {})
 			installed := filepath.Join(root, claude, claude+".exe")
-			if _, f, ok := agentEntryAndFile(run, claude); !ok || !samePrograms(f.Source.Program, installed) {
+			if _, f, ok := agentEntryAndFile(run, claude); !ok || !oasetup.SamePrograms(f.Source.Program, installed) {
 				t.Fatalf("the installed helper is not registered: %v %+v", ok, f.Source)
 			}
 			if state := agentEnrollmentState(t, run, claude); state == applications.AgentEnrollmentStateEnrolled {

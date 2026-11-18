@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"slices"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -78,15 +80,17 @@ func (r *messagesReceiver) RequestFullTools(instance, sourceContext string, requ
 		return refuse(msg.FullToolsOutcomeForbidden, "caller unbound")
 	}
 	// The question is admitted only for a sender chat whose message reached
-	// this chat.
+	// this chat: its thread row records a send. A row written before sends
+	// were recorded refuses; the question on the woken turn still covers
+	// that chat.
 	peers, err := store.threads(r.ctx, actor.Account, messageChat{Program: "app:" + actor.Application, Context: sourceContext})
 	if err != nil {
 		return refuse(msg.FullToolsOutcomeUnavailable, "chat threads unreadable")
 	}
 	if !slices.ContainsFunc(peers, func(p messageThreadPeer) bool {
-		return p.Program == request.Sender && p.Context == request.SenderContext
+		return p.Program == request.Sender && p.Context == request.SenderContext && p.Sent != 0
 	}) {
-		return refuse(msg.FullToolsOutcomeForbidden, "the two chats share no thread")
+		return refuse(msg.FullToolsOutcomeForbidden, "the sender chat sent nothing to this chat")
 	}
 	chatRule := grants.MessageFullToolsChatResource(sender, request.SenderContext)
 	for _, resource := range []string{chatRule, request.Sender} {
@@ -170,6 +174,10 @@ func (h *applicationsHost) tellFullToolsAnswer(questions *runtimeAsks, id string
 	waiting := h.fullToolsWaits.chats[id]
 	h.fullToolsWaits.mu.Unlock()
 	for _, waiter := range waiting {
+		if record.Yes {
+			log.Printf("messages: full tools allowed by the person: %s chat %s may use the tools of %s chat %s until the person turns it off or either app is removed (question %s)",
+				waiter.header.From, waiter.header.FromContext, waiter.actor.Application, waiter.actor.Context, id)
+		}
 		if err := h.messages.publishPermissionAnswerNotice(h.ctx, waiter.actor, id, "full-tools-answer", "full-tools-notice", prefix, waiter.header); err != nil && h.report != nil {
 			h.report(err)
 		}
@@ -182,4 +190,59 @@ func messageAgentTitle(application string) string {
 		return title
 	}
 	return application
+}
+
+// keptStartPermit reports whether sender may start a turn in receiver's open
+// chat through the start rule the update carried from an earlier version
+// whose woken turns kept each chat's own tools, unchanged since. Only the
+// open chat's turn start reads it; reply-only turns stay as they are. wake
+// is the caller's one read of the receiver's declaration, which keeps the
+// permit as keepsCarriedStart says.
+func (h *applicationsHost) keptStartPermit(ctx context.Context, account, sender, receiver, receiverProgram string, wake receiverWake) bool {
+	if h.messageRights == nil || h.messageRights.policy == nil || h.messageRights.kept() == nil || h.directory == nil || !wake.keepsCarriedStart() {
+		return false
+	}
+	var image applicationAgentImage
+	source := h.directory.currentAgentEnrollmentImage(ctx, sender, &image)
+	if source.Enrollment == nil || source.Enrollment.State != applications.AgentEnrollmentStateEnrolled || image.Program == "" {
+		return false
+	}
+	subject := rwire.Subject{Account: account, Program: image.Program}
+	resource := messageStartResource(receiver)
+	if h.messageRights.decide(ctx, subject, grants.ApplicationMessageStartAction, resource).Outcome != rwire.DecisionOutcomePermitted {
+		return false
+	}
+	return h.messageRights.keptWakes.holds(ctx, h.messageRights.policy, subject, grants.ApplicationMessageStartAction, resource, receiverProgram)
+}
+
+// messageToolLevel is the tool level a turn reads r at in receiver's chat:
+// true for full tools when r's sender is a local agent that holds the
+// person's full-tools rule for the receiving program, for itself or for its
+// chat (fullToolsChat), or the start permission carried from 0.9.0; false,
+// reply-only, otherwise. The person's full-tools Never for the sender or its
+// chat ends the carried permission. A paired computer's message is always
+// reply-only. wake is the caller's one read of the receiver's wake
+// declaration.
+func (h *applicationsHost) messageToolLevel(ctx context.Context, r *messageRecord, account, receiver, receiverProgram string, wake receiverWake) bool {
+	if r == nil || r.Actor.Remote != nil || r.Actor.Application == "" || h.messageRights == nil {
+		return false
+	}
+	subject := rwire.Subject{Account: account, Program: receiverProgram}
+	// The chat's own rule is read before the sender's, and the first Allow
+	// or Never decides, as the full-tools request does: a Never for one
+	// chat holds there although the sender is allowed.
+	var resources []string
+	if chat := r.Actor.fullToolsChat(); chat != "" {
+		resources = append(resources, grants.MessageFullToolsChatResource(r.Actor.Application, chat))
+	}
+	resources = append(resources, "app:"+r.Actor.Application)
+	for _, resource := range resources {
+		switch h.messageRights.decide(ctx, subject, grants.ApplicationMessageFullToolsAction, resource).Outcome {
+		case rwire.DecisionOutcomePermitted:
+			return true
+		case rwire.DecisionOutcomeDenied:
+			return false
+		}
+	}
+	return h.keptStartPermit(ctx, account, r.Actor.Application, receiver, receiverProgram, wake)
 }

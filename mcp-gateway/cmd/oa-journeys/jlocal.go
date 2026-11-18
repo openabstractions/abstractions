@@ -14,19 +14,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unsafe"
 
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"golang.org/x/sys/windows"
 )
 
-// The cold journeys (J-COLD-CHAT, J-PIC-COLD) host a real chat model on the
-// real model host of the build under test (-tools\modelhostd.exe), as Setup
-// does: the llama.cpp engine staged from the bundle ZIP the package ships,
+// The cold journeys (J-COLD-CHAT, J-PIC-COLD) host a real chat model in the
+// installed llama.cpp engine package of the build under test, as Setup does:
 // an inventory source over a model folder, and "models host". The model
 // folder holds a hard link to the GGUF the person already has (-chat-model);
 // nothing is copied and the person's file is only read.
@@ -155,6 +152,23 @@ func processNames() map[int]string {
 	return names
 }
 
+// coldJourneyRuns reports whether this computer can run a cold journey: a
+// chat model is named and the runtime's folder holds an engine package
+// (engines\<package>\oa-engine.json, which journeys.py stages from
+// --engine-bundle). Otherwise the journey is skipped with the reason.
+func coldJourneyRuns(e *env, o *options, r *result) bool {
+	if o.chatModel == "" {
+		r.Skipped = "no chat model on this computer (journeys.py --chat-model, or a GGUF in %LOCALAPPDATA%\\models)"
+		return false
+	}
+	packages, _ := filepath.Glob(filepath.Join(filepath.Dir(e.runtime), "engines", "*", "oa-engine.json"))
+	if len(packages) == 0 {
+		r.Skipped = "no engine package beside the runtime under test (journeys.py --engine-bundle names an installed engines\\llamacpp bundle)"
+		return false
+	}
+	return true
+}
+
 // localChat is the real chat model hosted in one isolated runtime.
 type localChat struct {
 	file  string // the hard link the inventory reads
@@ -163,56 +177,10 @@ type localChat struct {
 	host  string // models host output
 }
 
-var engineOnce sync.Mutex
-
-// stageEngine installs the llama.cpp engine from the bundle once per run
-// and returns llama-server.exe and the model host state it was recorded in.
-func stageEngine(ctx context.Context, o *options) (engine, state string, err error) {
-	engineOnce.Lock()
-	defer engineOnce.Unlock()
-	cache := filepath.Join(filepath.Dir(o.work), "cache")
-	dir, state := filepath.Join(cache, "engine"), filepath.Join(cache, "modelhost-state")
-	if found, _ := filepath.Glob(filepath.Join(dir, "*", "llama-server.exe")); len(found) == 1 {
-		return found[0], state, nil
-	}
-	if found, _ := filepath.Glob(filepath.Join(dir, "llama-server.exe")); len(found) == 1 {
-		return found[0], state, nil
-	}
-	bundle := o.engineBundle
-	if bundle == "" {
-		zips, _ := filepath.Glob(filepath.Join(o.tools, "engines", "llama-*.zip"))
-		if len(zips) != 1 {
-			return "", "", fmt.Errorf("no single llama.cpp bundle in %s (pass -engine-bundle): %v", filepath.Join(o.tools, "engines"), zips)
-		}
-		bundle = zips[0]
-	}
-	// The model host refuses a state folder another account can write.
-	for _, folder := range []string{cache, state} {
-		if err := os.MkdirAll(folder, 0o700); err != nil {
-			return "", "", err
-		}
-		if err := privatedir.Tighten(folder); err != nil {
-			return "", "", fmt.Errorf("make %s private: %w", folder, err)
-		}
-	}
-	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	out, err := childproc.Hidden(exec.CommandContext(cctx, filepath.Join(o.tools, "modelhostd.exe"), "engine", "install", "--bundle", bundle, "--dir", dir, "--state", state)).CombinedOutput()
-	if err != nil {
-		return "", "", fmt.Errorf("modelhostd engine install: %v %s", err, strings.TrimSpace(string(out)))
-	}
-	m := regexp.MustCompile(`([A-Za-z]:[^\r\n]*llama-server\.exe)`).FindStringSubmatch(string(out))
-	if m == nil {
-		return "", "", fmt.Errorf("modelhostd engine install named no engine: %s", strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(m[1]), state, nil
-}
-
 // hostLocalChat declares the inventory source and the hosted model in e,
 // as Setup's ModelHost steps do. The model is not loaded until asked for.
-// The command line writes the declaration itself, so the model host reads
-// third_party standing (A-SEC6 declarer ruling): its first completion asks a
-// first-use question the answerer answers. The journeys using it assert no
+// models host adds the model to the installed engine package's
+// registration. The journeys using it assert no
 // routine tier and no llama.cpp title.
 func hostLocalChat(ctx context.Context, e *env, o *options) (*localChat, error) {
 	if o.chatModel == "" {
@@ -221,10 +189,6 @@ func hostLocalChat(ctx context.Context, e *env, o *options) (*localChat, error) 
 	info, err := os.Stat(o.chatModel)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("chat model %s: %v", o.chatModel, err)
-	}
-	engine, state, err := stageEngine(ctx, o)
-	if err != nil {
-		return nil, err
 	}
 	folder := filepath.Join(filepath.Dir(o.work), "cache", "models")
 	if err := os.MkdirAll(folder, 0o700); err != nil {
@@ -253,8 +217,7 @@ func hostLocalChat(ctx context.Context, e *env, o *options) (*localChat, error) 
 	// the locator through it.
 	var last string
 	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline) && ctx.Err() == nil; time.Sleep(2 * time.Second) {
-		args := []string{"models", "host", c.store + "/" + filepath.Base(link), "--engine", engine, "--state", state,
-			"--program", filepath.Join(o.tools, "modelhostd.exe"), "--json", "--timeout", "60s"}
+		args := []string{"models", "host", c.store + "/" + filepath.Base(link), "--json", "--timeout", "60s"}
 		out, err = e.cli(ctx, args...)
 		last = fmt.Sprintf("%v %s", err, strings.TrimSpace(out))
 		if err == nil {

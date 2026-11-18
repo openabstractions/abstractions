@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func TestRightsCommandRegistersAndRetiresAdapterActions(t *testing.T) {
 		return reply
 	}
 	const action = "comfy.presentation/preview"
-	if r := run(exitRefusedCall, "register-action", "--action", action, "--revision", "stale"); r.Outcome != "conflict" {
+	if r := run(oasetup.ExitRefusedCall, "register-action", "--action", action, "--revision", "stale"); r.Outcome != "conflict" {
 		t.Fatal(r)
 	}
 	if r := run(0, "register-action", "--action", action); r.Outcome != "applied" {
@@ -47,8 +48,8 @@ func TestRightsCommandRegistersAndRetiresAdapterActions(t *testing.T) {
 	if r := run(0, "read", "--action", action, "--resource", "app:comfyui", "--program", probeSelf().Program); r.Outcome != "unknown" {
 		t.Fatal("retired action retained grant", r)
 	}
-	run(exitUsage, "register-action", "--action", action, "--program", probeSelf().Program)
-	run(exitUsage, "register-action", "--action", "INVALID/action")
+	run(oasetup.ExitUsage, "register-action", "--action", action, "--program", probeSelf().Program)
+	run(oasetup.ExitUsage, "register-action", "--action", "INVALID/action")
 }
 
 // The rights command administers the runtime's own decision policy: the
@@ -103,12 +104,12 @@ func TestRightsCommandDecidesTheCredentialsProbe(t *testing.T) {
 	if d := rights(0, "decide", "--action", credentials.ActionRead, "--resource", credentials.ResourceAccount); d.Outcome != "permitted" || d.Subject.Program != self.Program {
 		t.Fatalf("decide for this program %+v", d)
 	}
-	other := rights(exitRefusedCall, append([]string{"decide"}, rule...)...)
+	other := rights(oasetup.ExitRefusedCall, append([]string{"decide"}, rule...)...)
 	if other.Outcome != "forbidden" || other.RuleOnFile == nil || other.RuleOnFile.Outcome != "found" {
 		t.Fatalf("DecideFor from a program that is not an enforcer %+v", other)
 	}
 
-	stale := rights(exitRefusedCall, append([]string{"grant", "--deny", "--revision", "not-the-revision"}, rule...)...)
+	stale := rights(oasetup.ExitRefusedCall, append([]string{"grant", "--deny", "--revision", "not-the-revision"}, rule...)...)
 	if stale.Outcome != "conflict" {
 		t.Fatalf("grant at a stale revision %+v", stale)
 	}
@@ -116,7 +117,7 @@ func TestRightsCommandDecidesTheCredentialsProbe(t *testing.T) {
 	if denied.Outcome != "applied" || denied.Current == nil || denied.Current.Permit {
 		t.Fatalf("deny rule %+v", denied)
 	}
-	if refused := probe(exitRefusedCall); refused.Outcome == "page" {
+	if refused := probe(oasetup.ExitRefusedCall); refused.Outcome == "page" {
 		t.Fatalf("credentials probe under a deny rule %+v", refused)
 	}
 	if d := rights(0, "decide", "--action", credentials.ActionRead, "--resource", credentials.ResourceAccount); d.Outcome != "denied" {
@@ -126,7 +127,7 @@ func TestRightsCommandDecidesTheCredentialsProbe(t *testing.T) {
 	if gone := rights(0, append([]string{"read"}, rule...)...); gone.Outcome != "unknown" {
 		t.Fatalf("revoked rule %+v", gone)
 	}
-	if refused := probe(exitRefusedCall); refused.Outcome == "page" {
+	if refused := probe(oasetup.ExitRefusedCall); refused.Outcome == "page" {
 		t.Fatalf("credentials probe with no rule %+v", refused)
 	}
 	rights(0, append([]string{"grant"}, rule...)...)
@@ -148,10 +149,10 @@ func TestRightsCommandDecidesTheCredentialsProbe(t *testing.T) {
 		{"list", "extra"},
 	} {
 		_, err := runRightsCommand(t, append(bad, "--endpoint", endpoint)...)
-		assertExit(t, err, exitUsage, strings.Join(bad, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(bad, " "))
 	}
 	_, err := runRightsCommand(t, "list", "--endpoint", unreachableEndpoint(t), "--timeout", "2s")
-	assertExit(t, err, exitNotResolved, "rights list with no runtime")
+	assertExit(t, err, oasetup.ExitNotResolved, "rights list with no runtime")
 }
 
 // With neither --endpoint nor --runtime-program, ABSTRACTION_RUNTIME_ENDPOINT

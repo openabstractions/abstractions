@@ -39,9 +39,9 @@ func newRuntimeResidents(book *resourceservice.Book, providers *runtimeProviders
 		modelHosts: func() []string { return supervisedModelHosts(providers) }}
 }
 
-// Unloadable is true for OA's model host while its supervisor runs it here.
-// A paired computer's hosts and stock servers come with their own unload,
-// not built yet.
+// Unloadable is true for the model host an installed engine package runs
+// here (keyWrapHosts). A paired PC's hosts and stock servers come with
+// their own unload, not built yet.
 func (r *runtimeResidents) Unloadable(host string) bool {
 	return host == modelHostName && len(r.modelHosts()) > 0
 }

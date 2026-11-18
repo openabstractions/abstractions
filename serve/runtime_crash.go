@@ -299,6 +299,22 @@ func (c *runtimeCrashFiles) started() {
 	c.mu.Unlock()
 }
 
+// dismiss closes the crash output of a child that asked to start again (exit
+// 7): it ended in order and makes no report. A report that waits for a launch
+// that reads ready still waits.
+func (c *runtimeCrashFiles) dismiss() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.output != nil {
+		//unchecked: closing the last handle deletes the private file
+		c.output.Close()
+		c.output = nil
+	}
+}
+
 // collect reads the ended child's crash output. Output means a Go fatal error
 // or an unrecovered panic; the report then waits for the next launch.
 func (c *runtimeCrashFiles) collect(pid int, exit error) {

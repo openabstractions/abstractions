@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -74,7 +75,7 @@ func decodeSetupRuntimeReceipt(raw []byte) (*setupRuntimeReceipt, error) {
 			Started    time.Time `json:"started"`
 			Answered   time.Time `json:"answered,omitempty"`
 		}
-		if applicationV3Strict(raw, &old) != nil || !agentHex(old.Occurrence, 24) || old.Started.IsZero() || old.Phase != "started" && old.Phase != "declined" && old.Phase != "completed" {
+		if applicationV3Strict(raw, &old) != nil || !oasetup.AgentHex(old.Occurrence, 24) || old.Started.IsZero() || old.Phase != "started" && old.Phase != "declined" && old.Phase != "completed" {
 			return nil, errors.New("setup: invalid development receipt")
 		}
 		return nil, nil
@@ -82,10 +83,10 @@ func decodeSetupRuntimeReceipt(raw []byte) (*setupRuntimeReceipt, error) {
 	if applicationV3Strict(raw, &v) != nil || v.Version != 3 {
 		return nil, errors.New("setup: invalid runtime receipt")
 	}
-	if v.Admission != nil && (!agentHex(v.Admission.Key, 24) || !agentHex(v.Admission.Digest, 32) || !validSetupRequester(v.Admission.Requester, v.Admission.Request)) {
+	if v.Admission != nil && (!oasetup.AgentHex(v.Admission.Key, 24) || !oasetup.AgentHex(v.Admission.Digest, 32) || !validSetupRequester(v.Admission.Requester, v.Admission.Request)) {
 		return nil, errors.New("setup: invalid admission identity")
 	}
-	current := agentHex(v.Occurrence, 16) && !v.Started.IsZero() && (v.Phase == "started" || v.Phase == "completed") && validSetupRequester(v.Requester, v.Request)
+	current := oasetup.AgentHex(v.Occurrence, 16) && !v.Started.IsZero() && (v.Phase == "started" || v.Phase == "completed") && validSetupRequester(v.Requester, v.Request)
 	admitting := v.Admission != nil && v.Occurrence == "" && v.Started.IsZero() && v.Phase == "" && v.Key == "" && v.Request == "" && v.Requester == nil
 	if !current && !admitting {
 		return nil, errors.New("setup: invalid runtime receipt")
@@ -138,7 +139,7 @@ func (q *setupRequests) suppressRequestLocked(ctx context.Context, d *applicatio
 	if !found {
 		return false, nil
 	}
-	if r.Key != asks.SetupModelsKey || !agentHex(r.About, 24) {
+	if r.Key != asks.SetupModelsKey || !oasetup.AgentHex(r.About, 24) {
 		return false, errors.New("setup: question occurrence differs")
 	}
 	if r.Option == "not_now" && r.AnsweredBy == asks.AnsweredByOperator {
@@ -158,7 +159,7 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 		return refuse(applications.OutcomeForbidden, "caller")
 	}
 	started := receipt.Outcome == applications.SetupReceiptOutcomeStarted
-	if started && (receipt.Occurrence != "" || !agentHex(receipt.Key, 24)) || !started && (!agentHex(receipt.Occurrence, 16) || receipt.Key != "" || receipt.Request != "" || len(receipt.Facts) != 0) {
+	if started && (receipt.Occurrence != "" || !oasetup.AgentHex(receipt.Key, 24)) || !started && (!oasetup.AgentHex(receipt.Occurrence, 16) || receipt.Key != "" || receipt.Request != "" || len(receipt.Facts) != 0) {
 		return refuse(applications.OutcomeInvalid, "occurrence")
 	}
 	var facts asks.SetupQuestionFacts
@@ -280,7 +281,7 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 					if err != nil {
 						return nil, err
 					}
-					if found && prior.Key == asks.SetupModelsKey && agentHex(prior.About, 24) {
+					if found && prior.Key == asks.SetupModelsKey && oasetup.AgentHex(prior.About, 24) {
 						priorQuestion = prior.ID
 					}
 				}
@@ -330,7 +331,7 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 				if err != nil {
 					return nil, err
 				}
-				if !found || r.Key != asks.SetupModelsKey || !agentHex(r.About, 24) || r.Option != "setup" || r.AnsweredBy != asks.AnsweredByOperator {
+				if !found || r.Key != asks.SetupModelsKey || !oasetup.AgentHex(r.About, 24) || r.Option != "setup" || r.AnsweredBy != asks.AnsweredByOperator {
 					return nil, errSetupReceiptOccurrence
 				}
 				if v.Phase == "completed" {

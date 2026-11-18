@@ -25,6 +25,7 @@ type standInIntegration struct {
 	running  bool
 	updates  int
 	silent   bool
+	unread   bool // the helper answers that it could not read the settings
 	refuse   string // the reason word of a refused connection.update
 }
 
@@ -49,6 +50,9 @@ func (s *standInIntegration) host(context.Context, string) (hostFacts, error) {
 	defer s.mu.Unlock()
 	if s.silent {
 		return hostFacts{}, errors.New("the helper did not start")
+	}
+	if s.unread {
+		return hostFacts{}, errHelperUnchecked
 	}
 	f := hostFacts{Installed: true, Running: s.running, Connected: s.settings == s.helper}
 	if !f.Connected {
@@ -223,6 +227,44 @@ func TestRunningAppNeedsRestartUntilItsHelperAttaches(t *testing.T) {
 	}
 }
 
+// A chat's helper attaches before anything checked the app's settings, and
+// the record outlives a restart. The row reads as it does without a record:
+// connected for an app with no settings of its own, connecting for an
+// integration until its first check answers.
+func TestAnAttachedChatIsNoAnsweredCheck(t *testing.T) {
+	run := newRemovalRun(t)
+	if out := run.register("oa-codex-integration", "Codex"); out.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatalf("register: %+v", out)
+	}
+	run.d.connections.file = filepath.Join(t.TempDir(), appConnectionsFile)
+	restart := func(r *removalRun) {
+		file := r.d.connections.file
+		r.d.connections = appConnections{}
+		r.d.connections.open(file)
+	}
+	run.d.connections.attached("oa-codex-integration", time.Now())
+	for _, when := range []string{"at once", "after a restart"} {
+		if row := connectionRowOf(t, run); row.State != applications.ConnectionStateConnected {
+			t.Fatalf("an app with no settings of its own, %s: %+v", when, row)
+		}
+		restart(run)
+	}
+	helper := `C:\Program Files\OpenAbstractions\integrations\oa-codex-integration\oa-codex-integration.exe`
+	run, host, _ := connectAppRun(t, helper)
+	run.d.connections.file = filepath.Join(t.TempDir(), appConnectionsFile)
+	run.d.connections.attached("oa-codex-integration", time.Now())
+	for _, when := range []string{"at once", "after a restart"} {
+		if row := connectionRowOf(t, run); row.State != applications.ConnectionStateConnecting {
+			t.Fatalf("an integration before its first check, %s: %+v", when, row)
+		}
+		restart(run)
+	}
+	host.checkApp(t.Context(), run.d.owner, "oa-codex-integration")
+	if row := connectionRowOf(t, run); row.State != applications.ConnectionStateConnected {
+		t.Fatalf("after the first check: %+v", row)
+	}
+}
+
 // A repair the start check could not finish runs again at the next
 // discovery pass of the same registration.
 func TestAFailedRepairIsTriedAtTheNextCheck(t *testing.T) {
@@ -242,5 +284,48 @@ func TestAFailedRepairIsTriedAtTheNextCheck(t *testing.T) {
 	}
 	if host.checkedOnce("oa-codex-integration", "r1") {
 		t.Fatal("a finished repair runs again")
+	}
+}
+
+// A helper that answers it could not read its app's settings reads
+// "Couldn't check" with no second sentence: the helper did answer. The
+// repair's Activity line names the app and the way to keep it off.
+func TestAnUnreadSettingsCheckSaysOnlyCouldntCheck(t *testing.T) {
+	run, host, stand := connectAppRun(t, "")
+	stand.unread = true
+	if err := host.connectApp(t.Context(), run.d.owner, "oa-codex-integration", applications.ConnectedByInstall); err != nil {
+		t.Fatal(err)
+	}
+	if row := connectionRowOf(t, run); row.Reason != "" {
+		t.Fatalf("after Turn on an unread check reads %+v", row)
+	}
+	run, host, stand = connectAppRun(t, "")
+	if err := host.connectApp(t.Context(), run.d.owner, "oa-codex-integration", applications.ConnectedByInstall); err != nil {
+		t.Fatal(err)
+	}
+	stand.unread = true
+	host.checkedOnce("oa-codex-integration", "r1")
+	host.checkApp(t.Context(), run.d.owner, "oa-codex-integration")
+	if row := connectionRowOf(t, run); row.State != applications.ConnectionStateCouldntCheck || row.Reason != "" {
+		t.Fatalf("at the start check an unread check reads %+v", row)
+	}
+	if got, want := connectedAgainLine("Codex"), "Connected Codex again. Its settings no longer started OpenAbstractions. To keep it off, turn it off on the Apps page."; got != want {
+		t.Fatalf("the repair's Activity line reads %q", got)
+	}
+}
+
+// A Turn on whose agent enrollment did not apply answers that outcome and
+// reason, never Applied.
+func TestAFailedEnrollmentIsTurnOnsAnswer(t *testing.T) {
+	for in, want := range map[applications.Outcome]applications.ConnectOutcome{
+		applications.OutcomeConflict:    applications.ConnectOutcomeConflict,
+		applications.OutcomeForbidden:   applications.ConnectOutcomeForbidden,
+		applications.OutcomeInvalid:     applications.ConnectOutcomeInvalid,
+		applications.OutcomeUnavailable: applications.ConnectOutcomeUnavailable,
+	} {
+		got := enrollmentConnectResult(applications.AgentEnrollmentResult{Outcome: in, Reason: "why"}, "r1")
+		if got.Outcome != want || got.Reason != "why" {
+			t.Errorf("%s: %+v", in, got)
+		}
 	}
 }

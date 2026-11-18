@@ -30,6 +30,9 @@ type RuntimeStart struct {
 	// Prepare adjusts the command before it starts, such as hiding its
 	// window. Nil leaves it as it is.
 	Prepare func(*exec.Cmd)
+	// LogKeep is the lowest level of records the runtime keeps on disk
+	// (--log-keep); empty keeps the runtime's default.
+	LogKeep string
 }
 
 var endpointLine = regexp.MustCompile(`^\s*ABSTRACTION_RUNTIME_ENDPOINT=(.+)$`)
@@ -38,14 +41,21 @@ var endpointLine = regexp.MustCompile(`^\s*ABSTRACTION_RUNTIME_ENDPOINT=(.+)$`)
 // endpoint it printed. It waits for the endpoint until ctx ends, or until
 // the runtime ends first, which it reports with the exit status and the
 // last lines of the runtime's standard error. The process outlives ctx and
-// the caller stops it.
+// the caller stops it; it ends with this process at the latest.
 func StartRuntime(ctx context.Context, s RuntimeStart) (*exec.Cmd, string, error) {
-	cmd := exec.Command(s.Program, "serve", "runtime", "--isolated", s.Isolated, "--state-dir", s.StateDir, "--operator-program", s.Operator)
+	args := []string{"serve", "runtime", "--isolated", s.Isolated, "--state-dir", s.StateDir, "--operator-program", s.Operator}
+	if s.LogKeep != "" {
+		args = append(args, "--log-keep", s.LogKeep)
+	}
+	cmd := exec.Command(s.Program, args...)
 	// The runtime and every program it starts take the endpoint it prints,
 	// never one this process carries.
 	cmd.Env = append(environWithoutEndpoint(), s.Env...)
 	if s.Prepare != nil {
 		s.Prepare(cmd)
+	}
+	if err := endWithThisProcess(cmd); err != nil {
+		return nil, "", err
 	}
 	cmd.Stdout = s.Stdout
 	errPipe, err := cmd.StderrPipe()

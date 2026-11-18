@@ -1,0 +1,549 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"crypto/sha256"
+	"crypto/x509"
+	"os"
+	"os/exec"
+	"unsafe"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"github.com/openabstractions/abstraction-facade/go/client"
+	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"golang.org/x/sys/windows"
+)
+
+// hist090Out is the folder the generator copies each written state into.
+func hist090Out(t *testing.T) string {
+	out := os.Getenv("OA_HIST090_OUT")
+	if out == "" {
+		t.Skip("OA_HIST090_OUT names no output folder")
+	}
+	return out
+}
+
+// hist090Run starts 0.9.0's runtime on a private state folder, runs write
+// against it, stops it and copies the state folder to out/name.
+func hist090Run(t *testing.T, name string, write func(t *testing.T, options runtimeFlags, h *applicationsHost)) {
+	out := hist090Out(t)
+	owned, err := fileid.Resolve(t.Context(), fileid.Self, privatetest.Dir(t), fileid.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(owned.Path(), "private")
+	t.Run("write", func(t *testing.T) {
+		ready := make(chan *applicationsHost, 1)
+		previous := runtimeApplicationsComposed
+		runtimeApplicationsComposed = func(dir string, h *applicationsHost) {
+			if dir == state {
+				ready <- h
+			}
+		}
+		t.Cleanup(func() { runtimeApplicationsComposed = previous })
+		options := gatedRuntimeIn(t, state, nil)
+		write(t, options, <-ready)
+	})
+	keys := map[string]string{}
+	if err := os.MkdirAll(filepath.Join(state, "programs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if name == "messages" {
+		shared, _ := filepath.Glob(filepath.Join(hist090Shared(t), "*.exe"))
+		for _, exe := range shared {
+			b, err := os.ReadFile(exe)
+			if err != nil || os.MkdirAll(filepath.Join(state, "programs", "shared"), 0o700) != nil || os.WriteFile(filepath.Join(state, "programs", "shared", filepath.Base(exe)), b, 0o600) != nil {
+				t.Fatal("shared program", err)
+			}
+			held, err := fileid.Open(t.Context(), fileid.Self, exe, fileid.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys["shared/"+filepath.Base(exe)] = held.FileID().Key()
+			held.Close()
+		}
+	}
+	exes, _ := filepath.Glob(filepath.Join(state, "programs", "*.exe"))
+
+	for _, exe := range exes {
+		held, err := fileid.Open(t.Context(), fileid.Self, exe, fileid.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[filepath.Base(exe)] = held.FileID().Key()
+		held.Close()
+	}
+	if raw, err := json.Marshal(keys); err != nil || os.WriteFile(filepath.Join(state, "programs", "keys.json"), raw, 0o600) != nil {
+		t.Fatal("program keys", err)
+	}
+	target := filepath.Join(out, name)
+	if err := os.RemoveAll(target); err != nil {
+		t.Fatal(err)
+	}
+	copyHist090(t, state, target)
+	if err := os.WriteFile(filepath.Join(target, ".hist090-places"), []byte(state+"\n"+probeSelf().Program+"\n"+probeSelf().Account+"\n"+time.Now().UTC().Format(time.RFC3339)+"\n"+hist090Shared(t)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func copyHist090(t *testing.T, from, to string) {
+	err := filepath.WalkDir(from, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(from, path)
+		if strings.HasPrefix(rel, filepath.Join("programs", "places")+string(filepath.Separator)) {
+			// The places' programs are made again by the reading test.
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		target := filepath.Join(to, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(target, b, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+type hist090 struct {
+	t        *testing.T
+	ctx      context.Context
+	options  runtimeFlags
+	h        *applicationsHost
+	self     rights.Subject
+	machine  *client.Machine
+	programs string
+}
+
+func newHist090(t *testing.T, options runtimeFlags, h *applicationsHost) *hist090 {
+	self := probeSelf()
+	x := &hist090{t: t, ctx: t.Context(), options: options, h: h, self: rights.Subject{Account: self.Account, Program: self.Program},
+		machine: client.NewVerified(options.endpoint, runtimeExpectation(t)), programs: filepath.Join(options.stateDir, "programs")}
+	if err := os.MkdirAll(x.programs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.directory.agentExcluded = func(context.Context, string, string) (bool, error) { return false, nil }
+	x.rule(rights.Subject{Account: self.Account, Program: self.Program}, ActionApplicationManage, "account", true, "")
+	return x
+}
+
+func (x *hist090) program(name string) string {
+	p := filepath.Join(x.programs, name+".exe")
+	if err := os.WriteFile(p, manifestPE([]byte(name), false), 0o700); err != nil {
+		x.t.Fatal(err)
+	}
+	return identity.NormalizeSubjectProgram(p)
+}
+
+func (x *hist090) rule(subject rights.Subject, action, resource string, permit bool, why string) {
+	operator, err := x.machine.ResolveRightsOperator(x.ctx, local)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	page, err := operator.ListPolicyContext(x.ctx, "", 1)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	edit, err := operator.SetRuleForContext(x.ctx, page.Revision, rightsclient.PolicyRule{Subject: subject, Action: action, Resource: resource, Permit: permit}, 0, why)
+	if err != nil || edit.Outcome != rightsclient.PolicyEditOutcomeApplied {
+		x.t.Fatalf("rule %s %s: %+v %v", action, resource, edit, err)
+	}
+}
+
+func (x *hist090) register(name, program, title string) {
+	if got := x.h.directory.register(x.ctx, x.self, wire.ApplicationDescriptor{Name: name, Title: title, Program: program}); got.Outcome != wire.ApplicationOutcomeApplied {
+		x.t.Fatalf("register %s: %+v", name, got)
+	}
+}
+
+func (x *hist090) remove(name string) {
+	if got := x.h.directory.remove(x.ctx, x.self, name); got.Outcome != wire.ApplicationOutcomeApplied {
+		x.t.Fatalf("remove %s: %+v", name, got)
+	}
+}
+
+// enroll turns the agent on and answers its question with option, as the
+// person does in the popup.
+func (x *hist090) enroll(name, option string) {
+	got := x.h.directory.setAgentEnrollment(x.ctx, x.self, applications.AgentEnrollmentRequest{Application: name, Enabled: true})
+	if got.Outcome != applications.OutcomeApplied {
+		_, why := x.h.directory.currentAgentImage(x.ctx, name)
+		x.t.Fatalf("enroll %s: %+v (%v)", name, got, why)
+	}
+	questions, err := x.machine.ResolveAsksOperator(x.ctx, local)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	x.h.directory.mu.Lock()
+	id := x.h.directory.unconfirmed[name].Question
+	x.h.directory.mu.Unlock()
+	if _, err := questions.AnswerQuestionContext(x.ctx, id, option); err != nil {
+		x.t.Fatalf("answer %s: %v", name, err)
+	}
+	want := map[string]string{"keep": "enrolled", "refuse": "none"}[option]
+	for x.ctx.Err() == nil {
+		read := x.h.directory.readAgentEnrollment(x.ctx, x.self, name)
+		if read.Enrollment != nil && read.Enrollment.State.String() == want {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	x.t.Fatalf("%s never reached %s", name, want)
+}
+
+// TestHist090Agents writes history 1 and 3: Claude, Codex and OpenCode
+// allowed, one agent refused, a saved permission with a reason, a provider,
+// an app removed and added again and an app removed for good.
+func TestHist090Agents(t *testing.T) {
+	hist090Run(t, "agents", func(t *testing.T, options runtimeFlags, h *applicationsHost) {
+		x := newHist090(t, options, h)
+		claude := x.program("oa-claude-integration")
+		for _, a := range []struct{ name, title string }{{"oa-claude-integration", "Claude"}, {"oa-codex-integration", "Codex"}, {"oa-opencode-integration", "OpenCode"}} {
+			x.register(a.name, x.program(a.name), a.title)
+			x.enroll(a.name, "keep")
+		}
+		x.register("refused-agent", x.program("refused-agent"), "Refused agent")
+		x.enroll("refused-agent", "refuse")
+		x.rule(rights.Subject{Account: x.self.Account, Program: claude}, ActionApplicationMessage, "app:oa-codex-integration", true, "Claude asks Codex for reviews")
+		x.register("readded-app", x.program("readded-app"), "Added again")
+		x.remove("readded-app")
+		x.register("readded-app", x.program("readded-app"), "Added again")
+		x.register("gone-app", x.program("gone-app"), "Removed")
+		x.remove("gone-app")
+		provider := x.program("history-provider")
+		if out, err := runProvider(t, "add", "history-provider", "--program", provider, "--provider-endpoint", "history-provider",
+			"--contract", "abstraction.example/history@1", "--endpoint", options.endpoint); err != nil {
+			t.Fatalf("provider add: %v\n%s", err, out)
+		}
+	})
+}
+
+// The message store keys its files by account and program. The history's
+// messages come from Claude and Codex programs in a folder of the account
+// that stays in place, so a test on the same account finds the same files.
+// A test on another account skips this history.
+
+func hist090Actor(t *testing.T, application string) string {
+	p := filepath.Join(hist090Shared(t), application+".exe")
+	if _, err := os.Stat(p); err != nil {
+		if err := os.WriteFile(p, manifestPE([]byte(application), false), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return identity.NormalizeSubjectProgram(p)
+}
+
+// hist090Shared is the account's folder for the history's message programs,
+// AppData\Local\Temp\oa-account-history-090 in the account's profile.
+func hist090Shared(t *testing.T) string {
+	profile, err := windows.GetCurrentProcessToken().GetUserProfileDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(profile, "AppData", "Local", "Temp", "oa-account-history-090")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestHist090Messages writes history 2: Claude and Codex allowed, an open
+// chat on each side and two waiting notes each way between them.
+func TestHist090Messages(t *testing.T) {
+	hist090Run(t, "messages", func(t *testing.T, options runtimeFlags, h *applicationsHost) {
+		x := newHist090(t, options, h)
+		// The receivers' sessions are closed: a message start waits until
+		// the runtime stops, and the notes stay waiting.
+		h.directory.launchMessageStart = func(ctx context.Context, _ applicationMessageStartRequest, _ func(context.Context) error) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		programs := map[string]string{}
+		chats := map[string]string{}
+		for _, a := range []struct{ name, title, chat string }{{"oa-claude-integration", "Claude", "claude-chat"}, {"oa-codex-integration", "Codex", "codex-chat"}} {
+			programs[a.name] = hist090Actor(t, a.name)
+			x.register(a.name, programs[a.name], a.title)
+			x.enroll(a.name, "keep")
+			c, err := h.messages.contextForChat(x.ctx, x.self.Account, hist090Actor(t, a.name), a.chat)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chats[a.name] = c
+		}
+		for from, to := range map[string]string{"oa-claude-integration": "oa-codex-integration", "oa-codex-integration": "oa-claude-integration"} {
+			x.rule(rights.Subject{Account: x.self.Account, Program: hist090Actor(t, from)}, ActionApplicationMessage, "app:"+to, true, "history")
+		}
+		expires := time.Now().Add(6 * 24 * time.Hour).UnixMilli()
+		send := func(from, to, body string) {
+			actor := messageActor{Account: x.self.Account, Program: hist090Actor(t, from), Application: from, Context: chats[from]}
+			out := h.messages.accept(x.ctx, actor, hist090Actor(t, to), msg.SendRequest{To: "app:" + to, Context: chats[to], Kind: msg.KindNote,
+				Subject: body, Body: body, IdempotencyKey: body, ExpiresUnixMs: expires}, false, "")
+			if out.Outcome != msg.OutcomeSent {
+				t.Fatalf("send %s: %+v", body, out)
+			}
+		}
+		send("oa-claude-integration", "oa-codex-integration", "claude-to-codex-1")
+		send("oa-claude-integration", "oa-codex-integration", "claude-to-codex-2")
+		send("oa-codex-integration", "oa-claude-integration", "codex-to-claude-1")
+		send("oa-codex-integration", "oa-claude-integration", "codex-to-claude-2")
+		if err := os.WriteFile(filepath.Join(options.stateDir, "programs", "chats.json"), []byte(`{"oa-claude-integration":"`+chats["oa-claude-integration"]+`","oa-codex-integration":"`+chats["oa-codex-integration"]+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestHist090Paired writes history 4: a paired computer, active after its
+// trust step, and a key saved by name.
+func TestHist090Paired(t *testing.T) {
+	hist090Run(t, "paired", func(t *testing.T, options runtimeFlags, h *applicationsHost) {
+		ctx := t.Context()
+		_, der, err := newPairingIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := h.messagePairing
+		rev, _, err := s.snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := pairingKey(cert)
+		if rev, err = s.stage(ctx, rev, cert, sha256.Sum256(der), "history-peer", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.activate(ctx, rev, key, func(context.Context, pairingPeerRecord) (string, error) { return "rights-history", nil }); err != nil {
+			t.Fatal(err)
+		}
+		if out, diag, err := runCredentialsWithRuntimeProof(t, "history-test-value\n", "add", "history-key", "--from-stdin", "--target", "example.invalid", "--for", "inference", "--endpoint", options.endpoint); err != nil {
+			t.Fatalf("credentials add: %v %s %s", err, out, diag)
+		}
+		if err := os.WriteFile(filepath.Join(options.stateDir, "pairing", "history-peer.key"), []byte(key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// The places history: a program started through a junction, through an 8.3
+// short name, from a folder whose name ends in a space and from one whose
+// name ends in a dot. Each has a saved permission and an enrolled agent.
+// Every probe beside them is started the same way, and the decision 0.9.0
+// gave on each place's rules is recorded in programs/places.json.
+
+// hist090PlaceProbe is one probe: the spelling it was started by, the
+// subject 0.9.0 read from the started process, and 0.9.0's decision on
+// each of its place's rules, by "<action> <resource>".
+type hist090PlaceProbe struct {
+	Place     string
+	Launched  string
+	Image     string
+	Subject   string
+	Decisions map[string]bool
+}
+
+// hist090PlaceSpellings makes the places folders under root and returns the
+// spelling each probe is started by. The places are junction, short, spaced
+// and dotted; the other probes are their neighbours.
+func hist090PlaceSpellings(t *testing.T, root string, write func(path, name string)) map[string][2]string {
+	long := `\\?\` + root
+	for _, dir := range []string{"real", "Long Program Folder", "spaced", "dotted"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{`spaced `, `dotted.`} {
+		if err := os.Mkdir(long+`\`+dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("cmd", "/d", "/c", "mklink", "/J", filepath.Join(root, "link"), filepath.Join(root, "real")).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, out)
+	}
+	write(filepath.Join(root, "real", "junctioned.exe"), "junctioned")
+	write(filepath.Join(root, "real", "sibling.exe"), "sibling")
+	write(filepath.Join(root, "Long Program Folder", "longprogramname.exe"), "longprogramname")
+	write(filepath.Join(root, "Long Program Folder", "longprogramother.exe"), "longprogramother")
+	write(long+`\spaced \spaced.exe`, "spaced")
+	write(filepath.Join(root, "spaced", "spaced.exe"), "spaced-trimmed")
+	write(long+`\dotted.\dotted.exe`, "dotted")
+	write(filepath.Join(root, "dotted", "dotted.exe"), "dotted-trimmed")
+	short := func(p string) string {
+		name, _ := windows.UTF16PtrFromString(p)
+		buf := make([]uint16, windows.MAX_LONG_PATH)
+		n, err := windows.GetShortPathName(name, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 {
+			t.Fatalf("short name of %s: %v", p, err)
+		}
+		s := windows.UTF16ToString(buf[:n])
+		if filepath.Base(s) == filepath.Base(p) || filepath.Base(filepath.Dir(s)) == filepath.Base(filepath.Dir(p)) {
+			t.Fatalf("%s has no short name on this volume", p)
+		}
+		// The folder and the file by their short names, under root as named.
+		return filepath.Join(root, filepath.Base(filepath.Dir(s)), filepath.Base(s))
+	}
+	return map[string][2]string{
+		"junction":         {"junction", filepath.Join(root, "link", "junctioned.exe")},
+		"junction-target":  {"junction", filepath.Join(root, "real", "junctioned.exe")},
+		"junction-sibling": {"junction", filepath.Join(root, "link", "sibling.exe")},
+		"short":            {"short", short(filepath.Join(root, "Long Program Folder", "longprogramname.exe"))},
+		"short-long":       {"short", filepath.Join(root, "Long Program Folder", "longprogramname.exe")},
+		"short-other":      {"short", short(filepath.Join(root, "Long Program Folder", "longprogramother.exe"))},
+		"spaced":           {"spaced", long + `\spaced \spaced.exe`},
+		"spaced-trimmed":   {"spaced", filepath.Join(root, "spaced", "spaced.exe")},
+		"dotted":           {"dotted", long + `\dotted.\dotted.exe`},
+		"dotted-trimmed":   {"dotted", filepath.Join(root, "dotted", "dotted.exe")},
+	}
+}
+
+// hist090Started starts the program at spelling suspended, reads its image
+// name as identity reads a connected peer's and stops it.
+func hist090Started(t *testing.T, spelling string) string {
+	app, _ := windows.UTF16PtrFromString(spelling)
+	line, _ := windows.UTF16PtrFromString(`"` + spelling + `"`)
+	si := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{}))}
+	var pi windows.ProcessInformation
+	if err := windows.CreateProcess(app, line, nil, nil, false, windows.CREATE_SUSPENDED|windows.CREATE_NO_WINDOW, nil, nil, &si, &pi); err != nil {
+		t.Fatalf("start %s: %v", spelling, err)
+	}
+	defer windows.CloseHandle(pi.Process)
+	defer windows.CloseHandle(pi.Thread)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n := uint32(len(buf))
+	err := windows.QueryFullProcessImageName(pi.Process, 0, &buf[0], &n)
+	windows.TerminateProcess(pi.Process, 1)
+	windows.WaitForSingleObject(pi.Process, windows.INFINITE)
+	if err != nil {
+		t.Fatalf("image of %s: %v", spelling, err)
+	}
+	return windows.UTF16ToString(buf[:n])
+}
+
+// hist090Subject is the subject 0.9.0's identity names a peer by whose
+// image is image.
+func hist090Subject(t *testing.T, image string) string {
+	peer := identity.IdentityTestPeers(t, identity.IdentityTestFacts{Path: image})[0]
+	program, err := identity.SubjectProgram(peer, identity.ProofBound)
+	if err != nil {
+		t.Fatalf("subject of %s: %v", image, err)
+	}
+	return program
+}
+
+// TestHist090Places writes the places history.
+func TestHist090Places(t *testing.T) {
+	hist090Run(t, "places", func(t *testing.T, options runtimeFlags, h *applicationsHost) {
+		x := newHist090(t, options, h)
+		root := filepath.Join(x.programs, "places")
+		runnable, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "System32", "where.exe"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		written := map[string]string{}
+		spellings := hist090PlaceSpellings(t, root, func(path, name string) {
+			if err := os.WriteFile(path, runnable, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			written[path] = name
+		})
+		probes := map[string]*hist090PlaceProbe{}
+		outcomes := map[string]string{}
+		for label, s := range spellings {
+			image := hist090Started(t, s[1])
+			probes[label] = &hist090PlaceProbe{Place: s[0], Launched: s[1], Image: image, Subject: hist090Subject(t, image), Decisions: map[string]bool{}}
+			t.Logf("%s: started %s, image %s, subject %s", label, s[1], image, probes[label].Subject)
+		}
+		keys := map[string]string{}
+		for path, name := range written {
+			if err := os.WriteFile(path, manifestPE([]byte(name), false), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			held, err := fileid.Open(t.Context(), fileid.Self, path, fileid.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys[name] = held.FileID().Key()
+			held.Close()
+		}
+		for _, place := range []string{"junction", "short", "spaced", "dotted"} {
+			subject := probes[place].Subject
+			x.register("place-"+place, subject, "Place "+place)
+			got := x.h.directory.setAgentEnrollment(x.ctx, x.self, applications.AgentEnrollmentRequest{Application: "place-" + place, Enabled: true})
+			outcomes["enroll "+place] = got.Outcome.String() + " " + got.Reason
+			if got.Outcome == applications.OutcomeApplied {
+				x.enroll("place-"+place, "keep")
+			}
+			operator, err := x.machine.ResolveRightsOperator(x.ctx, local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := operator.ListPolicyContext(x.ctx, "", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit, err := operator.SetRuleForContext(x.ctx, page.Revision, rightsclient.PolicyRule{Subject: rights.Subject{Account: x.self.Account, Program: subject}, Action: ActionApplicationMessage, Resource: "app:place-" + place, Permit: true}, 0, "place "+place)
+			if err != nil {
+				t.Fatal(err)
+			}
+			outcomes["rule "+place] = edit.Outcome.String()
+		}
+		raw, err := os.ReadFile(filepath.Join(options.stateDir, "rights", "decisions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved struct {
+			Rules []struct {
+				Subject          struct{ Account, Program string }
+				Action, Resource string
+			}
+		}
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range probes {
+			for _, r := range saved.Rules {
+				if r.Subject.Program != probes[p.Place].Subject {
+					continue
+				}
+				got := h.messageRights.policy.DecideContext(x.ctx, rights.Subject{Account: x.self.Account, Program: p.Subject}, r.Action, r.Resource)
+				p.Decisions[r.Action+" "+r.Resource] = got.Outcome == rights.DecisionOutcomePermitted
+			}
+		}
+		enrolled := map[string]string{}
+		for _, place := range []string{"junction", "short", "spaced", "dotted"} {
+			read := x.h.directory.readAgentEnrollment(x.ctx, x.self, "place-"+place)
+			if read.Enrollment != nil {
+				enrolled["place-"+place] = read.Enrollment.State.String()
+			}
+		}
+		out, err := json.MarshalIndent(struct {
+			Probes   map[string]*hist090PlaceProbe
+			Enrolled map[string]string
+			Keys     map[string]string
+			Outcomes map[string]string
+		}{probes, enrolled, keys, outcomes}, "", " ")
+		if err != nil || os.WriteFile(filepath.Join(x.programs, "places.json"), out, 0o600) != nil {
+			t.Fatal("places record", err)
+		}
+	})
+}

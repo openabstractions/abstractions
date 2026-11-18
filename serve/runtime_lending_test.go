@@ -1,8 +1,9 @@
-﻿package main
+package main
 
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -203,6 +204,7 @@ func lendingQuestions(t *testing.T, book *asks.Book) []asks.Record {
 // records no publisher (ASK-A6).
 func TestLendNotGrantedAdmitsAFirstUseQuestion(t *testing.T) {
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), firstUseActions)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +239,7 @@ func TestLendFirstUseRecordsTheCallersPublisher(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), firstUseActions)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +262,7 @@ func TestLendFirstUseRecordsTheCallersPublisher(t *testing.T) {
 		t.Fatalf("lend from python: %+v %v", result, err)
 	}
 	questions := lendingQuestions(t, book)
-	if len(questions) != 1 || !samePrograms(questions[0].About, program) {
+	if len(questions) != 1 || !oasetup.SamePrograms(questions[0].About, program) {
 		t.Fatalf("one lend question about %s expected: %+v", program, questions)
 	}
 	if q := questions[0]; q.Publisher != want.Subject || q.PublisherTrusted != want.Trusted {

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,12 +23,12 @@ func TestApplicationManifestSignedSystemFileLacksOwnDeclaration(t *testing.T) {
 	if err != nil || !code.Trusted || proof != identity.ProofBound {
 		t.Fatalf("actual existing signature control unavailable: %+v %v %v", code, proof, err)
 	}
-	h, err := openSignedApplicationManifest(context.Background(), fileid.Self, program)
+	h, err := oasetup.OpenSignedApplicationManifest(context.Background(), fileid.Self, program)
 	if h != nil {
 		h.Close()
 		t.Fatal("inbox file supplied application manifest")
 	}
-	if !errors.Is(err, errApplicationManifestMissing) {
+	if !errors.Is(err, oasetup.ErrApplicationManifestMissing) {
 		t.Fatalf("signed file without named resource: %v", err)
 	}
 }
@@ -51,12 +52,12 @@ func TestApplicationManifestHoldBlocksWriteDeleteAndAncestorRename(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &heldApplicationManifest{file: os.NewFile(uintptr(fd), program), program: program}
+	h := &oasetup.HeldApplicationManifest{File: os.NewFile(uintptr(fd), program), Program: program}
 	defer h.Close()
-	if err := windows.GetFileInformationByHandle(fd, &h.stamp); err != nil {
+	if err := windows.GetFileInformationByHandle(fd, &h.Stamp); err != nil {
 		t.Fatal(err)
 	}
-	h.key, err = fileid.FileKeyOf(h.file)
+	h.Key, err = fileid.FileKeyOf(h.File)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,16 +103,16 @@ func TestApplicationManifestReaderRefusesViewLinksAndCancellation(t *testing.T) 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if h, err := openSignedApplicationManifest(ctx, fileid.Self, program); err == nil || h != nil {
+	if h, err := oasetup.OpenSignedApplicationManifest(ctx, fileid.Self, program); err == nil || h != nil {
 		t.Fatal("cancelled reader admitted")
 	}
-	if h, err := openSignedApplicationManifest(context.Background(), nil, program); err == nil || h != nil {
+	if h, err := oasetup.OpenSignedApplicationManifest(context.Background(), nil, program); err == nil || h != nil {
 		t.Fatal("missing peer admitted")
 	}
-	if h, err := openSignedApplicationManifest(context.Background(), fileid.Self, program+":alternate"); err == nil || h != nil {
+	if h, err := oasetup.OpenSignedApplicationManifest(context.Background(), fileid.Self, program+":alternate"); err == nil || h != nil {
 		t.Fatal("alternate data stream admitted")
 	}
-	if h, err := openSignedApplicationManifest(context.Background(), fileid.Self, filepath.Dir(program)); err == nil || h != nil {
+	if h, err := oasetup.OpenSignedApplicationManifest(context.Background(), fileid.Self, filepath.Dir(program)); err == nil || h != nil {
 		t.Fatal("directory admitted")
 	}
 }

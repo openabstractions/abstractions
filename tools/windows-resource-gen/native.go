@@ -23,7 +23,15 @@ var nativeSDKFiles = []string{
 }
 
 func writeNativeResources(monitorDir string) error {
-	root := filepath.Join(filepath.Dir(monitorDir), "openabstractions-flat")
+	if err := writeNativeSDK(filepath.Join(filepath.Dir(monitorDir), "openabstractions-flat"), monitorDir); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(monitorDir, "panel-application.json"), nativeManifest(), 0644)
+}
+
+// writeNativeSDK copies each of nativeSDKFiles from root, the generated
+// client tree, into the Panel's static/native-sdk.
+func writeNativeSDK(root, monitorDir string) error {
 	for _, name := range nativeSDKFiles {
 		body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		if err != nil {
@@ -37,7 +45,7 @@ func writeNativeResources(monitorDir string) error {
 			return err
 		}
 	}
-	return os.WriteFile(filepath.Join(monitorDir, "panel-application.json"), nativeManifest(), 0644)
+	return nil
 }
 
 func nativeManifest() []byte {

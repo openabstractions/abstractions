@@ -424,6 +424,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct RecoverableAcceptance
   virtual HistoryWindow get_history_window()
   virtual AcceptanceResult submit(const Submission& submission)
@@ -469,6 +474,9 @@ template<class Transport>struct OperationControlClient : OperationControl
   WorkObservation follow_job(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms) override
   auto follow_work_pages(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms)
   auto follow_job_pages(const RequestIdentity& identity, const std::string& after, const std::int64_t& wait_ms)
+  auto children_pages(const RequestIdentity& parent)
+  auto children_items(const RequestIdentity& parent)
+  std::vector<OperationSnapshot> children_all(const RequestIdentity& parent)
 struct OperationControlService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -488,6 +496,9 @@ template<class Transport>struct JobInventoryClient : JobInventory
   InventoryPage list_work(const std::string& cursor, const std::int64_t& limit) override
   InventoryObservation observe_inventory(const std::string& after, const std::int64_t& wait_ms) override
   auto observe_inventory_pages(const std::string& after, const std::int64_t& wait_ms)
+  auto list_work_pages(const std::int64_t& limit)
+  auto list_work_items(const std::int64_t& limit)
+  std::vector<OperationSnapshot> list_work_all(const std::int64_t& limit)
 struct JobInventoryService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -517,6 +528,12 @@ template<class Transport>struct JobOperatorClient : JobOperator
   OperatorIntent resume_operation(const std::string& operation_id) override
   InventoryObservation observe_account_inventory(const std::string& after, const std::int64_t& wait_ms) override
   auto observe_account_inventory_pages(const std::string& after, const std::int64_t& wait_ms)
+  auto list_account_work_pages(const std::int64_t& limit)
+  auto list_account_work_items(const std::int64_t& limit)
+  std::vector<OperationSnapshot> list_account_work_all(const std::int64_t& limit)
+  auto list_account_units_pages(const std::int64_t& limit)
+  auto list_account_units_items(const std::int64_t& limit)
+  std::vector<WorkUnit> list_account_units_all(const std::int64_t& limit)
 struct JobOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability

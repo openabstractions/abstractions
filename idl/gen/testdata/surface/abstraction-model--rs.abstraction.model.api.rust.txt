@@ -51,6 +51,10 @@ pub mod representation_kind
   pub const PLAIN: &str
   pub const OA_ARCHIVE: &str
   pub const ALL: [&str; 2]
+pub mod pool_evidence
+  pub const MEASURED: &str
+  pub const ESTIMATED: &str
+  pub const ALL: [&str; 2]
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -102,6 +106,7 @@ pub struct FitResult
   entries: ::std::vec::Vec<FitEntry>
   pick: ::std::option::Option<i64>
   smallest: ::std::option::Option<i64>
+  pool_evidence: ::std::option::Option<::std::string::String>
 pub struct RecipeFit
   recipe: ::std::string::String
   title: ::std::string::String
@@ -117,6 +122,7 @@ pub struct RecipeFitResult
   pool_bytes: i64
   recipes: ::std::vec::Vec<RecipeFit>
   pick: ::std::option::Option<i64>
+  pool_evidence: ::std::option::Option<::std::string::String>
 pub fn encode(v: &Ref) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str

@@ -65,7 +65,7 @@ const control=row=>row.children[1].children,status=row=>row.children[2];
  assert.equal(caption(store).textContent,'');assert.equal(caption(store).title,'/data/store','the job store path sits on the title');
  const logFile=rows('settings-rows')[0],logService=rows('settings-rows')[1];
  assert.equal(caption(logFile).textContent,'');
- assert.equal(caption(logService).textContent,'For this device','a set value reads in words');
+ assert.equal(caption(logService).textContent,'For this PC','a set value reads in words');
  assert.equal(caption(logService).title,'\\\\.\\pipe\\oa-log','the path sits on the title, never as text');
  assert.equal(control(logFile)[0].value,'default');assert.equal(control(logFile)[1].hidden,true,'no path field until Custom location is chosen');
  assert.equal(control(logService)[1].value,'\\\\.\\pipe\\oa-log','a custom field opens prefilled');

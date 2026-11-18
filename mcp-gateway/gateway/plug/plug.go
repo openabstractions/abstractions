@@ -215,6 +215,17 @@ type HostChats interface {
 	Chats(ctx context.Context) iter.Seq2[messages.ListedChat, error]
 }
 
+// HostChatsWatch is a Host that learns when its program adds a chat or
+// changes a chat's title, working folder or predecessor.
+type HostChatsWatch interface {
+	// WatchChats runs until ctx ends and calls changed after each such
+	// change. It reads only what Chats and Chat read, and never a chat's
+	// messages.
+	// ErrUnavailable: your program's chats cannot be watched now; the plug
+	// calls WatchChats again on the instance's next start.
+	WatchChats(ctx context.Context, changed func()) error
+}
+
 // HostChatRecord is a Host whose program keeps its own record of its chats
 // that the plug can read.
 type HostChatRecord interface {

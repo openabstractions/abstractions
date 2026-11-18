@@ -101,6 +101,7 @@ func testRights(t *testing.T, state string) *runtimeRights {
 	options, _ := isolatedRuntime(t)
 	options.stateDir = state
 	r, err := composeRights(options)
+	closeRightsAtCleanup(t, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,6 +301,7 @@ func TestInstallationKeepsItsRulesWhenActionCatalogueIsFull(t *testing.T) {
 		t.Fatalf("the later installation action did not get its rule: %+v", got)
 	}
 	reopened, err := rights.LoadDecisionPolicy(upgraded.path, append(slices.Clone(rwire.ResourceActions), installationAction))
+	closePolicyAtCleanup(t, reopened)
 	if err != nil {
 		t.Fatal(err)
 	}

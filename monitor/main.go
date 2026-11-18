@@ -9,7 +9,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"runtime"
@@ -21,23 +21,42 @@ import (
 
 func main() {
 	exitDuringUpgrade()
-	if len(os.Args) == 2 || len(os.Args) == 3 {
+	if len(os.Args) >= 2 && len(os.Args) <= 4 {
 		chain := ""
-		if len(os.Args) == 3 {
+		if len(os.Args) >= 3 {
 			chain = os.Args[2]
 		}
 		switch os.Args[1] {
-		case "--maintain-desktop-integration=apply":
-			os.Exit(runInstallerDesktopUpgrade(false, chain))
-		case "--maintain-desktop-integration=defer":
-			os.Exit(runInstallerDesktopUpgrade(true, chain))
+		case "--maintain-desktop-integration=apply", "--maintain-desktop-integration=defer":
+			if len(os.Args) == 4 {
+				// The folder the running Setup started from.
+				setup.SetupSourceFolder = os.Args[3]
+			}
+			os.Exit(runInstallerDesktopUpgrade(os.Args[1] == "--maintain-desktop-integration=defer", chain))
+		}
+	}
+	if len(os.Args) == 3 && os.Args[1] == "--install-packages" {
+		os.Exit(runInstallPackages(os.Args[2]))
+	}
+	if len(os.Args) == 3 && os.Args[1] == "--setup-choices=shown" {
+		os.Exit(runSetupChoicesShown(context.Background(), os.Args[2]))
+	}
+	if len(os.Args) == 4 {
+		switch os.Args[1] {
+		case "--setup-choices=fresh", "--setup-choices=update":
+			os.Exit(runSetupChoices(context.Background(), strings.TrimPrefix(os.Args[1], "--setup-choices="), os.Args[2], os.Args[3], os.Stdout))
+		case "--setup-add":
+			os.Exit(runSetupAdd(context.Background(), os.Args[2], os.Args[3]))
 		}
 	}
 	// The plugin's read-only child, its connection review and an earlier
 	// installer's preparation are matched by form, outside the public flag set;
 	// they accept no caller path, identity or runtime tuple.
 	if cmd, matched, refused := parseInstalledConnectionCommand(os.Args[1:]); matched {
-		os.Exit(runInstalledConnectionCommand(cmd, refused, os.Stderr))
+		os.Exit(func() int {
+			defer startPanelLogging("connection").Stop()
+			return runInstalledConnectionCommand(cmd, refused, os.Stderr)
+		}())
 	}
 	addr := flag.String("addr", "127.0.0.1:8734", "with -native=false, the loopback address the developer page listens on")
 	open := flag.Bool("open", true, "with -native=false, open the developer page in the default browser")
@@ -80,20 +99,25 @@ func main() {
 	exampleSource := flag.String("review-example-source", "", "private panel_review loopback source")
 	inferenceSpeeds := flag.Int("inference-speeds", 0, "print how fast each model ran on its newest `N` setups (1 to 512), with each setup in full, and exit")
 	flag.Parse()
+	logRoute := startPanelLogging(panelStartKind(*background || *tray, *nativeAsks || *nativeOwnedChild || *ownedHost))
+	defer logRoute.Stop()
+	if !panelDeveloperAvailable && flagSet("native") && !*native {
+		panelFatal(errPanelDeveloperUnavailable)
+	}
 	var setupFlags []string
 	flag.Visit(func(value *flag.Flag) { setupFlags = append(setupFlags, value.Name) })
 	if read, engine := flagSet("inspect-setup"), flagSet("inspect-engine"); read || engine {
 		if runtime.GOOS != "windows" {
-			log.Fatal("-inspect-setup is for Windows Setup qualification")
+			panelFatal("-inspect-setup is for Windows Setup qualification")
 		}
 		if !read || flag.NArg() != 0 || !validSetupInspectionFlags(*inspectSetup, engine, setupFlags) {
-			log.Fatal("-inspect-setup takes only -inspect-engine for a component readback")
+			panelFatal("-inspect-setup takes only -inspect-engine for a component readback")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), setupInspectionBudget)
 		err := runInstalledSetupInspection(ctx, os.Stdout, *inspectSetup, *inspectEngine)
 		cancel()
 		if err != nil {
-			log.Fatal(err)
+			panelFatal(err)
 		}
 		return
 	}
@@ -183,7 +207,7 @@ func main() {
 	if *finish {
 		open, err := runSetupStepNative(context.Background(), nil, true, *update)
 		if err != nil {
-			log.Printf("setup: %v", err)
+			slog.Warn("the setup step ended", "component", "setup", "cause", err)
 		}
 		if !open {
 			return
@@ -203,14 +227,14 @@ func main() {
 		// The step reports its own failure as one notice; an error box at
 		// each sign-in would be a second channel.
 		if _, err := runSetupStepNative(context.Background(), requester, false); err != nil {
-			log.Printf("setup: %v", err)
+			slog.Warn("the setup step ended", "component", "setup", "cause", err)
 		}
 		return
 	}
 	var transportFlags []string
 	flag.Visit(func(value *flag.Flag) { transportFlags = append(transportFlags, value.Name) })
 	if err := validateSetupTransportMode(*setupTransport, setupTransportMode{Native: *native, NativeExplicit: flagSet("native"), Open: *open, Page: *page, Endpoint: *endpoint, Program: *program, StateDir: *stateDir, Flags: transportFlags, Args: flag.NArg()}); err != nil {
-		log.Fatal(err)
+		panelFatal(err)
 	}
 	if *nativeOwnedChild {
 		valid := runtime.GOOS == "darwin" && *nativeAsks && flag.NArg() == 0
@@ -220,29 +244,29 @@ func main() {
 			}
 		})
 		if !valid {
-			log.Fatal("invalid private native child recipe")
+			panelFatal("invalid private native child recipe")
 		}
 		if err := runNativeOwnedChild(os.Stdin, os.Stdout); err != nil {
-			log.Fatal(err)
+			panelFatal(err)
 		}
 		return
 	}
 	if *ownedHost {
 		if err := validateOwnedPanelFlags(*native, *quiet, *page); err != nil {
-			log.Fatal(err)
+			panelFatal(err)
 		}
 		if *endpoint != "" || *program != "" || *stateDir != "" {
 			if err := bindExplicitRuntime(*endpoint, *program, *stateDir); err != nil {
-				log.Fatal(err)
+				panelFatal(err)
 			}
 		}
 		release, err := panelSettingsGuard(context.Background())
 		if err != nil {
-			log.Fatal(err)
+			panelFatal(err)
 		}
 		defer release()
 		if err := runOwnedPanel(); err != nil {
-			log.Fatal(err)
+			panelFatal(err)
 		}
 		return
 	}
@@ -303,8 +327,9 @@ func main() {
 		err := (&servicePanel{}).applyApplicationRequest(ctx, request)
 		cancel()
 		if err != nil {
-			log.Print(err)
+			slog.Error("the installer's application request failed", "component", "apps", "cause", err)
 			releaseSettings()
+			logRoute.Stop()
 			os.Exit(1)
 		}
 		return

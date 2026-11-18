@@ -12,7 +12,8 @@ default browser with `xdg-open`. Its one-time link expires after five minutes.
 The browser session verifies the local account for each request.
 
 Explicit `-native=false` starts the developer page on this computer's
-loopback address. Keep its per-run URL private.
+loopback address in a build made with `-tags paneldev`; release builds have no developer
+page. Keep its per-run URL private.
 
 ## Running the Panel
 
@@ -30,7 +31,7 @@ Legacy application questions remain ordinary explicit manual review; catalogue
 approval words, a publisher or a local Go helper cannot select security consent.
 
 ```bash
-go -C monitor run . -native=false
+go -C monitor run -tags paneldev . -native=false
 ```
 
 This developer mode listens on `127.0.0.1:8734` and prints a URL carrying
@@ -86,7 +87,7 @@ go run . -open=false -runtime-endpoint '\\.\pipe\openabstractions-user-<SID>-<na
 ```
 
 `-runtime-state-dir` is that runtime's `--state-dir`. Setup keeps its plan,
-model journals, installed apps and ComfyUI data under `<state-dir>\setup`
+model journals, installed apps and their data under `<state-dir>\setup`
 for it, and refuses the picture-model provider's verbs, whose folders are
 this account's own. Without `-runtime-state-dir` Setup refuses instead of
 writing your own Setup state.
@@ -156,7 +157,7 @@ whether this panel may act. Answering a runtime's first-use question
 (`rights.first_use`) writes its rule: allow writes the permit and never an exact
 deny, both with why "asked at first use", and refuse writes nothing. The answer
 and its rule are two edits. When the rule write meets a conflict, the list shows
-"Permission not saved" with a "Retry saving permission" button. The retry uses
+"Permission not saved" with a "Try saving permission again" button. The retry uses
 the recorded answer to write the rule at the current revision. "Allow
 downloads for…" and "Allow inference for…" write each exact rule of the bundle
 for the program chosen from the listed rules or typed in, one edit at a time;
@@ -485,8 +486,6 @@ read the URL can drive the Panel.
 
 ## Limits
 
-- **The developer mode opens the browser automatically on Windows.** On other
-  platforms, open the printed loopback URL locally.
 - **The `monitor` window runs on Windows.** On macOS the Panel window is the
   native launcher in `monitor/macos`. On other platforms `-native` refuses and
   says so.

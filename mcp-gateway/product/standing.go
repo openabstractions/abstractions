@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/ownpublisher"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
@@ -151,9 +152,18 @@ func Protected(folder string, protected []string) bool {
 // signerAge is how long a signer answer is kept for one file identity.
 const signerAge = 10 * time.Minute
 
+// publisher names the publisher of a verified signature: the publisher key on
+// Windows, the Developer ID team on macOS, the release subject and issuer on
+// Linux, or the key id of a listed development certificate. A zero Key
+// vouches for nothing. A use that needs the product as well compares whole
+// verdicts (team and signing identifier on macOS).
+type publisher struct {
+	Key string
+}
+
 type signerAnswer struct {
-	at  time.Time
-	key string
+	at     time.Time
+	signer publisher
 }
 
 var (
@@ -162,29 +172,16 @@ var (
 	fileSigners   = map[string]signerAnswer{}
 	// executable is the running program's file; a test replaces it.
 	executable = os.Executable
-	// fileSigner is a file's verified embedded signer key, "" for none; a
-	// test replaces it.
+	// fileSigner is a file's verified signer, zero for none; a test
+	// replaces it.
 	fileSigner = verifiedSigner
 	// heldSigner is fileSigner for a file the caller holds open; a test
 	// replaces it.
 	heldSigner = verifiedHeldSigner
+	// readSelfSigner reads the running program's own signer; a test replaces
+	// it.
+	readSelfSigner = runningProgramSigner
 )
-
-func verifiedSigner(program string) string {
-	code, _, key, err := identity.VerifyFilePublisher(program, nil)
-	if err != nil || !code.Trusted {
-		return ""
-	}
-	return key
-}
-
-func verifiedHeldSigner(f *os.File) string {
-	code, _, key, err := identity.VerifyHeldFilePublisher(f, nil)
-	if err != nil || !code.Trusted {
-		return ""
-	}
-	return key
-}
 
 // signerCacheKey keys an answer by the file's path and its file identity
 // (identity.ProgramKey), so a file replaced at the same path misses the cache
@@ -193,48 +190,116 @@ func signerCacheKey(program string) string {
 	return program + "\x00" + identity.ProgramKey(program)
 }
 
-// Signed reports a program file Windows verifies as trusted with an embedded
-// signer, by SameSigner's verification and without its cache. A
-// catalog-signed or unsigned file and every platform but Windows read false.
+// Signed reports a program file whose signature identity verifies as trusted.
+// On Windows that is an embedded signer, by SameSigner's verification and
+// without its cache; a catalog-signed or unsigned file reads false. On Linux
+// it is identity's detached-signature verdict (path.p7s): OA's release
+// certificate, or a developer certificate on the machine's trust list.
+// Another maker's signature, a changed file and a missing signature read
+// false there. Every other platform reads false. Signed names a cause in a
+// log line; standing compares signers (SameSigner).
 func Signed(program string) bool {
-	return runtime.GOOS == "windows" && program != "" && fileSigner(program) != ""
+	ok, _ := SignedVerdict(program)
+	return ok
 }
 
-// SameSignerAs reports a program file whose signature Windows verifies with
-// the same embedded signer as reference, an explicit file such as the moved
-// image of the running program. os.Executable names the original path after
-// a rename, so it cannot stand for a moved image. Both files are verified
-// now, by SameSigner's verification and without its cache. An unsigned or
-// catalog-signed reference vouches for nothing, as does every platform but
-// Windows.
+// SignedVerdict is Signed with identity's reason for a false answer, for a
+// log line naming why a program has no standing.
+func SignedVerdict(program string) (bool, string) {
+	if program == "" {
+		return false, "no program"
+	}
+	switch runtime.GOOS {
+	case "windows":
+		if fileSigner(program).Key != "" {
+			return true, ""
+		}
+		return false, "no trusted embedded signature"
+	case "linux":
+		ensureReleaseSigner()
+		return linuxVerdict(program)
+	}
+	return false, "this platform reads no signature for standing"
+}
+
+// linuxVerdict is identity's verdict on a Linux program file; a test replaces
+// it.
+var linuxVerdict = func(program string) (bool, string) {
+	f, err := identity.OpenProgramFile(program)
+	if err != nil {
+		return false, err.Error()
+	}
+	defer f.Close()
+	code, _, err := identity.VerifyHeldFile(f, nil)
+	switch {
+	case err != nil:
+		return false, err.Error()
+	case !code.Trusted:
+		if code.Status == "" {
+			return false, "unsigned"
+		}
+		return false, code.Status
+	}
+	return true, ""
+}
+
+var releaseSignerOnce sync.Once
+
+// releaseAnchor is OA's Linux release authority and subject; a test replaces
+// it, and nil leaves identity's anchor as the process set it.
+var releaseAnchor = ownpublisher.LinuxReleaseAnchor
+
+// ensureReleaseSigner names OA's Linux release certificate to identity once
+// in each process that reads a signer, so a process that reads packages
+// before or without the runtime's rights start still knows OA's release
+// signature.
+func ensureReleaseSigner() {
+	releaseSignerOnce.Do(func() {
+		if releaseAnchor != nil {
+			identity.SetReleaseSigner(releaseAnchor())
+		}
+	})
+}
+
+// SameSignerAs reports a program file verified with the same signer as
+// reference, an explicit file such as the moved image of the running
+// program. os.Executable names the original path after a rename, so it
+// cannot stand for a moved image. Both files are verified now, without
+// SameSigner's cache. An unsigned reference vouches for nothing.
 func SameSignerAs(program, reference string) bool {
-	if runtime.GOOS != "windows" || program == "" || reference == "" {
+	if program == "" || reference == "" {
 		return false
 	}
-	key := fileSigner(reference)
-	return key != "" && fileSigner(program) == key
+	key := fileSigner(reference).Key
+	return key != "" && fileSigner(program).Key == key
 }
 
-// SameSigner reports a program file whose signature Windows verifies with
-// the same embedded signer as the running program's own file (identity's
-// publisher key). An unsigned running program, a catalog-signed file, a
-// missing file and every platform but Windows vouch for nothing. Each answer
-// is kept for ten minutes under the file's path and identity.
+// SameSigner reports a program file verified with the running program's own
+// signer (publisher.Key): on Windows the embedded publisher key, on macOS the
+// Developer ID team, on Linux the release subject, and on each the listed
+// development certificate a development build carries. An unsigned running
+// program, a missing file and a file of another signer vouch for nothing.
+// Each answer is kept for ten minutes under the file's path and identity.
 func SameSigner(program string) bool {
-	if runtime.GOOS != "windows" || program == "" {
-		return false
+	self, file := signersOf(program)
+	return self.Key != "" && file.Key == self.Key
+}
+
+func signersOf(program string) (self, file publisher) {
+	if program == "" {
+		return publisher{}, publisher{}
 	}
 	now := time.Now()
+	self = selfSigner(now).signer
+	if self.Key == "" {
+		return publisher{}, publisher{}
+	}
 	cacheKey := signerCacheKey(program)
-	self := selfSigner(now)
 	signerMu.Lock()
 	known, ok := fileSigners[cacheKey]
 	signerMu.Unlock()
-	if self.key == "" {
-		return false
-	}
 	if !ok || now.Sub(known.at) >= signerAge {
-		known = signerAnswer{at: now, key: fileSigner(program)}
+		known = signerAnswer{at: now, signer: fileSigner(program)}
 		signerMu.Lock()
 		if len(fileSigners) >= 64 {
 			clear(fileSigners)
@@ -242,7 +307,7 @@ func SameSigner(program string) bool {
 		fileSigners[cacheKey] = known
 		signerMu.Unlock()
 	}
-	return known.key == self.key
+	return self, known.signer
 }
 
 // SameSignerHeld is SameSigner for a regular file the caller holds open. It
@@ -251,14 +316,14 @@ func SameSigner(program string) bool {
 // after. A caller that records the file's identity reads it from the same
 // handle.
 func SameSignerHeld(f *os.File) bool {
-	if runtime.GOOS != "windows" || f == nil {
+	if f == nil {
 		return false
 	}
-	self := selfSigner(time.Now())
-	return self.key != "" && heldSigner(f) == self.key
+	self := selfSigner(time.Now()).signer
+	return self.Key != "" && heldSigner(f).Key == self.Key
 }
 
-// selfSigner is the running program's own signer key, kept for signerAge.
+// selfSigner is the running program's own signer, kept for signerAge.
 func selfSigner(now time.Time) *signerAnswer {
 	signerMu.Lock()
 	self := runningSigner
@@ -266,13 +331,19 @@ func selfSigner(now time.Time) *signerAnswer {
 	if self != nil && now.Sub(self.at) < signerAge {
 		return self
 	}
-	key := ""
-	if exe, err := executable(); err == nil {
-		key = fileSigner(exe)
-	}
-	self = &signerAnswer{at: now, key: key}
+	self = &signerAnswer{at: now, signer: readSelfSigner()}
 	signerMu.Lock()
 	runningSigner = self
 	signerMu.Unlock()
 	return self
+}
+
+// heldPathSigner opens program and reads the signer of the held file.
+func heldPathSigner(program string) publisher {
+	f, err := identity.OpenProgramFile(program)
+	if err != nil {
+		return publisher{}
+	}
+	defer f.Close()
+	return heldSigner(f)
 }

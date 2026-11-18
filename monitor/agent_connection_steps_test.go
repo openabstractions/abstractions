@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"testing"
 
@@ -14,11 +16,11 @@ func changingQuestions(t *testing.T, observed *int) {
 	original := resolvePanelQuestionChanges
 	t.Cleanup(func() { resolvePanelQuestionChanges = original })
 	resolvePanelQuestionChanges = func(context.Context) (questionChanges, error) {
-		return func(_ context.Context, cursor string, _ int64) (askclient.OccurrenceChangePage, error) {
-			page := askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Next: "c"}
+		return func(_ context.Context, cursor string, _ int64) (asksapi.OccurrenceChangePage, error) {
+			page := asksapi.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Next: "c"}
 			if cursor != "" {
 				*observed++
-				page.Changes = []askclient.OccurrenceChange{{ID: "q", Kind: askclient.OccurrenceKindQuestion, State: askclient.OccurrenceStateAnswered}}
+				page.Changes = []asksapi.OccurrenceChange{{ID: "q", Kind: asksapi.OccurrenceKindQuestion, State: asksapi.OccurrenceStateAnswered}}
 			}
 			return page, nil
 		}, nil
@@ -32,17 +34,17 @@ func questionsChangeOn(t *testing.T, changed <-chan struct{}) {
 	original := resolvePanelQuestionChanges
 	t.Cleanup(func() { resolvePanelQuestionChanges = original })
 	resolvePanelQuestionChanges = func(context.Context) (questionChanges, error) {
-		return func(ctx context.Context, cursor string, _ int64) (askclient.OccurrenceChangePage, error) {
-			page := askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Next: "c"}
+		return func(ctx context.Context, cursor string, _ int64) (asksapi.OccurrenceChangePage, error) {
+			page := asksapi.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Next: "c"}
 			if cursor == "" {
 				return page, nil
 			}
 			select {
 			case <-changed:
 			case <-ctx.Done():
-				return askclient.OccurrenceChangePage{}, ctx.Err()
+				return asksapi.OccurrenceChangePage{}, ctx.Err()
 			}
-			page.Changes = []askclient.OccurrenceChange{{ID: "q", Kind: askclient.OccurrenceKindQuestion, State: askclient.OccurrenceStateAnswered}}
+			page.Changes = []asksapi.OccurrenceChange{{ID: "q", Kind: asksapi.OccurrenceKindQuestion, State: asksapi.OccurrenceStateAnswered}}
 			return page, nil
 		}, nil
 	}

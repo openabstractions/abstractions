@@ -29,6 +29,8 @@ type agentValue struct {
 	serve                func(context.Context, *mcp.Server, *messagesBackend, agentServe) error
 	personTurn, presence bool
 	resultLimit          int
+	// statesTurnStart: the host states how each chat turn started.
+	statesTurnStart bool
 }
 
 func (a agentValue) Serve(ctx context.Context, server *mcp.Server, b *messagesBackend, c agentServe) error {
@@ -37,6 +39,14 @@ func (a agentValue) Serve(ctx context.Context, server *mcp.Server, b *messagesBa
 func (a agentValue) PersonTurn() bool { return a.personTurn }
 func (a agentValue) Presence() bool   { return a.presence }
 func (a agentValue) ResultLimit() int { return a.resultLimit }
+
+// AnswersActionApprovals reports whether this connection's app may answer
+// other apps' action approvals: its host states how each chat turn started,
+// and its chats list the two approval tools.
+func (b *messagesBackend) AnswersActionApprovals() bool {
+	a, ok := agentFor(b.app()).(agentValue)
+	return ok && a.statesTurnStart
+}
 
 // overTransport serves a connection with a server that needs only the MCP
 // transport.

@@ -1,3 +1,5 @@
+//go:build !panel
+
 package win
 
 import (
@@ -42,11 +44,11 @@ func TestPermissionDetailsBoxesBreakAtBareLineFeeds(t *testing.T) {
 	if text, count := lines(details); text != "Request: give Codex tasks.\r\n\r\nProgram: C:\\codex.exe\r\nQuestion: q1" || count != 4 {
 		t.Fatalf("details box %q shows %d lines", text, count)
 	}
-	overflow := d.ensureOverflow("Check that both computers show 123456.\n\nThis computer allows: models.")
+	overflow := d.ensureOverflow("Check that both PCs show 123456.\n\nThis PC allows: models.")
 	if overflow == 0 {
 		t.Fatalf("overflow box: %v", d.err)
 	}
-	if text, count := lines(overflow); text != "Check that both computers show 123456.\r\n\r\nThis computer allows: models." || count != 3 {
+	if text, count := lines(overflow); text != "Check that both PCs show 123456.\r\n\r\nThis PC allows: models." || count != 3 {
 		t.Fatalf("overflow box %q shows %d lines", text, count)
 	}
 }

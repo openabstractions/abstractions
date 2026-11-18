@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/ggml-org/llama.cpp",
+  "tag": "b13171",
+  "commit": "88405c1afe4557e6e90e078650d94d61a3a568aa",
+  "tree": "961e89b72077a359535d7dea44f357d213753e17",
+  "tag_authenticity": "lightweight upstream tag; the commit, its tree and the archive's SHA-256 are pinned",
+  "license": "MIT",
+  "archive": {
+    "url": "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13171.tar.gz",
+    "name": "llama.cpp-b13171.tar.gz",
+    "top": "llama.cpp-b13171",
+    "size": 40689219,
+    "sha256": "87436fb8d5c089eb4949cb6cc5374108dfb30617b9f57cf4f886295cc4133499"
+  },
+  "patches": [
+    {
+      "file": "0001-table-read-ahead.patch",
+      "sha256": "b5d6b38df4818d1abec4b469bfde46b0c9d8f8f1e83f65298f7d8df5810c14f4"
+    },
+    {
+      "file": "0002-httplib-idle-accept.patch",
+      "sha256": "dd3d6fc983bd4ef3c0259bacc8d69a7071914b54675acd2f79237a32f199168f"
+    },
+    {
+      "file": "0003-prefill-share.patch",
+      "sha256": "6e2425833d644384344c474cece8bb32bf4f058e0746738cf112766c2898bc67"
+    },
+    {
+      "file": "0004-memory-region-file.patch",
+      "sha256": "8ebeca4a7a145b9b1f626b8107af07babf867312a2d6aca51fbb56bb0ce41550"
+    },
+    {
+      "file": "0005-model-loan.patch",
+      "sha256": "3fb5c48e9b9f70e6b2cb038abc0a58fed46372ba3d437aeb3f810f033b732e89"
+    },
+    {
+      "file": "0006-device-memory-import.patch",
+      "sha256": "7dc093c64b590f22a479459cb54b5071ac986c7b3c4730272a42cd4952760c27"
+    },
+    {
+      "file": "0007-pipeline-walk.patch",
+      "sha256": "09e459971d687bba56a098a7ac2145cb6282bf6239e5f03f5493672ea581ab6e"
+    }
+  ],
+  "patched_tree": "07c590f8050b441eb448b79cc5ef42bbf4e8556e",
+  "files_changed": 28
+}

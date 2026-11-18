@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -147,7 +148,7 @@ func nativeHostToolMetadata(t *testing.T, application string) ([]*mcp.Tool, stri
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	b := &messagesBackend{Backend: new(reconciliationBackend), application: application}
+	b := &messagesBackend{Backend: new(reconciliationBackend), application: application, agentNames: newLiveAgentNames()}
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 	go func() {
@@ -199,7 +200,7 @@ func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
 		result := map[string]string{}
 		for _, tool := range tools {
 			switch tool.Name {
-			case ToolChatStart, ToolChatEnd:
+			case ToolChatStart, ToolChatEnd, toolChatHeldAction:
 				continue // Owned host lifecycle calls are never model-projected.
 			}
 			body, err := json.Marshal(tool)
@@ -220,9 +221,19 @@ func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
 	for _, application := range []string{"oa-claude-integration", "oa-codex-integration", "oa-opencode-integration"} {
 		t.Run(application, func(t *testing.T) {
 			actual, instructions := nativeHostToolMetadata(t, application)
+			if application == "oa-claude-integration" {
+				// Claude's helper also lists the action approval tools, which
+				// the Asks catalogue carries.
+				actual = slices.DeleteFunc(slices.Clone(actual), func(tool *mcp.Tool) bool {
+					return slices.Contains(gateway.ActionApprovalToolNames(), tool.Name)
+				})
+			}
 			if !reflect.DeepEqual(projected, canonical(actual)) {
+
 				t.Fatal("public native helper tools, descriptions or schemas differ from the generated agent catalogue")
 			}
+			// A session whose runtime listed no agent titles keeps the
+			// shipped catalogue's generic words.
 			if wantInstructions != instructions {
 				t.Fatal("native helper instruction drift")
 			}

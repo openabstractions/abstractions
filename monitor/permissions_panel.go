@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"io"
@@ -147,12 +149,40 @@ func (p *servicePanel) permissions(w http.ResponseWriter, r *http.Request) {
 		panelJSON(w, permissionAnswerResult{Outcome: "invalid", Message: questionOutcomeSentence("invalid")})
 		return
 	}
-	answered, err := grants.AnswerPermissionQuestion(ctx, operator, permissionsRules(), account, action.ID, action.Option)
+	// The answer runs without a limit of its own, as the question window's
+	// does: a call cut off waits for the runtime and the request is read
+	// again before each attempt.
+	settled := permissionAnswer{
+		operator: permissionsOperator, rules: permissionsRules(), account: account, id: action.ID, option: action.Option, endsWithRuntime: true,
+		pending: func(current asksapi.TypedPermissionDetails) bool {
+			return current.EffectDigest == action.Digest && slices.Contains(current.Question.Question.Record.Options, action.Option)
+		},
+		same: func(current asksapi.TypedPermissionDetails) bool { return current.EffectDigest == action.Digest },
+	}.settle(ctx)
+	switch settled.Outcome {
+	case presentStale:
+		if settled.Stale == askclient.OperatorDecisionOutcomeUnknown {
+			panelJSON(w, permissionAnswerResult{Outcome: "unknown", Message: "This request is no longer waiting; nothing was changed."})
+			return
+		}
+		panelJSON(w, permissionAnswerResult{Outcome: "conflict", Message: "This request was answered or changed while the page was open; nothing was changed. The list is fresh now."})
+		return
+	case presentAnswered:
+	default:
+		panelError(w, settled.Err)
+		return
+	}
+	var answered grants.PermissionAnswered
+	if settled.TypedAnswered != nil {
+		answered = *settled.TypedAnswered
+	}
+	err = settled.Err
 	outcome := answered.Decision.Outcome.String()
 	if err != nil && outcome != "answered" {
 		panelError(w, err)
 		return
 	}
+	saved := err == nil && answered.Edit != nil && answered.Edit.Outcome.String() == "applied"
 	result := permissionAnswerResult{Outcome: outcome, RuleOutcome: answered.RuleOutcome}
 	_, _, message := grants.AgentMessageLegacyEffect(*details.Effect)
 	switch {
@@ -164,19 +194,18 @@ func (p *servicePanel) permissions(w http.ResponseWriter, r *http.Request) {
 		result.Message = "Not allowed. No permission was changed."
 	case action.Option == "once":
 		result.Message = "Allowed for this request."
+	case answered.Replaced:
+		result.Outcome = "conflict"
+		result.Message = "This request was answered or changed while the page was open; nothing was changed. The list is fresh now."
 	case answered.NotSaved:
 		result.Message = grants.PermissionNotSaved(permissionRequesterTitle(p.programTitler(ctx), details))
+	case !saved && err != nil:
+		panelError(w, err)
+		return
+	case !saved:
+		result.Message = "Allow was recorded, but this answer did not save a permission change. Review Questions before asking your agent to continue."
 	case message:
-		switch {
-		case typedPermissionEffectUnconfirmed(answered, err):
-			result.Message = "Allow is saved but not confirmed yet. Ask your agent to continue in the same chat to check again."
-		case answered.Edit == nil || answered.Edit.Outcome.String() != "applied":
-			result.Message = "Allow was recorded, but this answer did not save a permission change. Review Questions before asking your agent to continue."
-		default:
-			result.Message = messagePermissionAnsweredSentence(p.programTitler(ctx), details, action.Option)
-		}
-	case err != nil || answered.Edit == nil || answered.Edit.Outcome.String() != "applied":
-		result.Message = "Allowed, but the permission was not saved yet; it is saved on the next try."
+		result.Message = messagePermissionAnsweredSentence(p.programTitler(ctx), details, action.Option)
 	default:
 		result.Message = "Allowed. The app may try again."
 	}

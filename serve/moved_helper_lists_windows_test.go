@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"strconv"
 	"testing"
@@ -150,7 +151,7 @@ func TestMovedHelperChatIsInThePersonList(t *testing.T) {
 	d := m.run.d
 	restorePeer, restoreOperator := d.connectPeer, d.operator
 	d.connectPeer = func(context.Context, *identity.Peer) bool { return true }
-	d.operator = func(program string) bool { return samePrograms(program, m.partnerProgram) }
+	d.operator = func(program string) bool { return oasetup.SamePrograms(program, m.partnerProgram) }
 	t.Cleanup(func() { d.connectPeer, d.operator = restorePeer, restoreOperator })
 	page, err := partner.InboxesForPerson("")
 	if err != nil || page.Outcome != msg.OutcomePage || len(page.Inboxes) != 1 || page.Inboxes[0].Context != allocated.Context {
@@ -158,7 +159,7 @@ func TestMovedHelperChatIsInThePersonList(t *testing.T) {
 	}
 }
 
-// The paired computer's list judges each chat's holder the same way: the
+// The paired PC's list judges each chat's holder the same way: the
 // moved helper's chat row counts as its app.
 func TestMovedHelperChatIsInThePairedList(t *testing.T) {
 	m, _, _, _, _ := movedHelperChat(t)
@@ -184,8 +185,8 @@ func TestMovedHelperInAPersonsFolderIsRefused(t *testing.T) {
 	m := newMovedHelperRun(t)
 	apps, _ := m.helper(t, m.program)
 	aside := m.update(t)
-	heldImageMachineOwned = func(_ *os.File, path string) error {
-		if samePrograms(path, aside) {
+	oasetup.HeldImageMachineOwned = func(_ *os.File, path string) error {
+		if oasetup.SamePrograms(path, aside) {
 			return errors.New("a person's folder")
 		}
 		return nil
@@ -221,5 +222,47 @@ func TestMovedPlacementRecordsRefuseANewPlacementWhenFull(t *testing.T) {
 	}
 	if got := d.movedPlacementLocked("app", "0", at.Add(time.Hour)); !got.Equal(at) {
 		t.Fatalf("a recorded placement lost its bound: %v", got)
+	}
+}
+
+// An OpenCode chat kept open across a package update watches its headers the
+// way the shipped plugin does: a seed read, then a parked wait on that
+// revision. A message sent meanwhile changes the headers, and the body read
+// that the wake leads to returns it once.
+func TestMovedHelperHeadersWatchGetsAMessageOnce(t *testing.T) {
+	_, messages, instance, partner, partnerInstance := movedHelperChat(t)
+	seed, err := messages.Wait("", "ctx", msg.ViewHeaders, "", "", 0)
+	if err != nil || seed.Outcome != msg.OutcomePage || seed.Revision == "" {
+		t.Fatalf("the moved helper's header seed: %+v %v", seed, err)
+	}
+	type result struct {
+		page msg.Page
+		err  error
+	}
+	watched := make(chan result, 1)
+	go func() {
+		page, err := messages.Wait("", "ctx", msg.ViewHeaders, "", seed.Revision, 30000)
+		watched <- result{page, err}
+	}()
+	note := msg.SendRequest{To: "app:native-agent", Context: "ctx", Kind: msg.KindNote, Body: "arrived while the headers were watched", IdempotencyKey: "moved-headers-watch", ExpiresUnixMs: testWaitDeadline(t).UnixMilli()}
+	if sent, err := partner.Send(partnerInstance, "ctx", note); err != nil || sent.Outcome != msg.OutcomeSent {
+		t.Fatalf("partner note: %+v %v", sent, err)
+	}
+	var got result
+	select {
+	case got = <-watched:
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+	if got.err != nil || got.page.Outcome != msg.OutcomePage || got.page.Revision == seed.Revision || got.page.Unread == nil || *got.page.Unread != 1 || got.page.Wake == "" {
+		t.Fatalf("the moved helper's header watch: %+v %v", got.page, got.err)
+	}
+	body, err := messages.Wait(instance, "ctx", msg.ViewBody, "", "", 0)
+	if err != nil || len(body.Messages) != 1 || body.Messages[0].Body != note.Body {
+		t.Fatalf("the moved helper's read: %+v %v", body, err)
+	}
+	again, err := messages.Wait(instance, "ctx", msg.ViewBody, body.Cursor, "", 0)
+	if err != nil || len(again.Messages) != 0 {
+		t.Fatalf("the message came twice: %+v %v", again, err)
 	}
 }

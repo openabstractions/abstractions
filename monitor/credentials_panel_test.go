@@ -42,6 +42,13 @@ func TestCredentialsPageEntryAndRowAccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, node, "testdata/credentials_page_handler.js", server.URL)
+	// The page script splices constants of the credentials package; the
+	// script reads them from that package's source wherever Go resolves it.
+	source, err := exec.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", "github.com/openabstractions/abstraction-credentials/go").Output()
+	if err != nil {
+		t.Fatalf("the credentials package source: %v", err)
+	}
+	cmd.Env = append(os.Environ(), "OA_CREDENTIALS_GO_SOURCE="+strings.TrimSpace(string(source)))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("credential page receiver: %v\n%s", err, out)
@@ -155,7 +162,7 @@ func panelCredentialsRuntimeWith(t *testing.T, configure func(*host.Options)) *r
 	o := host.Options{
 		Endpoint: listen.Endpoint(prefix), LogEndpoint: listen.Endpoint(prefix + "l"), ConfigEndpoint: listen.Endpoint(prefix + "c"),
 		CredentialsEndpoint: listen.Endpoint(prefix + "-cred"),
-		RightsPolicy: policy, RightsEndpoint: listen.Endpoint(prefix + "r"),
+		RightsPolicy:        policy, RightsEndpoint: listen.Endpoint(prefix + "r"),
 		RightsOperator: func(ctx context.Context, peer *identity.Peer) error {
 			process, err := peer.Process.AtLeast(listen.Program.Process)
 			if err != nil || process.PID != os.Getpid() {

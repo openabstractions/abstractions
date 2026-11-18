@@ -3,21 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func testUpgradeProgramProof(t *testing.T, x *testExclusion) *upgradeProgramProof {
+func testUpgradeProgramProof(t *testing.T, x *testExclusion) *oasetup.UpgradeProgramProof {
 	t.Helper()
 	owner := holderFor(41)
-	begun := x.env.now().UTC()
-	return &upgradeProgramProof{
+	begun := x.env.Now().UTC()
+	return &oasetup.UpgradeProgramProof{
 		Version: 2, Scope: "user", Installer: owner, Mover: holderFor(42), Begun: begun,
-		Record: upgradeAsideName(&upgradeExclusion{Installer: owner, Begun: begun}),
-		Tools: "tools-key", Root: "root-key", Aside: "aside-key",
-		Programs: map[string]upgradeProgramEntry{
+		Record: oasetup.UpgradeAsideName(&oasetup.UpgradeExclusion{Installer: owner, Begun: begun}),
+		Tools:  "tools-key", Root: "root-key", Aside: "aside-key",
+		Programs: map[string]oasetup.UpgradeProgramEntry{
 			"openabstractions.exe": {Key: "program-key", Digest: "sha256:" + strings.Repeat("a", 64)},
 		},
 	}
@@ -25,11 +26,11 @@ func testUpgradeProgramProof(t *testing.T, x *testExclusion) *upgradeProgramProo
 
 func TestUpgradeProgramProofRejectsNoncanonicalRecords(t *testing.T) {
 	proof := testUpgradeProgramProof(t, newTestExclusion(t))
-	data, err := encodeUpgradeProgramProof(proof, proof.Scope, proof.Record)
+	data, err := oasetup.EncodeUpgradeProgramProof(proof, proof.Scope, proof.Record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := decodeUpgradeProgramProof(data, proof.Scope, proof.Record)
+	got, err := oasetup.DecodeUpgradeProgramProof(data, proof.Scope, proof.Record)
 	if err != nil || got.Committed || got.Programs["openabstractions.exe"] != proof.Programs["openabstractions.exe"] {
 		t.Fatalf("read canonical program proof: %+v, %v", got, err)
 	}
@@ -49,14 +50,14 @@ func TestUpgradeProgramProofRejectsNoncanonicalRecords(t *testing.T) {
 		"noncanonical time":        bytes.Replace(data, []byte("00:00Z"), []byte("00:00+00:00"), 1),
 		"trailing newline":         append(bytes.Clone(data), '\n'),
 		"trailing value":           append(bytes.Clone(data), '{', '}'),
-		"oversized":                bytes.Repeat([]byte(" "), exclusionMaxBytes+1),
+		"oversized":                bytes.Repeat([]byte(" "), oasetup.ExclusionMaxBytes+1),
 	}
 	for name, damaged := range cases {
 		t.Run(name, func(t *testing.T) {
 			if bytes.Equal(data, damaged) {
 				t.Fatal("fixture did not change the original bytes")
 			}
-			if got, err := decodeUpgradeProgramProof(damaged, proof.Scope, proof.Record); err == nil || got != nil {
+			if got, err := oasetup.DecodeUpgradeProgramProof(damaged, proof.Scope, proof.Record); err == nil || got != nil {
 				t.Fatalf("noncanonical proof read as %+v, %v", got, err)
 			}
 		})
@@ -66,42 +67,42 @@ func TestUpgradeProgramProofRejectsNoncanonicalRecords(t *testing.T) {
 func TestUpgradeProgramLedgerKeepsV1AndUsesTheScopeSidecarWriter(t *testing.T) {
 	x := newUpgradeLibraryExclusion(t)
 	proof := testUpgradeProgramProof(t, x)
-	scopePath, unlock, err := x.env.lockScope(t.Context(), proof.Scope)
+	scopePath, unlock, err := x.env.LockScope(t.Context(), proof.Scope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
-	ledger := upgradeProgramLedger{env: x.env, scope: proof.Scope, path: scopePath}
-	proofPath, err := ledger.proofPath(proof.Record)
+	ledger := oasetup.UpgradeProgramLedger{Env: x.env, Scope: proof.Scope, Path: scopePath}
+	proofPath, err := ledger.ProofPath(proof.Record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v1 := upgradeLibraryLedger{env: x.env, scope: proof.Scope, path: scopePath}
-	v1Path, err := v1.proofPath(proof.Record)
+	v1 := oasetup.UpgradeLibraryLedger{Env: x.env, Scope: proof.Scope, Path: scopePath}
+	v1Path, err := v1.ProofPath(proof.Record)
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := []byte("unreadable older proof stays in place")
-	if err := ledger.env.writeUpgradeSidecar(v1Path, proof.Scope, original); err != nil {
+	if err := ledger.Env.WriteUpgradeSidecar(v1Path, proof.Scope, original); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ledger.load(proof.Record); got != nil || err != nil {
+	if got, err := ledger.Load(proof.Record); got != nil || err != nil {
 		t.Fatalf("v1 proof counted as program proof: %+v, %v", got, err)
 	}
 
-	write := ledger.env.writeContext
+	write := ledger.Env.WriteContext
 	writes := 0
-	ledger.env.writeContext = func(ctx context.Context, path, scope string, data []byte) error {
+	ledger.Env.WriteContext = func(ctx context.Context, path, scope string, data []byte) error {
 		writes++
 		if path != proofPath || scope != proof.Scope {
 			t.Fatalf("program receipt used a different sidecar: %s (%s)", filepath.Base(path), scope)
 		}
 		return write(ctx, path, scope, data)
 	}
-	if err := ledger.store(proof); err != nil || writes != 1 {
+	if err := ledger.Store(proof); err != nil || writes != 1 {
 		t.Fatalf("program proof did not use the scope sidecar writer: %v, %d writes", err, writes)
 	}
-	read, err := ledger.load(proof.Record)
+	read, err := ledger.Load(proof.Record)
 	if err != nil || read == nil || read.Record != proof.Record || read.Committed {
 		t.Fatalf("program proof did not read back: %+v, %v", read, err)
 	}

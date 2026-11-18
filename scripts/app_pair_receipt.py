@@ -299,7 +299,7 @@ def validate_embedded_integration(value, *, source_policy, oa_integration, backe
         raise ValueError('embedded integration backend profile differs')
     prefix='ComfyUI/custom_nodes/abstraction_downloads/'
     required={'__init__.py','oa_connect.py','oa_relay.py','oa_helper.py','oa_interpreter.py',
-              'oa_atomic/abstraction_cas.py','oa_nodes/__init__.py','oa_client/abstraction/ipc/__init__.py',
+              'oa_nodes/__init__.py','oa_client/abstraction/ipc/__init__.py',
               'application-manifest.json','helper/python.exe','helper/python312.dll','helper/pyvenv.cfg'}
     files=manifest.get('runtime_files')
     if (not isinstance(files,dict) or not 0 < len(files) <= BACKEND_RUNTIME_ENTRIES

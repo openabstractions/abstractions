@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -46,7 +48,7 @@ func TestInstallMoveEnrollmentHoldsAfterTheAppRegistersAgain(t *testing.T) {
 	run := agentMoveFixture(t, "movedagent", old)
 	before := agentMoveMark(t, run, "movedagent")
 	removeInstall(t, machine)
-	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -115,7 +117,7 @@ func TestInstallMoveReKeysEnrollmentAfterInPlaceUpdate(t *testing.T) {
 	if err := os.WriteFile(program, append(data, " updated"...), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
@@ -153,12 +155,54 @@ func TestInstallMoveReKeyRefusesAFileWithoutHeldStanding(t *testing.T) {
 	}
 	// The path check still answers yes; the open file is unsigned.
 	standingSameSignerHeld = func(*os.File) bool { return false }
-	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
 	if !ok {
 		t.Fatal("no repair rule")
 	}
 	run.d.repairMovedEnrollments(run.ctx, m, func(err error) { t.Log(err) })
 	if after := agentMoveMark(t, run, "swappedagent"); after.ProgramKey != before.ProgramKey || after.Agent.MovedKey != before.Agent.MovedKey {
 		t.Fatalf("a file without held standing took the enrollment: %+v", after)
+	}
+}
+
+// A chat whose helper still runs from the set-aside image of an updated
+// package waits as reconnecting: the enrollment's MovedKey names that image
+// beside the installed one.
+func TestChatOnASetAsideHelperWaitsThroughMovedKey(t *testing.T) {
+	self, err := identity.SelfProcess()
+	if err != nil {
+		t.Skipf("this platform reads no process of its own: %v", err)
+	}
+	_, user, _ := movedInstall(t)
+	program := filepath.Join(user, "provider.exe")
+	run := agentMoveFixture(t, "asideagent", program)
+	before := agentMoveMark(t, run, "asideagent")
+	data, err := os.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(program); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(program, append(data, " updated"...), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, oasetup.InstallationDeclarationsDir)}).installMove()
+	if !ok {
+		t.Fatal("no repair rule")
+	}
+	run.d.repairMovedEnrollments(run.ctx, m, func(err error) { t.Log(err) })
+	listed, watched := reconnectHelperProcesses, watchReconnectEnd
+	t.Cleanup(func() { reconnectHelperProcesses, watchReconnectEnd = listed, watched })
+	reconnectHelperProcesses = func(ctx context.Context, d *applicationDirectory, application string) ([]identity.Process, error) {
+		_, previous, ok, err := d.enrolledHelperImage(ctx, application)
+		if err != nil || !ok || previous != before.ProgramKey {
+			return nil, err
+		}
+		return []identity.Process{self}, nil
+	}
+	watchReconnectEnd = func(context.Context, identity.Process) (<-chan struct{}, <-chan error, error) { return make(chan struct{}), nil, nil }
+	if !chatReconnects(t, run.d, "asideagent", "chat-a") {
+		t.Fatal("a chat on the set-aside helper does not wait as reconnecting")
 	}
 }

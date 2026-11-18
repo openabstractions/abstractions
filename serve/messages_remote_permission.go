@@ -110,14 +110,16 @@ func (r *runtimeRights) prepareMessagePeerPermit(ctx context.Context, subject wi
 }
 
 func (r *messagesReceiver) messageQuestion(subject wire.Subject, resource, peerKey, label, claim string, questionID *string) (bool, error) {
-	return r.host.pairedPermissionQuestion(subject, ActionApplicationMessage, resource, peerKey, label, claim, questionID)
+	return r.host.pairedPermissionQuestion(r.ctx, subject, ActionApplicationMessage, resource, peerKey, label, claim, questionID)
 }
 
-// pairedPermissionQuestion asks the person on this computer once for a
-// paired subject's exact permit, in a question naming the paired computer.
+// pairedPermissionQuestion asks the person on this PC once for a
+// paired subject's exact permit, in a question naming the paired PC.
 // A send permit keeps its established question key; another action's key
-// also names its resource, so two receivers never share one question.
-func (h *applicationsHost) pairedPermissionQuestion(subject wire.Subject, action, resource, peerKey, label, claim string, questionID *string) (bool, error) {
+// also names its resource, so two receivers never share one question. A
+// program on this PC that sends to a paired one is asked about with
+// its image, which its Allow requires.
+func (h *applicationsHost) pairedPermissionQuestion(ctx context.Context, subject wire.Subject, action, resource, peerKey, label, claim string, questionID *string) (bool, error) {
 	if h.directory.agentQuestions == nil || h.directory.agentQuestions.a == nil {
 		return false, errors.New("messages: person-only question owner unavailable")
 	}
@@ -164,12 +166,12 @@ func (h *applicationsHost) pairedPermissionQuestion(subject wire.Subject, action
 		}
 		display := a.display
 		if remote.ValidSubjectProgram(subject.Program) {
-			display = fmt.Sprintf("Paired computer %q.", nativeMessageHeader(label))
+			display = fmt.Sprintf("Paired PC %q.", nativeMessageHeader(label))
 			if claim != "" {
-				display = fmt.Sprintf("Paired computer %q. Unverified program claim %q.", nativeMessageHeader(label), nativeMessageHeader(claim))
+				display = fmt.Sprintf("Paired PC %q. Unverified program claim %q.", nativeMessageHeader(label), nativeMessageHeader(claim))
 			}
 		}
-		record, outcome, e = a.book.AskPermissionFrom(a.scope, display, key, permission, listen.Seen{Why: "paired Messages service exact first use"}, asks.Publisher{})
+		record, outcome, e = a.book.AskPermissionFrom(a.scope, display, key, permission, listen.Seen{Why: "paired Messages service exact first use"}, keepPathImage(ctx, subject, asks.Publisher{}))
 		if e != nil {
 			return false, e
 		}

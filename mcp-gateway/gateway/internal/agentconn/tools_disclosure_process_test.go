@@ -89,7 +89,11 @@ func TestToolDisclosureOnTheRealHelper(t *testing.T) {
 				"oa_inference_complete", "oa_messages_inbox_open", "oa_messages_inboxes_list", "oa_messages_prepare", gateway.ToolMessagesRead,
 				"oa_messages_reply", "oa_messages_request_access", gateway.ToolMessagesRequestFullTools, "oa_messages_send", "oa_messages_wait", "oa_models_list",
 				gateway.ToolToolsCall, gateway.ToolToolsMore, "oa_video_generate"}
+			// This main hosts no Panel manifest, and a host that states no
+			// turn's start lists neither approval tool. Claude's plug lists
+			// them: adopters/claude TestClaudeChatListsTheApprovalTools.
 			slices.Sort(want)
+
 			if !slices.Equal(names, want) {
 				t.Fatalf("core = %v\nwant %v", names, want)
 			}
@@ -163,7 +167,7 @@ func TestToolDisclosureOnTheRealHelper(t *testing.T) {
 
 			// A tool still unlisted answers by its name. With no runtime it
 			// answers the typed connecting refusal every native tool gives.
-			out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "oa_asks_list_answerable", Arguments: map[string]any{}})
+			out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "oa_inference_job_submit", Arguments: map[string]any{}})
 			if err != nil {
 				t.Fatal("unlisted tool", err)
 			}

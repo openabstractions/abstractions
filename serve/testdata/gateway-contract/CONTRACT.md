@@ -56,8 +56,12 @@ attribute mapping. The HTTP gateway speaks chat@3 (INF-W7, INF-W12).
 Hosted-allowed chat@3 is built: a gateway request reaches a hosted server
 under its declared credential after the spend question
 (`TestFoundingUseDeepseekReasonerWithToolsThroughTheGateway`).
-Paired-remote and mediated chat@3 remain Not Built, together with host-owned
-final-request persistence.
+Paired-remote chat is built: the ordinary endpoint serves on this computer,
+then on the person's allowed paired runtimes, and never on a hosted server
+(`TestPairedChatServedFromOrdinaryEndpoint`). A request that arrived from a
+paired runtime runs only on that computer's own servers
+(`TestPairedRequestStaysOnB`). Mediated chat@3 remains Not Built, together
+with host-owned final-request persistence.
 Required features whose capability owner has
 no declaration refuse unsupported before effects; no capability is inferred
 from a model name. Upstream Retry-After maps to the new typed hint without retry.
@@ -195,7 +199,13 @@ its own `complete` rule on a hosted server is decided by its
 `abstraction.credentials/apply` on the server's declared credential, so its
 first use asks the one question about that account. A
 request naming both `local-only@1` and `hosted-allowed@1`, or an unknown
-guarantee, is `invalid`.
+guarantee, is `invalid`. Every request this runtime relays to a paired
+runtime carries `local-only@1` and no credential name, whatever endpoint
+received it; the paired runtime serves it on its own computer's servers.
+A further attempt of a chat goes to the paired runtime under the request's
+key and attempt number while that runtime's history epoch is the one the
+earlier attempt used, and under a key of its own as attempt 0 when the
+epoch changed or the paired runtime answers `unknown` for it.
 
 **[INF-A4] Feature gates.** A model server lacking a feature the request
 uses refuses it before spend: `tools` needs
@@ -294,6 +304,43 @@ under the subject its certificate mapped to, so revoking that subject's rule
 ends it the same way. The caller's next `Start` is decided, and asked, as a
 first one is.
 
+**[INF-A7] A request from a paired computer runs on this computer's own
+servers.** The receiving runtime fixes placement this computer before
+dispatch. This computer's own servers are the hosts in its router that are
+neither hosted nor paired: the model servers declared on this computer and
+the native providers this runtime starts. They are the servers its router
+lists to a paired caller (router paired view). The paired program's rights on
+the receiving runtime decide the request, once. A native provider receives it
+as it receives every relayed request: with `local-only@1`, with no credential
+name, and with its stored input readable for that provider only while the
+request runs (INF-V7). A request a native provider's program sends to a
+runtime is that program's own request: that program's rights decide it, and it
+carries no placement, authority or stored input of a request the provider
+serves. Held by: `serve/runtime_remote_test.go`
+(`TestPairedRequestRunsOnANativeProviderOfThisComputer`) and
+`serve/two_runtimes_test.go` (`TestPairedRequestStaysOnB`,
+`TestPairedRequestNeverTravelsOn`).
+
+**[INF-A8] A chat@1 call reaches a native provider that serves chat@3
+alone.** The router's choice, the rights outcome and the credential are
+those of the chat@1 call. When the provider answers chat@1 `Start` with
+`unknown_service`, the service starts the call once on the provider's
+chat@4, or on chat@3 when it lacks chat@4, under a fresh idempotency key.
+Input images are staged in the provider's content store first, as for a
+chat@1 provider. Text and tool call parts reach the caller in order, with
+the provider's piece boundaries, numbered from zero in the order their
+blocks first appear. Reasoning parts are dropped. A model's refusal is text,
+and the reply ends with `stop_reason` `content_filter`. Usage, cost, the
+finish reason and the provider's cause of a failure reach the caller. A
+`Start` whose answer is lost is never sent as new work: the service starts
+it again under the same identity only to cancel the request the replay names. A
+broken connection is observed again from the same cursor while the caller
+waits. A refused page, a gap, the provider's error, the caller's cancel and
+a caller that goes away end the call, and the service cancels the
+provider's request. Held by: `abstraction-inference/go/chat1_over_chat3_test.go`
+and `serve/engine_check_root_windows_test.go`
+(`TestAnInstalledTemplatePackageAnswersApps`).
+
 ## Image input
 
 **[INF-V1] Digest references.** `vision@1` accepts image parts in user
@@ -350,7 +397,21 @@ and before upstream spend, it reads every list and part once, checks each messag
 checks an inline one, verifies each digest and counts the upstream body's length. It then
 writes the upstream body while it reads them again, one read step at a time, and a retry
 of the upstream call writes it the same way. A local model host receives the request with
-its digests and reads the content the same way (MODELHOST-S1). An operation holds its
+its digests and reads the content the same way (MODELHOST-S1).
+A native provider's endpoint description states `stored_text` with the value `1` on its
+`chat@4` entry when its `chat@4` service reads stored lists and part texts from its
+designated runtime's store. The statement is an ability and grants nothing: the runtime
+admits each read for a running request it relayed to that provider and that names the
+digest, and only while that request runs. The runtime sends `message_lists`, `tool_lists`
+and part digests to a native provider that states it. A native provider whose description
+states nothing reads such a request, which exists only because it is past one frame, as
+follows. A request whose stored input is only message lists is the context overflow:
+`Start` answers `invalid` with `upstream:context_length_exceeded:0:0`, and the app
+compacts. A request that names a tool list, or a part by digest in one of its inline
+messages, is `invalid` with `content:too-large`, because compacting keeps the tools and
+the newest messages. While no description of the
+provider has been read, the runtime waits for one within the caller's time, and then
+decides the same way. An operation holds its
 decoded frame, one decoded list and one read step. The request names its stored content
 until it ends (STO-T7). Content the store lacks, or cannot unseal, reads `invalid` with
 `content:unknown` and reserves no key. A text digest never appears in a log, an event, a
@@ -449,7 +510,7 @@ whether the bytes existed. A file
 an agent tool saved for the person is the person's and is outside this
 rule. Until the storage collector exists, the runtime's input retention
 loop runs a generated-output pass at most once an hour
-(`done/PICTURES-STORAGE.md` ruling 1). Provenance written before that
+(`decisions/PICTURES-STORAGE.md` ruling 1). Provenance written before that
 pass has no time; the first pass writes the current time and removes
 nothing.
 
@@ -516,7 +577,18 @@ admitted host using the same local, hosted or remote classification as
 `operator@1 Requests(cursor,max_entries)` reads these decisions from the same
 journal as `Audit`, under the receiving account's `audit.read` authority. Its
 open `RequestEntry` wraps the unchanged published `AuditEntry` and optionally
-carries `preferred_model`, `unavailable_hosts`, `selection` and `placement`.
+carries `preferred_model`, `unavailable_hosts`, `selection`, `placement`, `cost`,
+`served_by` and `host_reason`.
+`served_by` is who served the request, recorded when it ended, in the same
+record a reply carries: the model server, the paired machine, the engine
+package and its build, and the resources its lease held. It is a fact of the
+request at that time; a later update or removal of the engine leaves it
+unchanged. Absent `served_by` means the runtime recorded none: an entry written
+before 0.9.1, or a request refused before a host was chosen. `host_reason` is
+the paired runtime's own reason when it refused a relayed start; `reason` keeps
+this runtime's word. Both are display data and decide nothing. A fact that
+fails its bounds reads absent, the rest of the entry stays, and the runtime
+logs one line per page naming the field.
 For an explicit model request, `preferred_model` is the model the caller asked
 for and `selection` is `explicit_model`; the entry's `model` is the alias that
 served it.
@@ -771,7 +843,7 @@ or advertisement.
 
 | chat@3 client check | Existing owning checks |
 | --- | --- |
-| Typed progress/content separation, stable block identities and explicit closures, reasoning retention, seals/omissions, usage, finish and served-by | Go `TestChat3ManagedFold`, JavaScript client tests, Python `ManagedChat3.test_fold`, Rust `managed_tests`, C++ managed consumer, using the same `chat3_managed.jsonl` corpus |
+| Typed progress/content separation, stable block identities and explicit closures, reasoning retention, seals/omissions, usage, finish and served-by | JavaScript `FoldV3` client tests over the `chat3_managed.jsonl` corpus; the Go decode of the same corpus |
 | Retained request/cursor after wait errors and gap; explicit cancellation; unknown admission sends once | Go managed session tests and the same JavaScript/Python/Rust/C++ helper checks |
 | Preserve the policy-mode inline local-only narrowing restriction without claiming Facade service scope protects model placement | Native `TestChat3PolicyLocalOnly*` and generated five-language request codecs; authorization and candidate intersection stay server-owned |
 
@@ -1533,12 +1605,22 @@ conditional revisions and capacity with program policies. A named policy uses
 the explicit program policy first and the account default of the same name only
 after proven absence. A generic policy name `oa-<profile>-default`, for one of
 the seven modalities, then uses the account default named for its profile
-(`chat`, the one Setup writes) after the same proven absence, returned under
-the requested name with that record's revision. Once all three records are
-proven absent, a generic name selects the first offer for the profile with
-placement `local` that the caller may `complete`. The effective policy is
-returned under the requested name with an empty revision. With no such offer,
-start answers `no_host` `selection:unknown`. Store failure, corruption,
+(`chat`, `image`, ...) after the same proven absence, returned under the
+requested name with that record's revision. Inside a record, candidates are
+tried in order, and a local candidate no host on this computer or a paired one
+lists for the profile is skipped. A record the person saved stays as saved:
+with none of its candidates here, start answers `no_host`
+`selection:not_here`, naming the first candidate. OA writes no default. The
+first read of a store an earlier version wrote marks each account default
+`chosen_by: oa` once, in one atomic change, and logs one line per record; a
+save clears the mark. In a marked record, past its candidates that are here,
+and with all three records proven absent, a generic name selects OA's pick: a
+local model the caller may `complete` and that needs no download, ordered by
+the model this account last completed for the profile, then the largest loaded
+in accelerator memory, then the smallest digest. Hosted models are never OA's
+pick. OA's pick alone is returned under the requested name with an empty
+revision. With no such model, start answers `no_host` `selection:unknown`. A
+host the runtime supervises that is starting keeps its candidate. Store failure, corruption,
 authorization refusal and an invalid or unavailable pinned candidate never
 cause default fallback.
 Raw `Read`, `Put` and `DeletePolicy` keep their program scopes. Explicit model
@@ -1549,7 +1631,8 @@ The target is a policy namespace; it never supplies the requesting identity.
 policy with that same grant-free own-read authority. It shares inference's
 effective-policy owner: the program policy wins, then the same named account
 default applies only on proven absence, then a generic name's profile default
-and its permitted local offer.
+and OA's pick. In a marked record, it leaves out candidates that are not here
+and names what runs.
 Store errors and corrupt selected
 records return unavailable, without a fallback. The returned policy and revision
 describe one store snapshot, with an empty revision for a local offer. Reading
@@ -1655,11 +1738,13 @@ peer on another machine has no socket-owner record here, and INF-W1 keeps
 the listener on loopback (127.0.0.1 and [::1]). A gateway key minted on one runtime means nothing
 to another. The general listener offers chat, embed and router views under
 RUN-R9; its selected services remain separate from the retained published remote
-handler's modality roster. Incoming execution is leaf: eligible execution
-stays at the receiving model server, with no further OA inference hop. Held
+handler's modality roster. Incoming execution stays on this computer (INF-A7). Held
 by: `go/service/peer_test.go`
-(`TestRemoteServicesKeepsSelectedAndLegacySetsSeparate`) and
-`serve/runtime_remote_test.go` (`TestRemoteRuntimeMarksProviderExecutionLeaf`).
+(`TestRemoteServicesKeepsSelectedAndLegacySetsSeparate`),
+`serve/runtime_remote_test.go`
+(`TestPairedRequestRunsOnANativeProviderOfThisComputer`) and
+`serve/two_runtimes_test.go` (`TestPairedRequestStaysOnB`,
+`TestPairedRequestNeverTravelsOn`).
 
 An unanswered remote execution submission ends `unavailable` with reason
 `remote:uncertain` when the application-frame write was attempted or delivery
@@ -1994,6 +2079,9 @@ job delivers the output of the second attempt.
 The two resend flags are independent. If a saved job has either flag and an
 empty phase, its next send uses only a local native server, even when an
 earlier version cleared the record.
+A chat answer that a local native server ends because its declaration was
+replaced ends `unavailable` as `host:replaced` with the parts it already
+delivered, and is never sent again.
 
 ## Image output
 
@@ -2097,6 +2185,7 @@ local names. A later `model_ref` field can carry a `Ref` as a base change.
 | `Start`, `Embed`, `Speech`, `Live.Append`/`Commit` (as `StartOutcome`) | `accepted` | Every admission step passed; the request runs (INF-A2, M1, M4). |
 | `Start`, `Embed`, live and speech admission | `invalid` | Argument shape or a bound is wrong, or a required-extension key is listed but absent (INF-A2 step 1, A4). |
 | `Start`, `Embed` | `no_host` | The router found no model server serving the request's model and modality (INF-A2 step 2, H2); reason `router:<verdict>`, or `engine:unverified:<host>` for a local engine whose required native program evidence is absent. |
+| `Start`, `Embed` | `no_host` | Reason `program:unverified`: a local engine names the model and its program check has not ended yet; the request may succeed once it ends. |
 | `Start`, `Embed` | `unsupported_feature` | The picked model server lacks a used feature, or (embed) speaks another wire (INF-A2 step 3, A4, M1). |
 | `Start`, `Embed`, `Speech`, `Live`, the operator actions | `not_permitted` | The rights decision for `complete`, a credentials `Apply`, or a provider hook read anything but `permitted` (INF-A2 steps 4 and 8, A5). |
 | `Start`, `Embed`, `Speech`, `Live`, `Transcribe` and the operator actions | `unavailable` | A decision point, a provider hook, the platform's credential store or an upstream provider could not answer; also a provider's own refusal under `lease:<outcome>`, `engine:none` or `object:unknown:<store>/<id>` (INF-A2). |

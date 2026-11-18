@@ -50,7 +50,7 @@ func crashSupervisedChild(dir string, args []string) {
 		fmt.Print("READY 1\n")
 		crashOnGoroutine()
 	}
-	self, err := os.Executable()
+	self, err := testProgramPath()
 	if err != nil {
 		os.Exit(8)
 	}

@@ -114,5 +114,5 @@ func (h *applicationsHost) exchangeParkedApplicationFrame(call *listen.FramedCal
 	if err != nil {
 		return err
 	}
-	return call.Reply(reply)
+	return replyLogged(call.WaitContext(), call, reply)
 }

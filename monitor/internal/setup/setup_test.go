@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/openabstractions/abstraction-facade/go/client"
 )
 
 // fixtureApp is the neutral choice, and fixtureComponent its package kind, of
@@ -57,9 +55,6 @@ func fixtureCatalog() Catalog {
 	c.Choices = append(c.Choices, Choice{ID: fixtureApp, Title: "Fixture", Components: []string{fixtureComponent}})
 	c.Components = append(c.Components, Component{ID: fixtureComponent, Title: "Fixture package"})
 	for i := range c.Components {
-		if c.Components[i].ID == "thenoise-engine" {
-			continue // the upstream package remains a fixed reviewed pin.
-		}
 		c.Components[i].Pending = ""
 		c.Components[i].Artifact = &Artifact{
 			Version: "1.2.3", SourceCommit: strings.Repeat("a", 40),
@@ -139,10 +134,6 @@ func TestInstallPinRecordCarriesEveryEarlierPin(t *testing.T) {
 			t.Fatalf("current %s pin is not in install_pins.json; append it so the next change keeps it recognizable", component.ID)
 		}
 	}
-	cpuArchive := checkedEngineArtifact()
-	if !slices.Contains(pins, KnownInstallPin{ComponentID: "thenoise-engine", Artifact: cpuArchive}) {
-		t.Fatal("the legacy CPU archive no longer matches the retained installation pin")
-	}
 	for _, pin := range pins {
 		if pin.Artifact.Platform == "windows/amd64" && !c.knownInstallArtifact(pin.ComponentID, pin.Artifact) {
 			t.Fatalf("recorded %s pin %s is not recognized by the release catalog", pin.ComponentID, pin.Artifact.Version)
@@ -150,6 +141,16 @@ func TestInstallPinRecordCarriesEveryEarlierPin(t *testing.T) {
 	}
 	if len(c.PreviousInstallPins) == 0 {
 		t.Fatal("the Lemonade pin from before its tested pairing was recorded is not carried")
+	}
+	// The record keeps a pin of a component this build no longer carries;
+	// reading it leaves that pin out and keeps the rest.
+	for _, pin := range pins {
+		if pin.ComponentID == "thenoise-engine" {
+			t.Fatalf("the retired %s pin is carried: %+v", pin.ComponentID, pin.Artifact)
+		}
+	}
+	if !strings.Contains(string(installPinsJSON), `"component_id": "thenoise-engine"`) {
+		t.Fatal("the record no longer holds the retired pin this test reads")
 	}
 	reused := strings.Replace(string(installPinsJSON), `"sha256": "235c`, `"sha256": "335c`, 1)
 	if _, err := parseInstallPins([]byte(reused)); err == nil {
@@ -159,15 +160,11 @@ func TestInstallPinRecordCarriesEveryEarlierPin(t *testing.T) {
 
 func TestPlanHasClosedChoicesDeduplicatedDependenciesAndConfiguration(t *testing.T) {
 	c := unpinnedAppsCatalog()
-	plan, err := c.Plan([]AppID{SelectionEngine, OpenCode, OpenCode})
+	plan, err := c.Plan([]AppID{SelectionEngine, SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Selected) != 2 || len(plan.Components) != 2 || plan.Preparable || plan.Ready {
-		t.Fatalf("unexpected incomplete plan: %+v", plan)
-	}
-	if plan.Components[0].ID != "lemonade-engine" || plan.Components[1].ID != OpenCodeOfficialComponent ||
-		len(plan.Blockers) != 1 || !strings.HasPrefix(plan.Blockers[0], OpenCodeOfficialComponent+":") {
+	if len(plan.Selected) != 1 || len(plan.Components) != 1 || plan.Components[0].ID != "lemonade-engine" {
 		t.Fatalf("each choice must be one physical download: %+v", plan)
 	}
 	if len(plan.Configuration) != 1 || plan.Configuration[0].ID != "lemonade-model" {
@@ -176,8 +173,15 @@ func TestPlanHasClosedChoicesDeduplicatedDependenciesAndConfiguration(t *testing
 	if _, err := c.Plan([]AppID{"browser-url"}); err == nil {
 		t.Fatal("arbitrary browser selection was accepted")
 	}
-	other, err := c.Plan([]AppID{OpenCode, SelectionEngine})
-	if err != nil || other.ID != plan.ID {
+	if _, err := c.Plan([]AppID{"opencode"}); err == nil {
+		t.Fatal("an app's choice was accepted; apps install from the Catalog list")
+	}
+	both, err := c.Plan([]AppID{SelectionEngine, PyTorch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := c.Plan([]AppID{PyTorch, SelectionEngine})
+	if err != nil || other.ID != both.ID {
 		t.Fatalf("selection order changed plan identity: %+v, %v", other, err)
 	}
 }
@@ -189,8 +193,8 @@ func TestReviewedSelectionProviderIsOnePhysicalPackageAndModelStillPending(t *te
 		len(selection.Configuration) != 1 || selection.Configuration[0].ID != "lemonade-model" {
 		t.Fatalf("Lemonade package or model review state: %+v", selection)
 	}
-	if c.Choices[1].Title != "Lemonade (OA build)" || c.Choices[1].Name() != "Lemonade" ||
-		selection.Components[0].Title != "Lemonade (OA build)" ||
+	if c.Choices[0].Title != "Lemonade (OpenAbstractions build)" || c.Choices[0].Name() != "Lemonade Image" ||
+		selection.Components[0].Title != "Lemonade (OpenAbstractions build)" ||
 		!strings.Contains(selection.Configuration[0].Title, "image model") {
 		t.Fatalf("Lemonade choice must name local image setup: %+v", selection)
 	}
@@ -210,12 +214,6 @@ func TestReviewedSelectionProviderIsOnePhysicalPackageAndModelStillPending(t *te
 	}
 	if !previous {
 		t.Fatal("the prior upstream package has no retained install pin")
-	}
-	// OpenCode installs through its official installer; the component is the
-	// Get started row's seam and stays pending until Setup runs that route.
-	opencode := mustPlan(t, c, OpenCode)
-	if len(opencode.Components) != 1 || opencode.Components[0].ID != OpenCodeOfficialComponent || opencode.Preparable {
-		t.Fatalf("the OpenCode goal is not the pending official-installer seam: %+v", opencode)
 	}
 }
 
@@ -272,7 +270,7 @@ func TestJournalResumesExactClaimAndNeverRetriesUnknownInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := state.Effects["lemonade-engine"]
-	work := &WorkIdentity{Key: "setup-123", HistoryEpoch: "epoch", Binding: client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"}, OperationsBinding: client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"}}
+	work := &WorkIdentity{Key: "setup-123", HistoryEpoch: "epoch", Binding: JobBinding{Endpoint: "pipe", LogicalOwner: "owner"}, OperationsBinding: JobBinding{Endpoint: "pipe", LogicalOwner: "owner"}}
 	state, err = j.Update(ctx, plan.ID, "lemonade-engine", old, Effect{Phase: Requested, Work: work})
 	if err != nil {
 		t.Fatal(err)
@@ -326,7 +324,7 @@ func TestJournalRetainsActiveDownloadAndRejectsForgedPlan(t *testing.T) {
 	if _, err := j.SavePlan(ctx, forged); err == nil {
 		t.Fatal("forged plan accepted")
 	}
-	work := &WorkIdentity{Key: "setup-123", HistoryEpoch: "epoch", Binding: client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"}, OperationsBinding: client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"}}
+	work := &WorkIdentity{Key: "setup-123", HistoryEpoch: "epoch", Binding: JobBinding{Endpoint: "pipe", LogicalOwner: "owner"}, OperationsBinding: JobBinding{Endpoint: "pipe", LogicalOwner: "owner"}}
 	state, err = j.Update(ctx, plan.ID, "lemonade-engine", state.Effects["lemonade-engine"], Effect{Phase: Requested, Work: work})
 	if err != nil {
 		t.Fatal(err)
@@ -353,8 +351,8 @@ func TestJournalUpdateCannotSetComponentRootOwnership(t *testing.T) {
 	next := Effect{Phase: Requested, ComponentRootKey: "forged-root", Work: &WorkIdentity{
 		Key:               "setup-123",
 		HistoryEpoch:      "epoch",
-		Binding:           client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"},
-		OperationsBinding: client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"},
+		Binding:           JobBinding{Endpoint: "pipe", LogicalOwner: "owner"},
+		OperationsBinding: JobBinding{Endpoint: "pipe", LogicalOwner: "owner"},
 	}}
 	if _, err := j.Update(ctx, plan.ID, componentID, current, next); err == nil {
 		t.Fatal("a normal effect transition assigned root ownership")
@@ -429,29 +427,29 @@ func mustPlan(t *testing.T, catalog Catalog, choice AppID) Plan {
 }
 
 // A picture app's engine is its required companion (architect ruling
-// 2026-11-08): a ComfyUI tick plans the engine that fits this computer,
+// 2026-11-08): a ComfyUI tick plans the engine that fits this PC,
 // PyTorch on gfx1151 and Lemonade elsewhere, with no engine choice asked
 // for and no engine blocker. A chosen engine stays the person's.
 // AddedSizes is the plan's own pins without what is installed: equal to the
 // plan's sizes on a fresh computer, nothing for a package installed at its
 // pin, and the whole package for another installed version.
 func TestAddedSizesAreThePlanPinsNotInstalled(t *testing.T) {
-	c := withTheNoisePin(catalogForTarget("windows", "amd64"))
-	plan := mustPlan(t, c, TheNoise)
+	c := catalogForTarget("windows", "amd64")
+	plan := mustPlan(t, c, SelectionEngine)
 	if plan.DownloadBytes == 0 || plan.PeakBytes == 0 {
-		t.Fatalf("TheNoise plan has no sizes: %+v", plan)
+		t.Fatalf("the Lemonade plan has no sizes: %+v", plan)
 	}
 	download, peak, err := c.AddedSizes(plan, nil)
 	if err != nil || download != plan.DownloadBytes || peak != plan.PeakBytes {
 		t.Fatalf("fresh sizes %d/%d, plan %d/%d: %v", download, peak, plan.DownloadBytes, plan.PeakBytes, err)
 	}
 	pin := *plan.Components[0].Artifact
-	if download, peak, err = c.AddedSizes(plan, map[string]Artifact{"thenoise-engine": pin}); err != nil || download != 0 || peak != 0 {
+	if download, peak, err = c.AddedSizes(plan, map[string]Artifact{"lemonade-engine": pin}); err != nil || download != 0 || peak != 0 {
 		t.Fatalf("an installed pin still counts: %d/%d %v", download, peak, err)
 	}
 	older := pin
 	older.Version = "0.0.1"
-	if download, _, err = c.AddedSizes(plan, map[string]Artifact{"thenoise-engine": older}); err != nil || download != plan.DownloadBytes {
+	if download, _, err = c.AddedSizes(plan, map[string]Artifact{"lemonade-engine": older}); err != nil || download != plan.DownloadBytes {
 		t.Fatalf("another installed version does not count the new pin: %d %v", download, err)
 	}
 }

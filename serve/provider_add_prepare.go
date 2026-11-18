@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -22,7 +23,7 @@ import (
 // Windows, sharing no write or delete, and keeps it open until the write.
 // The program the caller checked before handing the spec over is then the
 // image the registry reads. Elsewhere it holds nothing and answers nil.
-func holdRegistrationProgram(ctx context.Context, spec registration.RegistrationSpec) (*heldApplicationManifest, error) {
+func holdRegistrationProgram(ctx context.Context, spec registration.RegistrationSpec) (*oasetup.HeldApplicationManifest, error) {
 	if runtime.GOOS != "windows" || spec.Program == "" || len(spec.Providers) == 0 {
 		return nil, nil
 	}
@@ -139,7 +140,7 @@ func keepEarlierRecipes(current, submitted []registration.ProviderFacet) {
 // readsContent reports a registration a provider of which residency lends
 // to by what it serves (residencyLendsToDeclaration).
 func readsContent(spec registration.RegistrationSpec) bool {
-	return slices.ContainsFunc(spec.Providers, func(f registration.ProviderFacet) bool { return residencyLendsToDeclaration(f.Name, f.Services) })
+	return slices.ContainsFunc(spec.Providers, func(f registration.ProviderFacet) bool { return residencyLendsToDeclaration(f.Services) })
 }
 
 // residencyLendsFirst names program among the borrowers of a declared

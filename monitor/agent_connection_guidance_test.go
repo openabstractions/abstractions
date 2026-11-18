@@ -12,7 +12,7 @@ const context=vm.createContext({el,AbortController,JSON,document:{createElement:
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
  vm.runInContext(input.script,context);
- const sentence="Codex isn't installed on this computer. Install Codex, then select Check again.";
+ const sentence="Codex isn't installed on this PC. Install Codex, then select Try again.";
  pending[0].resolve({supported:true,outcome:'unavailable',available:false,reason:'installed_gateway',guidance:sentence});await tick();
  assert.equal(el('agent-status').textContent,'Needs attention');
  assert.equal(el('agent-guidance').textContent,sentence);
@@ -20,9 +20,9 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
  assert.equal(el('agent-primary').hidden,true,'Connect is hidden while setup cannot run');
  assert.equal(el('agent-refresh').hidden,false);
  assert.equal(el('agent-receiving').hidden,true);
- // Check again rereads the state.
+ // Try again rereads the state.
  const again=el('agent-refresh').onclick();assert.equal(pending[1].path,'/connections/codex/state');
  pending[1].resolve({supported:true,outcome:'page',available:true,owned:false,registration:'absent'});await again;
- assert.equal(el('agent-status').textContent,'Not connected');assert.equal(el('agent-primary').hidden,false);assert.equal(el('agent-primary').disabled,false);
+ assert.equal(el('agent-status').textContent,'Not turned on yet');assert.equal(el('agent-primary').hidden,false);assert.equal(el('agent-primary').disabled,false);
 })().catch(error=>{console.error(error);process.exit(1)});
 `

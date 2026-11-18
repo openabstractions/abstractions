@@ -16,9 +16,17 @@ import (
 // answered the question for a new name. The app registers again after Allow.
 const receiveNamePending = "name_pending"
 
+// receiveAsksClosed is the refusal reason while the asks Book takes no
+// question yet: the registration reads unavailable and is tried again.
+const receiveAsksClosed = "asks"
+
 // receiveElevatedWhy records a receiver name the elevated-callers default
 // granted to an elevated caller of the account.
 const receiveElevatedWhy = "elevated caller"
+
+// connectAllowedWhy records a receiver name the person's Allow on the app's
+// connect question granted.
+const connectAllowedWhy = "Allowed when the app asked to connect"
 
 // receiveGrant is the person's grant that an app receives messages under
 // name: the exclusive application.receive permit on app:<name>. Every
@@ -64,10 +72,12 @@ func (r *runtimeRights) receiveGrantAsked(ctx context.Context, subject rwire.Sub
 		return "name", ""
 	}
 	if held {
-		if holder.Account == subject.Account && identity.SameSubjectProgram(holder.Program, subject.Program) {
-			return "", ""
+		own, err := r.ownNameHolder(subject, holder, code, proof)
+		if err != nil {
+			slog.Warn("applications: the receiver name was refused: the program's package could not be read now", "app", name, "program", subject.Program, "error", err)
+			return "name", ""
 		}
-		if pinned := r.policy.ConnectSubject(subject.Account, subject.Program, code, proof); pinned.Program != subject.Program && holder == pinned {
+		if own {
 			return "", ""
 		}
 		slog.Info("applications: receiver name held by another app", "app", name, "program", subject.Program, "holder", holder.Program)
@@ -94,6 +104,16 @@ func (r *runtimeRights) receiveGrantAsked(ctx context.Context, subject rwire.Sub
 		// on a machine whose shell a Presenter can use among them: the name
 		// still waits for the person.
 	case rwire.DecisionOutcomeNotGranted:
+		if pressAnswers(ctx, subject.Program, name) {
+			// The person's Connect in the Panel answers the name question
+			// for this program: the press writes the name permit.
+			if err := r.grantPressName(subject, name); err != nil {
+				slog.Warn("applications: the receiver name was refused: the press's grant could not be written", "app", name, "error", err)
+				return "name", ""
+			}
+			slog.Info("applications: receiver name answered by the person's Connect", "app", name, "program", subject.Program)
+			return "", ""
+		}
 		if r.adminConnectAnswer != nil && r.adminConnectAnswer(ctx, subject.Program) {
 			// The administrator's Connect answers the name question as the
 			// Panel's Connect does. The registration goes ahead, and the
@@ -145,8 +165,47 @@ func (r *runtimeRights) receiveGrantAsked(ctx context.Context, subject rwire.Sub
 		})
 		return "", ""
 	}
+	if facts, ok := connectFactsOf(ctx); ok && r.connectAsk != nil {
+		if r.awaitBook != nil && r.awaitBook(ctx) != nil {
+			// A closed Book asks nothing: the registration reads
+			// unavailable, to be tried again, in place of a refusal.
+			slog.Info("applications: receiver name waits: the asks Book takes no question yet", "app", name, "program", subject.Program)
+			return receiveAsksClosed, ""
+		}
+		// The name joins the app's connect question: one question, whose
+		// keep writes the name permit when the held registration applies.
+		id, yes := r.connectAsk(ctx, subject, publisher, name, facts)
+		if yes && facts.nameAfter && facts.answered != nil {
+			slog.Info("applications: receiver name granted by the app's connect answer; its permit is written with the requests", "app", name, "program", subject.Program, "question", id)
+			*facts.answered = id
+			return "", ""
+		}
+		if yes {
+			if err := r.setRuleOnce(subject, installationRule{Action: grants.ApplicationReceiveAction, Resource: resource}, connectAllowedWhy); err != nil {
+				slog.Warn("applications: the receiver name was refused: the connect answer's grant could not be written", "app", name, "error", err)
+				return "name", ""
+			}
+			slog.Info("applications: receiver name granted by the app's connect answer", "app", name, "program", subject.Program, "question", id)
+			if facts.answered != nil {
+				*facts.answered = id
+			}
+			return "", ""
+		}
+		if id == "" {
+			slog.Info("applications: receiver name refused: no connect question is open for it", "app", name, "program", subject.Program)
+			return "name", ""
+		}
+		slog.Info("applications: receiver name waits for the app's connect answer", "app", name, "program", subject.Program, "question", id)
+		return receiveNamePending, id
+	}
 	if r.firstUse != nil {
 		question = r.firstUse(ctx, subject, publisher, grants.ApplicationReceiveAction, resource)
+		if question == "" && r.holdsName(ctx, subject, resource, code, proof) {
+			// An answered question opens no new one: the request waited for
+			// the runtime's save of the person's Allow, and the saved permit
+			// holds the name.
+			return "", ""
+		}
 		if question == "" {
 			slog.Info("applications: receiver name refused: no question is open for it", "app", name, "program", subject.Program)
 			return "name", ""
@@ -156,13 +215,47 @@ func (r *runtimeRights) receiveGrantAsked(ctx context.Context, subject rwire.Sub
 	return receiveNamePending, question
 }
 
+// holdsName reports whether subject's own permit holds the exclusive
+// receiver name resource now.
+func (r *runtimeRights) holdsName(ctx context.Context, subject rwire.Subject, resource string, code identity.Code, proof identity.Proof) bool {
+	holder, held, err := r.policy.ExclusiveHolder(ctx, subject.Account, grants.ApplicationReceiveAction, resource)
+	if err != nil || !held {
+		return false
+	}
+	own, err := r.ownNameHolder(subject, holder, code, proof)
+	return err == nil && own
+}
+
+// ownNameHolder reports whether holder, the holder of a receiver name, is
+// subject's own: its program path, or the subject its verified image proves,
+// under which a signed program's permits are saved. The error is a package
+// that could not be read now.
+func (r *runtimeRights) ownNameHolder(subject, holder rwire.Subject, code identity.Code, proof identity.Proof) (bool, error) {
+	if holder.Account == subject.Account && identity.SameSubjectProgram(holder.Program, subject.Program) {
+		return true, nil
+	}
+	pinned, err := r.policy.ConnectSubject(subject.Account, identity.FactsOfHeldFile(nil, subject.Program, code, proof))
+	if err != nil {
+		return false, err
+	}
+	return pinned.Program != subject.Program && holder == pinned, nil
+}
+
 // awaitReceiveName waits for the person's answer to question, the name
 // question receiveGrantAsked left open for subject. It reports true once the
 // name is permitted and false on a Deny, an expiry, a withdrawn question or
 // the end of ctx. An answer and each committed rights change wake it;
 // nothing polls.
 func (r *runtimeRights) awaitReceiveName(ctx context.Context, subject rwire.Subject, question string) bool {
-	if r == nil || r.awaitQuestions == nil || question == "" {
+	if r == nil || question == "" {
+		return false
+	}
+	if r.awaitConnect != nil {
+		if allowed, handled := r.awaitConnect(ctx, question); handled {
+			return allowed
+		}
+	}
+	if r.awaitQuestions == nil {
 		return false
 	}
 	return r.awaitQuestions(ctx, subject, []string{question})

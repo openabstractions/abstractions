@@ -10,7 +10,8 @@ import (
 )
 
 // HoldRetainedAgentUpdate opens only the exact service-returned prior object.
-// Publication reuses the existing all-member native custody barrier.
+// The caller only discards it: no helper is written from it.
+// It goes with the first release that no longer updates from 0.9.0.
 func HoldRetainedAgentUpdate(ctx context.Context, machine *client.Machine, party AgentParty, program, retained, key string, verify func(context.Context, string, string) error) (*StagedAgentUpdate, error) {
 	if verify == nil || key == "" || !identity.SamePathName(filepath.Dir(program), filepath.Dir(retained)) {
 		return nil, AgentStop(ErrAgentStopSave, errors.New("retained update scope unavailable"))

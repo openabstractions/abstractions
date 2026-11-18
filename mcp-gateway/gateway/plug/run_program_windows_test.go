@@ -250,3 +250,76 @@ func TestRunCommandParent(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "exited"), nil, 0o600)
 	os.Exit(0)
 }
+
+// endProgram reads a running program as running and an exited one, not yet
+// waited for, as done: the caller's end after the program's own end is
+// os.ErrProcessDone.
+func TestEndProgramReadsTheExitState(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(program, "-test.run=^TestEndProgramChild$")
+	cmd.Env = append(os.Environ(), "OA_TEST_END_PROGRAM_CHILD=1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	if programExited(cmd.Process.Pid) {
+		t.Fatal("a running program read as exited")
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for !programExited(cmd.Process.Pid) {
+		select {
+		case <-t.Context().Done():
+			t.Fatal("the program did not exit")
+		case <-time.After(pollStep(t)):
+		}
+	}
+	if err := endProgram(cmd.Process); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("ending an exited program: %v", err)
+	}
+}
+
+func TestEndProgramChild(t *testing.T) {
+	if os.Getenv("OA_TEST_END_PROGRAM_CHILD") == "" {
+		t.Skip("child of TestEndProgramReadsTheExitState")
+	}
+	_, _ = io.ReadAll(os.Stdin)
+}
+
+// TestStartedProgramIsComparedWithTheHeldFile: a started program that runs
+// another file than the held one is named; the held one passes.
+func TestStartedProgramIsComparedWithTheHeldFile(t *testing.T) {
+	program, other := copyOfThisTest(t), copyOfThisTest(t)
+	cmd := exec.Command(program, "-test.run=^TestEndProgramChild$")
+	cmd.Env = append(os.Environ(), "OA_TEST_END_PROGRAM_CHILD=1")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+	for _, c := range []struct {
+		held string
+		same bool
+	}{{program, true}, {other, false}} {
+		f, err := holdProgramFile(c.held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = startedFromHeld(t.Context(), cmd.Process, f)
+		f.Close()
+		if (err == nil) != c.same {
+			t.Fatalf("held %s: compare = %v; want same %v", c.held, err, c.same)
+		}
+	}
+}

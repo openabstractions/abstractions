@@ -29,10 +29,7 @@ func TestNewImageInUserFolderQuestionWordsAllowAndNotNowThroughRuntime(t *testin
 	r.firstUse, r.awaitQuestions, r.pendingQuestions = a.admitFirstUse, a.awaitQuestions, a.pendingQuestions
 	a.bindChangedProgram(r)
 
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	self, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -216,10 +213,7 @@ func TestAnOldImageProcessAfterAllowNeitherRepinsNorAsks(t *testing.T) {
 	a := &runtimeAsks{book: book, rights: r, report: func(err error) { t.Log(err) }, scope: "asks-owner-program@1:runtime", display: "runtime"}
 	r.firstUse, r.awaitQuestions, r.pendingQuestions = a.admitFirstUse, a.awaitQuestions, a.pendingQuestions
 	a.bindChangedProgram(r)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	self, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

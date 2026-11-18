@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,10 +32,7 @@ func heldRetiringProvider(t *testing.T) (*runtimeProviders, *providerSupervisor,
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	file := providerFile{Version: providerFileVersion, Generation: "first", Source: declarationSourceProduct,
 		Declaration: providerDeclaration{Name: "retirement-fixture", Program: program, Endpoint: "retirement-fixture",
 			Transport: transportNative, Contracts: []string{inference.Contract}, Activation: wire.ActivationOnDemand.String(),

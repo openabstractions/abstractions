@@ -34,6 +34,7 @@ import (
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // openCodeMessageOrders is what the stand-in sends and expects back.
@@ -341,7 +342,8 @@ func keepBoxMessagingAgent(t *testing.T, ctx context.Context, machine *client.Ma
 			t.Fatal(err)
 		}
 		for _, r := range page.Records {
-			if r.Key == "application.agent_enrollment" && r.Option == "" {
+			// The enrollment asks the app's one connect question.
+			if r.Key == asks.ConnectKey && r.Option == "" {
 				if _, err := operator.AnswerQuestionContext(ctx, r.ID, "keep"); err != nil {
 					t.Fatal(err)
 				}
@@ -376,6 +378,17 @@ func allowMessaging(t *testing.T, ctx context.Context, machine *client.Machine, 
 	}
 }
 
+var openCodeHelperFixture compiledFixtureImage
+
+// buildOpenCodeHelperImage is the OpenCode helper's own test binary: under
+// OA_PLUGTEST_RUNTIME, plugtest.Main runs plug.Main with OpenCode's
+// production Host against an isolated runtime, as the shipped
+// oa-opencode-integration runs it against the installed one. module is the
+// helper's module folder, which the private workspace holds.
+func buildOpenCodeHelperImage(module string) func(string) error {
+	return func(path string) error { return buildGatewayTestImage(path, module) }
+}
+
 func buildBoxMessagingGateway(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "gateway.test.exe")
@@ -402,7 +415,12 @@ func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 	if fixedSID, err := sandbox.ProfileSID(fixed); err != nil || sandbox.ProfileExists(fixedSID) {
 		t.Skip("this account holds a fixed OpenCode profile of an earlier release; the test leaves it to its own launch")
 	}
-	gateway := buildBoxMessagingGateway(t)
+	// The test binary is the unsigned runtime of a developer machine, which
+	// trusts OpenCode's kept declaration as a person's Developer Mode
+	// installation does.
+	developerMachineForTest(t)
+	openCodeHelper := filepath.Join(t.TempDir(), "opencode-helper.test.exe")
+	openCodeHelperFixture.write(t, openCodeHelper, buildOpenCodeHelperImage(privateInput(t, "..", "adopters", "opencode", "integration")))
 	// The test home has no installed OA: no installed shared gateway image
 	// is excluded from enrollment (isolatedAgentGatewayExclusion), and the
 	// test never reads the person's installation.
@@ -410,14 +428,12 @@ func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 	installedAgentGatewayKey = func(context.Context) (string, bool, error) { return "", false, nil }
 	t.Cleanup(func() { installedAgentGatewayKey = savedGateway })
 	options, applicationHost := boxedOpenCodeFixtureRuntime(t)
-	runtimeProgram, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtimeProgram := testProgram(t)
 	base := t.TempDir()
-	bin, plugin, ws, agents, person := filepath.Join(base, "bin"), filepath.Join(base, "plugin"), filepath.Join(base, "site"),
+	plugin, ws, agents, person := filepath.Join(base, "plugin"), filepath.Join(base, "site"),
 		filepath.Join(base, "agents"), filepath.Join(base, "person")
 	roaming, localData := filepath.Join(person, "AppData", "Roaming"), filepath.Join(person, "AppData", "Local")
+	bin := filepath.Join(localData, "Programs", "OpenCode")
 	for _, dir := range []string{bin, plugin, ws, agents, roaming, localData} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -433,16 +449,26 @@ func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// OpenCode's program lies under the account's local application data,
+	// where its box declaration pins it; the runtime is running when it is
+	// kept, as when the person installs OpenCode's integration.
+	t.Setenv("LOCALAPPDATA", localData)
 	program := copyTestBinaryTo(t, bin, "opencode")
-	keepBoxedOpenCodeFixture(t, options, applicationHost, program)
+	keepDeclaredOpenCodeFixture(t, options, applicationHost, program, "Programs/OpenCode/opencode.exe")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
 	boxDoor := assertOpenCodeBoxOwnPolicy(t, ctx, machine)
 	setBoxAppRule(t, ctx, machine, "opencode", host.QuestionAskAction, host.QuestionAskResource)
-	openCode := keepBoxMessagingAgent(t, ctx, machine, gateway, agents, "oa-opencode-integration", "OpenCode")
-	claude := keepBoxMessagingAgent(t, ctx, machine, gateway, agents, "oa-claude-integration", "Claude")
+	openCode := keepBoxMessagingAgent(t, ctx, machine, openCodeHelper, agents, "oa-opencode-integration", "OpenCode")
+	// Claude's helper is the agent gateway serving its chat as the Claude
+	// plug's Host does: oa_chat_start binds CLAUDE_CODE_SESSION_ID.
+	claudeImage := filepath.Join(t.TempDir(), "claude-gateway.exe")
+	if err := os.WriteFile(claudeImage, messagesGatewayImage(t), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	claude := keepBoxMessagingAgent(t, ctx, machine, claudeImage, agents, "oa-claude-integration", "Claude")
 	allowMessaging(t, ctx, machine, claude, openCode)
 
 	// Every helper reaches this runtime and keeps its state in the test home.
@@ -454,13 +480,33 @@ func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 		return []string{"OA_JOURNEY_GATEWAY=" + string(config), "OA_TEST_PERSON=" + person, "USERPROFILE=" + person, "HOME=" + person,
 			"APPDATA=" + roaming, "LOCALAPPDATA=" + localData}
 	}
+	// The runtime starts OpenCode's helper for the box chat; under the
+	// plugtest runtime variable it reaches this runtime.
+	plugRuntime, err := json.Marshal(map[string]string{"endpoint": options.endpoint, "runtime_program": runtimeProgram})
+	if err != nil {
+		t.Fatal(err)
+	}
 	savedFixture := boxChatHelperFixture
-	boxChatHelperFixture = fixture(filepath.Join(base, "opencode-helper-state"))
+	boxChatHelperFixture = append(fixture(filepath.Join(base, "opencode-helper-state")), plugtest.RuntimeVariable+"="+string(plugRuntime), plugtest.OwnNamesVariable+"=1")
 	t.Cleanup(func() { boxChatHelperFixture = savedFixture })
 
 	// Claude's chat: its helper as Claude Code starts it, outside any box.
-	claudeCmd := childproc.Hidden(exec.Command(claude.program))
-	claudeCmd.Env = append(append(os.Environ(), fixture(filepath.Join(base, "claude-helper-state"))...), "CLAUDE_CODE_SESSION_ID="+newBoxTestUUID())
+	claudeState := filepath.Join(base, "claude-helper-state")
+	if err := os.MkdirAll(claudeState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	claudeConfig, err := json.Marshal(struct {
+		Endpoint, State, Application, Context string
+		Server                                listen.ServerExpectation
+		ChatServer                            bool
+	}{options.endpoint, claudeState, "oa-claude-integration", "box-review", runtimeExpectation(t), true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeCmd := childproc.Hidden(exec.Command(claude.program, "-test.run=^TestAgentStartGatewayFixture$", "-test.count=1"))
+	claudeCmd.Dir = t.TempDir()
+	claudeCmd.Env = append(append(os.Environ(), fixture(claudeState)...),
+		"OA_RECEIVER_START_GATEWAY_FIXTURE="+string(claudeConfig), "CLAUDE_CODE_SESSION_ID="+newBoxTestUUID(), "CLAUDE_CONFIG_DIR="+t.TempDir())
 	var claudeErr bytes.Buffer
 	claudeCmd.Stderr = &claudeErr
 	claudeSession, err := mcp.NewClient(&mcp.Implementation{Name: "Claude", Version: "box-messaging"}, nil).Connect(ctx, &mcp.CommandTransport{Command: claudeCmd}, nil)

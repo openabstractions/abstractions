@@ -62,6 +62,11 @@ func (l *panelLog) bind(ctx context.Context) (*logging.Handler, error) {
 	}
 	machine := l.machine
 	if machine == nil {
+		if shared := sharedPanelHandler(); shared != nil {
+			l.bindError = ""
+			l.handler = shared
+			return shared, nil
+		}
 		machine = panelMachine()
 	}
 	handler := logging.NewDefaultHandler(&logging.Options{
@@ -140,7 +145,7 @@ func (l *panelLog) close(ctx context.Context) {
 	handler := l.handler
 	l.handler = nil
 	l.mu.Unlock()
-	if handler != nil {
+	if handler != nil && handler != sharedPanelHandler() {
 		//unchecked: best-effort drain on shutdown; nothing left running to report a close failure to
 		_, _ = handler.Close(ctx)
 	}

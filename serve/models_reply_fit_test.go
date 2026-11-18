@@ -11,7 +11,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
@@ -58,7 +58,7 @@ func TestModelsReplyThroughTheEndpointDropsOneBadEngine(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	client := routerclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	client := routerclient.NewRouterClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	models, err := client.Models(true)
 	if err != nil {
 		t.Fatalf("Models with one bad engine source: %v", err)

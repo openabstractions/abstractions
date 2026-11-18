@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/monitor/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // unpinnedAppsCatalog is the windows/amd64 release catalog without the

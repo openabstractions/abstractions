@@ -5,14 +5,15 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
 
 // openMessageStartHeld holds the image with its detached signature and
 // admits a signed one.
-func openMessageStartHeld(ctx context.Context, program string) (*heldApplicationManifest, error) {
-	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
+func openMessageStartHeld(ctx context.Context, program string) (*oasetup.HeldApplicationManifest, error) {
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		return nil, err
 	}

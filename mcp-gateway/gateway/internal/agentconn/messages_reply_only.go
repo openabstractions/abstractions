@@ -13,9 +13,9 @@ import (
 	appmodel "github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // S5 architect ruling 2026-11-22 (decisions/RULING-2026-11-22-S5-reply-only.md):
@@ -25,10 +25,10 @@ import (
 // there; for an agent whose host piece does not, this is the only enforcement.
 //
 // The mark starts when this inbox's wake is reserved for a pointer, when a
-// read confirms a wake key, or, for Codex, when a body read happens while a
+// read confirms a wake key, or, for a host without an adapter key, when a body read happens while a
 // queued pointer is still held. It ends with the host adapter's keyed turn
 // signal ("ended" or "person") or after gateway.ReplyOnlyLease. A model cannot end
-// it: the turn signal needs the adapter key, and Codex registers none.
+// it: the turn signal needs the adapter key, and a keyless host registers none.
 
 // replyOnlyHostTools are the host adapters' lifecycle tools a reply-only turn
 // keeps beside OA's own (gateway.ReplyOnlyKeeps), with the earlier names of
@@ -36,7 +36,11 @@ import (
 var replyOnlyHostTools = map[string]bool{ToolChatStart: true, ToolChatEnd: true}
 
 const replyOnlyEarlierMessage = "This turn can't answer that earlier message. Send a new message to a chat whose message this turn has read, or call oa_messages_request_full_tools to ask the person."
-const replyOnlyAsksRefusal = "This chat can't answer questions after a message from another agent. The question stays open for you."
+const approvalTurnRefusal = "OpenAbstractions started this turn for another app's approval. Only oa_asks_list_action_approvals and oa_asks_answer_action_approval work in it; end the turn after answering."
+
+// replyOnlyApprovalRefusal answers an approval tool in a turn another
+// agent's message started. Every host piece gives the same words.
+const replyOnlyApprovalRefusal = "This chat can't answer questions after a message from another agent. The question stays open for you."
 
 // turnBackend is the backend that owns this connection's chat inbox and so
 // its mark: the chat receiver when one is bound.
@@ -145,9 +149,6 @@ func (b *messagesBackend) MessagesRequestFullTools(ctx context.Context) (gateway
 		return gateway.MessagesFullToolsOutput{Outcome: "not_reply_only"}, nil
 	}
 	unavailable := gateway.MessagesFullToolsOutput{Outcome: "unavailable"}
-	if len(senders) == 0 {
-		return unavailable, nil
-	}
 	if t.fullTools(ctx, senders) {
 		if t.replyOnly.Current(version) {
 			return gateway.MessagesFullToolsOutput{Outcome: "allowed"}, nil
@@ -229,7 +230,7 @@ func (b *messagesBackend) peerFullTools(ctx context.Context, includeSender bool)
 			return nil, ""
 		}
 		full = false
-		title = ""
+		title = anotherAgent
 	}
 	return &full, title
 }
@@ -241,6 +242,14 @@ func (b *messagesBackend) promptLimit(ctx context.Context, promptID string) (*bo
 	t := b.turnBackend()
 	active, senders, version := t.replyOnly.PromptState(promptID)
 	allowed := true
+	if !active && t.replyOnly.IsFreePrompt(promptID) {
+		// The wake brought no other agent's text: only a mark a later read
+		// started limits its steps.
+		senders, version, active = t.replyOnly.VersionedState()
+		if !active {
+			return &allowed, "", ""
+		}
+	}
 	if !active {
 		// The plugin asks only about wake prompts, so an unknown id is a
 		// record OA lost: limit it and keep the record for request_full_tools.
@@ -267,14 +276,46 @@ func (b *messagesBackend) PeerFullTools(context.Context) *bool {
 	return nil
 }
 
+// selfTitleText names this chat's own app in model-facing text by the title
+// OA registered for it, as wakeSenderTitle vouches for it: the catalogue's
+// title for its own helper as written, any other title quoted. A catalogue
+// helper OA lists no title for reads by its catalogue title; any other app
+// OA cannot vouch for reads "This app", never its internal name.
+func (b *messagesBackend) selfTitleText(ctx context.Context) string {
+	if b.Backend != nil {
+		if page, err := b.Backend.Applications(ctx, gateway.ApplicationsInput{}); err == nil && page.Outcome == "page" {
+			for _, app := range page.Applications {
+				if app.Name != b.app() {
+					continue
+				}
+				title := wakeSenderTitle(app)
+				if title == "" {
+					break
+				}
+				if catalogue, ok := (integrations.Names{}).AgentTitle(app.Name); ok && catalogue == title {
+					return title
+				}
+				if quoted := gateway.QuotedLabel(title); quoted != "" {
+					return quoted
+				}
+				break
+			}
+		}
+	}
+	if catalogue, ok := (integrations.Names{}).AgentTitle(b.app()); ok {
+		return catalogue
+	}
+	return "This app"
+}
+
 // senderTitle names the turn's first sender in the refusal, as the ruling
 // words it ("started by a message from <sender>"): the wake prompt's title
 // when OA can vouch for it, else the agent's name from OA's own registration
-// of the sender (Claude, Codex, OpenCode, or the registered application
+// of the sender (its catalogue title or its registered application
 // name). A paired computer's sender is named as one. Peer text never names it.
 func (b *messagesBackend) senderTitle(ctx context.Context, senders []string) string {
 	if len(senders) == 0 {
-		return ""
+		return anotherAgent
 	}
 	if strings.HasPrefix(senders[0], gateway.ReplyOnlyRemote) {
 		return "an agent on a paired computer"
@@ -292,8 +333,15 @@ func (b *messagesBackend) senderTitle(ctx context.Context, senders []string) str
 			}
 		}
 	}
-	return gateway.AgentTitle(integrations.Names{}, senders[0])
+	if title := gateway.AgentTitleText(b, senders[0]); title != "" {
+		return title
+	}
+	return anotherAgent
 }
+
+// anotherAgent names a live mark's sender whose title can't be read; a live
+// mark always names someone.
+const anotherAgent = "another agent"
 
 // ReplyOnlyRefusal is the gateway's check before any tool call: the
 // refusal text for a call a reply-only turn may not make, or "". Three
@@ -329,12 +377,18 @@ func (b *messagesBackend) askFullTools(ctx context.Context, senders []string, ve
 
 func (b *messagesBackend) replyOnlyRefusal(ctx context.Context, name string, arguments json.RawMessage) string {
 	t := b.turnBackend()
+	if t.approvalTurn.Load() {
+		if slices.Contains(gateway.ActionApprovalToolNames(), name) || replyOnlyHostTools[name] {
+			return ""
+		}
+		return approvalTurnRefusal
+	}
 	senders, version, ok := t.replyOnly.VersionedState()
+	if ok && slices.Contains(gateway.ActionApprovalToolNames(), name) {
+		return replyOnlyApprovalRefusal
+	}
 	if !ok || gateway.ReplyOnlyKeeps(name) || replyOnlyHostTools[name] || formerStartOf(b.app(), name) {
 		return ""
-	}
-	if slices.Contains(gateway.AsksAnsweringToolNames(), name) {
-		return replyOnlyAsksRefusal
 	}
 	var replyID string
 	switch name {
@@ -353,7 +407,8 @@ func (b *messagesBackend) replyOnlyRefusal(ctx context.Context, name string, arg
 	case gateway.ToolMessagesSend:
 		var in gateway.MessagesSendInput
 		if json.Unmarshal(arguments, &in) == nil {
-			if t.replyOnly.CanResend(integrations.Names{}, in) || t.replyOnly.CanSendInThread(integrations.Names{}, in) {
+			in.Receiver = b.resolvedReceiverWord(ctx, in.Receiver)
+			if t.replyOnly.CanSendInThread(b, in) {
 				return ""
 			}
 			replyID = in.ReplyTo
@@ -373,12 +428,15 @@ func (b *messagesBackend) replyOnlyRefusal(ctx context.Context, name string, arg
 
 // replyOnlySendRefusal is the backend's check of the exact chat a send goes
 // to, once Prepare chose it: in a reply-only turn it must be a sender chat
-// the turn read, or an undelivered report's chat, unless the person allowed
+// the turn read, unless the person allowed
 // full use. It returns the refusal reason or "".
 func (b *messagesBackend) replyOnlySendRefusal(ctx context.Context, in gateway.MessagesSendInput) string {
 	t := b.turnBackend()
 	senders, version, ok := t.replyOnly.VersionedState()
-	if !ok || t.replyOnly.CanResend(integrations.Names{}, in) || t.replyOnly.CanSendInThread(integrations.Names{}, in) ||
+	if ok {
+		in.Receiver = b.resolvedReceiverWord(ctx, in.Receiver)
+	}
+	if !ok || t.replyOnly.CanSendInThread(b, in) ||
 		t.fullTools(ctx, senders) && t.replyOnly.Current(version) {
 		return ""
 	}

@@ -3,13 +3,15 @@ package setup
 import (
 	"errors"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
-// The installed helper is in the folder its MSI names after the helper:
-// integrations\oa-claude-integration\oa-claude-integration.exe.
+// The installed helper is in the folder its package names after the helper:
+// integrations\oa-claude-integration\oa-claude-integration.exe on Windows,
+// the executable of oa-claude-integration.app on macOS.
 func TestInstalledAgentImagePathIsTheMSIFolder(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "integrations")
 	previous, previousUser := installedIntegrationsFolder, installedUserIntegrationsFolder
@@ -17,10 +19,7 @@ func TestInstalledAgentImagePathIsTheMSIFolder(t *testing.T) {
 	installedUserIntegrationsFolder = func() string { return "" }
 	t.Cleanup(func() { installedIntegrationsFolder, installedUserIntegrationsFolder = previous, previousUser })
 	path, ok := InstalledAgentImagePath(AgentClaude)
-	want := filepath.Join(root, "oa-claude-integration", "oa-claude-integration")
-	if runtime.GOOS == "windows" {
-		want += ".exe"
-	}
+	want := filepath.Join(root, "oa-claude-integration", integrations.HelperProgramHere("oa-claude-integration"))
 	if !ok || path != want {
 		t.Fatalf("path %q, want %q", path, want)
 	}

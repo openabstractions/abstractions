@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,7 +43,7 @@ func TestMessagesAsksNativeMCPRefusesAnEnrolledConnector(t *testing.T) {
 	launcherProgram := copyTestBinary(t, "fixture-agent")
 	identified := launcherIdentified
 	launcherIdentified = func(parent *identity.Peer, program string) bool {
-		if samePrograms(program, launcherProgram) {
+		if oasetup.SamePrograms(program, launcherProgram) {
 			return true
 		}
 		return identified(parent, program)
@@ -133,14 +134,10 @@ func TestMessagesAsksNativeMCPRefusesAnEnrolledConnector(t *testing.T) {
 	for _, tool := range inventory {
 		names[tool.Name] = true
 	}
-	for _, name := range gateway.AsksToolNames() {
-		if !names[name] {
-			t.Fatal("missing existing Asks observation tool", name)
-		}
-	}
-	for _, name := range gateway.AsksAnsweringToolNames() {
+	retired := []string{"oa_asks_request_answering", "oa_asks_answer", "oa_asks_answer_choice", "oa_asks_list_answerable", "oa_asks_list_choices"}
+	for _, name := range retired {
 		if names[name] {
-			t.Fatal("connector advertised an answering tool", name)
+			t.Fatal("connector advertised a retired answering tool", name)
 		}
 	}
 
@@ -155,18 +152,10 @@ func TestMessagesAsksNativeMCPRefusesAnEnrolledConnector(t *testing.T) {
 	}
 	rightsBefore := run.f.revision(t)
 
-	for _, name := range gateway.AsksAnsweringToolNames() {
-		args := map[string]any{}
-		if name != "oa_asks_request_answering" {
-			args = map[string]any{"id": routine.ID, "option": "allow"}
-		}
-		out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-		if err != nil || !out.IsError || len(out.Content) != 1 {
-			t.Fatal(name, out, err)
-		}
-		text, ok := out.Content[0].(*mcp.TextContent)
-		if !ok || text.Text != gateway.AsksAnsweringRefusal {
-			t.Fatal("connector did not get the existing refusal", name, out)
+	for _, name := range retired {
+		out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{"id": routine.ID, "option": "allow", "limit": 64}})
+		if err == nil && !out.IsError {
+			t.Fatal("connector answered through a retired tool", name, out)
 		}
 	}
 
@@ -189,14 +178,6 @@ func TestMessagesAsksNativeMCPRefusesAnEnrolledConnector(t *testing.T) {
 		}
 		return []byte(raw)
 	}
-	if page, err := askwire.DecodeOperatorPage(read("oa_asks_list_answerable", gateway.AsksPageInput{Limit: 64})); err != nil ||
-		page.Outcome != askwire.OperatorPageOutcomeForbidden || len(page.Records) != 0 {
-		t.Fatal("connector observed answerable questions", page, err)
-	}
-	if page, err := askwire.DecodeAnswerableChoicePage(read("oa_asks_list_choices", gateway.AsksPageInput{Limit: 64})); err != nil ||
-		page.Outcome != askwire.OperatorPageOutcomeForbidden || len(page.Choices) != 0 {
-		t.Fatal("connector observed shared choices", page, err)
-	}
 	var observed gateway.AsksWatchResult
 	if err := json.Unmarshal(read("oa_asks_watch", gateway.AsksWatchInput{}), &observed); err != nil ||
 		observed.Outcome != "forbidden" || observed.Revision != "" || len(observed.Items) != 0 {
@@ -208,9 +189,8 @@ func TestMessagesAsksNativeMCPRefusesAnEnrolledConnector(t *testing.T) {
 	}
 	watchPage := read(gateway.ToolMessagesWatch, gateway.MessagesWatchInput{})
 	if err := json.Unmarshal(watchPage, &watch); err != nil ||
-		watch.Outcome != "page" || watch.AsksWake != "" || watch.OldestAsksWake != "" || watch.WaitingAsksWake != "" ||
-		watch.AnswerableAsks == nil || *watch.AnswerableAsks != 0 || watch.WaitingAsks == nil || *watch.WaitingAsks != 0 {
-		t.Fatalf("connector Messages watch did not report empty Asks wake state: %s (%v)", watchPage, err)
+		watch.Outcome != "page" || strings.Contains(string(watchPage), "asks_wake") {
+		t.Fatalf("connector Messages watch carried an Asks wake: %s (%v)", watchPage, err)
 	}
 
 	_, bookAfter, err := a.book.ApplicationHistoryScoped()
@@ -351,7 +331,7 @@ func TestMessagesAsksPermissionObservationPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, want := range [3]askwire.PermissionOutcome{askwire.PermissionOutcomeForbidden, askwire.PermissionOutcomeUnknown, askwire.PermissionOutcomeUnknown} {
-		got, err := observeConnectorPermission(ctx, probe.Questions[i], permission.ObserveQuestionContext)
+		got, err := observeConnectorPermission(ctx, probe.Questions[i], func(ctx context.Context, id string, wait int64) (askwire.PendingQuestion, error) { return permission.WithContext(ctx).ObserveQuestion(id, wait) })
 		if err != nil || got.Observation.Outcome != want || got.Observation.Answer != nil ||
 			got.Observation.PolicyRevision != "" || got.PendingUntilMs != 0 {
 			t.Fatalf("native permission observation %d: %+v, want %s: %v", i, got, want, err)

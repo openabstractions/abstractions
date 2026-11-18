@@ -118,7 +118,11 @@ func (a contextApplications) Remove(ctx context.Context, application string) (fw
 }
 
 func (a contextApplications) Observe(ctx context.Context, cursor string, waitMs int64) (fwire.ApplicationPage, error) {
-	return a.c.WithContext(ctx).Observe(cursor, waitMs)
+	page, err := a.c.WithContext(ctx).Observe(cursor, waitMs)
+	if err == nil {
+		noteListedApplications(page)
+	}
+	return page, err
 }
 
 func (a contextApplications) Activate(ctx context.Context, application string) (fwire.ApplicationActivationResult, error) {
@@ -208,10 +212,6 @@ func (n *nativeApplications) Replace(ctx context.Context, program string) (fwire
 	return change, nil
 }
 
-func (n *nativeApplications) replaceAndVerifyRevision(ctx context.Context, program string) (fwire.ApplicationChange, string, error) {
-	return n.replaceRevision(ctx, program, true)
-}
-
 func (n *nativeApplications) replaceRevision(ctx context.Context, program string, exact bool) (fwire.ApplicationChange, string, error) {
 	if n.revision == "" {
 		return fwire.ApplicationChange{}, "", fmt.Errorf("native replacement has no observed revision")
@@ -249,9 +249,7 @@ func (n *nativeApplications) ExpectConnect(ctx context.Context, name, program, s
 }
 
 func (n *nativeApplications) connect(ctx context.Context, revision string) (applications.ConnectResult, error) {
-	// Connect starts the app's helper; it waits as the page's Open does.
-	ctx, cancel := context.WithTimeout(ctx, appOpenBudget)
-	defer cancel()
+	// Connect starts the app's helper and runs on the click's context.
 	return applications.NewApplicationsOperatorClient(n.transport(ctx)).Connect(applications.ChangeRequest{
 		Application: n.application, ExpectedRevision: revision,
 	})

@@ -30,7 +30,6 @@ func TestSetupInspectionReadsFixedNativeViews(t *testing.T) {
 	panelMachine = func() *facade.Machine { return absent }
 	t.Cleanup(func() { panelMachine = priorMachine })
 	stubOverviewMachine(t)
-	stubEnrolled(t)
 	priorListen := panelListen
 	priorAdapter, priorEngine := setupEngineAdapter, setupInstalledEngineOverview
 	t.Cleanup(func() {
@@ -90,7 +89,7 @@ func TestSetupInspectionReadsFixedNativeViews(t *testing.T) {
 	// The app packages are Windows packages: elsewhere Setup's table is empty,
 	// also beside a table some installation holds.
 	windowsPackages := runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
-	embedded := releaseRows(t, read(t, "integrations", "", 5))
+	embedded := releaseRows(t, read(t, "integrations", "", 6))
 	if (len(embedded) != 0) != windowsPackages || slices.Contains(embedded, "claude 9.9.9 OpenAbstractions-for-Claude-9.9.9.msi") {
 		t.Fatalf("rows without an installed table: %v", embedded)
 	}
@@ -109,10 +108,10 @@ func TestSetupInspectionReadsFixedNativeViews(t *testing.T) {
 	if windowsPackages {
 		installedRows = []string{"claude 9.9.9 OpenAbstractions-for-Claude-9.9.9.msi"}
 	}
-	if got := releaseRows(t, read(t, "integrations", "", 5)); !slices.Equal(got, installedRows) {
+	if got := releaseRows(t, read(t, "integrations", "", 6)); !slices.Equal(got, installedRows) {
 		t.Fatalf("rows with the installed table: %v", got)
 	}
-	apps := read(t, "integrations", "", 5)
+	apps := read(t, "integrations", "", 6)
 	var catalog setup.Catalog
 	if err := json.Unmarshal(apps["/setup/catalog"], &catalog); err != nil || len(catalog.Choices) == 0 {
 		t.Fatalf("Catalog: %v, %v", catalog.Choices, err)

@@ -13,7 +13,7 @@ import (
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
 )
 
-// The job tools carry video only (done/PICTURES-STORAGE.md ruling 4): the
+// The job tools carry video only (decisions/PICTURES-STORAGE.md ruling 4): the
 // profile names video, a picture is refused with its sentence, and another
 // word never reaches the backend.
 func TestJobSubmitSchemaAdvertisesVideoOnly(t *testing.T) {

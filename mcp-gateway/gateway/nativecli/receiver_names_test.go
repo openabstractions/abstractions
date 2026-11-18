@@ -22,9 +22,9 @@ func TestAgentReceiverName(t *testing.T) {
 }
 
 // The roster lent to the gateway library names receivers as the gateway
-// projects them: app:<name>, titles in routing order.
+// passes them: app:<word>, the word unchanged; titles in routing order.
 func TestAgentsAsGatewayNames(t *testing.T) {
-	for label, want := range map[string]string{"Claude": "app:oa-claude-integration", "Claude Code": "app:oa-claude-integration", "Codex": "app:oa-codex-integration", " OpenCode ": "app:oa-opencode-integration", "app:custom": "app:custom", "custom": "app:custom"} {
+	for label, want := range map[string]string{"Claude": "app:Claude", "Claude Code": "app:Claude Code", "Codex": "app:Codex", " OpenCode ": "app:OpenCode", "app:custom": "app:custom", "custom": "app:custom"} {
 		if got := gateway.ReceiverResource(integrations.Names{}, label); got != want {
 			t.Error(label, got, want)
 		}

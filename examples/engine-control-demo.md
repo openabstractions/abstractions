@@ -35,30 +35,3 @@ package versions. The input files contain private process details. Keep them
 on the test machine.
 
 The checker verifies consistency between the three captured records.
-
-## Run it on one machine with engine check
-
-`openabstractions engine check` runs the same exchange between two programs
-on its own isolated runtime. The checked package's engine holds the card under
-modelhostd's lease. A second engine package, hosted by engine check under its
-own lease, asks for the card. The broker asks modelhostd to yield, and the
-second engine draws a picture. The share case passes when the instrument
-credits the first lease with memory before and none after, credits the second
-lease with memory after, and the runtime recorded `resource.freed` between the
-two samples. `--evidence` keeps both samples, the record and the picture:
-
-```console
-openabstractions engine check <chat-package> --part weights=<model.gguf> ^
-  --share <image-package> --share-part diffusion_model=<...> ^
-  --share-part text_encoder=<...> --share-part vae=<...> ^
-  --share-option steps=2 --evidence demo
-```
-
-The record's programs, leases and bytes are private values. They reach only
-the person's own log viewer, so `freed.json` from engine check carries the
-event, card and time. Run the checker above on the Panel's export for the
-full comparison.
-
-Either package may come from another GPU vendor's build. An engine check run
-on one card proves the broker's measured yield between two programs. The run
-above with Lemonade and ComfyUI proves it between two vendors' apps.

@@ -32,7 +32,7 @@ func TestCatalogInstallOfAnUnpublishedReleaseSaysSo(t *testing.T) {
 	t.Cleanup(func() { LocalPackageFolder = old })
 	t.Setenv(ReleaseFolderVariable, "")
 	body := []byte("MSI fixture")
-	pin := DesktopIntegration{App: OpenCode, Title: "OpenCode", File: "opencode-0.8.0.msi", URL: releaseAssetURL("v0.8.0", "opencode-0.8.0.msi"),
+	pin := DesktopIntegration{App: "opencode", Title: "OpenCode", File: "opencode-0.8.0.msi", URL: releaseAssetURL("v0.8.0", "opencode-0.8.0.msi"),
 		SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Bytes: int64(len(body))}
 	run := func(context.Context, string, string) error {
 		t.Fatal("no installer runs without the package")

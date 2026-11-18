@@ -443,3 +443,15 @@ func TestMessagesStatusUnknownExplicitOpenBlocksQueuedRenewal(t *testing.T) {
 		t.Fatal("a renewal passed an unreconciled explicit Open", err, p.snapshot())
 	}
 }
+
+func (p *statusMessagesProbe) AgentApplicationsList() (msg.AgentApplications, error) {
+	return msg.AgentApplications{Outcome: msg.OutcomeUnavailable, AgentApplications: []msg.AgentApplication{}}, nil
+}
+
+func (*statusMessagesProbe) TurnActivity(string, string, msg.ChatActivity) (msg.TurnWakeResult, error) {
+	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
+}
+
+func (*statusMessagesProbe) InterruptTurn(string, string, string) (msg.StopResult, error) {
+	return msg.StopResult{Outcome: msg.OutcomeUnknown}, nil
+}

@@ -26,14 +26,30 @@ func TestPictureEngineMissingUsesInstalledToolsAndKnownPrograms(t *testing.T) {
 		t.Fatal("the gateway diagnosed a program outside the picture-engine roster")
 	}
 	write("lemonaded.exe")
-	if pictureEngineMissing(folders, "") || pictureEngineMissing(folders, Lemonade) ||
+	if pictureEngineMissing(folders, "") || pictureEngineMissing(folders, "lemonade-image") ||
 		!pictureEngineMissing(folders, DiffusersModelsHost) {
 		t.Fatal("the gateway did not distinguish an installed engine from a missing one")
 	}
-	if err := os.Mkdir(filepath.Join(tools, "pytorchd.exe"), 0o700); err != nil {
+	// Diffusers Image is a package root under tools\engines whose
+	// declaration declares both of its names.
+	root := filepath.Join(tools, "engines", "pytorch")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !pictureEngineMissing(folders, Diffusers) {
+		t.Fatal("an engines folder with no declaration hid the missing Diffusers Image package")
+	}
+	if err := os.WriteFile(filepath.Join(root, "declaration.json"),
+		[]byte(`{"program":"pytorchd.exe","providers":[{"name":"pytorch-image"},{"name":"pytorch"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pictureEngineMissing(folders, Diffusers) || pictureEngineMissing(folders, DiffusersModelsHost) {
+		t.Fatal("the gateway missed the installed Diffusers Image package root")
+	}
+	if err := os.WriteFile(filepath.Join(root, "declaration.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if pictureEngineMissing(folders, Diffusers) {
-		t.Fatal("the engine probe claimed absence when its path was occupied by a directory")
+		t.Fatal("an unreadable package declaration proved absence")
 	}
 }

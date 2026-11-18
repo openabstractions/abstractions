@@ -98,6 +98,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait Speeds
   type Error
   fn list(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<SpeedList, Self::Error>
@@ -105,7 +109,10 @@ pub trait Speeds
 pub struct SpeedsClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_pages(&self, version: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<SpeedObservation,CallError<T::Error>>> + '_
+  pub fn observe_pages(&self, version: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<SpeedObservation,ListError<CallError<T::Error>,SpeedObservation>>> + '_
+  pub fn list_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<Speed>, ListError<CallError<T::Error>, SpeedList>>
 pub fn encode_rate_document(v: &Rate) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_rate_document(data: &[u8]) -> ::std::result::Result<Rate, Refusal>
 pub fn encode_shape_document(v: &Shape) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>

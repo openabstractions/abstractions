@@ -35,7 +35,7 @@ class NativeExampleProducerTests(unittest.TestCase):
                     mock.patch.object(producer.shutil,'which',side_effect=lambda name:'fixture-'+name):
                 producer.build(root/'output','fixture-go')
             sanitizers=[argv for argv in calls if '-sanitize-coff' in argv]
-            self.assertEqual(len(sanitizers),2)
+            self.assertEqual(len(sanitizers),3)
             for argv in sanitizers:
                 selected={Path(value).name for value in argv[2:-2]}
                 self.assertEqual(selected,{'main.go','native.go','agent_release.go'})
@@ -110,7 +110,7 @@ class NativeExamples(unittest.TestCase):
         frames = (b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n'
                   b'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
                   b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"foreign.command","arguments":{}}}\n')
-        for name in ('pretend-engine', 'logging-quickstart'):
+        for name in ('pretend-engine', 'logging-quickstart', 'notes-app'):
             with self.subTest(name=name):
                 image = root/(name+'.exe')
                 # DATA-only resource extraction. This establishes bytes, no signature or authority.
@@ -124,7 +124,9 @@ class NativeExamples(unittest.TestCase):
                     raw = C.string_at(kernel.LockResource(kernel.LoadResource(handle, resource)), size)
                     self.assertEqual(raw, (Path(__file__).parent/name/'application-manifest.json').read_bytes())
                     manifest = json.loads(raw)
-                    self.assertEqual(manifest['offers'], {'version': 'appmodel@1', 'commands': []})
+                    commands = [{'name': 'note.read', 'class': 'read'}, {'name': 'note.add', 'class': 'edit'},
+                                {'name': 'note.delete', 'class': 'destroy'}] if name == 'notes-app' else []
+                    self.assertEqual(manifest['offers'], {'version': 'appmodel@1', 'commands': commands})
                     self.assertEqual(manifest['profiles'], {'entries': []})
                     self.assertEqual(manifest['host']['arguments'], ['--owned-host'])
                 finally:

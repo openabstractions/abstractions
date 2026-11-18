@@ -227,6 +227,16 @@ type Relay struct {
 	parkChange chan struct{}
 	// pageRead latches at the first message read the successor receives.
 	pageRead atomic.Bool
+	// attempt is the hand-over that runs now, or nil. attemptMu guards it.
+	attemptMu sync.Mutex
+	attempt   *transferAttempt
+}
+
+// transferAttempt is one running hand-over: done closes at its end, and err
+// is its outcome then.
+type transferAttempt struct {
+	done chan struct{}
+	err  error
 }
 
 // New starts reading host lines from in and writes whole lines to out.
@@ -512,6 +522,29 @@ func (s *Relay) BindThread(thread string) {
 	}
 }
 
+// UnbindThread forgets thread when it is the one this connection's
+// receiving bound, as when that receiver closes; the next bind is recorded.
+func (s *Relay) UnbindThread(thread string) {
+	if s == nil {
+		return
+	}
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	if s.bound == thread {
+		s.bound = ""
+	}
+}
+
+// BoundThread is the thread this connection's receiving bound, or "".
+func (s *Relay) BoundThread() string {
+	if s == nil {
+		return ""
+	}
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	return s.bound
+}
+
 // handoverThread is the thread a thread-bound successor receives: the one
 // this helper's receiving bound, else the newest host thread proven
 // top-level, else "". The successor applies its own proof when the replayed
@@ -683,6 +716,17 @@ func (s *Relay) Parked() (bool, <-chan struct{}) {
 	return len(s.parked) != 0, s.parkChange
 }
 
+// ParkedAdmissions are the admissions Park holds parked now.
+func (s *Relay) ParkedAdmissions() []any {
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	admissions := make([]any, 0, len(s.parked))
+	for admission := range s.parked {
+		admissions = append(admissions, admission)
+	}
+	return admissions
+}
+
 // canHandOver reports whether a handover may be tried now.
 func (s *Relay) canHandOver() bool {
 	if s == nil || s.launch == nil || s.switching.Load() {
@@ -752,13 +796,45 @@ func (s *Relay) HandedOver() bool {
 // local server. On failure the successor is stopped and the
 // local server keeps the host.
 func (s *Relay) HandOver(ctx context.Context) error {
-	return s.transferToSuccessor(ctx, false)
+	return s.transfer(ctx, false)
 }
 
 // Recover hands a parked connection over: its retained chat binding must
 // reach the successor, or the attempt fails.
 func (s *Relay) Recover(ctx context.Context) error {
-	return s.transferToSuccessor(ctx, true)
+	return s.transfer(ctx, true)
+}
+
+// transfer starts a hand-over, or joins the one that runs, and waits for its
+// end by ctx. The hand-over outlives the caller's wait: the successor's
+// arrival commits it however late, and only the successor's exit or the
+// host's end stops it. Host lines meanwhile go to the local server.
+func (s *Relay) transfer(ctx context.Context, recovery bool) error {
+	if s == nil || s.launch == nil {
+		return errors.New("handover unavailable")
+	}
+	s.attemptMu.Lock()
+	attempt := s.attempt
+	if attempt == nil {
+		attempt = &transferAttempt{done: make(chan struct{})}
+		s.attempt = attempt
+		run := context.WithoutCancel(ctx)
+		go func() {
+			err := s.transferToSuccessor(run, recovery)
+			s.attemptMu.Lock()
+			attempt.err = err
+			s.attempt = nil
+			s.attemptMu.Unlock()
+			close(attempt.done)
+		}()
+	}
+	s.attemptMu.Unlock()
+	select {
+	case <-attempt.done:
+		return attempt.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Relay) transferToSuccessor(ctx context.Context, recovery bool) error {
@@ -786,6 +862,11 @@ func (s *Relay) transferToSuccessor(ctx context.Context, recovery bool) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	select {
+	case <-s.inputEnded:
+		return fmt.Errorf("%w: the host ended its connection", ErrHandoverRefused)
+	default:
 	}
 	s.recMu.Lock()
 	hostSeen, fenced, noReplay := s.hostSeen, s.fenced, s.noReplay

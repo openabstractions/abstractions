@@ -6,9 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/exec"
+	"runtime"
+	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/openabstractions/abstraction-facade/go/probe"
@@ -16,14 +19,143 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// setupStepClaimName is the session's setup-step mutex; a test claims its own
-// name so a running Panel's claim never meets it.
+// setupStepClaimName is the session's setup-step name; a test claims its own
+// name so a running Panel's claim never meets it. A Panel takes the mutex
+// <name>.Owned by ownership and then holds a handle of <name> itself, which
+// Panels of 0.9.0 and earlier 0.9.1 previews read as held while it exists.
 var setupStepClaimName = `Local\OpenAbstractions.SetupStep`
 
 // claimSetupStep holds this session's one setup step, so a finish-page
-// launch, a presenter resume and a Settings Change never ask twice.
+// launch, a presenter resume and a Settings Change never ask twice. A run
+// that finds it held, by this version or an older Panel, does not wait.
 func claimSetupStep() (release func(), acquired bool, err error) {
-	return claimNamed(setupStepClaimName)
+	owned, acquired, err := holdOwnedClaim(setupStepClaimName+".Owned", nil, nil)
+	if err != nil || !acquired {
+		return nil, false, err
+	}
+	return withEarlierClaim(owned)
+}
+
+// withEarlierClaim adds the handle older Panels look for to an owned claim;
+// while one of them holds that name, the claim is given back.
+func withEarlierClaim(owned func()) (release func(), acquired bool, err error) {
+	earlier, acquired, err := claimNamed(setupStepClaimName)
+	if err != nil || !acquired {
+		owned()
+		return nil, false, err
+	}
+	return func() {
+		earlier()
+		owned()
+	}, true, nil
+}
+
+// setupStepEarlierWait is how long a run waits for an older Panel that holds
+// the step before it looks again, one second longer each time up to ten;
+// tests replace it.
+var setupStepEarlierWait = func(ctx context.Context, attempt int) error {
+	timer := time.NewTimer(time.Duration(min(attempt+1, 10)) * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// waitSetupStepClaim takes the session's setup step, waiting within ctx
+// while another run holds it. An older Panel's hold gives no signal when it
+// ends, so that wait looks again after setupStepEarlierWait.
+func waitSetupStepClaim(ctx context.Context) (release func(), err error) {
+	for attempt := 0; ; attempt++ {
+		owned, _, err := holdOwnedClaim(setupStepClaimName+".Owned", ctx.Done(), ctx.Err)
+		if err != nil {
+			return nil, err
+		}
+		release, acquired, err := withEarlierClaim(owned)
+		if err != nil || acquired {
+			return release, err
+		}
+		if err := setupStepEarlierWait(ctx, attempt); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// holdOwnedClaim owns the named mutex claim on one locked thread until
+// release. With a stop channel it waits until the mutex is free or stop
+// closes, and answers stopped's error then; without, it answers at once. A holder that exits without releasing leaves the mutex
+// abandoned, which the next taker owns.
+func holdOwnedClaim(claim string, stop <-chan struct{}, stopped func() error) (release func(), acquired bool, err error) {
+	name, err := windows.UTF16PtrFromString(claim)
+	if err != nil {
+		return nil, false, err
+	}
+	type answer struct {
+		owned bool
+		err   error
+	}
+	answered, letGo, released := make(chan answer, 1), make(chan struct{}), make(chan struct{})
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		mutex, err := windows.CreateMutex(nil, false, name)
+		if mutex == 0 {
+			answered <- answer{err: fmt.Errorf("hold the setup step: %w", err)}
+			return
+		}
+		defer windows.CloseHandle(mutex)
+		handles, timeout := []windows.Handle{mutex}, uint32(0)
+		if stop != nil {
+			cancel, err := windows.CreateEvent(nil, 1, 0, nil)
+			if err != nil {
+				answered <- answer{err: err}
+				return
+			}
+			defer windows.CloseHandle(cancel)
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				select {
+				case <-stop:
+					//unchecked: the event is ours and open until done closes
+					_ = windows.SetEvent(cancel)
+				case <-done:
+				}
+			}()
+			handles, timeout = append(handles, cancel), windows.INFINITE
+		}
+		event, err := windows.WaitForMultipleObjects(handles, false, timeout)
+		switch event {
+		case windows.WAIT_OBJECT_0, windows.WAIT_ABANDONED:
+		case uint32(windows.WAIT_TIMEOUT):
+			answered <- answer{}
+			return
+		case windows.WAIT_OBJECT_0 + 1:
+			answered <- answer{err: stopped()}
+			return
+		default:
+			answered <- answer{err: fmt.Errorf("hold the setup step: %w", err)}
+			return
+		}
+		answered <- answer{owned: true}
+		<-letGo
+		//unchecked: closing the handle below frees a mutex whose release failed
+		_ = windows.ReleaseMutex(mutex)
+		close(released)
+	}()
+	got := <-answered
+	if !got.owned {
+		return nil, false, got.err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(letGo)
+			<-released
+		})
+	}, true, nil
 }
 
 func claimNamed(claim string) (release func(), acquired bool, err error) {
@@ -126,7 +258,7 @@ func runBackground() error {
 	if err := launchPresenter(); err != nil {
 		var missing *exec.Error
 		if errors.As(err, &missing) || errors.Is(err, os.ErrNotExist) {
-			log.Printf("the presenter is not installed beside this Panel: %v", err)
+			slog.Warn("the presenter is not installed beside this Panel failed", "component", "the presenter is not installed beside this Panel", "cause", err)
 			return nil
 		}
 		return err

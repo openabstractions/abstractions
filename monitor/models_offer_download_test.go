@@ -4,18 +4,21 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	operators "github.com/openabstractions/abstraction-download/go/abstraction/download/operators"
+	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	applications "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	job "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-	rclient "github.com/openabstractions/abstraction-router/go/client"
+	rclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 func TestLibraryDownloadPreferenceUsesTheChosenProvider(t *testing.T) {
-	portable := libraryOffer{Host: product.Lemonade, Model: "user.Z-Image-Turbo", Engine: "sdcpp"}
+	portable := libraryOffer{Host: "lemonade-image", Model: "user.Z-Image-Turbo", Engine: "sdcpp"}
 	standalone := libraryOffer{Host: "modelhost", Model: "z-image-turbo", Engine: "sdcpp"}
 	optimized := libraryOffer{Host: product.DiffusersModelsHost, Model: "z-image-turbo", Engine: "pytorch"}
 	offers := []libraryOffer{standalone, optimized, portable}
@@ -23,17 +26,17 @@ func TestLibraryDownloadPreferenceUsesTheChosenProvider(t *testing.T) {
 		provider string
 		want     *libraryOffer
 	}{
-		{product.Lemonade, &portable},
+		{"lemonade-image", &portable},
 		{product.Diffusers, &optimized},
-		{product.TheNoise, nil},
+		{"example-image", nil},
 		{"", nil},
 	} {
 		if got := libraryPreferredOffer(offers, test.provider); !reflect.DeepEqual(got, test.want) {
 			t.Errorf("chosen provider %q: got %+v, want %+v", test.provider, got, test.want)
 		}
 	}
-	ambiguous := append(offers, libraryOffer{Host: product.Lemonade, Model: portable.Model, Engine: "alternate"})
-	if got := libraryPreferredOffer(ambiguous, product.Lemonade); got != nil {
+	ambiguous := append(offers, libraryOffer{Host: "lemonade-image", Model: portable.Model, Engine: "alternate"})
+	if got := libraryPreferredOffer(ambiguous, "lemonade-image"); got != nil {
 		t.Fatalf("an ambiguous backend became the primary download: %+v", got)
 	}
 }
@@ -126,7 +129,7 @@ func TestOfferDownloadClickReadsThenReserves(t *testing.T) {
 		plan:  applications.ModelOfferDownloadPlan{Outcome: applications.OutcomePage, Token: token, TotalSize: &total, Offer: &registration.ModelOffer{Files: make([]registration.OfferFile, 2)}},
 		reply: job.SetAcceptance{Outcome: job.AcceptanceOutcomeAccepted, Receipts: []job.Receipt{{OperationID: "op"}}},
 	}
-	got := reserveOfferDownload(door, offer)
+	got := reserveOfferDownload(door, offer, noDownloads)
 	if got.Outcome != "started" || got.Size != total || got.Files != 2 ||
 		!reflect.DeepEqual(door.calls, []string{"read pytorch flux.2-klein-4b pytorch", "reserve"}) || door.token != token || door.key == "" {
 		t.Fatalf("click %+v calls %v token %q key %q", got, door.calls, door.token, door.key)
@@ -134,12 +137,12 @@ func TestOfferDownloadClickReadsThenReserves(t *testing.T) {
 	first := door.key
 	door.calls = nil
 	door.reply = job.SetAcceptance{Outcome: job.AcceptanceOutcomeInvalid, Reason: "offer_changed"}
-	if got := reserveOfferDownload(door, offer); got.Outcome != "changed" || door.key == first {
+	if got := reserveOfferDownload(door, offer, noDownloads); got.Outcome != "changed" || door.key == first {
 		t.Fatalf("changed offer %+v, key reused %v", got, door.key == first)
 	}
 	door.calls = nil
 	door.plan = applications.ModelOfferDownloadPlan{Outcome: applications.OutcomeUnknown, Reason: "offer"}
-	if got := reserveOfferDownload(door, offer); got.Outcome != "changed" || len(door.calls) != 1 {
+	if got := reserveOfferDownload(door, offer, noDownloads); got.Outcome != "changed" || len(door.calls) != 1 {
 		t.Fatalf("missing offer %+v calls %v", got, door.calls)
 	}
 }
@@ -193,4 +196,60 @@ func TestOfferEngineInstallRunsOnePerPackage(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("%s installed %d times at once", name, calls)
 	}
+}
+
+// noDownloads is a download list with nothing running.
+func noDownloads() map[string]bool { return nil }
+
+// A download of the offer's file that Setup, the command line or another
+// window started marks the model's row as downloading, and the person's
+// press joins it: the click reads the offer and reserves no second job.
+func TestARunningDownloadIsTheOffersDownload(t *testing.T) {
+	total := int64(1234)
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	offer := libraryOffer{Host: "modelhost", Model: "Qwen4-35B-A3B", Engine: "llamacpp"}
+	door := &offerDoorFake{plan: applications.ModelOfferDownloadPlan{Outcome: applications.OutcomePage, Token: "plan", TotalSize: &total,
+		Offer: &registration.ModelOffer{Files: []registration.OfferFile{{Role: "weights", Artifact: request.Artifact{Digest: digest, Size: total}}}}}}
+	work := &runningDownloads{rows: []operators.DownloadRow{
+		{Head: "op-setup", State: job.WorkStateRunning, Label: "Qwen4-35B-A3B.gguf"},
+		{Head: "op-old", State: job.WorkStateFailed},
+	}, details: map[string]operators.DownloadDetails{
+		"op-setup": {Head: "op-setup", Digest: digest},
+		"op-old":   {Head: "op-old", Digest: "sha256:" + strings.Repeat("cd", 32)},
+	}}
+	fetching := inFlightDigests(t.Context(), work)
+	if !fetching[digest] || len(fetching) != 1 {
+		t.Fatalf("running downloads %v", fetching)
+	}
+	models := []libraryModel{{Key: "qwen4", Offers: []libraryOffer{offer}}, {Key: "ready", Ready: true, Offers: []libraryOffer{offer}}}
+	markLibraryDownloads(t.Context(), door, fetching, models)
+	if !models[0].Downloading || models[1].Downloading {
+		t.Fatalf("marked %+v", models)
+	}
+	door.calls = nil
+	got := reserveOfferDownload(door, offer, func() map[string]bool { return fetching })
+	if got.Outcome != "started" || got.Size != total || slices.Contains(door.calls, "reserve") {
+		t.Fatalf("click %+v calls %v", got, door.calls)
+	}
+}
+
+// runningDownloads lists rows as the download service lists them.
+type runningDownloads struct {
+	downloadWork
+	rows    []operators.DownloadRow
+	details map[string]operators.DownloadDetails
+}
+
+func (r *runningDownloads) ReadDownloadDetails(_ context.Context, heads []string) (operators.DownloadDetailsPage, error) {
+	page := operators.DownloadDetailsPage{Outcome: job.InventoryOutcomePage, Details: []operators.DownloadDetails{}}
+	for _, head := range heads {
+		if d, ok := r.details[head]; ok {
+			page.Details = append(page.Details, d)
+		}
+	}
+	return page, nil
+}
+
+func (r *runningDownloads) ListDownloads(context.Context, string, int64) (operators.DownloadPage, error) {
+	return operators.DownloadPage{Outcome: job.InventoryOutcomePage, Rows: r.rows, Complete: true}, nil
 }

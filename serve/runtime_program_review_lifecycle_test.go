@@ -19,9 +19,11 @@ func TestGroupedEngineReviewTitleMatchesEveryConfiguredProvider(t *testing.T) {
 		file, title string
 		providers   []string
 	}{
-		{"pytorchd", "Diffusers", []string{product.Diffusers, product.DiffusersModelsHost}},
-		{"lemonaded", "Lemonade", []string{product.Lemonade}},
-		{"pytorchd", "", []string{product.Diffusers, product.Lemonade}},
+		// pytorchd outside its package root is no program the table lists;
+		// in the Diffusers Image root its manifest gives the title.
+		{"pytorchd", "", []string{product.Diffusers, product.DiffusersModelsHost}},
+		{"lemonaded", "Lemonade Image", []string{"lemonade-image"}},
+		{"pytorchd", "", []string{product.Diffusers, "lemonade-image"}},
 		{"pytorchd", "", []string{product.Diffusers, "unmatched-provider"}},
 		{"renamed", "", []string{product.Diffusers}},
 		{"inventoryd", "", []string{"local-stores"}},

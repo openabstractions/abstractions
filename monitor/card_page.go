@@ -11,12 +11,12 @@ package main
 // with a switch that allows or stops it (device_wake.go). The sections read
 // on arrival and again every few seconds while the page is visible, so the
 // page has no Refresh button. Reads use /card/* with the panel key.
-var cardPage = oaPageHead("card", "Device", "This device's graphics card and sleep.") +
+var cardPage = oaPageHead("card", "Device", "This PC's graphics card and sleep.") +
 	runtimeGroup(oaGroup("holders", "Who uses the graphics card", "",
 		`<p id="device-answer" role="status" aria-live="polite">Reading the graphics card…</p><div id="gpu-faults"></div><p id="gpu-faults-status" class="oa-status" role="status" aria-live="polite">Checking the log for graphics driver resets…</p><div id="resources"></div><p id="table-status" class="oa-status" role="status" aria-live="polite"></p><div data-ready-owner="page" hidden></div>`)) +
-	runtimeGroup(oaGroup("awake-section", "Keeping this device awake", "Apps keep this device awake while they work.",
+	runtimeGroup(oaGroup("awake-section", "Keeping this PC awake", "Apps keep this PC awake while they work.",
 		oaStatus("awake-status"),
-		`<p class="oa-empty" id="awake-empty" hidden>No app is keeping this device awake.</p><div id="awake"></div>`)) +
+		`<p class="oa-empty" id="awake-empty" hidden>No app is keeping this PC awake.</p><div id="awake"></div>`)) +
 	`
 <script>
 const key=new URLSearchParams(location.search).get('k');
@@ -39,11 +39,11 @@ function sampleAgePhrase(iso){if(!iso)return '';const ms=Date.now()-new Date(iso
 function appName(holder){if(holder.title)return holder.title;const host=/^host:(.*)$/.exec(String(holder.program||''));if(host)return oaEngineName(host[1]);return stemWords(holder.program)}
 function stemWords(program){return oaNameWords(oaShortName(program))||'Unknown program'}
 // detailWords reads a holder's detail or a wake reason as words: a use by
-// its Panel word, a single id by oaModelName ("SDXL checkpoint"), and a
+// its Panel word, a single id by oaModelName ("image checkpoint"), and a
 // sentence as written.
 const useWords={chat:'Chat',image:'Pictures',embed:'Embeddings',transcription:'Transcription',speech:'Speech',live:'Live audio',video:'Video'};
 function detailWords(text){const t=String(text||'').trim();if(!/^[a-z0-9][a-z0-9_.:-]*$/.test(t))return t;return Object.prototype.hasOwnProperty.call(useWords,t)?useWords[t]:oaModelName(t)}
-function deviceAnswer(resources){const cards=(resources||[]).filter(r=>/^card:/.test(String(r.resource||'')));if(!cards.length)return 'This device reports no graphics card.';const holders=cards.flatMap(r=>r.holders||[]).filter(h=>Number(h.amount)>0).sort((a,b)=>b.amount-a.amount);if(!holders.length)return 'No app is listed as using the graphics card.';const top=holders[0],name=appName(top),others=new Set(holders.slice(1).map(h=>appName(h)).filter(n=>n!==name));let line=name+(top.evidence==='verified'?' is using ':' reports using ')+oaBytes(top.amount)+' of the graphics card.';if(others.size)line+=' '+(others.size===1?'One other app uses':others.size+' other apps use')+' it too.';return line+(top.lease?' OpenAbstractions can ask '+name+' to let go when another app needs room.':' '+name+' holds it outside OpenAbstractions; it may keep it until it closes.')}
+function deviceAnswer(resources){const cards=(resources||[]).filter(r=>/^card:/.test(String(r.resource||'')));if(!cards.length)return 'This PC reports no graphics card.';const holders=cards.flatMap(r=>r.holders||[]).filter(h=>Number(h.amount)>0).sort((a,b)=>b.amount-a.amount);if(!holders.length)return 'No app is listed as using the graphics card.';const top=holders[0],name=appName(top),others=new Set(holders.slice(1).map(h=>appName(h)).filter(n=>n!==name));let line=name+(top.evidence==='verified'?' is using ':' reports using ')+oaBytes(top.amount)+' of the graphics card.';if(others.size)line+=' '+(others.size===1?'One other app uses':others.size+' other apps use')+' it too.';return line+(top.lease?' OpenAbstractions can ask '+name+' to let go when another app needs room.':' '+name+' holds it outside OpenAbstractions; it may keep it until it closes.')}
 function size(bytes){return bytes?oaBytes(bytes):''}
 // instrumentLabel names the instrument in words; an unknown one shows as is.
 function instrumentLabel(name){const known={'windows-gpu-counters':'Windows GPU counters','linux-fdinfo':'Linux file descriptor info'};return known[name]||''}
@@ -97,7 +97,7 @@ async function faults(){let outcome='unavailable',list=[];try{const v=await call
 // switch allows or stops it (device_wake.go).
 const wakeRows=new Map();
 function wakeAllowed(a){return a.rule==='allowed'||a.rule==='none'&&a.holding}
-function wakeCaption(a){if(a.holding)return [(a.display?'Keeping this device and its display awake':'Keeping this device awake')+(a.since?' since '+oaLocalTime(a.since):''),detailWords(a.why)].filter(Boolean).join(' · ');return a.rule==='stopped'?'Not allowed to keep this device awake.':'Allowed to keep this device awake.'}
+function wakeCaption(a){if(a.holding)return [(a.display?'Keeping this PC and its display awake':'Keeping this PC awake')+(a.since?' since '+oaLocalTime(a.since):''),detailWords(a.why)].filter(Boolean).join(' · ');return a.rule==='stopped'?'Not allowed to keep this PC awake.':'Allowed to keep this PC awake.'}
 // wakeFold shows OpenAbstractions' own programs as one row (architect
 // ruling 2026-11-09, second block), in the place of the first of them: it
 // holds when any holds, its switch is on when any may, and it changes each.
@@ -105,7 +105,7 @@ function wakeFold(apps){const own=apps.filter(a=>a.own);if(!own.length)return ap
  const merged={program:first.program,account:first.account,title:'OpenAbstractions',own:true,programs:own,holding:holding.length>0,display:holding.some(a=>a.display),since:holding.length?first.since:'',why:holding.length?first.why:'',rule};
  const at=apps.indexOf(own[0]);return apps.filter((a,i)=>!a.own||i===at).map(a=>a.own?merged:a)}
 function wakeRow(a){const id=a.own?'own':(a.account||'')+'\n'+a.program,name=appName(a);let row=wakeRows.get(id);if(row)setRow(row,name,a.program,wakeCaption(a));else{const sw=document.createElement('input');sw.type='checkbox';sw.className='switch';row=pageRow(name,a.program,wakeCaption(a),sw);row.switch=sw;sw.onchange=()=>wakeSet(row,sw.checked);const button=document.createElement('button');button.type='button';button.textContent='Permissions…';row.children[1].append(button);row.permissions=button;button.onclick=()=>wakePermissions(row);const status=document.createElement('p');status.className='oa-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');row.append(status);row.status=status;wakeRows.set(id,row)}
-row.app=a;row.switch.setAttribute('aria-label','Allow '+name+' to keep this device awake');if(!row.busy)row.switch.checked=wakeAllowed(a);return row}
+row.app=a;row.switch.setAttribute('aria-label','Allow '+name+' to keep this PC awake');if(!row.busy)row.switch.checked=wakeAllowed(a);return row}
 // wakePermissions opens the app's rules on Permissions, where its wake rule
 // and every other one can be changed or removed.
 function wakePermissions(row){const a=row.app;row.status.textContent='Opening permissions for '+appName(a)+'.';const q=new URLSearchParams({k:key,program:a.program||''});if(a.account)q.set('account',a.account);location.href='/rights?'+q+'#rights-section'}
@@ -116,9 +116,9 @@ function wakePermissions(row){const a=row.app;row.status.textContent='Opening pe
 // A row naming no account or program changes nothing and points at
 // Permissions….
 const wakeText={conflict:'The permissions kept changing; nothing changed. Try again.',forbidden:'This Panel may not change permissions; nothing changed.',invalid:'The rights service refused this change; nothing changed.',unavailable:'The rights service could not be reached; nothing changed.'};
-async function wakeSet(row,allow){const a=row.app,name=appName(a),sw=row.switch,targets=(a.programs||[a]).filter(x=>x.account&&x.program);if(!targets.length){sw.checked=!allow;row.status.textContent=name+' names no account here; use Permissions… instead.';return}row.busy=true;sw.disabled=true;try{let r={outcome:'unchanged'};for(const x of targets){r=await call('/card/wake',{account:x.account,program:x.program,allow});if(r.outcome!=='applied'&&r.outcome!=='unchanged')break}if(r.outcome==='applied'||r.outcome==='unchanged'){const sentence=allow?name+' may keep this device awake.':name+' may no longer keep this device awake.';row.status.textContent=sentence;row.busy=false;await wake();if(![...wakeRows.values()].includes(row))oaSetStatus('awake-status','ok',sentence)}else{sw.checked=!allow;row.status.textContent=wakeText[r.outcome]||'Nothing changed. Try again.'}}catch(e){sw.checked=!allow;row.status.textContent=oaPlain(e.message||String(e)).line}finally{row.busy=false;sw.disabled=false}}
+async function wakeSet(row,allow){const a=row.app,name=appName(a),sw=row.switch,targets=(a.programs||[a]).filter(x=>x.account&&x.program);if(!targets.length){sw.checked=!allow;row.status.textContent=name+' names no account here; use Permissions… instead.';return}row.busy=true;sw.disabled=true;try{let r={outcome:'unchanged'};for(const x of targets){r=await call('/card/wake',{account:x.account,program:x.program,allow});if(r.outcome!=='applied'&&r.outcome!=='unchanged')break}if(r.outcome==='applied'||r.outcome==='unchanged'){const sentence=allow?name+' may keep this PC awake.':name+' may no longer keep this PC awake.';row.status.textContent=sentence;row.busy=false;await wake();if(![...wakeRows.values()].includes(row))oaSetStatus('awake-status','ok',sentence)}else{sw.checked=!allow;row.status.textContent=wakeText[r.outcome]||'Nothing changed. Try again.'}}catch(e){sw.checked=!allow;row.status.textContent=oaPlain(e.message||String(e)).line}finally{row.busy=false;sw.disabled=false}}
 // wakeRulesText says why the list names only the apps holding wake now.
-const wakeRulesText={forbidden:'This Panel may not read permissions, so only apps keeping this device awake now are listed.',unavailable:'Permissions could not be read, so only apps keeping this device awake now are listed.'};
+const wakeRulesText={forbidden:'This Panel may not read permissions, so only apps keeping this PC awake now are listed.',unavailable:'Permissions could not be read, so only apps keeping this PC awake now are listed.'};
 async function wake(){try{const v=await call('/card/wake');if(v.outcome!=='page'){oaPlaceRows(el('awake'),[]);wakeRows.clear();el('awake-empty').hidden=true;oaShowError('awake-status',v.outcome+(v.reason?': '+v.reason:''));return}oaSetStatus('awake-status','ok',v.rules==='read'?'':wakeRulesText[v.rules]||wakeRulesText.unavailable);el('awake-empty').hidden=v.apps.length>0;const rows=wakeFold(v.apps).map(wakeRow);oaPlaceRows(el('awake'),rows);for(const [id,row] of [...wakeRows])if(!rows.includes(row))wakeRows.delete(id)}catch(e){oaShowError('awake-status',e.message)}}
 // Both sections update live while the page is visible: the first read asks
 // the instrument fresh, later ones stand on its last sample.

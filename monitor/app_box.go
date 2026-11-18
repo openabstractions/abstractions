@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"html"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
-	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	facade "github.com/openabstractions/abstraction-facade/go"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
@@ -57,12 +57,12 @@ func appBoxRead(ctx context.Context, app string) *applications.ApplicationBox {
 	}
 	door, err := appBoxDoor(ctx)
 	if err != nil {
-		log.Printf("app page: the box state of %s is unreadable: %v", app, err)
+		slog.Warn("the box state of {app} is unreadable: {cause}", "component", "app page", "app", app, "cause", err)
 		return nil
 	}
 	state, err := door.ReadBox(app)
 	if err != nil || state.Outcome != applications.OutcomePage {
-		log.Printf("app page: the box state of %s is unreadable: %s %s%s", app, state.Outcome, state.Reason, appBoxErr(err))
+		slog.Warn("the box state of {app} is unreadable: {outcome} {reason}{cause}", "component", "app page", "app", app, "outcome", state.Outcome, "reason", state.Reason, "cause", appBoxErr(err))
 		return nil
 	}
 	return &state

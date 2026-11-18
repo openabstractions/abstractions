@@ -35,7 +35,7 @@ import (
 
 // PeerNeed is the least the window asks of a loopback peer: user, process and
 // path bound to the process that opened the connection.
-var PeerNeed = identity.Need{User: identity.ProofBound, Process: identity.ProofBound, Path: identity.ProofBound}
+var PeerNeed = identity.LoopbackNeed
 
 // MaxBodyBytes is the size of one chat@1 control frame: a body within it is
 // read without counting, and one past it counts against its caller's share.
@@ -726,6 +726,7 @@ func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
 		writeError(rw, http.StatusForbidden, "forbidden", "the window could not bind the program on this connection ("+word+"): "+err.Error())
 		return
 	}
+	r = r.WithContext(identity.WithCallPeer(r.Context(), boundCallPeer{b: b, done: r.Context().Done, method: r.Method + " " + r.URL.Path}))
 	subject := b.Subject()
 	refuse := func(status int, word, reason, message string) {
 		w.record(inference.Record{Rung: b.Rung(), Account: subject.Account, Program: subject.Program, Outcome: word, Reason: reason})
@@ -893,12 +894,12 @@ func (w *Window) models(rw http.ResponseWriter, r *http.Request, b Bound, _ Gran
 // past one frame counts against the share as it arrives; the host's own
 // limits on what it carries pass through.
 func (w *Window) readBody(rw http.ResponseWriter, r *http.Request, b Bound, into any) bool {
-	return w.readBodyWithin(rw, r, b, into, w.bodyShare())
+	return w.readBodyWithin(rw, r, b, into, w.bodyShare(), false)
 }
 
-// readBodyWithin is readBody with its own bound, for a chat body that carries
-// images.
-func (w *Window) readBodyWithin(rw http.ResponseWriter, r *http.Request, b Bound, into any, limit int64) bool {
+// readBodyWithin is readBody with its own bound; chat says the body is a
+// chat, whose size refusal is the context overflow.
+func (w *Window) readBodyWithin(rw http.ResponseWriter, r *http.Request, b Bound, into any, limit int64, chat bool) bool {
 	// A served protocol's route answers in its error shape.
 	answer := writeError
 	if w.owns(r) {
@@ -911,7 +912,7 @@ func (w *Window) readBodyWithin(rw http.ResponseWriter, r *http.Request, b Bound
 		err = json.NewDecoder(bytes.NewReader(body)).Decode(into)
 	}
 	if err != nil {
-		if w.refuseSize(rw, r, limit, err, answer) {
+		if w.refuseSize(rw, r, limit, err, chat, answer) {
 			return false
 		}
 		answer(rw, http.StatusBadRequest, "invalid", fmt.Sprintf("the request body is not a JSON object within %d MiB: %s", limit>>20, err))
@@ -1195,4 +1196,29 @@ func modelListNotReadyMessage(err error) string {
 
 func writeError(rw http.ResponseWriter, status int, code, message string) {
 	refusal{status: status, code: code, message: message}.write(rw)
+}
+
+// boundCallPeer offers a window connection's bound peer to the decisions
+// made for its requests (identity.CallPeer).
+type boundCallPeer struct {
+	b Bound
+	// done is the request's end; after it the request proves no peer.
+	done   func() <-chan struct{}
+	method string
+}
+
+// ServiceMethod names the window and the request's method and path.
+func (p boundCallPeer) ServiceMethod() (string, string) { return "gateway window", p.method }
+
+func (p boundCallPeer) Peer() (*identity.Peer, error) {
+	select {
+	case <-p.done():
+		return nil, identity.ErrPeerGone
+	default:
+	}
+	peer := p.b.Peer()
+	if peer == nil {
+		return nil, identity.ErrPeerGone
+	}
+	return peer, nil
 }

@@ -141,7 +141,7 @@ func TestConfigureHistoricalTinyPlansVisitsPictureStore(t *testing.T) {
 func testConfigureHistoricalTinyPlan(t *testing.T, original ModelController, scenario string) {
 	t.Helper()
 	ctx := t.Context()
-	root := shortTheNoiseHome(t)
+	root := testSetupHome(t)
 	home, err := CurrentHome()
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func testConfigureHistoricalTinyPlan(t *testing.T, original ModelController, sce
 	}
 	program := filepath.Join(root, "inventoryd.exe")
 	var registryEdits []string
-	registry := &pictureStoreDeclareFixture{theNoiseRegistryFake: theNoiseRegistryFake{
+	registry := &pictureStoreDeclareFixture{engineRegistryFake: engineRegistryFake{
 		declaredBy: filepath.Join(root, "Abstraction Panel.exe"), readiness: fwire.DeclarationReadinessReady, accepted: []string{"store:oa-picture"},
 		declareOutcome: fwire.DeclarationEditOutcomeApplied, events: &registryEdits,
 	}}

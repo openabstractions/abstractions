@@ -1,0 +1,559 @@
+{
+ "base:qwen3.6-35b-a3b": "",
+ "base:qwen4-35b-a3b": "",
+ "base:qwen4-35b-a3b-heretic": "qwen4-35b-a3b",
+ "base:qwen4-35b-a3b-q6": "",
+ "chat@16": {
+  "outcome": "fitted",
+  "catalog_version": "2026-12-12.1",
+  "pool_bytes": 17179869184,
+  "entries": [
+   {
+    "title": "Qwen4 35B",
+    "family": "qwen4-35b-a3b",
+    "fit": "no",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 36078191840,
+    "need_bytes": 43015570656,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+     "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+     "quant": "Q4_K_M",
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+    },
+    "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b"
+   },
+   {
+    "title": "Qwen3.6 35B",
+    "family": "qwen3.6-35b-a3b",
+    "fit": "no",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 22853663008,
+    "need_bytes": 28625025312,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+     "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+     "quant": "",
+     "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    },
+    "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+   }
+  ],
+  "smallest": 1
+ },
+ "chat@32": {
+  "outcome": "fitted",
+  "catalog_version": "2026-12-12.1",
+  "pool_bytes": 34359738368,
+  "entries": [
+   {
+    "title": "Qwen4 35B",
+    "family": "qwen4-35b-a3b",
+    "fit": "no",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 36078191840,
+    "need_bytes": 43015570656,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+     "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+     "quant": "Q4_K_M",
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+    },
+    "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b"
+   },
+   {
+    "title": "Qwen3.6 35B",
+    "family": "qwen3.6-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 22853663008,
+    "need_bytes": 28625025312,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+     "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+     "quant": "",
+     "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    },
+    "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+   }
+  ],
+  "pick": 1,
+  "smallest": 1
+ },
+ "chat@48": {
+  "outcome": "fitted",
+  "catalog_version": "2026-12-12.1",
+  "pool_bytes": 51539607552,
+  "entries": [
+   {
+    "title": "Qwen4 35B",
+    "family": "qwen4-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 36078191840,
+    "need_bytes": 43015570656,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+     "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+     "quant": "Q4_K_M",
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+    },
+    "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b"
+   },
+   {
+    "title": "Qwen3.6 35B",
+    "family": "qwen3.6-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 22853663008,
+    "need_bytes": 28625025312,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+     "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+     "quant": "",
+     "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    },
+    "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+   }
+  ],
+  "pick": 0,
+  "smallest": 1
+ },
+ "chat@64": {
+  "outcome": "fitted",
+  "catalog_version": "2026-12-12.1",
+  "pool_bytes": 68719476736,
+  "entries": [
+   {
+    "title": "Qwen4 35B",
+    "family": "qwen4-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 36078191840,
+    "need_bytes": 43015570656,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+     "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+     "quant": "Q4_K_M",
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+    },
+    "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b"
+   },
+   {
+    "title": "Qwen3.6 35B",
+    "family": "qwen3.6-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 22853663008,
+    "need_bytes": 28625025312,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+     "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+     "quant": "",
+     "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    },
+    "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+   }
+  ],
+  "pick": 0,
+  "smallest": 1
+ },
+ "code@16": {
+  "outcome": "fitted",
+  "catalog_version": "2026-12-12.1",
+  "pool_bytes": 17179869184,
+  "entries": [
+   {
+    "title": "Qwen4 35B",
+    "family": "qwen4-35b-a3b",
+    "fit": "no",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 36078191840,
+    "need_bytes": 43015570656,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+     "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+     "quant": "Q4_K_M",
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+    },
+    "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b"
+   },
+   {
+    "title": "Qwen3.6 35B",
+    "family": "qwen3.6-35b-a3b",
+    "fit": "no",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 22853663008,
+    "need_bytes": 28625025312,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+     "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+     "quant": "",
+     "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    },
+    "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+   }
+  ],
+  "smallest": 1
+ },
+ "code@32": {
+  "outcome": "fitted",
+  "catalog_version": "2026-12-12.1",
+  "pool_bytes": 34359738368,
+  "entries": [
+   {
+    "title": "Qwen4 35B",
+    "family": "qwen4-35b-a3b",
+    "fit": "no",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 36078191840,
+    "need_bytes": 43015570656,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+     "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+     "quant": "Q4_K_M",
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+    },
+    "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b"
+   },
+   {
+    "title": "Qwen3.6 35B",
+    "family": "qwen3.6-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 22853663008,
+    "need_bytes": 28625025312,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+     "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+     "quant": "",
+     "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    },
+    "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+   }
+  ],
+  "pick": 1,
+  "smallest": 1
+ },
+ "code@48": {
+  "outcome": "fitted",
+  "catalog_version": "2026-12-12.1",
+  "pool_bytes": 51539607552,
+  "entries": [
+   {
+    "title": "Qwen4 35B",
+    "family": "qwen4-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 36078191840,
+    "need_bytes": 43015570656,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+     "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+     "quant": "Q4_K_M",
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+    },
+    "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b"
+   },
+   {
+    "title": "Qwen3.6 35B",
+    "family": "qwen3.6-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 22853663008,
+    "need_bytes": 28625025312,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+     "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+     "quant": "",
+     "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    },
+    "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+   }
+  ],
+  "pick": 0,
+  "smallest": 1
+ },
+ "code@64": {
+  "outcome": "fitted",
+  "catalog_version": "2026-12-12.1",
+  "pool_bytes": 68719476736,
+  "entries": [
+   {
+    "title": "Qwen4 35B",
+    "family": "qwen4-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 36078191840,
+    "need_bytes": 43015570656,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+     "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+     "quant": "Q4_K_M",
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf"
+    },
+    "digest": "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b"
+   },
+   {
+    "title": "Qwen3.6 35B",
+    "family": "qwen3.6-35b-a3b",
+    "fit": "fits",
+    "availability": "download",
+    "machine": "",
+    "download_bytes": 22853663008,
+    "need_bytes": 28625025312,
+    "context": 32768,
+    "license": "Apache-2.0",
+    "source": {
+     "registry": "hf",
+     "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+     "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+     "quant": "",
+     "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+    },
+    "digest": "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+   }
+  ],
+  "pick": 0,
+  "smallest": 1
+ },
+ "plan:qwen3.6-35b-a3b@16": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen3.6-35b-a3b",
+   "Context": 262144,
+   "Slots": 1,
+   "NeedBytes": 33054210336,
+   "Sizes": null,
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen3.6-35b-a3b@32": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen3.6-35b-a3b",
+   "Context": 262144,
+   "Slots": 1,
+   "NeedBytes": 33054210336,
+   "Sizes": [
+    32768,
+    65536,
+    131072,
+    262144
+   ],
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen3.6-35b-a3b@48": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen3.6-35b-a3b",
+   "Context": 262144,
+   "Slots": 2,
+   "NeedBytes": 38959790368,
+   "Sizes": [
+    32768,
+    65536,
+    131072,
+    262144
+   ],
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen3.6-35b-a3b@64": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen3.6-35b-a3b",
+   "Context": 262144,
+   "Slots": 2,
+   "NeedBytes": 38959790368,
+   "Sizes": [
+    32768,
+    65536,
+    131072,
+    262144
+   ],
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen4-35b-a3b-heretic@16": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen4-35b-a3b-heretic",
+   "Context": 262144,
+   "Slots": 1,
+   "NeedBytes": 47080877792,
+   "Sizes": null,
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen4-35b-a3b-heretic@32": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen4-35b-a3b-heretic",
+   "Context": 262144,
+   "Slots": 1,
+   "NeedBytes": 47080877792,
+   "Sizes": null,
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen4-35b-a3b-heretic@48": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen4-35b-a3b-heretic",
+   "Context": 262144,
+   "Slots": 1,
+   "NeedBytes": 47080877792,
+   "Sizes": [
+    32768,
+    65536,
+    131072,
+    262144
+   ],
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen4-35b-a3b-heretic@64": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen4-35b-a3b-heretic",
+   "Context": 262144,
+   "Slots": 2,
+   "NeedBytes": 52785131232,
+   "Sizes": [
+    32768,
+    65536,
+    131072,
+    262144
+   ],
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen4-35b-a3b@16": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen4-35b-a3b",
+   "Context": 262144,
+   "Slots": 1,
+   "NeedBytes": 47721579744,
+   "Sizes": null,
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen4-35b-a3b@32": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen4-35b-a3b",
+   "Context": 262144,
+   "Slots": 1,
+   "NeedBytes": 47721579744,
+   "Sizes": null,
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen4-35b-a3b@48": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen4-35b-a3b",
+   "Context": 262144,
+   "Slots": 1,
+   "NeedBytes": 47721579744,
+   "Sizes": [
+    32768,
+    65536,
+    131072,
+    262144
+   ],
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ },
+ "plan:qwen4-35b-a3b@64": {
+  "ok": true,
+  "plan": {
+   "Family": "qwen4-35b-a3b",
+   "Context": 262144,
+   "Slots": 2,
+   "NeedBytes": 53996258528,
+   "Sizes": [
+    32768,
+    65536,
+    131072,
+    262144
+   ],
+   "Automatic": 262144,
+   "Chosen": 0
+  }
+ }
+}

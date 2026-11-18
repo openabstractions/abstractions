@@ -1,4 +1,4 @@
-﻿//go:build windows
+//go:build windows
 
 package main
 
@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	inference "github.com/openabstractions/abstraction-inference/go"
 )
 
@@ -34,7 +34,7 @@ func TestProviderCandidatesPublishWithoutReenteringWatchOnImageLoss(t *testing.T
 	if candidates := p.Candidates(); len(candidates) != 1 || !candidates[0].Ready || candidates[0].Reference.Provider != name {
 		t.Fatal("fixture did not have a prepared mediated candidate", candidates)
 	}
-	var catalogue *resolution.Catalog
+	var catalogue *resolverhost.Catalog
 	var publications, reentries int
 	publishing := false
 	p.Watch(func() {
@@ -47,7 +47,7 @@ func TestProviderCandidatesPublishWithoutReenteringWatchOnImageLoss(t *testing.T
 		publishing = true
 		defer func() { publishing = false }()
 		var err error
-		catalogue, err = resolution.New(p.Candidates())
+		catalogue, err = resolverhost.New(p.Candidates())
 		if err != nil {
 			t.Fatal(err)
 		}

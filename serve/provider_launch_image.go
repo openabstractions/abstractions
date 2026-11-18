@@ -1,13 +1,17 @@
-﻿package main
+package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -56,6 +60,7 @@ func (s *providerSupervisor) blockImageActivation(why string) {
 }
 
 func (s *providerSupervisor) recheckSavedProvider(ctx context.Context) (changed, needsReview bool) {
+	defer s.imageChecked.Store(true)
 	if !checksSavedProviderImage(s.file) || s.unavailableReason() != "" || s.pid() != 0 {
 		return false, false
 	}
@@ -85,6 +90,17 @@ func (s *providerSupervisor) checkRouteImage(ctx context.Context) string {
 	}
 	if why := s.unavailableReason(); why != "" {
 		return why
+	}
+	if state, replaced := s.unsignedPackageImageState(); replaced {
+		// The running program's file was replaced by an update. Calls stop
+		// choosing it and wait for the installation pass that reads the new
+		// file and projects its binding. Each file state asks for one pass;
+		// a file that stays away or unchanged after it is refused at once.
+		if s.firstAskFor(state) {
+			slog.Info("provider: a running unsigned engine package program's file was replaced; calls wait for the installation pass", "provider", s.file.Declaration.Name, "pid", s.pid(), "file", state)
+			s.p.requestPackagePass()
+		}
+		return programUnverifiedReason
 	}
 	presenceChanged := s.recheckProgram()
 	imageChanged, needsReview := s.recheckSavedProvider(ctx)
@@ -129,6 +145,73 @@ func (s *providerSupervisor) openAttachedImage(ctx context.Context) (heldProvide
 	return heldProviderImage{}, why
 }
 
+// unsignedPackageImageReplaced reports a running child started from an
+// unsigned image of an engine package program in the administrator-only
+// engines folder whose file is now another file. One image pin per program
+// path means such a child loses its permits once the pin moves to the new
+// file, so it is ended rather than drained.
+func (s *providerSupervisor) unsignedPackageImageReplaced() bool {
+	_, replaced := s.unsignedPackageImageState()
+	return replaced
+}
+
+// unsignedPackageImageState is unsignedPackageImageReplaced with the file
+// state found: the new file's key, size and last write time, or "missing".
+// A file an installer goes on writing after a pass refused it is a new
+// state, and the next call asks again. A file that cannot be read for
+// another reason, such as a scanner holding it, is not replaced.
+func (s *providerSupervisor) unsignedPackageImageState() (string, bool) {
+	s.mu.Lock()
+	running, source := s.child != nil, s.launchedSource
+	s.mu.Unlock()
+	if !running || source.Proof != identity.ProofUnsigned || source.FileKey == "" || !s.p.protectedPackageProgram(s.file.Declaration.Program) {
+		return "", false
+	}
+	key, err := identity.FileKey(s.file.Declaration.Program)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "missing", true
+	case err != nil:
+		return "", false
+	}
+	if key == source.FileKey {
+		return "", false
+	}
+	info, err := os.Stat(s.file.Declaration.Program)
+	if err != nil {
+		return key, true
+	}
+	return fmt.Sprintf("%s %d %d", key, info.Size(), info.ModTime().UnixNano()), true
+}
+
+// firstAskFor reports whether state is a file state this child has not yet
+// asked an installation pass for, and records it.
+func (s *providerSupervisor) firstAskFor(state string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passAskedFor == state {
+		return false
+	}
+	s.passAskedFor = state
+	return true
+}
+
+// requestPackagePass asks the installation pass to read the engine package
+// folders again, and has calls wait until a pass begun after the first
+// unanswered request ends.
+func (p *runtimeProviders) requestPackagePass() {
+	worker := p.installationDiscovery.Load()
+	if worker == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.packagePassDue == p.packagePassDone {
+		p.packagePassDue++
+	}
+	p.mu.Unlock()
+	worker.Request()
+}
+
 func (p *runtimeProviders) reviewReturnedProviderImages(ctx context.Context) {
 	if p.imageReadingsChanged.Swap(false) {
 		p.notify("provider image reading changed")
@@ -144,7 +227,7 @@ func (p *runtimeProviders) reviewReturnedProviderImages(ctx context.Context) {
 		if why != programChangedReason || saved.revision == "" {
 			continue
 		}
-		p.reviewReturnedProviderImage(ctx, s.file, saved, false, func() bool { return s.pid() != 0 })
+		p.reviewReturnedProviderImage(ctx, s.launchFile(), saved, false, func() bool { return s.pid() != 0 })
 	}
 	for _, file := range p.returnedMissingProviders() {
 		if ctx.Err() != nil {
@@ -198,7 +281,7 @@ func (p *runtimeProviders) rebindReturnedEngineImage(ctx context.Context, file p
 	return rebound
 }
 
-func observedProviderChangeReason(held *heldApplicationManifest, digest string, source applicationV3Source) string {
+func observedProviderChangeReason(held *oasetup.HeldApplicationManifest, digest string, source applicationV3Source) string {
 	if applicationV3HeldKey(held) != source.FileKey || held.Proof != source.Proof || held.Code != source.Code {
 		return "identity:changed"
 	}
@@ -211,8 +294,8 @@ func observedProviderChangeReason(held *heldApplicationManifest, digest string, 
 	return ""
 }
 
-func captureReturnedProviderImage(ctx context.Context, program string) (_ *heldApplicationManifest, _ string, err error) {
-	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
+func captureReturnedProviderImage(ctx context.Context, program string) (_ *oasetup.HeldApplicationManifest, _ string, err error) {
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		return nil, "", err
 	}
@@ -229,7 +312,7 @@ func captureReturnedProviderImage(ctx context.Context, program string) (_ *heldA
 		return nil, "", errors.New("returned provider image has no supported native reading")
 	}
 	held.Code, held.Proof = code, proof
-	digest, err := registryHeldImageSHA256(ctx, held)
+	digest, err := oasetup.RegistryHeldImageSHA256(ctx, held)
 	if err != nil {
 		return nil, "", err
 	}
@@ -324,8 +407,7 @@ func (p *runtimeProviders) providerImageReadingCurrent(file providerFile, blocke
 		return false
 	}
 	return slices.ContainsFunc(files, func(current providerFile) bool {
-		if current.RegistrationKey != file.RegistrationKey || current.bindingID() != file.bindingID() ||
-			!reflect.DeepEqual(current.ProviderFacet, file.ProviderFacet) || current.offListHeld {
+		if !current.sameLaunch(file) || current.offListHeld {
 			return false
 		}
 		if blocked != "" {
@@ -433,6 +515,11 @@ func (s *providerSupervisor) startWithSavedImage(ctx context.Context, start func
 			opening = s.beginHeldProviderStart(proof)
 		}
 		child, err = start()
+		if err == nil {
+			s.mu.Lock()
+			s.launchedSource = proof.saved.source
+			s.mu.Unlock()
+		}
 	})
 	if opening != nil && why == "" && err == nil && opening.observeChild(ctx, proof, child) {
 		witness = opening
@@ -485,8 +572,9 @@ func (s *providerSupervisor) openSavedImage(ctx context.Context) (heldProviderIm
 	if d == nil || !d.lock(ctx) {
 		return heldProviderImage{}, programUnverifiedReason
 	}
-	saved, why := d.savedProviderLaunchLocked(ctx, s.file)
+	saved, why, detail := d.savedProviderLaunchDetailLocked(ctx, s.launchFile())
 	d.unlock()
+	s.noteStuckCheck(why, detail)
 	proof := heldProviderImage{directory: d, saved: saved}
 	if why != "" {
 		return proof, why
@@ -512,7 +600,7 @@ func (s *providerSupervisor) checkHeldProviderImage(ctx context.Context, proof h
 		return programUnverifiedReason
 	}
 	defer d.unlockWithProviderFence(s.p.mu.Unlock)
-	current, why := d.savedProviderLaunchLocked(ctx, s.file)
+	current, why := d.savedProviderLaunchLocked(ctx, s.launchFile())
 	if why != "" {
 		return why
 	}
@@ -552,7 +640,7 @@ func (d *applicationDirectory) recaptureKeptImage(ctx context.Context, source ap
 	}
 	key := keptImageVerdictKey + source.Program
 	journaled := false
-	if held, err := openHeldApplicationImage(ctx, fileid.Self, source.Program); err == nil {
+	if held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, source.Program); err == nil {
 		stamp, err := probe(source.Program)
 		journaled = err == nil && stamp.witnessesEveryWrite()
 		v, current := d.agentImages.current(key, stamp, d.now())
@@ -607,39 +695,61 @@ func (d *applicationDirectory) holdSavedProviderImage(ctx context.Context, sourc
 }
 
 func (d *applicationDirectory) savedProviderLaunchLocked(ctx context.Context, f providerFile) (savedProviderLaunch, string) {
+	saved, why, _ := d.savedProviderLaunchDetailLocked(ctx, f)
+	return saved, why
+}
+
+// savedProviderLaunchDetailLocked is savedProviderLaunchLocked with what
+// keeps a program:unverified reading: the names of the parts that differ or
+// are missing, never their values.
+func (d *applicationDirectory) savedProviderLaunchDetailLocked(ctx context.Context, f providerFile) (savedProviderLaunch, string, string) {
 	files, _, _, err := d.programProviderSnapshotLocked(ctx)
 	if err != nil || d.v3 == nil {
-		return savedProviderLaunch{}, programUnverifiedReason
+		return savedProviderLaunch{}, programUnverifiedReason, "the registrations could not be read"
 	}
 	row, found := d.v3.programRecord(f.RegistrationKey)
 	if !found {
-		return savedProviderLaunch{}, programUnverifiedReason
+		return savedProviderLaunch{}, programUnverifiedReason, "no registration record"
 	}
 	switch row.Verification {
 	case registration.VerificationChanged:
-		return savedProviderLaunch{}, programChangedReason
+		return savedProviderLaunch{}, programChangedReason, ""
 	case registration.VerificationMissing:
 		if d.v3.programSources[f.RegistrationKey].FileKey == "" && !programImageMissing(f.Declaration.Program) {
-			return savedProviderLaunch{}, programUnverifiedReason
+			return savedProviderLaunch{}, programUnverifiedReason, "no saved program image"
 		}
-		return savedProviderLaunch{}, programMissingReason
+		return savedProviderLaunch{}, programMissingReason, ""
 	}
 	source := d.v3.programSources[f.RegistrationKey]
 	if source.FileKey == "" {
 		if programImageMissing(f.Declaration.Program) {
-			return savedProviderLaunch{}, programMissingReason
+			return savedProviderLaunch{}, programMissingReason, ""
 		}
-		return savedProviderLaunch{}, programUnverifiedReason
+		return savedProviderLaunch{}, programUnverifiedReason, "no saved program image"
 	}
 	// An already running child keeps its own proven image. A new process
 	// needs current, enabled intent independently of an old serving projection.
-	if row.Revision == "" || row.State != registration.StateEnabled || source.Program != f.Declaration.Program ||
-		d.v3.programPending(f.RegistrationKey, row) ||
-		!slices.ContainsFunc(servingView(files), func(current providerFile) bool {
-			return !current.Disabled && current.RegistrationKey == f.RegistrationKey &&
-				current.bindingID() == f.bindingID() && reflect.DeepEqual(current.ProviderFacet, f.ProviderFacet)
-		}) {
-		return savedProviderLaunch{}, programUnverifiedReason
+	switch {
+	case row.Revision == "" || row.State != registration.StateEnabled:
+		return savedProviderLaunch{}, programUnverifiedReason, "registration not enabled"
+	case source.Program != f.Declaration.Program:
+		return savedProviderLaunch{}, programUnverifiedReason, "program path"
+	case d.v3.programPending(f.RegistrationKey, row):
+		return savedProviderLaunch{}, programUnverifiedReason, "a change waits for the person"
 	}
-	return savedProviderLaunch{source: source, revision: row.Revision}, ""
+	served := servingView(files)
+	if slices.ContainsFunc(served, func(current providerFile) bool { return !current.Disabled && current.sameLaunch(f) }) {
+		return savedProviderLaunch{source: source, revision: row.Revision}, "", ""
+	}
+	for _, current := range served {
+		if current.Disabled || current.Declaration.Name != f.Declaration.Name {
+			continue
+		}
+		differ := current.launchFieldsDiffer(f)
+		if current.bindingID() != f.bindingID() {
+			differ = append([]string{"binding"}, differ...)
+		}
+		return savedProviderLaunch{}, programUnverifiedReason, "the supervisor's copy differs from the registration in " + strings.Join(differ, ", ")
+	}
+	return savedProviderLaunch{}, programUnverifiedReason, "the registration is not served"
 }

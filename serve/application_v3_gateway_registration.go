@@ -11,6 +11,7 @@ import (
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -35,13 +36,13 @@ var errManifestRequestLooser = errors.New("request:looser")
 
 // A nil hold is deliberately a retained declaration read, with no eligibility
 // claim. Every effect and protected reply separately calls fresh revalidation.
-func (g *applicationV3Gateway) parse(raw []byte, program string, held *heldApplicationManifest) (*registrationwire.Manifest, error) {
+func (g *applicationV3Gateway) parse(raw []byte, program string, held *oasetup.HeldApplicationManifest) (*registrationwire.Manifest, error) {
 	return g.parseManifest(raw, program, held, held == nil)
 }
 
 // Only a retained registration whose original bytes just passed native custody
 // may use the private spelling projection with a live held image.
-func (g *applicationV3Gateway) parseRetained(raw []byte, program string, held *heldApplicationManifest) (*registrationwire.Manifest, error) {
+func (g *applicationV3Gateway) parseRetained(raw []byte, program string, held *oasetup.HeldApplicationManifest) (*registrationwire.Manifest, error) {
 	return g.parseManifest(raw, program, held, true)
 }
 
@@ -49,7 +50,7 @@ func (g *applicationV3Gateway) parseRetained(raw []byte, program string, held *h
 // retained-spelling projection and the digest the registration recorded. Every
 // recheck and owned start of a kept entry uses it, so an entry kept before a
 // member rename opens the same way it lists.
-func (g *applicationV3Gateway) heldDeclaration(held *heldApplicationManifest, program string) (*registrationwire.Manifest, string, error) {
+func (g *applicationV3Gateway) heldDeclaration(held *oasetup.HeldApplicationManifest, program string) (*registrationwire.Manifest, string, error) {
 	fresh, err := g.parseRetained(held.Bytes, program, held)
 	if err != nil {
 		return nil, "", err
@@ -59,7 +60,7 @@ func (g *applicationV3Gateway) heldDeclaration(held *heldApplicationManifest, pr
 	return fresh, hex.EncodeToString(sum[:]), nil
 }
 
-func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *heldApplicationManifest, retained bool) (*registrationwire.Manifest, error) {
+func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *oasetup.HeldApplicationManifest, retained bool) (*registrationwire.Manifest, error) {
 	if retained && held != nil && !bytes.Equal(raw, held.Bytes) {
 		return nil, errors.New("retained signed bytes changed")
 	}
@@ -68,7 +69,7 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 			if held == nil {
 				return nil
 			}
-			if !heldSigned(held) && held.ImageSHA256 == "" || identity.ScriptHostProgram(program, held.Code) {
+			if !oasetup.HeldSigned(held) && held.ImageSHA256 == "" || identity.ScriptHostProgram(program, held.Code) {
 				return errors.New("signed_source")
 			}
 			return nil
@@ -128,7 +129,7 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 		},
 	}
 	if retained {
-		raw, _ = applicationV3RetainedManifest(raw)
+		raw, _ = oasetup.ApplicationV3RetainedManifest(raw)
 	}
 	parsed, err := manifest.ParseApplicationManifest(raw, owners)
 	if err == nil && !keptClassRequestsOffered(parsed) {
@@ -146,14 +147,14 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 	return parsed, err
 }
 
-func (g *applicationV3Gateway) decoder(raw []byte, program string, held *heldApplicationManifest) (legacy.ApplicationDescriptor, string, error) {
+func (g *applicationV3Gateway) decoder(raw []byte, program string, held *oasetup.HeldApplicationManifest) (legacy.ApplicationDescriptor, string, error) {
 	manifest, err := g.parse(raw, program, held)
 	if err != nil {
 		return legacy.ApplicationDescriptor{}, "", err
 	}
 	canonical := registrationwire.EncodeManifest(manifest)
 	if held == nil {
-		if _, prior := applicationV3RetainedManifest(raw); prior {
+		if _, prior := oasetup.ApplicationV3RetainedManifest(raw); prior {
 			canonical = applicationV3PriorCanonical(canonical, raw)
 		}
 	}
@@ -171,7 +172,7 @@ func (g *applicationV3Gateway) kept(view applicationV3RegistrationView, peer *id
 		k.live[instance.Instance] = true
 	}
 	var mu sync.Mutex
-	var hold *heldApplicationManifest
+	var hold *oasetup.HeldApplicationManifest
 	closed := false
 	k.close = func() error {
 		mu.Lock()
@@ -296,7 +297,7 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 	if err != nil {
 		return err
 	}
-	g := &applicationV3Gateway{directory: h.directory, receipts: store, policy: policy, asks: questions, epoch: h.directory.epoch, owned: map[string]*ownedApplicationSession{}, starting: map[string]chan struct{}{}, start: startOwnedApplication}
+	g := &applicationV3Gateway{directory: h.directory, receipts: store, policy: policy, asks: questions, epoch: h.directory.epoch, life: ctx, owned: map[string]*ownedApplicationSession{}, starting: map[string]chan struct{}{}, start: startOwnedApplication}
 	h.directory.roleDecode = func(raw []byte, program string) (bool, error) {
 		manifest, err := g.parse(raw, program, nil)
 		if err != nil {
@@ -324,6 +325,7 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 		return fmt.Errorf("applications: saving the upgrade registration set: %w", err)
 	}
 	h.directory.v3Changed = g.invalidate
+	g.followTurnOff(h.directory)
 	h.directory.registeredV3 = g.registered
 	h.directory.connectRules = policy
 	if err := h.directory.resumeRefusals(ctx, policy.policy); err != nil {
@@ -335,7 +337,7 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 		g.applyAdminConnect(ctx, policy, name, revision, program)
 	}
 	h.directory.allowTurnOn = func(ctx context.Context, name, revision string, authorize func() error) applications.ConnectResult {
-		return h.turnOn(ctx, policy.self(), applications.ChangeRequest{Application: name, ExpectedRevision: revision}, authorize)
+		return h.carryOutAllow(ctx, policy.self(), name, revision, authorize)
 	}
 	g.pending = startPendingConnects(h.directory.dir, h.report)
 	if recovery := policy.rightsRecovery; recovery != nil && recovery.bindings != nil {
@@ -347,7 +349,7 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 	}
 	g.registered(ctx)
 	if recovery := policy.rightsRecovery; recovery != nil {
-		go g.watchPendingConnects(context.WithoutCancel(ctx), recovery)
+		h.watchPendingConnects(g, recovery)
 	}
 	h.v3 = g
 	ready = true
@@ -373,4 +375,17 @@ func (g *applicationV3Gateway) applyAdminConnect(ctx context.Context, policy *ru
 	}); err != nil {
 		slog.Warn("applications: the administrator's Connect could not write the app's name", "app", name, "error", err)
 	}
+}
+
+// watchPendingConnects runs the gateway's pending Connect watcher in a worker
+// place: it ends with the host's lifetime or the rights recovery, and Close
+// waits for it.
+func (h *applicationsHost) watchPendingConnects(g *applicationV3Gateway, recovery *inferenceRightsRecovery) {
+	if !h.reserveWorker() {
+		return
+	}
+	go func() {
+		defer h.workers.Done()
+		g.watchPendingConnects(h.ctx, recovery)
+	}()
 }

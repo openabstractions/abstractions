@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && !panel
 
 package main
 
@@ -18,7 +18,7 @@ func TestNativePairingWindowsProjection(t *testing.T) {
 	if !prompt.Permission || !prompt.PairingPrompt || prompt.AppChoice || prompt.PermissionView == nil {
 		t.Fatal("reserved pairing did not select the native permission renderer")
 	}
-	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Pair this computer with Studio workstation?" || prompt.PermissionView.Question != view.Instruction || prompt.Content != view.Content || prompt.PermissionView.Scope != view.Content {
+	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Pair this PC with Studio workstation?" || prompt.PermissionView.Question != view.Instruction || prompt.Content != view.Content || prompt.PermissionView.Scope != view.Content {
 		t.Fatal("Windows pairing heading/body lost the frozen text")
 	}
 	if prompt.PermissionView.Requester != "" || prompt.PermissionView.Publisher != "" || prompt.PermissionView.RequesterProgram != "" || prompt.PermissionView.Warning == nil || *prompt.PermissionView.Warning != "" || prompt.Footer != "" || prompt.Details != view.Details {

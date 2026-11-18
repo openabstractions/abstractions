@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,6 +31,6 @@ func (d *applicationDirectory) protectedLegacyNameAdmits(ctx context.Context, pr
 // knownTrustedBefore vouches for nothing here: OA's store lies in the
 // person's home, so its pin is a cache that needs a second vouch, and the
 // trust check reads that vouch itself.
-func knownTrustedBefore(context.Context, *heldApplicationManifest, applicationV3ManifestFile) bool {
+func knownTrustedBefore(context.Context, *oasetup.HeldApplicationManifest, applicationV3ManifestFile) bool {
 	return false
 }

@@ -46,3 +46,13 @@ func TestSetupPrepareRefusesAnUnknownUse(t *testing.T) {
 		}
 	}
 }
+
+// The tool's description names no model: which model a use sets up is the
+// package's choice.
+func TestSetupPrepareDescriptionNamesNoModel(t *testing.T) {
+	for _, name := range []string{"LTX", "ltx", "FastWan", "fastwan", "Hummingbird", "Z-Image", "Qwen"} {
+		if strings.Contains(setupPrepareDescription, name) {
+			t.Fatalf("the oa_setup_prepare description names %q: %s", name, setupPrepareDescription)
+		}
+	}
+}

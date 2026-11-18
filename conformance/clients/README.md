@@ -38,6 +38,15 @@ Run it from this directory. The C++ client needs a C++ toolchain. See
 `python logging_adoption/run.py --help` for the runner's requirements.
 The installed five-minute journey is a separate timed run from the public page.
 
+## Short calls
+
+`short_calls/run.py --run` runs the cases of
+`abstraction-inference/testdata/short-calls.json` (answer, streamed answer,
+picture, embed call, refusal, permission pending then allowed, cancelled
+caller, request over 1 MiB) through the generated short calls of Go,
+JavaScript, C++, Python and Rust against one Go stand-in that serves the
+generated chat@4, image@2 and embed@1 dispatchers.
+
 ## Framed caller budgets
 
 `ipc_budget/run.py` runs the common IPC-D1 vectors against a Unix listener.

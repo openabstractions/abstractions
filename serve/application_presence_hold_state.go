@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -60,7 +61,7 @@ func (d *applicationDirectory) installPresenceHoldLocked(subject rights.Subject,
 	if !current || lease.expiredAt(d.now()) {
 		return nil, appChange(wire.ApplicationOutcomeStale, "")
 	}
-	if lease.application != application || lease.owner.Account != subject.Account || !samePrograms(lease.owner.Program, subject.Program) || lease.session != session {
+	if lease.application != application || lease.owner.Account != subject.Account || !oasetup.SamePrograms(lease.owner.Program, subject.Program) || lease.session != session {
 		return nil, appChange(wire.ApplicationOutcomeForbidden, "")
 	}
 	if lease.announcer == nil || process.PID <= 0 || process.StartTime.IsZero() && process.Generation == 0 || lease.announcer.StartTime.IsZero() && lease.announcer.Generation == 0 {

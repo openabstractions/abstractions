@@ -596,10 +596,7 @@ func TestPresenceLoadKeepsChatInboxesAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	ctx, cancel := runtimeTestContext(t, t.Context())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestPresenceLoadChild$", "-test.count=1", "-test.timeout=0")
@@ -803,10 +800,7 @@ func TestPresenceLoadThirteenHelpersOfOneProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	ctx, cancel := runtimeTestContext(t, t.Context())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestPresenceLoadChild$", "-test.count=1", "-test.timeout=0")

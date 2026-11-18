@@ -102,59 +102,16 @@ func TestRemoteRuntimeTransportBudgets(t *testing.T) {
 	}
 }
 
-// TestRemoteRuntimeRequestSizeFollowsChatAndEmbedOnly checks the receiving
-// runtime states the local 64 MiB request size and accepts chat@1 Start and
-// embed@1 Embed over 1 MiB, while every other remote contract keeps 1 MiB.
-func TestRemoteRuntimeRequestSizeFollowsChatAndEmbedOnly(t *testing.T) {
-	rights, services, config, peer := incomingFixture(t)
+// TestRemoteRuntimeRequestsKeepOneFrame checks that the receiving runtime
+// reads requests of at most one frame, 1 MiB, for every remote contract.
+func TestRemoteRuntimeRequestsKeepOneFrame(t *testing.T) {
+	rights, services, config, _ := incomingFixture(t)
 	prepared, err := fixturePrepareRemote(context.Background(), fixtureRemoteOptions(config), rights, services)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prepared.server.MaxRequestFrame != listen.MaxRequestFrame {
-		t.Fatalf("remote request bound %d, want %d", prepared.server.MaxRequestFrame, listen.MaxRequestFrame)
-	}
-	transport := remoteFixtureTransport(func(frame []byte) ([]byte, error) {
-		return prepared.server.Handler(context.Background(), peer, frame)
-	})
-	big := strings.Repeat("x", int(remoteRequestBytes)+1024)
-
-	chat1 := iwire.Request{Model: "fixture-model", Credential: "owned",
-		Messages:   []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: big}}}},
-		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}}
-	if _, err := iwire.NewChatClient(transport).Start(chat1); err != nil {
-		var refused *iwire.ServiceError
-		if errors.As(err, &refused) && refused.Message == "remote:too_large" {
-			t.Fatalf("chat@1 Start over 1 MiB refused for its size: %v", err)
-		}
-	}
-
-	embed := iwire.EmbedRequest{Model: "fixture-model", Credential: "owned", Inputs: []string{big},
-		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}}
-	if _, err := iwire.NewEmbedderClient(transport).Embed(embed); err != nil {
-		var refused *iwire.ServiceError
-		if errors.As(err, &refused) && refused.Message == "remote:too_large" {
-			t.Fatalf("embed@1 Embed over 1 MiB refused for its size: %v", err)
-		}
-	}
-
-	// A chat@1 Observe frame padded over 1 MiB keeps its envelope and is
-	// refused for its size before the contract is served.
-	captured := &remoteFrameCapture{}
-	_, _ = iwire.NewChatClient(captured).Observe("op", 0, 16, 65536, 1000)
-	trimmed := bytes.TrimSpace(captured.frame)
-	if len(trimmed) == 0 || trimmed[len(trimmed)-1] != '}' {
-		t.Fatalf("observe frame not captured: %d bytes", len(captured.frame))
-	}
-	padded := append([]byte(nil), trimmed[:len(trimmed)-1]...)
-	padded = append(padded, bytes.Repeat([]byte{' '}, int(remoteRequestBytes))...)
-	padded = append(padded, '}')
-	reply, err := transport.ExchangeFrame(padded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(reply, []byte("remote:too_large")) || bytes.Contains(reply, []byte("local_only")) {
-		t.Fatalf("padded Observe reply: %s", reply)
+	if prepared.server.MaxRequestFrame != listen.DefaultMaxFrame {
+		t.Fatalf("remote request bound %d, want %d", prepared.server.MaxRequestFrame, listen.DefaultMaxFrame)
 	}
 }
 
@@ -360,7 +317,10 @@ func TestRemoteSubjectMismatchRetainsCapabilityRefusals(t *testing.T) {
 	}
 }
 
-func TestRemoteRuntimeMarksProviderExecutionLeaf(t *testing.T) {
+// A paired PC's request runs on this PC's own servers:
+// the native provider is asked for, and the hosted server never is, also for
+// a model only it serves.
+func TestPairedRequestRunsOnANativeProviderOfThisComputer(t *testing.T) {
 	rights, _, config, peer := incomingFixture(t)
 	mapped, err := remote.SubjectOf(peer, config.Admit)
 	if err != nil {
@@ -373,13 +333,29 @@ func TestRemoteRuntimeMarksProviderExecutionLeaf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	routes := router.New(native)
-	var decisions atomic.Int32
-	provider, err := inference.New(inference.Config{Router: routes, Decide: func(context.Context, inference.Subject, string, string) (string, error) {
-		decisions.Add(1)
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"fixture-model"},{"id":"cloud-model"}]}`))
+	}))
+	defer cloud.Close()
+	routes := router.New(router.NewHosted("cloud", cloud.URL+"/v1", router.WireOpenAICompatible, "cloud-key"), native)
+	routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) { return nil, nil })
+	routes.Survey()
+	var mu sync.Mutex
+	var asked []string
+	takeAsked := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := asked
+		asked = nil
+		return got
+	}
+	provider, err := inference.New(inference.Config{Router: routes, Decide: func(_ context.Context, s inference.Subject, action, resource string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, s.Program+" "+action+" "+resource)
 		return "not_granted", nil
 	}, Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
-		t.Error("leaf applied credential")
+		t.Error("a paired request applied a credential")
 		return nil, "unavailable"
 	}})
 	if err != nil {
@@ -387,19 +363,26 @@ func TestRemoteRuntimeMarksProviderExecutionLeaf(t *testing.T) {
 	}
 	defer provider.Close()
 	request := iwire.Request{Model: "fixture-model", Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "owned fixture"}}}}}
-	control := provider.Start(context.Background(), inference.Subject{Account: rights.owner, Program: mapped.Program()}, request)
-	if control.Outcome != iwire.StartOutcomeNotPermitted || decisions.Load() != 1 {
-		t.Fatalf("reachable non-leaf control: %+v calls=%d", control, decisions.Load())
+	cloudOnly := request
+	cloudOnly.Model, cloudOnly.Credential, cloudOnly.Guarantees = "cloud-model", "cloud-key", []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}
+	// The same caller reaches the hosted server when nothing holds its
+	// request on this PC.
+	control := provider.Start(context.Background(), inference.Subject{Account: rights.owner, Program: mapped.Program()}, cloudOnly)
+	if got, want := takeAsked(), []string{mapped.Program() + " abstraction.inference/complete host:cloud"}; !slices.Equal(got, want) {
+		t.Fatalf("control: %+v; asked %q, want %q", control, got, want)
 	}
-	decisions.Store(0)
 	prepared, err := fixturePrepareRemote(context.Background(), fixtureRemoteOptions(config), rights, &runtimeInference{provider: provider, router: routes})
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := iwire.NewChatClient(remoteFixtureTransport(func(frame []byte) ([]byte, error) { return prepared.server.Handler(context.Background(), peer, frame) }))
 	result, err := client.Start(request)
-	if err != nil || result.Outcome != iwire.StartOutcomeNoHost || decisions.Load() != 0 {
-		t.Fatalf("leaf reply: %+v %v", result, err)
+	if got, want := takeAsked(), []string{mapped.Program() + " abstraction.inference/complete host:second-hop"}; err != nil || result.Outcome != iwire.StartOutcomeNotPermitted || !slices.Equal(got, want) {
+		t.Fatalf("paired request: %+v %v; asked %q, want %q", result, err, got, want)
+	}
+	result, err = client.Start(cloudOnly)
+	if got := takeAsked(); err != nil || result.Outcome != iwire.StartOutcomeNoHost || len(got) != 0 {
+		t.Fatalf("paired request for a hosted model: %+v %v; asked %q", result, err, got)
 	}
 }
 
@@ -558,17 +541,19 @@ func TestRemoteProviderStartAndEmbedKeepResolvedPolicyFence(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"data":[{"id":"fixture-model"}]}`))
+		w.Write([]byte(`{"data":[{"id":"fixture-model","type":"llm","state":"loaded"},{"id":"fixture-embed","type":"embeddings","state":"loaded"}]}`))
 	}))
 	defer models.Close()
-	routes := router.New(router.NewHosted("owned", models.URL, router.WireOpenAICompatible, "owned"))
+	// A paired PC's request reaches this PC's own servers alone.
+	routes := router.New(ownServerHost("owned", models.URL))
+	routes.Survey()
 	// The owned inventory endpoint needs no secret. This fixture applier permits
 	// only its empty-header model listing; inference remains policy-refused.
 	routes.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) {
 		return map[string]string{}, nil
 	})
 	var decisions atomic.Int32
-	provider, err := inference.New(inference.Config{Router: routes, Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
+	provider, err := inference.New(inference.Config{Router: routes, LocalHTTP: func(context.Context, *router.Host) (*http.Client, error) { return models.Client(), nil }, Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 		t.Error("denied fixture applied credentials")
 		return nil, "unavailable"
 	}, Decide: func(ctx context.Context, s inference.Subject, action, resource string) (string, error) {
@@ -593,8 +578,8 @@ func TestRemoteProviderStartAndEmbedKeepResolvedPolicyFence(t *testing.T) {
 		chat := iwire.NewChatClient(transport)
 		embed := iwire.NewEmbedderClient(transport)
 		before := decisions.Load()
-		start, startErr := chat.Start(iwire.Request{Model: "fixture-model", Credential: "owned", Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "owned fixture"}}}}})
-		embedded, embedErr := embed.Embed(iwire.EmbedRequest{Model: "fixture-model", Credential: "owned", Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Inputs: []string{"owned fixture"}})
+		start, startErr := chat.Start(iwire.Request{Model: "fixture-model", Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "owned fixture"}}}}})
+		embedded, embedErr := embed.Embed(iwire.EmbedRequest{Model: "fixture-embed", Inputs: []string{"owned fixture"}})
 		if minimum == "" {
 			if startErr != nil || embedErr != nil || start.Outcome == iwire.StartOutcomeAccepted || embedded.Outcome == iwire.EmbedOutcomeCompleted {
 				t.Fatalf("missing resource grant: %+v %v %+v %v", start, startErr, embedded, embedErr)
@@ -612,8 +597,8 @@ func TestRemoteProviderStartAndEmbedKeepResolvedPolicyFence(t *testing.T) {
 	ctx := context.WithValue(inference.WithLeafExecution(context.Background()), incomingRemoteKey{}, call)
 	before := decisions.Load()
 	directSubject := inference.Subject{Account: rights.owner, Program: mapped.Program()}
-	start := provider.Start(ctx, directSubject, iwire.Request{Model: "fixture-model", Credential: "owned", Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "owned fixture"}}}}})
-	embedded := provider.Embed(ctx, directSubject, iwire.EmbedRequest{Model: "fixture-model", Credential: "owned", Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Inputs: []string{"owned fixture"}})
+	start := provider.Start(ctx, directSubject, iwire.Request{Model: "fixture-model", Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "owned fixture"}}}}})
+	embedded := provider.Embed(ctx, directSubject, iwire.EmbedRequest{Model: "fixture-embed", Inputs: []string{"owned fixture"}})
 	if decisions.Load()-before != 2 || start.Outcome != iwire.StartOutcomeUnavailable || embedded.Outcome != iwire.EmbedOutcomeUnavailable {
 		t.Fatalf("resource fence: calls=%d start=%+v embed=%+v", decisions.Load()-before, start, embedded)
 	}
@@ -623,6 +608,14 @@ func TestRemoteProviderStartAndEmbedKeepResolvedPolicyFence(t *testing.T) {
 	if observations.Load() != 2 {
 		t.Fatal("post-ingress resource refusals lost contact observations")
 	}
+}
+
+// ownServerHost is a model server on this PC. A paired PC's
+// request runs on this PC's own servers alone.
+func ownServerHost(name, base string) *router.Host {
+	host := router.LMStudio(base)
+	host.Name = name
+	return host
 }
 
 func TestRemoteAcceptedOperationsKeepTheirOwnStandingAuthority(t *testing.T) {
@@ -658,7 +651,7 @@ func TestRemoteAcceptedOperationsKeepTheirOwnStandingAuthority(t *testing.T) {
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					w.Header().Set("Content-Type", "application/json")
-					w.Write([]byte(`{"data":[{"id":"fixture-model"}]}`))
+					w.Write([]byte(`{"data":[{"id":"fixture-model","type":"llm","state":"loaded"}]}`))
 					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -669,10 +662,11 @@ func TestRemoteAcceptedOperationsKeepTheirOwnStandingAuthority(t *testing.T) {
 			}))
 			defer backend.Close()
 			credentials := &runtimeCredentials{runtimeRights: rights}
-			routes := router.New(router.NewHosted("owned", backend.URL, router.WireOpenAICompatible, ""))
+			routes := router.New(ownServerHost("owned", backend.URL))
+			routes.Survey()
 			var seenMu sync.Mutex
 			seen := map[string]int{}
-			provider, err := inference.New(inference.Config{Router: routes, Decide: rights.decideInference, Standing: func(ctx context.Context, subject inference.Subject, host, credential string) (string, error) {
+			provider, err := inference.New(inference.Config{Router: routes, LocalHTTP: func(context.Context, *router.Host) (*http.Client, error) { return backend.Client(), nil }, Decide: rights.decideInference, Standing: func(ctx context.Context, subject inference.Subject, host, credential string) (string, error) {
 				call, _ := ctx.Value(incomingRemoteKey{}).(incomingRemoteCall)
 				seenMu.Lock()
 				seen[call.minimum]++

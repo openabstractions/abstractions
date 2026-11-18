@@ -29,10 +29,7 @@ func (imageEndpointDescriptor) DescribeService() (string, bool, string) {
 }
 
 func TestLaunchedProviderEndpointIsStableWithinOneRuntimeAndAccount(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	d := providerDeclaration{Name: "lemonade-image", Program: program, Endpoint: "lemonade-image", Transport: transportNative,
 		Arguments: []string{"serve", "--endpoint", providerEndpointToken}, Contracts: []string{inference.ImageContract},
 		Resources: []string{"profile:image"}, Models: []string{"stability/sdxl"}, Activation: wire.ActivationOnDemand.String()}

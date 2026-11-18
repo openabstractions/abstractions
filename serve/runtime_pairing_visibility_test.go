@@ -215,7 +215,7 @@ func TestRemoteLastCallRecordsBeforeUpstreamFailure(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":[{"id":"fixture-model"}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"fixture-model","type":"embeddings","state":"loaded"}]}`))
 			return
 		}
 		close(arrived)
@@ -228,8 +228,10 @@ func TestRemoteLastCallRecordsBeforeUpstreamFailure(t *testing.T) {
 	defer backend.Close()
 	releaseOnce := sync.OnceFunc(func() { close(release) })
 	defer releaseOnce()
-	routes := router.New(router.NewHosted("owned", backend.URL, router.WireOpenAICompatible, ""))
-	provider, err := inference.New(inference.Config{Router: routes, Decide: rights.decideInference, Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
+	// A paired PC's request reaches this PC's own servers alone.
+	routes := router.New(ownServerHost("owned", backend.URL))
+	routes.Survey()
+	provider, err := inference.New(inference.Config{Router: routes, Decide: rights.decideInference, LocalHTTP: func(context.Context, *router.Host) (*http.Client, error) { return backend.Client(), nil }, Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 		t.Error("unexpected credential application")
 		return nil, "unavailable"
 	}})

@@ -85,7 +85,15 @@ func (d *applicationDirectory) turnedOffApplication(ctx context.Context, program
 			off, found = r, true
 		}
 	}
-	if !found {
+	// A provider facet the person turned off holds the file too.
+	facets := map[string]bool{}
+	var facet facetTurnOff
+	for _, f := range all.Facets {
+		if applicationRegistrationPrograms(f.Program, program, f.FileKey, key) {
+			facets[f.Facet], facet = true, f
+		}
+	}
+	if !found && len(facets) == 0 {
 		return "", "", false
 	}
 	if !d.lockRead(ctx) {
@@ -97,9 +105,15 @@ func (d *applicationDirectory) turnedOffApplication(ctx context.Context, program
 		}
 	}
 	_, live := d.v3.files[off.Application]
+	providerOn := d.liveProviderHoldersLocked(program, key, facets)
 	d.mu.RUnlock()
-	if live || len(holders) != 1 {
+	// Silence needs every holder off: no live app, no provider on, and at
+	// most one turned-off app, whose title the answer names.
+	if live && found || providerOn || len(holders) > 1 || len(holders) == 1 && !found {
 		return "", "", false
+	}
+	if !found {
+		off = applicationRemoval{Application: facet.Facet, Title: facet.Facet}
 	}
 	title := off.Title
 	if title == "" {
@@ -110,4 +124,3 @@ func (d *applicationDirectory) turnedOffApplication(ctx context.Context, program
 	}
 	return off.Application, title, true
 }
-

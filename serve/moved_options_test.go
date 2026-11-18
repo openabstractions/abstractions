@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"testing"
 )
@@ -24,8 +25,8 @@ func TestMovedOptionNamesItsPackage(t *testing.T) {
 		var output, diagnostics bytes.Buffer
 		err := modelsHostCommandOn("windows", "models host", append(tc.args, "--endpoint", "unreachable-endpoint"), &output, &diagnostics)
 		movedPackageInstalled = saved
-		var exit *exitError
-		if !errors.As(err, &exit) || exit.code != exitUsage {
+		var exit *oasetup.ExitError
+		if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage {
 			t.Fatalf("%v: %v, want exit 2", tc.args, err)
 		}
 		if got := diagnostics.String(); got != "openabstractions models host: "+tc.want || strings.Count(got, "\n") != 1 {

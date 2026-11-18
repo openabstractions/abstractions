@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"testing"
 
@@ -16,10 +16,7 @@ import (
 // them; the plan carries each edit in the generated codecs' text, which the
 // Panel applies through its own registry client.
 func TestModelsHostPlanWritesNothingAndCarriesTheEdits(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	runtime := &modelHostOperatorFixture{page: registration.Page{Outcome: registration.OutcomePage}, outcome: registration.OutcomeApplied}
 	plan := &modelHostPlan{Steps: []modelHostPlanStep{}}
 	writer, err := newModelHostRegistryWriter(t.Context(), modelHostPlanLegacy{plan}, modelHostPlanTyped{runtime, plan})
@@ -47,7 +44,7 @@ func TestModelsHostPlanWritesNothingAndCarriesTheEdits(t *testing.T) {
 		t.Fatalf("plan step %+v", step)
 	}
 	spec, err := registration.DecodeRegistrationSpec([]byte(step.Spec))
-	if err != nil || len(spec.Providers) != 1 || spec.Providers[0].Name != modelHostName || !samePrograms(spec.Program, program) {
+	if err != nil || len(spec.Providers) != 1 || spec.Providers[0].Name != modelHostName || !oasetup.SamePrograms(spec.Program, program) {
 		t.Fatalf("planned registration %+v %v", spec, err)
 	}
 

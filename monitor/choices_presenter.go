@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"fmt"
@@ -18,10 +20,10 @@ import (
 // operator owns attribution, authority and terminal outcomes (ASK-O9).
 // Application labels have no permission effect and never enter grants.
 type presenterChoiceOperator interface {
-	ListAllChoicesContext(context.Context) ([]askclient.ChoiceRecord, error)
-	ReadChoiceContext(context.Context, string) (askclient.ChoiceRead, error)
-	AnswerChoiceContext(context.Context, string, string) (askclient.ChoiceDecision, error)
-	DismissChoiceContext(context.Context, string) (askclient.ChoiceDecision, error)
+	ListAllChoicesContext(context.Context) ([]asksapi.ChoiceRecord, error)
+	ReadChoiceContext(context.Context, string) (asksapi.ChoiceRead, error)
+	AnswerChoiceContext(context.Context, string, string) (asksapi.ChoiceDecision, error)
+	DismissChoiceContext(context.Context, string) (asksapi.ChoiceDecision, error)
 }
 
 func defaultPresenterChoices(ctx context.Context) (presenterChoiceOperator, error) {
@@ -47,14 +49,14 @@ func (p *questionPresenter) choiceTime() time.Time {
 	return time.Now()
 }
 
-func choicePendingAt(record askclient.ChoiceRecord, now time.Time) bool {
-	return record.State == askclient.ChoiceStatePending && record.Answer == nil &&
+func choicePendingAt(record asksapi.ChoiceRecord, now time.Time) bool {
+	return record.State == asksapi.ChoiceStatePending && record.Answer == nil &&
 		now.UnixMilli() < record.Request.PendingUntilMs && now.UnixMilli() < record.Request.RequestRef.ReplayUntilMs
 }
 
 // Every field exposed by the service is frozen. Display projections and option
 // labels never substitute for the original request or recorded attribution.
-func sameChoiceContent(a, b askclient.ChoiceRecord) bool {
+func sameChoiceContent(a, b asksapi.ChoiceRecord) bool {
 	return a.ID == b.ID && a.Asker == b.Asker && a.AskedMs == b.AskedMs &&
 		a.Request.RequestRef == b.Request.RequestRef && a.Request.Title == b.Request.Title &&
 		a.Request.PendingUntilMs == b.Request.PendingUntilMs && slices.Equal(a.Request.Options, b.Request.Options) &&
@@ -62,7 +64,7 @@ func sameChoiceContent(a, b askclient.ChoiceRecord) bool {
 		a.ProgramDescription == b.ProgramDescription && a.ProgramOriginalName == b.ProgramOriginalName
 }
 
-func cloneChoiceRecord(record askclient.ChoiceRecord) askclient.ChoiceRecord {
+func cloneChoiceRecord(record asksapi.ChoiceRecord) asksapi.ChoiceRecord {
 	record.Request.Options = slices.Clone(record.Request.Options)
 	if record.Answer != nil {
 		answer := *record.Answer
@@ -73,39 +75,44 @@ func cloneChoiceRecord(record askclient.ChoiceRecord) askclient.ChoiceRecord {
 
 type choicePresentResult struct {
 	Outcome         presentOutcome
-	Decision        askclient.ChoiceDecision
+	Decision        asksapi.ChoiceDecision
 	Err             error
 	Unsupported     bool
 	ClosedElsewhere bool
 }
 
-func (p *questionPresenter) readShownChoice(ctx context.Context, shown askclient.ChoiceRecord) (askclient.ChoiceRecord, choicePresentResult) {
+func (p *questionPresenter) readShownChoice(ctx context.Context, shown asksapi.ChoiceRecord) (asksapi.ChoiceRecord, choicePresentResult) {
 	ctx, cancel := context.WithTimeout(ctx, p.callBudget())
 	defer cancel()
+	return p.readChoiceNow(ctx, shown)
+}
+
+// readChoiceNow is readShownChoice within ctx alone.
+func (p *questionPresenter) readChoiceNow(ctx context.Context, shown asksapi.ChoiceRecord) (asksapi.ChoiceRecord, choicePresentResult) {
 	operator, err := p.choiceOperator(ctx)
 	if err != nil {
-		return askclient.ChoiceRecord{}, choicePresentResult{Outcome: presentUnavailable, Err: err}
+		return asksapi.ChoiceRecord{}, choicePresentResult{Outcome: presentUnavailable, Err: err}
 	}
 	read, err := operator.ReadChoiceContext(ctx, shown.ID)
 	if err != nil {
-		return askclient.ChoiceRecord{}, choicePresentResult{Outcome: presentUnavailable, Err: err, Unsupported: ordinaryUnsupported(err)}
+		return asksapi.ChoiceRecord{}, choicePresentResult{Outcome: presentUnavailable, Err: err, Unsupported: ordinaryUnsupported(err)}
 	}
 	if read.Outcome == askclient.OperatorQuestionOutcomeUnknown {
-		return askclient.ChoiceRecord{}, choicePresentResult{Outcome: presentStale, ClosedElsewhere: true}
+		return asksapi.ChoiceRecord{}, choicePresentResult{Outcome: presentStale, ClosedElsewhere: true}
 	}
 	if read.Outcome != askclient.OperatorQuestionOutcomeFound || read.Record == nil {
-		return askclient.ChoiceRecord{}, choicePresentResult{Outcome: presentUnavailable}
+		return asksapi.ChoiceRecord{}, choicePresentResult{Outcome: presentUnavailable}
 	}
 	if !asks.ValidChoiceRecord(*read.Record) {
-		return askclient.ChoiceRecord{}, choicePresentResult{Outcome: presentUnavailable, Err: errors.New("invalid ordinary record")}
+		return asksapi.ChoiceRecord{}, choicePresentResult{Outcome: presentUnavailable, Err: errors.New("invalid ordinary record")}
 	}
 	if !choicePendingAt(*read.Record, p.choiceTime()) || !sameChoiceContent(shown, *read.Record) {
-		return askclient.ChoiceRecord{}, choicePresentResult{Outcome: presentStale, ClosedElsewhere: true}
+		return asksapi.ChoiceRecord{}, choicePresentResult{Outcome: presentStale, ClosedElsewhere: true}
 	}
 	return cloneChoiceRecord(*read.Record), choicePresentResult{Outcome: presentAnswered}
 }
 
-func (p *questionPresenter) presentChoice(ctx context.Context, listed askclient.ChoiceRecord) choicePresentResult {
+func (p *questionPresenter) presentChoice(ctx context.Context, listed asksapi.ChoiceRecord) choicePresentResult {
 	if !p.session.Unlocked() {
 		return choicePresentResult{Outcome: presentDeferred}
 	}
@@ -153,16 +160,72 @@ func (p *questionPresenter) presentChoice(ctx context.Context, listed askclient.
 	if interrupted {
 		return choicePresentResult{Outcome: presentStale, ClosedElsewhere: true}
 	}
-	if option != "" && !slices.ContainsFunc(shown.Request.Options, func(c askclient.ChoiceOption) bool { return c.ID == option }) {
+	if option != "" && !slices.ContainsFunc(shown.Request.Options, func(c asksapi.ChoiceOption) bool { return c.ID == option }) {
 		return choicePresentResult{Outcome: presentStale}
 	}
 	return p.decideChoice(ctx, shown, option, revision)
 }
 
-func (p *questionPresenter) decideChoice(ctx context.Context, shown askclient.ChoiceRecord, option string, revision uint64) choicePresentResult {
-	ctx, cancel := context.WithTimeout(ctx, p.callBudget())
-	defer cancel()
-	if _, checked := p.readShownChoice(ctx, shown); checked.Outcome != presentAnswered {
+// decideChoice sends the person's choice within ctx alone: the person's
+// answer has no time limit of the presenter's. A call that was cut off, or
+// a runtime that could not read or write its book, waits for the runtime
+// and reads the choice again; a choice the runtime recorded while its reply
+// was lost ends as answered.
+func (p *questionPresenter) decideChoice(ctx context.Context, shown asksapi.ChoiceRecord, option string, revision uint64) choicePresentResult {
+	sent := false
+	return retryAnswerCall(ctx, p.session, shown.ID, func() (choicePresentResult, bool, error) {
+		if sent {
+			if recorded, ok := p.recordedChoice(ctx, shown, option); ok {
+				return recorded, false, nil
+			}
+		}
+		result := p.decideChoiceOnce(ctx, shown, option, revision)
+		sent = sent || result.Outcome == presentAnswered
+		return result, choiceRetries(result), result.Err
+	})
+}
+
+// choiceRetries reports a choice that ended on a call the runtime did not
+// answer: the read or the answer was cut off, or the runtime could not read
+// or write its book.
+func choiceRetries(result choicePresentResult) bool {
+	switch result.Outcome {
+	case presentUnavailable:
+		return result.Err == nil || callCutOff(result.Err)
+	case presentAnswered:
+		if result.Err != nil {
+			return callCutOff(result.Err)
+		}
+		return result.Decision.Outcome == asksapi.ChoiceDecisionOutcomeUnavailable
+	}
+	return false
+}
+
+// recordedChoice reports the person's option already on record for shown,
+// as when an earlier attempt's reply was lost.
+func (p *questionPresenter) recordedChoice(ctx context.Context, shown asksapi.ChoiceRecord, option string) (choicePresentResult, bool) {
+	operator, err := p.choiceOperator(ctx)
+	if err != nil {
+		return choicePresentResult{}, false
+	}
+	read, err := operator.ReadChoiceContext(ctx, shown.ID)
+	if err != nil || read.Outcome != askclient.OperatorQuestionOutcomeFound || read.Record == nil || !sameChoiceContent(shown, *read.Record) {
+		return choicePresentResult{}, false
+	}
+	outcome := asksapi.ChoiceDecisionOutcomeAnswered
+	switch {
+	case option == "" && read.Record.State == asksapi.ChoiceStateDismissed:
+		outcome = asksapi.ChoiceDecisionOutcomeDismissed
+	case option == "" || read.Record.State != asksapi.ChoiceStateAnswered || read.Record.Answer == nil || read.Record.Answer.Option != option:
+		return choicePresentResult{}, false
+	}
+	record := cloneChoiceRecord(*read.Record)
+	return choicePresentResult{Outcome: presentAnswered, Decision: asksapi.ChoiceDecision{Outcome: outcome, Record: &record}}, true
+}
+
+// decideChoiceOnce makes one attempt at sending the person's choice.
+func (p *questionPresenter) decideChoiceOnce(ctx context.Context, shown asksapi.ChoiceRecord, option string, revision uint64) choicePresentResult {
+	if _, checked := p.readChoiceNow(ctx, shown); checked.Outcome != presentAnswered {
 		return checked
 	}
 	operator, err := p.choiceOperator(ctx)
@@ -175,7 +238,7 @@ func (p *questionPresenter) decideChoice(ctx context.Context, shown askclient.Ch
 	if !choicePendingAt(shown, p.choiceTime()) {
 		return choicePresentResult{Outcome: presentStale}
 	}
-	var decision askclient.ChoiceDecision
+	var decision asksapi.ChoiceDecision
 	if option == "" {
 		decision, err = operator.DismissChoiceContext(ctx, shown.ID)
 	} else {
@@ -199,7 +262,7 @@ func (p *questionPresenter) choiceFeed(ctx context.Context) (occurrenceFeed, boo
 // watchChoice reports true once the shown choice is no longer pending as
 // shown: at its pending deadline, or on a change to it that the re-read
 // confirms. Without a feed it closes at the deadline only.
-func (p *questionPresenter) watchChoice(ctx context.Context, feed occurrenceFeed, watched bool, shown askclient.ChoiceRecord) bool {
+func (p *questionPresenter) watchChoice(ctx context.Context, feed occurrenceFeed, watched bool, shown asksapi.ChoiceRecord) bool {
 	deadline, stop := context.WithTimeout(ctx, max(time.Duration(shown.Request.PendingUntilMs-p.choiceTime().UnixMilli())*time.Millisecond, 0))
 	defer stop()
 	for {
@@ -217,7 +280,7 @@ func (p *questionPresenter) watchChoice(ctx context.Context, feed occurrenceFeed
 	}
 }
 
-func trayChoiceView(record askclient.ChoiceRecord, names *programTitler) trayQuestionPresentation {
+func trayChoiceView(record asksapi.ChoiceRecord, names *programTitler) trayQuestionPresentation {
 	publisher := trayPublisher{Trusted: record.PublisherTrusted, Subject: record.Publisher,
 		Description: record.ProgramDescription, OriginalName: record.ProgramOriginalName, Names: names, Prompt: true}
 	// Architect popup ruling 2026-11-10, row 19: the app's own question as
@@ -245,11 +308,11 @@ func trayChoiceView(record askclient.ChoiceRecord, names *programTitler) trayQue
 
 // Separate typed listing keeps old operators and permission record shapes
 // compatible. Only an explicit unknown_method means unsupported ordinary UI.
-func listPresenterChoices(ctx context.Context, operator presenterChoiceOperator) ([]askclient.ChoiceRecord, error) {
+func listPresenterChoices(ctx context.Context, operator presenterChoiceOperator) ([]asksapi.ChoiceRecord, error) {
 	return presenterList(operator.ListAllChoicesContext(ctx))
 }
 
-func pollChoices(ctx context.Context, p *questionPresenter, announcer *trayAnnouncer) ([]askclient.ChoiceRecord, error) {
+func pollChoices(ctx context.Context, p *questionPresenter, announcer *trayAnnouncer) ([]asksapi.ChoiceRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, trayCallBudget)
 	defer cancel()
 	operator, err := p.choiceOperator(ctx)
@@ -263,7 +326,7 @@ func pollChoices(ctx context.Context, p *questionPresenter, announcer *trayAnnou
 	if announcer.choicesSeen == nil {
 		announcer.choicesSeen = map[string]bool{}
 	}
-	var fresh []askclient.ChoiceRecord
+	var fresh []asksapi.ChoiceRecord
 	for _, record := range records {
 		if !choicePendingAt(record, p.choiceTime()) || announcer.choicesSeen[record.ID] {
 			continue

@@ -9,9 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
@@ -25,12 +26,6 @@ import (
 
 // AgentParty selects an integration image. It conveys no enrollment or rights.
 type AgentParty string
-
-const (
-	AgentCodex    AgentParty = "codex"
-	AgentClaude   AgentParty = "claude"
-	AgentOpenCode AgentParty = "opencode"
-)
 
 // AgentImage retains a newly created integration image for this Setup lifetime.
 // Close releases the hold; it leaves the image for the enrolled application.
@@ -56,12 +51,28 @@ func agentHelperSource(ctx context.Context, party AgentParty) (*AgentImage, erro
 	return HoldInstalledAgentImage(ctx, party)
 }
 
+// invalidAgentImageParty reports a party whose integration catalogue entry
+// names no helper image on this platform.
 func invalidAgentImageParty(party AgentParty) bool {
-	if party != AgentCodex && party != AgentClaude && party != AgentOpenCode {
-		return true
-	}
-	return false
+	return integrations.HelperOf(string(party)) == ""
 }
+
+// installedOrCopiedAgentImage holds the helper an administrator installed.
+// Without one, Windows answers the missing helper and writes no per-account
+// copy; macOS and Linux return neither image nor error, and the caller copies.
+func installedOrCopiedAgentImage(ctx context.Context, goos string, party AgentParty) (*AgentImage, error) {
+	installed, err := holdInstalledAgentImage(ctx, party)
+	if err == nil {
+		return installed, nil
+	}
+	if !errors.Is(err, ErrNoInstalledAgentImage) || goos == "windows" {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// holdInstalledAgentImage is HoldInstalledAgentImage; a test stands in for it.
+var holdInstalledAgentImage = HoldInstalledAgentImage
 
 // PrepareAgentImage copies only the helper party's integration installed. It
 // performs no registration, vendor command, runtime activation or enrollment.
@@ -76,12 +87,8 @@ func PrepareAgentImage(ctx context.Context, party AgentParty) (*AgentImage, erro
 	if home.Isolated {
 		return nil, errors.New("agent integration requires the installed runtime")
 	}
-	// The helper an administrator installed is the image; Setup copies
-	// nothing into its private folder.
-	if installed, err := HoldInstalledAgentImage(ctx, party); err == nil {
-		return installed, nil
-	} else if !errors.Is(err, ErrNoInstalledAgentImage) {
-		return nil, err
+	if installed, err := installedOrCopiedAgentImage(ctx, runtime.GOOS, party); installed != nil || err != nil {
+		return installed, err
 	}
 	source, err := agentHelperSource(ctx, party)
 	if err != nil {
@@ -101,7 +108,7 @@ func copyAgentImage(ctx context.Context, source, root string, party AgentParty) 
 	return copyAgentImageNamed(ctx, source, root, party, agentImageName(party))
 }
 func copyAgentImageNamed(ctx context.Context, source, root string, party AgentParty, name string) (*AgentImage, error) {
-	if party != AgentCodex && party != AgentClaude && party != AgentOpenCode {
+	if invalidAgentImageParty(party) {
 		return nil, errors.New("unknown agent integration")
 	}
 	directory, err := programfiles.HoldDirectory(root)
@@ -147,7 +154,7 @@ func copyAgentImageNamed(ctx context.Context, source, root string, party AgentPa
 	// An unfinished copy is removed while its name still names it.
 	discard := func(err error) (*AgentImage, error) {
 		if removeErr := deleteAgentImagePinned(context.WithoutCancel(ctx), path, outputID); removeErr != nil {
-			log.Printf("setup: unfinished %s integration copy kept: %v", party, removeErr)
+			slog.Warn("unfinished {app} integration copy kept: {cause}", "component", "setup", "app", party, "cause", removeErr)
 		}
 		return fail(err)
 	}
@@ -179,7 +186,7 @@ func copyAgentImageNamed(ctx context.Context, source, root string, party AgentPa
 		return bad(err)
 	}
 	copyAgentSignature(source, path)
-	writeAgentManifest(root, party)
+	writeAgentManifest(source, root, party)
 	return result, nil
 }
 
@@ -216,7 +223,7 @@ func copyAgentSignature(source, path string) {
 		raw, err := cas.ReadLimit(from, f.limit)
 		if raw == nil && err == nil || errors.Is(err, os.ErrNotExist) {
 			if err := os.Remove(path + f.leaf); err != nil && !errors.Is(err, os.ErrNotExist) {
-				log.Printf("setup: the helper copy %s keeps a stale %s: %v", path, f.leaf, err)
+				slog.Warn("the helper copy {path} keeps a stale {leaf}: {cause}", "component", "setup", "path", path, "leaf", f.leaf, "cause", err)
 			}
 			continue
 		}
@@ -224,20 +231,25 @@ func copyAgentSignature(source, path string) {
 			err = cas.ReplaceLimit(path+f.leaf, f.limit, raw)
 		}
 		if err != nil {
-			log.Printf("setup: the helper copy %s has no %s beside it: %v", path, f.leaf, err)
+			slog.Warn("the helper copy {path} has no {leaf} beside it: {cause}", "component", "setup", "path", path, "leaf", f.leaf, "cause", err)
 		}
 	}
 }
 
-// writeAgentManifest puts the integration's shipped manifest beside its
-// helper images. The helper reads its
-// label from it; the label grants nothing. A failed write leaves the prior
-// manifest, or none, with one log line.
-func writeAgentManifest(root string, party AgentParty) {
-	raw, ok := integrations.Manifest(string(party))
+// writeAgentManifest puts the manifest that the integration's package placed
+// beside the installed helper at source beside the helper copy in root. The
+// helper reads its label from it; the label grants nothing. A manifest that
+// does not read, or a failed write, leaves the prior manifest, or none, with
+// one log line.
+func writeAgentManifest(source, root string, party AgentParty) {
 	base := integrations.HelperOf(string(party))
-	if !ok || base == "" {
-		log.Printf("setup: %s has no shipped manifest", party)
+	if base == "" {
+		slog.Info("{app} is not in the integration catalogue", "component", "setup", "app", party)
+		return
+	}
+	raw, err := integrations.InstalledManifest(source)
+	if err != nil {
+		slog.Warn("{app} has no readable manifest beside its installed helper: {cause}", "component", "setup", "app", party, "cause", err)
 		return
 	}
 	target := filepath.Join(root, integrations.ManifestFile(base))
@@ -246,7 +258,7 @@ func writeAgentManifest(root string, party AgentParty) {
 	}
 	// cas stages a fresh file and renames it over the name, following no link.
 	if err := cas.ReplaceLimit(target, agentManifestLimit, raw); err != nil {
-		log.Printf("setup: %s manifest not written: %v", party, err)
+		slog.Warn("{app} manifest not written: {cause}", "component", "setup", "app", party, "cause", err)
 	}
 }
 

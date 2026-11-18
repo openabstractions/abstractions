@@ -20,6 +20,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 // packageProgram is the one program file of a package enginePackageFixture
@@ -105,7 +106,7 @@ func TestAProgramInAnEnginePackageFolderIsRefusedOnAPersonsRuntime(t *testing.T)
 		{"an interpreter running the package's program", directDeclaration("interpreted-program", fakeInterpreter(t), "-u", program)},
 		{"the package's program through a link", directDeclaration("linked-program", linked)},
 	} {
-		change := declareOn(t, options.endpoint, c.d)
+		change := declareOnRuntime(t, options, c.d)
 		if change.Outcome != wire.DeclarationEditOutcomeForbidden || change.Reason != enginePackageByPathReason {
 			t.Errorf("Declare of %s: %s %q, want forbidden %q", c.name, change.Outcome, change.Reason, enginePackageByPathReason)
 		}
@@ -117,7 +118,7 @@ func TestAProgramInAnEnginePackageFolderIsRefusedOnAPersonsRuntime(t *testing.T)
 		// A device spelling launches the same file; the check opens no
 		// device path and refuses it.
 		device := directDeclaration("device-program", `\\.\`+program)
-		if change := declareOn(t, options.endpoint, device); change.Outcome != wire.DeclarationEditOutcomeForbidden || change.Reason != enginePackageByPathReason {
+		if change := declareOnRuntime(t, options, device); change.Outcome != wire.DeclarationEditOutcomeForbidden || change.Reason != enginePackageByPathReason {
 			t.Errorf("Declare of the package's program by its device path: %s %q, want forbidden %q", change.Outcome, change.Reason, enginePackageByPathReason)
 		}
 	}
@@ -125,7 +126,7 @@ func TestAProgramInAnEnginePackageFolderIsRefusedOnAPersonsRuntime(t *testing.T)
 	if state == nil || state.Readiness != wire.DeclarationReadinessRefused || state.Why != enginePackageByPathReason {
 		t.Fatalf("the direct declaration in the state folder reads %+v, want refused %q", state, enginePackageByPathReason)
 	}
-	change := declareOn(t, options.endpoint, directDeclaration("outside-program", outside))
+	change := declareOnRuntime(t, options, directDeclaration("outside-program", outside))
 	if change.Outcome != wire.DeclarationEditOutcomeApplied {
 		t.Fatalf("Declare of a program in no package folder: %s %q", change.Outcome, change.Reason)
 	}
@@ -371,11 +372,11 @@ func TestEngineCheckRuntimeOpensNothingOfThePersons(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gateway, err := operator.Gateway(ctx)
+			gateway, err := operator.WithContext(ctx).Gateway()
 			if err != nil {
 				t.Fatal(err)
 			}
-			ollama, err := operator.Ollama(ctx)
+			ollama, err := operator.WithContext(ctx).Ollama()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -384,7 +385,7 @@ func TestEngineCheckRuntimeOpensNothingOfThePersons(t *testing.T) {
 					t.Errorf("the gateway reads %s and the standard port %s, want unavailable", gateway.Outcome, ollama.Outcome)
 				}
 				// The setting has no window to apply to; it opens nothing.
-				change, err := operator.SetGateway(ctx, gateway.Revision, true, "127.0.0.1:41234")
+				change, err := operator.WithContext(ctx).SetGateway(gateway.Revision, true, "127.0.0.1:41234")
 				if err != nil || change.Outcome != iwire.EditOutcomeUnavailable {
 					t.Errorf("SetGateway: %+v %v, want unavailable", change, err)
 				}
@@ -445,5 +446,17 @@ func TestEngineCheckRuntimesLauncherIsItsOneEditor(t *testing.T) {
 	}
 	if got := read(); got != "found" {
 		t.Fatalf("the launcher's grant reads %s", got)
+	}
+}
+
+// A check started from a shell inside a packaged app says where to run it
+// instead; other scratch faults keep their own words.
+func TestEngineCheckInAPackagedShellSaysWhereToRunIt(t *testing.T) {
+	packaged := scratchFault(&layout.Refusal{Reason: layout.VirtualizedProfile, Detail: "a packaged app's view"})
+	if !strings.Contains(packaged.Error(), "Open Command Prompt or PowerShell from the Start menu") {
+		t.Fatalf("the packaged shell's error: %v", packaged)
+	}
+	if other := scratchFault(errors.New("disk full")); strings.Contains(other.Error(), "Start menu") {
+		t.Fatalf("another fault names the remedy: %v", other)
 	}
 }

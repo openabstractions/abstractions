@@ -71,6 +71,7 @@ def main():
     config.read(template)
     settings = dict(config['Service'])
     expected = {'Type':'exec', 'Restart':'on-failure', 'RestartSec':'2s',
+                'SuccessExitStatus':'7', 'RestartForceExitStatus':'7',
                 'TimeoutStopSec':'10s', 'KillMode':'control-group', 'SendSIGKILL':'yes'}
     if {k:v for k,v in settings.items() if k != 'ExecStart'} != expected:
         raise RuntimeError('unit template changed; review lifecycle settings')

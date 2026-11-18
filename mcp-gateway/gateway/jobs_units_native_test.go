@@ -65,11 +65,11 @@ func TestAPIReadReachesAccountUnitsUnderInventoryRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := jobs.WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted, err := jobs.Submit(ctx, jobwire.Submission{Identity: jobwire.RequestIdentity{Key: "units-read", HistoryEpoch: window.HistoryEpoch}, Kind: "inference", Spec: []byte(`{}`), RequiredGuarantees: []string{}, Label: "one job"})
+	accepted, err := jobs.WithContext(ctx).Submit(jobwire.Submission{Identity: jobwire.RequestIdentity{Key: "units-read", HistoryEpoch: window.HistoryEpoch}, Kind: "inference", Spec: []byte(`{}`), RequiredGuarantees: []string{}, Label: "one job"})
 	if err != nil || accepted.Receipt == nil {
 		t.Fatal(accepted, err)
 	}

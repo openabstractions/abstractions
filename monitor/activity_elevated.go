@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -77,6 +77,8 @@ func (p *servicePanel) activityElevated(w http.ResponseWriter, r *http.Request) 
 				out.Events = append(out.Events, event)
 			} else if event, ok := hostRetirementActivityLine(record, names); ok {
 				out.Events = append(out.Events, event)
+			} else if event, ok := registrationRefusedActivityLine(record, names); ok {
+				out.Events = append(out.Events, event)
 			} else if event, ok := hostBindingMismatchActivityLine(record, names); ok {
 				out.Events = append(out.Events, event)
 			} else if event, ok := rightsStateActivityLine(record); ok {
@@ -114,6 +116,30 @@ func (p *servicePanel) activityElevated(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	panelJSON(w, out)
+}
+
+// registrationRefusedEvent is the runtime's record of a registration
+// refused for its name (serve application_v3_registration.go). Its line
+// reads as an installer's refused registration does.
+const registrationRefusedEvent = "application.registration.refused"
+
+func registrationRefusedActivityLine(record logwire.Record, names *programTitler) (activityEvent, bool) {
+	program, cause := record.Attrs["program"], record.Attrs["cause"]
+	if record.Attrs["oa_event"] != registrationRefusedEvent || !rightsText(program, 4096) || !rightsText(cause, 512) {
+		return activityEvent{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil {
+		return activityEvent{}, false
+	}
+	// The row names the program by its own name. The name the registration
+	// claimed is the program's words, and reads only as quoted text.
+	what := "Its installer asked to connect it"
+	if claimed := record.Attrs["title"]; claimed != "" && rightsText(claimed, 256) {
+		what += " as \u201c" + claimed + "\u201d"
+	}
+	return activityEvent{At: at.UnixMilli(), App: names.name(program), Program: program,
+		What: what, Result: "Couldn't connect: " + cause}, true
 }
 
 type activityRebuild struct {
@@ -344,7 +370,7 @@ func (c *appChangeLister) command(app, instance, name string) (appmodel.CommandS
 			}
 		}
 		if err != nil {
-			log.Printf("activity: the commands of %s are unreadable; its changes show command names: %v", app, err)
+			slog.Warn("the commands of {app} are unreadable; its changes show command names: {cause}", "component", "activity", "app", app, "cause", err)
 		}
 	}
 	spec, ok := listing[name]

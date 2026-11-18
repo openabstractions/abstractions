@@ -1,31 +1,26 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	cas "github.com/openabstractions/abstraction-cas/go"
 	facade "github.com/openabstractions/abstraction-facade/go"
-	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	iclient "github.com/openabstractions/abstraction-inference/go/client"
-	model "github.com/openabstractions/abstraction-model/go/client"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	model "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -34,131 +29,6 @@ import (
 // --setup mode runs Setup's Step with the effects below, each an existing
 // owner: catalog@1 Fit, Applications, the coding-model controller, the
 // ModelHost Setup operations, selection-operator@2 and notification@1.
-
-// chatPolicy is the account default selection policy the step writes.
-const chatPolicy = "chat"
-const accountChatPolicy = "oa-chat-default"
-
-const titlePolicy = "title"
-
-// Fit supplies the resource book's free amount and curated per-model Need.
-// Running models are already charged by that book; no weights are added twice.
-func stepTitleFamily(main string, offers []routerclient.Offer, models []libraryModel, chat, code model.FitResult) string {
-	if chat.Outcome != model.FitOutcomeFitted || code.Outcome != model.FitOutcomeFitted || chat.PoolBytes < 0 || code.PoolBytes < 0 {
-		return ""
-	}
-	free := min(chat.PoolBytes, code.PoolBytes)
-	needs := map[string]int64{}
-	for _, entry := range chat.Entries {
-		if entry.Machine == "" && entry.NeedBytes > 0 {
-			needs[entry.Family] = entry.NeedBytes
-		}
-	}
-	var mainNeed int64
-	for _, entry := range code.Entries {
-		if entry.Family == main && entry.Machine == "" {
-			mainNeed = entry.NeedBytes
-		}
-	}
-	byFamily := map[string]libraryModel{}
-	for _, m := range models {
-		byFamily[m.Key] = m
-	}
-	primary, found := byFamily[main]
-	if !found || mainNeed <= 0 {
-		return ""
-	}
-	if !primary.Running {
-		if mainNeed > free {
-			return ""
-		}
-		free -= mainNeed
-	}
-	chosen, smallest := "", int64(0)
-	for _, offer := range offers {
-		if offer.Family == main || offer.Context < 4096 || len(offer.Servers) == 0 ||
-			(offer.ContextSource != routerclient.ContextSourceEffective && offer.ContextSource != routerclient.ContextSourceMaximum) {
-			continue
-		}
-		m, ok := byFamily[offer.Family]
-		need := needs[offer.Family]
-		if !ok || !m.Ready || m.Size <= 0 || need <= 0 || !m.Running && need > free {
-			continue
-		}
-		if chosen == "" || need < smallest || need == smallest && offer.Family < chosen {
-			chosen, smallest = offer.Family, need
-		}
-	}
-	return chosen
-}
-
-var stepReadTitleFamily = func(ctx context.Context, main string) (string, error) {
-	router, err := panelMachine().ResolveRouter(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-	if err != nil {
-		return "", err
-	}
-	offers, err := router.OfferContext(ctx, routerclient.OfferRequest{Profile: "chat", Placement: routerclient.PlacementLocal, Fresh: true})
-	if err != nil {
-		return "", err
-	}
-	catalog, err := router.ModelsContext(ctx, true)
-	if err != nil {
-		return "", err
-	}
-	files, err := readLibraryFiles(ctx)
-	if err != nil {
-		return "", err
-	}
-	fit, err := panelMachine().ResolveModelCatalog(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-	if err != nil {
-		return "", err
-	}
-	chat, err := fit.FitContext(ctx, model.CatalogUseChat)
-	if err != nil {
-		return "", err
-	}
-	code, err := fit.FitContext(ctx, model.CatalogUseCode)
-	if err != nil {
-		return "", err
-	}
-	models, _ := projectLibrary(catalog, files)
-	return stepTitleFamily(main, offers.Offers, models, chat, code), nil
-}
-
-func stepRefreshTitle(ctx context.Context, main string) error {
-	operator, err := panelMachine().ResolveInferenceSelectionOperatorV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-	if err != nil {
-		return err
-	}
-	read, err := operator.ReadAccountDefault(ctx, titlePolicy)
-	if err != nil {
-		return err
-	}
-	return stepWriteTitle(ctx, main, read, operator.PutAccountDefault)
-}
-
-func stepWriteTitle(ctx context.Context, main string, read iclient.SelectionReadV2, put func(context.Context, string, iclient.SelectionPolicyV2) (iclient.SelectionChange, error)) error {
-	// A found policy is the account's choice. Setup has no creator witness
-	// permitting an automatic replacement of it.
-	if read.Outcome == iwire.SelectionReadOutcomeFound {
-		return nil
-	}
-	if read.Outcome != iwire.SelectionReadOutcomeUnknown {
-		return fmt.Errorf("the title preference cannot be read: %s", read.Outcome)
-	}
-	family, err := stepReadTitleFamily(ctx, main)
-	if err != nil || family == "" {
-		return err
-	}
-	change, err := put(ctx, read.Revision, iclient.SelectionPolicyV2{Name: titlePolicy, Candidates: []iclient.SelectionCandidateV2{{Model: family, Placement: iwire.CandidatePlacementLocal}}})
-	if err != nil {
-		return err
-	}
-	if change.Outcome != iwire.EditOutcomeApplied && change.Outcome != iwire.EditOutcomeConflict {
-		return fmt.Errorf("the title preference was not written: %s %s", change.Outcome, change.Reason)
-	}
-	return nil
-}
 
 func (p *servicePanel) setupStep(ctx context.Context, ask func(context.Context, setup.StepQuestion) (bool, error), requester *setup.StepRequester) (setup.SetupStep, error) {
 	account := requester != nil
@@ -176,21 +46,17 @@ func (p *servicePanel) setupStep(ctx context.Context, ask func(context.Context, 
 	if err != nil {
 		return setup.SetupStep{}, err
 	}
-	// An app's RequestSetup("image") brings the picture engine this computer
+	// An app's RequestSetup("image") brings the picture engine this PC
 	// fits. The person's own run uses a picture engine already installed;
 	// without one it sets up chat alone.
 	var pictures *setup.StepPictures
-	policy := chatPolicy
-	if account {
-		policy = accountChatPolicy
-	}
 	// The installed-record backfill runs the provider's setup-info. The
 	// installer's Finish and the sign-in give the step no end, so the
 	// backfill runs beside the step and never holds it.
 	if !account {
 		go func() {
 			if err := setupReconcileProviderRecords(ctx); err != nil {
-				log.Printf("setup step: %v", err)
+				slog.Warn("setup step failed", "component", "setup step", "cause", err)
 			}
 		}()
 	}
@@ -201,7 +67,7 @@ func (p *servicePanel) setupStep(ctx context.Context, ask func(context.Context, 
 		pictures, err = p.stepRequestedPictures(ctx)
 	}
 	if err != nil {
-		log.Printf("setup step: pictures are not offered: %v", err)
+		slog.Warn("pictures are not offered: {cause}", "component", "setup step", "cause", err)
 		pictures = nil
 		// An app that asked for pictures hears that the provider was
 		// late, never that no engine is installed.
@@ -239,36 +105,10 @@ func (p *servicePanel) setupStep(ctx context.Context, ask func(context.Context, 
 		Named: func(ctx context.Context, state setup.StepState) (bool, error) {
 			return p.stepNamed(ctx, controller, state)
 		},
-		Selected: func(ctx context.Context, family string) (bool, error) {
-			_, read, err := stepAccountDefault(ctx, policy)
-			if err != nil {
-				return false, err
-			}
-			return stepSelects(read, family), nil
-		},
-		Select: func(ctx context.Context, family string) error {
-			operator, read, err := stepAccountDefault(ctx, policy)
-			if err != nil {
-				return err
-			}
-			next := stepChatPolicy(read, family)
-			if account {
-				next = localFirstPolicy(policy, read, family)
-			}
-			change, err := operator.PutAccountDefault(ctx, read.Revision, next)
-			if err != nil {
-				return err
-			}
-			if change.Outcome != iwire.EditOutcomeApplied {
-				return fmt.Errorf("the chat default was not written: %s %s", change.Outcome, change.Reason)
-			}
-			if !account {
-				if err := stepRefreshTitle(ctx, family); err != nil {
-					log.Printf("setup title preference: %v", err)
-				}
-			}
-			return nil
-		},
+		// A hosted model is the one apps get: the runtime picks it for a
+		// request without a model, and Setup writes no default.
+		Selected: func(context.Context, string) (bool, error) { return true, nil },
+		Select:   func(context.Context, string) error { return nil },
 	}}, nil
 }
 
@@ -278,24 +118,8 @@ func (p *servicePanel) stepRecordedProgram(context.Context, string) string {
 	return ""
 }
 
-// trustedInstalledManifest is the one trust rule for a Setup package's
-// manifest record (installedApplicationManifest), which any process of this
-// account can write: the manifest lies inside the folder the package installs
-// name into (folder, setupAppFolder), or names the program Setup's own
-// receipt-checked install record gives name (recorded,
-// Journal.RecordedProgram). Apps' waiting rows (application_pending.go) use
-// it.
-func trustedInstalledManifest(name, manifest string, descriptor fwire.ApplicationDescriptor, folder, recorded func(string) string) bool {
-	root := folder(name)
-	if root != "" && filepath.IsAbs(manifest) && identity.Inside(manifest, root) {
-		return true
-	}
-	program := recorded(name)
-	return program != "" && descriptor.Program != "" && identity.SameSubjectProgram(descriptor.Program, program)
-}
-
 // stepFit reads catalog@1 Fit for use and keeps its pick: the first entry
-// this computer serves or fits.
+// this PC serves or fits.
 func stepFit(ctx context.Context, use string) (setup.StepFit, error) {
 	catalog, err := panelMachine().ResolveModelCatalog(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -305,7 +129,7 @@ func stepFit(ctx context.Context, use string) (setup.StepFit, error) {
 	if use != setup.UseCode {
 		return setup.StepFit{}, fmt.Errorf("the setup step has no use %q", use)
 	}
-	result, err := catalog.FitContext(ctx, word)
+	result, err := catalog.WithContext(ctx).Fit(word)
 	if err != nil {
 		return setup.StepFit{}, fmt.Errorf("%w: %v", errStepFit, err)
 	}
@@ -318,14 +142,14 @@ func stepFitOf(result model.FitResult) (setup.StepFit, error) {
 	}
 	// The catalogue marks the pick and the smallest local need
 	// (FitResult.pick, smallest): an entry a paired machine serves is
-	// neither, and its need says nothing about this computer.
+	// neither, and its need says nothing about this PC.
 	fit := setup.StepFit{PoolBytes: result.PoolBytes}
 	if e, ok := fitEntryAt(result, result.Smallest); ok {
 		fit.SmallestTitle, fit.SmallestNeed = e.Title, e.NeedBytes
 	} else if slices.ContainsFunc(result.Entries, func(e model.FitEntry) bool { return e.Machine == "" }) {
 		// A catalogue older than FitResult.smallest marks no pick; the step
 		// reads that as nothing fitting, and says so once in the log.
-		log.Printf("setup step: the model catalogue marked no smallest local entry among %d; it may predate FitResult.pick", len(result.Entries))
+		slog.Info("the model catalogue marked no smallest local entry among {entries}; it may predate FitResult.pick", "component", "setup step", "entries", len(result.Entries))
 	}
 	if e, ok := fitEntryAt(result, result.Pick); ok {
 		fit.Pick = &setup.StepPick{Title: e.Title, Family: e.Family, Machine: e.Machine, Served: e.Availability == model.AvailabilityServed,
@@ -355,119 +179,67 @@ func stepNotify(ctx context.Context, n setup.StepNotice) error {
 	now := time.Now()
 	until := now.Add(24 * time.Hour).UnixMilli()
 	key := "oa-setup-" + n.Tag + "-" + strconv.FormatInt(now.UnixNano(), 36) + "-" + strconv.FormatUint(stepNoticeSerial.Add(1), 36)
-	q := askclient.NotificationRequest{RequestRef: askclient.RequestRef{Key: key, ReplayUntilMs: until}, Title: n.Title, Body: n.Body,
-		Tag: n.Tag, Delivery: askclient.NotificationDeliveryNow, ExpiresMs: until, Actions: []askclient.NotificationAction{}, OperationID: n.Operation}
-	posted, err := notifications.PostContext(ctx, q)
+	q := asksapi.NotificationRequest{RequestRef: asksapi.RequestRef{Key: key, ReplayUntilMs: until}, Title: n.Title, Body: n.Body,
+		Tag: n.Tag, Delivery: asksapi.NotificationDeliveryNow, ExpiresMs: until, Actions: []asksapi.NotificationAction{}, OperationID: n.Operation}
+	posted, err := notifications.WithContext(ctx).Post(q)
 	if err != nil {
 		return err
 	}
 	switch posted.Outcome {
-	case askclient.NotificationOutcomePosted, askclient.NotificationOutcomeScheduled:
+	case asksapi.NotificationOutcomePosted, asksapi.NotificationOutcomeScheduled:
 		return nil
 	}
 	return fmt.Errorf("the notice was not posted: %s", posted.Outcome)
 }
 
-func stepChatDefault(ctx context.Context) (*iclient.SelectionOperatorV2, iclient.SelectionReadV2, error) {
-	return stepAccountDefault(ctx, chatPolicy)
-}
-
-func stepAccountDefault(ctx context.Context, policy string) (*iclient.SelectionOperatorV2, iclient.SelectionReadV2, error) {
+func stepAccountDefault(ctx context.Context, policy string) (*iwire.SelectionOperatorV2Client, iwire.SelectionReadV2, error) {
 	operator, err := panelMachine().ResolveInferenceSelectionOperatorV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
-		return nil, iclient.SelectionReadV2{}, err
+		return nil, iwire.SelectionReadV2{}, err
 	}
-	read, err := operator.ReadAccountDefault(ctx, policy)
+	read, err := operator.WithContext(ctx).ReadAccountDefault(policy)
 	if err != nil {
-		return nil, iclient.SelectionReadV2{}, err
+		return nil, iwire.SelectionReadV2{}, err
 	}
 	if read.Outcome != iwire.SelectionReadOutcomeFound && read.Outcome != iwire.SelectionReadOutcomeUnknown {
-		return nil, iclient.SelectionReadV2{}, fmt.Errorf("the account default cannot be read: %s", read.Outcome)
+		return nil, iwire.SelectionReadV2{}, fmt.Errorf("the account default cannot be read: %s", read.Outcome)
 	}
 	return operator, read, nil
-}
-
-// stepSelects reports whether the read policy puts family on this
-// computer first.
-func stepSelects(read iclient.SelectionReadV2, family string) bool {
-	return read.Outcome == iwire.SelectionReadOutcomeFound && read.Policy != nil && len(read.Policy.Candidates) > 0 &&
-		read.Policy.Candidates[0].Model == family && read.Policy.Candidates[0].Placement == iwire.CandidatePlacementLocal
-}
-
-// stepChatPolicy puts family on this computer first and keeps the person's
-// other candidates after it, up to the policy's eight.
-func stepChatPolicy(read iclient.SelectionReadV2, family string) iclient.SelectionPolicyV2 {
-	return localFirstPolicy(chatPolicy, read, family)
 }
 
 // imagePolicy is the account default selection policy read by picture apps
 // and written by the Models page's Use for pictures action.
 const imagePolicy = "oa-image-default"
 
-// setupImageDefault makes model on this computer the first candidate of the
-// account's picture policy, keeping the person's other candidates after it.
-// Setup calls it once, when the starter picture model the Install click
-// approved becomes ready. Tests replace it.
-var setupImageDefault = func(ctx context.Context, model string) error {
-	return writeSetupAccountDefault(ctx, imagePolicy, model)
-}
-
-func writeSetupAccountDefault(ctx context.Context, policy, model string) error {
-	operator, read, err := stepAccountDefault(ctx, policy)
-	if err != nil {
-		return err
-	}
-	if stepSelects(read, model) {
-		return nil
-	}
-	change, err := operator.PutAccountDefault(ctx, read.Revision, localFirstPolicy(policy, read, model))
-	if err != nil {
-		return err
-	}
-	if change.Outcome != iwire.EditOutcomeApplied {
-		return fmt.Errorf("the account default was not written: %s %s", change.Outcome, change.Reason)
-	}
-	return nil
-}
-
-// localFirstPolicy is policy name with model on this computer first and the
-// person's other candidates after it, up to the policy's eight.
-func localFirstPolicy(name string, read iclient.SelectionReadV2, family string) iclient.SelectionPolicyV2 {
-	policy := iclient.SelectionPolicyV2{Name: name, Candidates: []iclient.SelectionCandidateV2{{Model: family, Placement: iwire.CandidatePlacementLocal}}}
-	if read.Policy != nil {
-		for _, c := range read.Policy.Candidates {
-			if len(policy.Candidates) == 8 {
-				break
-			}
-			if c.Model == family && c.Placement == iwire.CandidatePlacementLocal && c.Provider == "" && c.Credential == "" {
-				continue
-			}
-			policy.Candidates = append(policy.Candidates, c)
-		}
-	}
-	return policy
-}
-
 // stepInventory is the runtime's storage inventory as the step reads it:
 // Find by digest, List for same-size candidates, and Holders, which
 // re-reads one manifest through its source's Verify and so asks the source
 // to hash that manifest's weights (LS-13). Tests replace it.
 type stepInventory interface {
-	Find(ctx context.Context, digest string) (content.InventoryPage, error)
-	List(ctx context.Context, continuation string, limit int64) (content.InventoryPage, error)
-	Holders(ctx context.Context, target string) (content.InventoryPage, error)
+	Find(digest string) (content.InventoryPage, error)
+	ListPages(limit int64) func(func(content.InventoryPage, error) bool)
+	Holders(target string) (content.InventoryPage, error)
 }
 
-var stepResolveInventory = func(ctx context.Context) (stepInventory, error) {
-	return panelMachine().ResolveStorageInventory(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+// stepInventoryAt gives the inventory reads under one context.
+type stepInventoryAt func(context.Context) stepInventory
+
+var stepResolveInventory = func(ctx context.Context) (stepInventoryAt, error) {
+	operator, err := panelStorageOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) stepInventory { return operator.WithContext(ctx) }, nil
 }
 
 // stepFindPinned answers the step's lookup for plan's pinned file: the
 // inventory object holding it, or, when the inventory lists weights files of
 // the pinned size with no digest yet, Hashing after asking it to hash
-// exactly those (Holders on each id). An inventory that cannot be read is an
-// error, which leaves the download.
-func stepFindPinned(ctx context.Context, plan setup.ModelPlan, inventory stepInventory, prior ...*setup.StepLocal) (setup.StepLookup, error) {
+// exactly those (Holders on each id). An inventory that answers unavailable
+// does not know yet: the lookup answers Unknown, and the step asks again
+// within its bound. An inventory that cannot be read otherwise is an error,
+// which leaves the download.
+func stepFindPinned(ctx context.Context, plan setup.ModelPlan, inventory stepInventoryAt, prior ...*setup.StepLocal) (setup.StepLookup, error) {
 	if len(plan.Assets) != 1 {
 		return setup.StepLookup{}, nil
 	}
@@ -476,26 +248,35 @@ func stepFindPinned(ctx context.Context, plan setup.ModelPlan, inventory stepInv
 		preferred = prior[0]
 	}
 	found, err := stepPinnedLocal(ctx, plan, inventory, preferred)
-	if err != nil || found.Local != nil || found.Untrusted {
+	if errors.Is(err, errInventoryNotKnown) {
+		return setup.StepLookup{Unknown: true}, nil
+	}
+	if err != nil || found.Local != nil {
 		return found, err
 	}
-	continuation := ""
-	for pages := 0; pages < 512; pages++ {
-		page, err := inventory.List(ctx, continuation, 256)
+	reads := inventory(ctx)
+	pages, continuation := 0, ""
+	for page, err := range reads.ListPages(256) {
+		var restart *content.ListRestart
+		if errors.As(err, &restart) {
+			continue
+		}
+		if outcome, refused := inventoryRefusal(err); refused && outcome == content.InventoryOutcomeUnavailable {
+			return setup.StepLookup{Unknown: true}, nil
+		} else if refused {
+			return setup.StepLookup{}, fmt.Errorf("storage inventory is %s", outcome.String())
+		}
 		if err != nil {
 			return setup.StepLookup{}, err
-		}
-		if page.Outcome != content.InventoryOutcomePage {
-			return setup.StepLookup{}, fmt.Errorf("storage inventory is %s", page.Outcome.String())
 		}
 		if candidates := setup.SameSizeCandidates(plan, page.Manifests); len(candidates) > 0 {
 			for _, id := range candidates {
 				//unchecked: Holders only asks the source to hash; a refusal leaves the candidate unhashed and the bounded wait offers the download
-				_, _ = inventory.Holders(ctx, id)
+				_, _ = reads.Holders(id)
 			}
 			return setup.StepLookup{Hashing: true}, nil
 		}
-		if page.Complete || page.Continuation == "" || page.Continuation == continuation {
+		if pages++; pages == 512 || page.Continuation == continuation {
 			break
 		}
 		continuation = page.Continuation
@@ -503,31 +284,45 @@ func stepFindPinned(ctx context.Context, plan setup.ModelPlan, inventory stepInv
 	return setup.StepLookup{}, nil
 }
 
+// errInventoryNotKnown is a Find the inventory answered unavailable, or one
+// that reached the lookup's bound first.
+var errInventoryNotKnown = errors.New("storage inventory is unavailable")
+
 // stepPinnedLocal reads the current digest holders. A former object is
-// only preferred after its identity, pinned bytes and trusted path match.
-func stepPinnedLocal(ctx context.Context, plan setup.ModelPlan, inventory stepInventory, preferred *setup.StepLocal) (setup.StepLookup, error) {
+// only preferred after its identity and pinned bytes match. A holder in a
+// folder other accounts can write is used where it lies; its load proves
+// it (inference CONTRACT.md INF-F7). The read waits at most
+// setup.LocalCheckBound for the plan's size; an unavailable inventory, or
+// one that reaches that bound, is errInventoryNotKnown.
+func stepPinnedLocal(ctx context.Context, plan setup.ModelPlan, inventory stepInventoryAt, preferred *setup.StepLocal) (setup.StepLookup, error) {
 	if len(plan.Assets) != 1 {
 		return setup.StepLookup{}, nil
 	}
-	page, err := inventory.Find(ctx, "sha256:"+plan.Assets[0].Download.SHA256)
+	bounded, cancel := context.WithTimeout(ctx, setup.LocalCheckBound(plan.DownloadBytes))
+	defer cancel()
+	page, err := inventory(bounded).Find("sha256:" + plan.Assets[0].Download.SHA256)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return setup.StepLookup{}, ctxErr
+		}
+		if bounded.Err() != nil {
+			return setup.StepLookup{}, errInventoryNotKnown
+		}
 		return setup.StepLookup{}, err
+	}
+	if page.Outcome == content.InventoryOutcomeUnavailable {
+		return setup.StepLookup{}, errInventoryNotKnown
 	}
 	if page.Outcome != content.InventoryOutcomePage {
 		return setup.StepLookup{}, fmt.Errorf("storage inventory is %s", page.Outcome.String())
 	}
 	var found setup.StepLookup
 	for i, item := range page.Manifests {
-		local, locator := setup.PinnedEntry(plan, page.Manifests[i:i+1])
+		local, _ := setup.PinnedEntry(plan, page.Manifests[i:i+1])
 		if local == nil {
 			continue
 		}
 		if found.Local != nil && (preferred == nil || item.Manifest.Store != preferred.Store || item.Manifest.ID != preferred.Object) {
-			continue
-		}
-		path, err := stepStorePath(ctx, inventory, local.Store, locator)
-		if err != nil || stepTrustFile(path) != nil {
-			found.Untrusted = found.Local == nil
 			continue
 		}
 		found = setup.StepLookup{Local: local}
@@ -536,31 +331,6 @@ func stepPinnedLocal(ctx context.Context, plan setup.ModelPlan, inventory stepIn
 		}
 	}
 	return found, nil
-}
-
-// stepTrustFile is the trust rule an adopted file must pass: it and every
-// folder above it are owned by this account or the machine's own
-// principals, and no other account can change them (trustedpath, as LS-12
-// reads ASUS's folders). Tests replace it.
-var stepTrustFile = func(path string) error {
-	owners := trustedpath.MachineOwners()
-	owners.Account = true
-	return trustedpath.CheckFile(path, owners)
-}
-
-// stepStorePath is the file locator names in store, from the store
-// locations the inventory's first List page carries.
-func stepStorePath(ctx context.Context, inventory stepInventory, store, locator string) (string, error) {
-	page, err := inventory.List(ctx, "", 1)
-	if err != nil {
-		return "", err
-	}
-	for _, s := range page.Stores {
-		if s.Name == store && s.Locator != "" && filepath.IsAbs(s.Locator) {
-			return filepath.Join(s.Locator, filepath.FromSlash(locator)), nil
-		}
-	}
-	return "", fmt.Errorf("the inventory names no folder for store %s", store)
 }
 
 // stepHostInPlace hosts the inventory object the answer adopted, where it
@@ -583,26 +353,15 @@ func (p *servicePanel) stepHostInPlace(ctx context.Context, local setup.StepLoca
 	if found.Local == nil || *found.Local != local {
 		return errors.New("the adopted file no longer matches the reviewed model and trusted path")
 	}
-	approved := func(string) bool { return true }
-	home, programs, pin, err := p.modelHostInstalled(ctx, true)
-	if err != nil {
+	if _, err := p.ensureChatPackage(ctx); err != nil {
 		return err
-	}
-	if !p.modelHostEngineState(ctx, home, programs.ModelHost, pin).Staged {
-		if _, _, err := p.modelHostStageBundled(ctx, approved); err != nil {
-			return err
-		}
-	}
-	engine := p.modelHostEngineState(ctx, home, programs.ModelHost, pin)
-	if !engine.Staged {
-		return errors.New("the bundled engine is not staged")
 	}
 	digest := "sha256:" + plan.Assets[0].Download.SHA256
 	want := digest + ":" + strconv.FormatInt(plan.Assets[0].Download.Bytes, 10)
 	if found, err := p.stepHostedContent(ctx, local.Store, local.Object, name, want); err != nil || found {
 		return err
 	}
-	args := modelHostHostArgs(local.Store, local.Object, engine.Path, programs.ModelHost, plan.EngineArgs, name, digest)
+	args := modelHostHostArgs(local.Store, local.Object, plan.EngineArgs, name, digest)
 	if _, err := p.modelHostOpenAbstractions(ctx, args...); err != nil {
 		return fmt.Errorf("the model host declaration was not written: %w", err)
 	}
@@ -622,14 +381,8 @@ func (p *servicePanel) stepHostInPlace(ctx context.Context, local setup.StepLoca
 // each is idempotent.
 func (p *servicePanel) stepHost(ctx context.Context, controller setup.ModelController, hosting setup.StepHosting) error {
 	approved := func(string) bool { return true }
-	home, programs, pin, err := p.modelHostInstalled(ctx, true)
-	if err != nil {
+	if _, err := p.ensureChatPackage(ctx); err != nil {
 		return err
-	}
-	if !p.modelHostEngineState(ctx, home, programs.ModelHost, pin).Staged {
-		if _, _, err := p.modelHostStageBundled(ctx, approved); err != nil {
-			return err
-		}
 	}
 	root, err := p.modelHostRegisterRoot(ctx, controller.StageDir, approved)
 	if err != nil {
@@ -727,12 +480,11 @@ func (p *servicePanel) stepModelObjects(ctx context.Context, controller setup.Mo
 		}
 		return stepObservedDownloads(setup.StepModelPlan(state, controller.ReviewedPlan()), store, models), nil
 	}
-	home, programs, pin, err := p.modelHostInstalled(ctx, false)
+	home, programs, err := p.modelHostInstalled(ctx, false)
 	if err != nil {
 		return nil, err
 	}
-	engine := p.modelHostEngineState(ctx, home, programs.ModelHost, pin)
-	root, err := p.modelHostSavedRoot(ctx, home, programs, pin, engine.Path)
+	root, err := p.modelHostSavedRoot(ctx, home, programs)
 	if err != nil || root == nil {
 		return nil, err
 	}
@@ -877,14 +629,18 @@ func stepViewOf(state setup.StepState, signIn *applications.SignInStart, signInE
 	switch {
 	case state.Ready() && state.PicturesStopped:
 		// Chat works; pictures keep their own sentence and retry (A3).
-		v.Model, v.Action, v.Ready = state.Title+" on this computer; "+pictures+" stopped", "Try pictures again", true
+		v.Model, v.Action, v.Ready = state.Title+" on this PC; "+pictures+" stopped", "Try pictures again", true
 	case state.Ready() && state.Kept != "":
 		// An earlier release's model stays the default, and the row says why.
-		v.Model, v.Action, v.Ready = work+" on this computer. "+state.Kept, "Check", true
+		v.Model, v.Action, v.Ready = work+" on this PC. "+state.Kept, "Check", true
 	case state.Ready():
-		v.Model, v.Action, v.Ready = work+" on this computer", "Check", true
+		v.Model, v.Action, v.Ready = work+" on this PC", "Check", true
 	case state.Approved():
 		v.Model, v.Action = work+": setting up", "Show progress"
+	case state.Declined() && chatSelected && chatErr == nil:
+		// The person said Not now and chose a model of their own: the row
+		// names that model's state.
+		v.Model = "Apps use the chat model you chose"
 	case state.Declined():
 		v.Model = "Not set up; you chose Not now"
 	}
@@ -917,7 +673,7 @@ var (
 	errStepFit = errors.New("the model catalogue did not answer")
 	// errStepQuestionClosed: the session locked while the question was
 	// open, which dismissed it with no answer.
-	errStepQuestionClosed = errors.New("the question closed when this computer locked")
+	errStepQuestionClosed = errors.New("the question closed when this PC locked")
 )
 
 // stepFailureNotice words the known outcomes for the person about the apps
@@ -934,9 +690,9 @@ func stepFailureNotice(err error, who string) (setup.StepNotice, bool) {
 		if who != "" {
 			title = "Set up " + who + " from Models"
 		}
-		return setup.StepNotice{Title: title, Body: "The question closed when this computer locked. Open Models and choose Set up."}, true
+		return setup.StepNotice{Title: title, Body: "The question closed when this PC locked. Open Models and choose Set up."}, true
 	case errors.Is(err, errStepFit):
-		return setup.StepNotice{Title: stopped, Body: "OpenAbstractions cannot tell now which model fits this computer. Open Models and choose Set up."}, true
+		return setup.StepNotice{Title: stopped, Body: "OpenAbstractions cannot tell now which model fits this PC. Open Models and choose Set up."}, true
 	}
 	return setup.StepNotice{}, false
 }
@@ -1033,8 +789,7 @@ func (p *servicePanel) readStepState(ctx context.Context) setup.StepState {
 func (p *servicePanel) readStepView(ctx context.Context) stepView {
 	state := p.readStepState(ctx)
 	signIn, signInErr := readSignInStart(ctx)
-	_, read, chatErr := stepChatDefault(ctx)
-	v := stepViewOf(state, signIn, signInErr, chatErr == nil && state.Family != "" && stepSelects(read, state.Family), chatErr)
+	v := stepViewOf(state, signIn, signInErr, state.Family != "", nil)
 	return stepUpgradeView(v, state, p.readCodingJournal(ctx))
 }
 
@@ -1057,7 +812,7 @@ func (p *servicePanel) readCodingJournal(ctx context.Context) []byte {
 	}
 	raw, err := cas.ReadLimitContext(ctx, controller.JournalPath, 1<<20)
 	if err != nil {
-		log.Printf("setup step: the coding-model journal cannot be read: %v", err)
+		slog.Warn("the coding-model journal cannot be read: {cause}", "component", "setup step", "cause", err)
 		return nil
 	}
 	return raw
@@ -1099,6 +854,14 @@ func launchSetupStep() error {
 // replaces it so no run reaches the account's installed runtime.
 var setupStepClaim = claimSetupStep
 
+// The step run's Panel and the owners of its notices; a test replaces them
+// so no run reaches the account's installed runtime or the screen.
+var (
+	newStepPanel        = func() *servicePanel { return new(servicePanel) }
+	setupStepNotify     = stepNotify
+	stepPresenterLaunch = launchPresenter
+)
+
 // runSetupStep runs one step. The core installer's Finish leaves setup
 // choices for an explicit action. Its caller opens the Panel even when an
 // earlier step stopped, failed to start, or already runs in another process.
@@ -1111,15 +874,15 @@ func runSetupStep(ctx context.Context, question *setupQuestionSession, requester
 		return finish, nil
 	}
 	defer release()
-	p := new(servicePanel)
+	p := newStepPanel()
 	step, err := p.setupStep(ctx, question.ask, requester)
 	step.Finish = finish
 	step.Update = finish && len(update) != 0 && update[0]
 	if err != nil {
-		return finish, stepNotify(context.Background(), setup.StepNotice{Title: "Couldn't finish setup", Body: "Setup couldn't start. Open Models and choose Set up.", Tag: "setup"})
+		return finish, setupStepNotify(context.Background(), setup.StepNotice{Title: "Couldn't finish setup", Body: "Setup couldn't start. Open Models and choose Set up.", Tag: "setup"})
 	}
 	step.Owners.ApprovalOccurrence = func() string { return question.occurrence }
-	step.Owners.Notify = presenterFirst(launchPresenter, stepNotify)
+	step.Owners.Notify = presenterFirst(stepPresenterLaunch, setupStepNotify)
 	step.Owners.Failure = stepFailureNotice
 	step.Owners.Record = p.recordStepStopped
 	outcome, err := step.RunAndReport(context.Background())
@@ -1138,7 +901,7 @@ func presenterFirst(start func() error, notify func(context.Context, setup.StepN
 	return func(ctx context.Context, n setup.StepNotice) error {
 		once.Do(func() {
 			if err := start(); err != nil {
-				log.Printf("start the background presenter: %v", err)
+				slog.Warn("start the background presenter failed", "component", "start the background presenter", "cause", err)
 			}
 		})
 		return notify(ctx, n)
@@ -1162,7 +925,7 @@ func resumeSetupStep(ctx context.Context, launch func() error) error {
 // setupStepRow is the row of the established setup (VISION L1339): the
 // model, sign-in start and the chat default in one caption, and Set up or
 // Change, which starts the same step. It shows state on arrival. It sits in
-// the Models page's Used by your apps (done/P-J1a.md, Models page).
+// the Models page's Used by your apps (decisions/P-J1a.md, Models page).
 var setupStepRow = `<div class="oa-row"><div class="oa-row-text"><span class="oa-row-label" id="setup-step-label">Coding model and pictures for apps</span><span class="oa-row-caption" id="setup-step-caption">Checking…</span></div><div class="oa-row-control"><button id="setup-step-action" type="button">Set up</button></div>` + oaStatusLine("setup-step-status", false) + `</div>`
 
 // setupStepSection is the Settings row of the established setup: the same

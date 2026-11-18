@@ -9,7 +9,7 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 func TestCatalogPictureRegistryObservation(t *testing.T) {

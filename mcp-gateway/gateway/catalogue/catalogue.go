@@ -12,16 +12,12 @@ import (
 var messagesCatalogue []byte
 
 type WakeTemplates struct {
-	First      string `json:"first"`
-	Repeat     string `json:"repeat"`
-	Anonymous  string `json:"anonymous"`
-	Unticketed string `json:"unticketed"`
-	Legacy     string `json:"legacy"`
-	// Asks is the fixed pointer for an answerable Asks occurrence (ASK-R14).
-	Asks           string `json:"asks"`
+	First          string `json:"first"`
+	Repeat         string `json:"repeat"`
+	Anonymous      string `json:"anonymous"`
+	Unticketed     string `json:"unticketed"`
+	Legacy         string `json:"legacy"`
 	Summary        string `json:"summary"`
-	AnswerableAsks string `json:"answerable_asks"`
-	WaitingAsks    string `json:"waiting_asks"`
 	AwaitedReplies string `json:"awaited_replies"`
 	// Read holds the pointer forms that name oa_messages_read; validators
 	// accept them alongside the forms above.
@@ -61,8 +57,8 @@ func WakePrompt() (WakeTemplates, error) {
 		return WakeTemplates{}, err
 	}
 	t := catalogue.WakePrompt
-	if t.First == "" || t.Repeat == "" || t.Anonymous == "" || t.Unticketed == "" || t.Legacy == "" || t.Asks == "" ||
-		t.Summary == "" || t.AnswerableAsks == "" || t.WaitingAsks == "" || t.AwaitedReplies == "" ||
+	if t.First == "" || t.Repeat == "" || t.Anonymous == "" || t.Unticketed == "" || t.Legacy == "" ||
+		t.Summary == "" || t.AwaitedReplies == "" ||
 		t.Read.First == "" || t.Read.Anonymous == "" || t.Read.Unticketed == "" || t.Read.Summary == "" || t.Read.AwaitedReplies == "" || t.Read.Delivery == "" ||
 		t.Wait.First == "" || t.Wait.Anonymous == "" || t.Wait.Unticketed == "" || t.Wait.Summary == "" || t.Wait.AwaitedReplies == "" {
 		return WakeTemplates{}, errors.New("generated wake prompt missing")

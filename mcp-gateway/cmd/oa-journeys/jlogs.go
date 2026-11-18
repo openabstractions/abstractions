@@ -206,7 +206,18 @@ func registerLogFixtureApp(ctx context.Context, e *env) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve applications: %w", err)
 	}
-	change, err := directory.WithContext(ctx).Register(fwire.ApplicationDescriptor{Name: logFixtureApp, Program: identity.CanonicalProgramPath(program), Title: "Journey Render"})
+	register := func() (fwire.ApplicationChange, error) {
+		return directory.WithContext(ctx).Register(fwire.ApplicationDescriptor{Name: logFixtureApp, Program: identity.CanonicalProgramPath(program), Title: "Journey Render"})
+	}
+	// A new app's name waits for the person's connect answer; the answerer
+	// gives it and the app registers again, as a real app does.
+	mark := e.answers.mark()
+	change, err := register()
+	for tries := 0; err == nil && change.Outcome == fwire.ApplicationOutcomeForbidden && change.Reason == "name_pending" && tries < 4; tries++ {
+		e.answers.waitAnswered(ctx, mark, 60*time.Second)
+		mark = e.answers.mark()
+		change, err = register()
+	}
 	if err != nil {
 		return "", err
 	}

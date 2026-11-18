@@ -1,0 +1,31 @@
+{
+  "default": {
+    "cache_ram_mib": 1024,
+    "ctx_checkpoints": 2,
+    "checkpoint_mib": 128,
+    "auto_slots": 4,
+    "prefill_share_tokens": 512
+  },
+  "qwen3.6-35b-a3b": {
+    "cache_ram_mib": 1536,
+    "cache_ram_min_mib": 1024,
+    "ctx_checkpoints": 16,
+    "checkpoint_mib": 64,
+    "checkpoint_bytes_per_token": 2080,
+    "checkpoint_cap_mib": 4096,
+    "auto_slots": 4,
+    "slot_context": "divided",
+    "prefill_share_tokens": 512
+  },
+  "qwen4-35b-a3b": {
+    "cache_ram_mib": 1536,
+    "cache_ram_min_mib": 1024,
+    "ctx_checkpoints": 16,
+    "checkpoint_mib": 64,
+    "checkpoint_bytes_per_token": 2080,
+    "checkpoint_cap_mib": 4096,
+    "auto_slots": 4,
+    "slot_context": "divided",
+    "prefill_share_tokens": 512
+  }
+}

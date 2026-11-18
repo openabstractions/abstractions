@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -293,6 +294,7 @@ func TestImageJobFirstUseRecordsTheSubmittersPublisher(t *testing.T) {
 		t.Skipf("the Python interpreter %s carries no embedded signer name (%s)", bound.Program, code.Status)
 	}
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), firstUseActions)
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +349,7 @@ func TestImageJobFirstUseRecordsTheSubmittersPublisher(t *testing.T) {
 		}
 		asked := false
 		for _, q := range records {
-			if _, action, _, ok := asks.FirstUse(q.Key, q.About, q.Text); !ok || action != inference.ActionComplete || !samePrograms(q.About, c.program) {
+			if _, action, _, ok := asks.FirstUse(q.Key, q.About, q.Text); !ok || action != inference.ActionComplete || !oasetup.SamePrograms(q.About, c.program) {
 				continue
 			}
 			asked = true
@@ -369,6 +371,7 @@ func TestImageJobFirstUseRecordsTheSubmittersPublisher(t *testing.T) {
 // output:forbidden" on 2026-11-10 while both popups waited.
 func TestImageJobFirstUseRefusalNamesPendingQuestions(t *testing.T) {
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), append(append([]string{}, firstUseActions...), contentReadAction, contentWriteAction))
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +430,7 @@ func TestImageJobFirstUseRefusalNamesPendingQuestions(t *testing.T) {
 	}
 	var want []string
 	for _, q := range records {
-		if q.Pending() && samePrograms(q.About, program) {
+		if q.Pending() && oasetup.SamePrograms(q.About, program) {
 			want = append(want, q.ID)
 		}
 	}

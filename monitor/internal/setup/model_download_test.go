@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
@@ -416,7 +415,7 @@ func TestCodingLocalPublicationKeepsOneFileAndRefusesRemoteCopy(t *testing.T) {
 
 func (f *downloadTransferFake) Reserve(_ context.Context, p PinnedDownload, key string) (WorkIdentity, error) {
 	f.keys[key] = p.SHA256
-	binding := client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"}
+	binding := JobBinding{Endpoint: "pipe", LogicalOwner: "owner"}
 	return WorkIdentity{Key: key, HistoryEpoch: "epoch", Binding: binding, OperationsBinding: binding}, nil
 }
 func (f *downloadTransferFake) Submit(context.Context, PinnedDownload, WorkIdentity) error {
@@ -454,13 +453,13 @@ func (f *downloadTransferFake) Link(_ context.Context, work WorkIdentity, destin
 
 // pictureFixturePlan is an offered plan of two small pinned assets.
 func pictureFixturePlan(transfer *downloadTransferFake) ModelPlan {
-	plan := ModelPlan{Model: "user.Z-Image-Turbo", Licenses: []string{bf16License}}
+	plan := ModelPlan{Model: "user.Z-Image-Turbo", Licenses: []string{"Apache-2.0"}}
 	for _, id := range []string{"main", "vae"} {
 		data := []byte("picture model " + id)
 		sum := sha256.Sum256(data)
 		digest := hex.EncodeToString(sum[:])
 		transfer.bytes[digest] = data
-		plan.Assets = append(plan.Assets, ModelAsset{ID: id, Path: id + ".safetensors", License: bf16License,
+		plan.Assets = append(plan.Assets, ModelAsset{ID: id, Path: id + ".safetensors", License: "Apache-2.0",
 			Download: PinnedDownload{URL: "https://huggingface.co/x/" + id, SHA256: digest, Bytes: int64(len(data))}})
 		plan.DownloadBytes += int64(len(data))
 	}

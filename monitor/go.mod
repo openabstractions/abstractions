@@ -9,6 +9,7 @@ require (
 	github.com/openabstractions/abstraction-job/go v0.9.0
 	github.com/openabstractions/abstraction-provider-kit/go v0.9.0
 	github.com/openabstractions/abstraction-provider-modelhost/go v0.9.0
+	github.com/openabstractions/abstraction-resource/go/platform v0.9.0
 	github.com/openabstractions/abstractions/mcp-gateway v0.9.0
 	github.com/openabstractions/abstractions/mcp-gateway/gateway v0.9.0
 	github.com/openabstractions/abstractions/serve v0.9.0
@@ -17,7 +18,6 @@ require (
 
 require (
 	github.com/openabstractions/abstraction-model/identity v0.9.0 // indirect
-	github.com/openabstractions/abstraction-resource/go/platform v0.9.0 // indirect
 	github.com/openabstractions/abstraction-rights/go/abstraction/rights/refusal v0.9.0 // indirect
 )
 

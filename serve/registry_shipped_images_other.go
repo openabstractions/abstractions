@@ -5,16 +5,18 @@ package main
 import (
 	"context"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 )
 
-func observeShippedRegistrationImageCause(context.Context, string, *applicationV3Source, bool) (registration.Verification, *applicationV3Source, func() error, func() error, shippedImageAdmission) {
+func observeShippedRegistrationImageCause(context.Context, string, *applicationV3Source, engineImageStanding) (registration.Verification, *applicationV3Source, func() error, func() error, shippedImageAdmission) {
 	return 0, nil, nil, nil, shippedImageAdmission{cause: "shipped:outside"}
 }
 
-func registryHeldImageToolsRelative(context.Context, *heldApplicationManifest) (string, error) {
-	return "", errApplicationManifestUnsupported
+// engineImageStanding is the Windows image check's installation standing.
+type engineImageStanding struct {
+	installed, protectedPackage bool
 }
 
-func matchesEmbeddedShippedImage(context.Context, string, string, func() (string, error), string) bool {
-	return false
+func registryHeldImageToolsRelative(context.Context, *oasetup.HeldApplicationManifest) (string, error) {
+	return "", oasetup.ErrApplicationManifestUnsupported
 }

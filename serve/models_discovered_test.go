@@ -59,7 +59,7 @@ func TestReconcileHostsEveryChatGGUFOncePerFamilyAndDigest(t *testing.T) {
 		{Manifest: content.Manifest{ID: "sha256:ff", Kind: modelDescriptor, Store: "huggingface",
 			Descriptor: map[string]string{"family": "flux1-dev", "format": "safetensors"}}},
 	}}
-	complete, found := discoveredModels(composed)
+	complete, found := discoveredModels(composed, nil)
 	got := names(reconcileHosted(nil, complete, found, nil, listedObjects(composed)))
 	want := []string{"qwen2.5-0.5b=huggingface/sha256:aa", "smollm2-135m=huggingface/sha256:cc", "tiny-1b=ollama/library/tiny:1b"}
 	if !slices.Equal(got, want) {
@@ -84,7 +84,7 @@ func TestReconcileKeepsDeclaredEntriesAndDropsWhatLeft(t *testing.T) {
 		heldGGUF("huggingface", "sha256:12", "sha256:12", map[string]string{"family": "qwen3.6-35b-a3b"}),
 		heldGGUF("huggingface", "sha256:11", "sha256:11", map[string]string{"family": "qwen3.6-35b-a3b-copy"}),
 	}}
-	complete, found := discoveredModels(composed)
+	complete, found := discoveredModels(composed, nil)
 	got := names(reconcileHosted(current, complete, found, nil, listedObjects(composed)))
 	want := []string{"away-model=jan/jan-1", "qwen3.6-35b-a3b=oa-chat-1/setup-copy"}
 	if !slices.Equal(got, want) {
@@ -101,7 +101,7 @@ func TestReconcileLeavesARemovedModelOut(t *testing.T) {
 		heldGGUF("huggingface", "sha256:bb", "sha256:bb", map[string]string{"family": "smollm2-135m"}),
 	}}
 	removed := []modelHostRemoval{{Name: "qwen2.5-0.5b", Store: "huggingface", Object: "sha256:aa"}}
-	complete, found := discoveredModels(composed)
+	complete, found := discoveredModels(composed, nil)
 	got := names(reconcileHosted(nil, complete, found, removed, listedObjects(composed)))
 	if want := []string{"smollm2-135m=huggingface/sha256:bb"}; !slices.Equal(got, want) {
 		t.Fatalf("hosted %v, want %v", got, want)
@@ -132,67 +132,6 @@ func TestModelHostRemovalsFollowTheEdits(t *testing.T) {
 	}
 	if _, err := os.Stat(p.removedPath); !os.IsNotExist(err) {
 		t.Fatalf("an empty record left its file: %v", err)
-	}
-}
-
-// The runtime's reconciler writes the model host's declaration from the
-// inventory, waits while the model host holds its card, and writes nothing
-// when the inventory asks for what is declared.
-func TestReconcileModelHostWritesTheDeclaration(t *testing.T) {
-	state := t.TempDir()
-	report := func(err error) { t.Errorf("providers: %v", err) }
-	p, err := openFixtureProviders(t, state, false, report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	programs, err := modelHostRuntimePrograms()
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := hostSettings{program: program, endpoint: "modelhost-discovered-test", engine: filepath.Join(state, "engine", "llama-server.exe")}
-	declared := []hostedModel{{Name: "qwen3.6-35b-a3b", Store: "oa-chat-1", Object: "setup-copy"}}
-	f := providerFile{Version: providerFileVersion, DeclaredBy: program, DeclaredAt: 1,
-		Declaration: declarationOf(modelHostDeclaration(settings, declared, programs))}
-	_, revision, err := p.read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if added := p.add(revision, f); added.Outcome != wire.DeclarationEditOutcomeApplied {
-		t.Fatalf("add: %+v", added)
-	}
-	composed := storageservice.ComposedInventory{Stores: readStores("huggingface", "oa-chat-1"), Manifests: []content.ManifestHolders{
-		heldGGUF("oa-chat-1", "setup-copy", "sha256:11", map[string]string{"family": "qwen3.6-35b-a3b"}),
-		heldGGUF("huggingface", "sha256:aa", "sha256:aa", map[string]string{"family": "qwen2.5-0.5b"}),
-	}}
-	hosted := func() []string {
-		files, _, err := p.read()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, f := range files {
-			if f.Declaration.Name == modelHostName {
-				return names(hostedIn(f.Declaration))
-			}
-		}
-		return nil
-	}
-	holding := func(string, string) bool { return true }
-	if wrote, err := p.reconcileModelHost(context.Background(), composed, holding); err != nil || wrote != "" {
-		t.Fatalf("a model host holding its card was rewritten: %q %v", wrote, err)
-	}
-	idle := func(string, string) bool { return false }
-	if wrote, err := p.reconcileModelHost(context.Background(), composed, idle); err != nil || wrote == "" {
-		t.Fatalf("reconcile: %q %v", wrote, err)
-	}
-	if got, want := hosted(), []string{"qwen2.5-0.5b=huggingface/sha256:aa", "qwen3.6-35b-a3b=oa-chat-1/setup-copy"}; !slices.Equal(got, want) {
-		t.Fatalf("declared %v, want %v", got, want)
-	}
-	if wrote, err := p.reconcileModelHost(context.Background(), composed, idle); err != nil || wrote != "" {
-		t.Fatalf("an unchanged inventory rewrote the declaration: %q %v", wrote, err)
 	}
 }
 

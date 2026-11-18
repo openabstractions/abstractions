@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	asks "github.com/openabstractions/abstraction-asks/go"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"path/filepath"
 	"testing"
@@ -36,16 +37,16 @@ func linuxPanelRun(t *testing.T, signer *identity.IdentityTestSigner, withPanel 
 	if err := run.d.attachApplicationV3(run.ctx, unsignedLinuxDecoder); err != nil {
 		t.Fatal(err)
 	}
-	program := linuxSignedProgram(t, signer)
+	program := oasetup.LinuxSignedProgram(t, signer)
 	app, panel := linuxPanelDocuments()
-	writeSignedBeside(t, program, applicationManifestBeside, app, signer)
+	oasetup.WriteSignedBeside(t, program, oasetup.ApplicationManifestBeside, app, signer)
 	if withPanel {
-		writeSignedBeside(t, program, panelManifestBeside, panel, signer)
+		oasetup.WriteSignedBeside(t, program, oasetup.PanelManifestBeside, panel, signer)
 	}
 	return run, rwire.Subject{Account: run.f.answerer.Account, Program: identity.NormalizeSubjectProgram(program)}, program
 }
 
-func unsignedLinuxDecoder(raw []byte, program string, held *heldApplicationManifest) (legacy.ApplicationDescriptor, string, error) {
+func unsignedLinuxDecoder(raw []byte, program string, held *oasetup.HeldApplicationManifest) (legacy.ApplicationDescriptor, string, error) {
 	return (&applicationV3Gateway{}).decoder(raw, program, held)
 }
 
@@ -73,8 +74,8 @@ func keptLinuxPanel(run *selfRegisteredRun) []byte {
 // beside it, registers with that Panel manifest kept. Its wake declaration
 // stands with the runtime's proof, and the limited wake turns on.
 func TestLinuxPanelManifestBesideSignedProgramDeclaresWake(t *testing.T) {
-	signer := listedLinuxSigner(t)
-	asRuntime(t, linuxSignedProgram(t, &signer))
+	signer := oasetup.ListedLinuxSigner(t)
+	oasetup.AsRuntime(t, oasetup.LinuxSignedProgram(t, &signer))
 	run, subject, program := linuxPanelRun(t, &signer, true)
 	registerLinuxPanel(t, run, subject, program)
 	_, panel := linuxPanelDocuments()
@@ -91,15 +92,15 @@ func TestLinuxPanelManifestBesideSignedProgramDeclaresWake(t *testing.T) {
 // signed program that adds only its Panel manifest is registered again by
 // discovery, and the new Panel manifest is kept without a question.
 func TestLinuxUpdateAddingPanelManifestKeepsWithoutQuestion(t *testing.T) {
-	signer := listedLinuxSigner(t)
+	signer := oasetup.ListedLinuxSigner(t)
 	run, subject, program := linuxPanelRun(t, &signer, false)
 	registerLinuxPanel(t, run, subject, program)
 	if kept := keptLinuxPanel(run); kept != nil {
 		t.Fatalf("kept Panel manifest before the update %q", kept)
 	}
 	_, panel := linuxPanelDocuments()
-	writeSignedBeside(t, program, panelManifestBeside, panel, &signer)
-	run.d.followReplacedIntegration(run.ctx, integrationFound{folder: filepath.Join(filepath.Dir(program), linuxPanelApp)}, program)
+	oasetup.WriteSignedBeside(t, program, oasetup.PanelManifestBeside, panel, &signer)
+	run.d.followReplacedIntegration(run.ctx, oasetup.IntegrationFound{Folder: filepath.Join(filepath.Dir(program), linuxPanelApp)}, program)
 	waitDirectory(t, run.d, func() bool { return bytes.Equal(keptLinuxPanel(run), panel) })
 	if _, mark, waiting := (&selfRegisteredQuestions{d: run.d}).selfEntry(linuxPanelApp); waiting || mark.Question != "" {
 		t.Fatalf("the update asked a question: waiting %v, mark %+v", waiting, mark)
@@ -115,8 +116,8 @@ type linuxPanelChange struct {
 func linuxPanelChanges() []linuxPanelChange {
 	app, _ := linuxPanelDocuments()
 	return []linuxPanelChange{
-		{"panel manifest", panelManifestBeside, []byte(`{"name":"` + linuxPanelApp + `","panel":{"sections":[{"id":"assistant","title":"Assistant changed","kind":"agent"}]},"wake":{"limits_host_tools":true}}`)},
-		{"application manifest", applicationManifestBeside, bytes.Replace(app, []byte("A helper that declares wake."), []byte("A helper that changed."), 1)},
+		{"panel manifest", oasetup.PanelManifestBeside, []byte(`{"name":"` + linuxPanelApp + `","panel":{"sections":[{"id":"assistant","title":"Assistant changed","kind":"agent"}]},"wake":{"limits_host_tools":true}}`)},
+		{"application manifest", oasetup.ApplicationManifestBeside, bytes.Replace(app, []byte("A helper that declares wake."), []byte("A helper that changed."), 1)},
 	}
 }
 
@@ -166,7 +167,7 @@ func changeKeptUnsignedLinuxPanel(t *testing.T, run *selfRegisteredRun, subject 
 		}
 		revision = linuxPanelEntry(run).Revision
 	}
-	writeSignedBeside(t, program, c.leaf, c.changed, nil)
+	oasetup.WriteSignedBeside(t, program, c.leaf, c.changed, nil)
 	if err := linuxPanelStarts(run, revision); !turnOff && !errors.Is(err, errApplicationV3ImageChanged) || err == nil {
 		t.Fatalf("start check after the document changed: %v, want it refused", err)
 	}
@@ -248,11 +249,11 @@ func TestLinuxUnsignedProgramTurnedOffStaysOff(t *testing.T) {
 // Panel manifest changed under the same signer registers again without a
 // question and stays on.
 func TestLinuxSignedProgramDocumentsChangeAsksNothing(t *testing.T) {
-	signer := listedLinuxSigner(t)
+	signer := oasetup.ListedLinuxSigner(t)
 	run, subject, program := linuxPanelRun(t, &signer, true)
 	registerLinuxPanel(t, run, subject, program)
 	c := linuxPanelChanges()[0]
-	writeSignedBeside(t, program, c.leaf, c.changed, &signer)
+	oasetup.WriteSignedBeside(t, program, c.leaf, c.changed, &signer)
 	registerLinuxPanelAgain(t, run, subject, program)
 	if entry := linuxPanelEntry(run); entry.State != "enabled" || !bytes.Equal(keptLinuxPanel(run), c.changed) {
 		t.Fatalf("signed program after its Panel manifest changed: state %q, Panel %q", entry.State, keptLinuxPanel(run))
@@ -309,7 +310,7 @@ func TestLinuxOwnRegistrationNamingItsRevisionKeepsTheChosenState(t *testing.T) 
 		run.d.connectRules = run.f.a.rights
 		registerLinuxPanel(t, run, subject, program)
 		revision := linuxPanelEntry(run).Revision
-		writeSignedBeside(t, program, c.leaf, c.changed, nil)
+		oasetup.WriteSignedBeside(t, program, c.leaf, c.changed, nil)
 		if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, revision); out.Outcome != legacy.ApplicationOutcomeApplied {
 			t.Fatalf("registration naming its revision: %+v", out)
 		}
@@ -321,7 +322,7 @@ func TestLinuxOwnRegistrationNamingItsRevisionKeepsTheChosenState(t *testing.T) 
 		run, subject, program := linuxPanelRun(t, nil, true)
 		run.d.connectRules = run.f.a.rights
 		registerLinuxPanel(t, run, subject, program)
-		writeSignedBeside(t, program, c.leaf, c.changed, nil)
+		oasetup.WriteSignedBeside(t, program, c.leaf, c.changed, nil)
 		registerLinuxPanelAgain(t, run, subject, program)
 		pending := linuxPanelEntry(run).Revision
 		if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, pending); out.Outcome != legacy.ApplicationOutcomeApplied {

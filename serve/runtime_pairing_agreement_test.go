@@ -27,7 +27,7 @@ func TestPairingApprovedDirectionalCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fragment := range []string{"Pair these computers?", "Check that both computers show 123456.", "This computer allows: Completion and embedding requests through selected model server " + name + ".", "Names/details of ALL model servers registered for that user account; OA connections needed for those operations.", "The other computer allows: No access.", "Permissions stay until removed in the Panel.", "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again.", "Each computer approves separately.", preview.PeerKey, preview.Given.ServiceAddress} {
+	for _, fragment := range []string{"Pair these PCs?", "Check that both PCs show 123456.", "This PC allows: Completion and embedding requests through selected model server " + name + ".", "Names/details of ALL model servers registered for that user account; OA connections needed for those operations.", "The other PC allows: No access.", "Permissions stay until removed in the Panel.", "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again.", "Each PC approves separately.", preview.PeerKey, preview.Given.ServiceAddress} {
 		if !strings.Contains(text, fragment) {
 			t.Fatalf("approved text missing %q: %s", fragment, text)
 		}

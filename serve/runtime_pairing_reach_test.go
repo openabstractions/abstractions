@@ -17,7 +17,7 @@ import (
 )
 
 // reachPairing is a pairing state holding one active peer "machine-b" that
-// offers its models to this computer, with RunModels as given, and the
+// offers its models to this PC, with RunModels as given, and the
 // runtime pairing owner reading it.
 func reachPairing(t *testing.T, ctx context.Context, runModels string) (*runtimePairing, *router.Host, string) {
 	t.Helper()

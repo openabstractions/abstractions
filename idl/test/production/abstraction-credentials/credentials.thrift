@@ -35,7 +35,7 @@ typedef string timestamp(write="rfc3339-micros",read="rfc3339-wide")
 
 // Open catalogue of kinds. The two seeds are applied as request headers. An
 // application-owned kind is "<owner>/<name>@<n>" (for example
-// "ollama/ed25519@1") and is accepted by Store only when an applier on this
+// "example-app/ed25519@1") and is accepted by Store only when an applier on this
 // runtime lists it in Limits.supported_kinds; the holder never interprets a
 // kind itself. Growth is by applier support.
 const list<string> credential_kinds = ["bearer", "header"]
@@ -193,7 +193,7 @@ service Holder {
  StoreResult Store(1:string expected_revision,2:Registration registration)(idempotent="true",doc="Conditionally register one secret for the receiving account. Gated by abstraction.credentials/holder.manage on resource account for the bound receiving subject; authorization precedes every store effect. The secret leaves the request only into the configured platform credential store. Returns stored, conflict, invalid, unsupported_kind, no_secure_store, exhausted, forbidden or unavailable.")
  RotateResult Rotate(1:string expected_revision,2:Rotation rotation)(idempotent="true",doc="Conditionally replace the bytes of an existing record and its expiry; kind and scope are unchanged. Gated by holder.manage.")
  RevokeResult Revoke(1:string expected_revision,2:string name)(idempotent="true",doc="Conditionally destroy the bytes and tombstone the record. Gated by holder.manage. A failed or uncertain reply claims no destruction; inspect List before another intent.")
- MetadataPage List(1:string cursor,2:i64 limit)(readonly="true",doc="Read the receiving account's records and the provider limits. Gated by abstraction.credentials/holder.read on resource account; every continuation rechecks. limit is 1..64.")
+ MetadataPage List(1:string cursor,2:i64 limit)(list="cursor",list_end="complete",readonly="true",doc="Read the receiving account's records and the provider limits. Gated by abstraction.credentials/holder.read on resource account; every continuation rechecks. limit is 1..64.")
  AuditPage Audit(1:string cursor,2:i64 max_entries)(readonly="true",doc="Read the receiving account's retained credential events. Gated by holder.read. Empty cursor starts at the oldest retained entry; max_entries is 1..256.")
 }(wire_name="abstraction.credentials/holder@1",doc="Register, rotate, revoke and inspect credentials by name in the receiving account. Same-account identity alone grants nothing; each call is a rights decision on the bound receiving subject. No call returns secret bytes, and metadata derives nothing from them. An absent policy service reads unavailable. An unconfigured platform credential store or a machine-wide runtime reads no_secure_store; the provider substitutes no environment, file or configuration source.")
 
@@ -437,7 +437,7 @@ service Manager {
  RotateResultV2 Rotate(1:string expected_revision(length="..128"),2:Rotation rotation,3:i64 wait_ms)(idempotent="true",doc="Conditionally replace one record's bytes and expiry, admitted as Store is, under holder.manage or secret.rotate. wait_ms is Store's.")
  RevokeResultV2 Revoke(1:string expected_revision(length="..128"),2:string name(length="..64"))(idempotent="true",doc="Conditionally destroy one record's bytes and keep a tombstone, under holder.manage or secret.revoke. Revoke never asks the OS to unlock.")
  MetadataReadResultV2 Metadata(1:string name(length="..64"))(readonly="true",result_present="current",result_when="outcome",result_is="found",doc="Inspect one saved app name under secret.metadata.read, as holder@2 Metadata does.")
- MetadataPageV2 List(1:string cursor(length="..256"),2:i64 limit)(readonly="true",doc="Read the receiving account's records and limits under holder.read, as holder@1 List does.")
+ MetadataPageV2 List(1:string cursor(length="..256"),2:i64 limit)(list="cursor",list_end="complete",readonly="true",doc="Read the receiving account's records and limits under holder.read, as holder@1 List does.")
  AuditPageV2 Audit(1:string cursor(length="..256"),2:i64 max_entries)(readonly="true",doc="Read the receiving account's credential events under holder.read, as holder@1 Audit does.")
 }(wire_name="abstraction.credentials/manager@1",doc="The credential manager: the next version of holder@1 and holder@2. Each method admits exactly the callers one of its predecessors admits for that method; nothing else is admitted. No call returns secret bytes.")
 

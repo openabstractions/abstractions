@@ -16,6 +16,7 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
+	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
 // automaticPermissionReceipts retains receipts that could not yet reach the
@@ -51,7 +52,7 @@ func (h *installationReceiptHold) blocks(program string) bool {
 
 func automaticPermissionAction(action string) bool {
 	switch action {
-	case ActionInventoryProvide, inventoryReadAction, contentReadAction,
+	case ActionInventoryProvide, inventoryReadAction, storageservice.OperatorReadAction, contentReadAction,
 		ActionProviderManage, ActionApplicationRead, ActionApplicationActivate, ActionApplicationManage,
 		resourceservice.ActionHold, resourceservice.LendAction,
 		credentials.ActionApply, credentials.ActionManage, credentials.ActionRead,

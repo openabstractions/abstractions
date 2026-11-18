@@ -31,7 +31,7 @@ type ModelHostChatRoot struct {
 // directory.
 func NewModelHostChatRoot(path, configRoot string) (ModelHostChatRoot, error) {
 	if strings.TrimSpace(path) == "" || !filepath.IsAbs(path) {
-		return ModelHostChatRoot{}, errors.New("choose an absolute folder path on this computer")
+		return ModelHostChatRoot{}, errors.New("choose an absolute folder path on this PC")
 	}
 	if err := identity.LocalPath(path); err != nil {
 		return ModelHostChatRoot{}, errors.New("choose a folder on a local drive, not a network or device path")

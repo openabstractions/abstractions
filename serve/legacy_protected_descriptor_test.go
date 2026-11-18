@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,10 +15,7 @@ import (
 // trusted binds nothing: the program gets neither the name nor its full
 // tools.
 func TestStoredLegacyDescriptorOfProtectedNameBindsNothingUntrusted(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -28,14 +26,14 @@ func TestStoredLegacyDescriptorOfProtectedNameBindsNothingUntrusted(t *testing.T
 	}
 	d := &applicationDirectory{
 		descriptors: map[string]wire.ApplicationDescriptor{"oa-claude-integration": {Name: "oa-claude-integration", Program: program, Title: "Claude"}},
-		imageTrust: func(context.Context, string, *heldApplicationManifest) error {
-			return errors.Join(errImageUntrusted, errors.New("no vouch"))
+		imageTrust: func(context.Context, string, *oasetup.HeldApplicationManifest) error {
+			return errors.Join(oasetup.ErrImageUntrusted, errors.New("no vouch"))
 		},
 	}
 	if name, err := d.applicationNameForProgram(t.Context(), program, false); name != "" || err != nil {
 		t.Fatalf("an untrusted image bound the stored protected name %q (%v)", name, err)
 	}
-	d.imageTrust = func(context.Context, string, *heldApplicationManifest) error { return nil }
+	d.imageTrust = func(context.Context, string, *oasetup.HeldApplicationManifest) error { return nil }
 	d.descriptors["acme-notes"] = wire.ApplicationDescriptor{Name: "acme-notes", Program: program + ".other"}
 	if name, err := d.applicationNameForProgram(t.Context(), program+".other", false); name != "acme-notes" || err != nil {
 		t.Fatalf("an ordinary stored descriptor stopped binding: %q (%v)", name, err)
@@ -51,7 +49,7 @@ func TestStoredProtectedNameLookupEndsWithItsCaller(t *testing.T) {
 	reading := make(chan struct{}, 1)
 	d := &applicationDirectory{
 		descriptors: map[string]wire.ApplicationDescriptor{"oa-claude-integration": {Name: "oa-claude-integration", Program: program, Title: "Claude"}},
-		imageTrust: func(ctx context.Context, _ string, _ *heldApplicationManifest) error {
+		imageTrust: func(ctx context.Context, _ string, _ *oasetup.HeldApplicationManifest) error {
 			select {
 			case reading <- struct{}{}:
 			default:
@@ -74,7 +72,7 @@ func TestStoredProtectedNameLookupEndsWithItsCaller(t *testing.T) {
 	if title, err := d.applicationDisplayTitleForProgram(ctx, program); title != "" || !errors.Is(err, errApplicationNameUnavailable) {
 		t.Fatalf("a display title lookup whose caller ended answered %q (%v), want unavailable", title, err)
 	}
-	d.imageTrust = func(context.Context, string, *heldApplicationManifest) error { return nil }
+	d.imageTrust = func(context.Context, string, *oasetup.HeldApplicationManifest) error { return nil }
 	if name, err := d.applicationNameForProgram(t.Context(), program, false); name != "oa-claude-integration" || err != nil {
 		t.Fatalf("a lookup with time answered %q (%v)", name, err)
 	}

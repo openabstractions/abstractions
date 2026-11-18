@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,7 +13,6 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // continuityPublisher is a trusted Authenticode signer for the test seam
@@ -73,11 +73,11 @@ func newEngineContinuityFixture(t *testing.T, first identity.Code) *engineContin
 	f.p, f.d, _ = registry3LegacyFixture(t)
 	options, _ := isolatedRuntime(t)
 	f.p.endpointFor = options.endpointFor
-	f.p.installation = filepath.Join(tools, installationDeclarationsDir)
+	f.p.installation = filepath.Join(tools, oasetup.InstallationDeclarationsDir)
 	if err := os.Mkdir(f.p.installation, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	registry3WriteLegacy(t, f.p.installation, registry3LegacyFile(product.Lemonade, f.program))
+	registry3WriteLegacy(t, f.p.installation, registry3LegacyFile("lemonade-image", f.program))
 	if err := f.p.adoptProgramRegistrations(t.Context()); err != nil {
 		t.Fatal(err)
 	}

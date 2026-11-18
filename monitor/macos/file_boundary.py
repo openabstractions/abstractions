@@ -47,6 +47,252 @@ def same_existing_file(left: os.PathLike[str] | str,
     return os.path.samefile(extended_path(left), extended_path(right))
 
 
+class NotLocal(ValueError):
+    """A share, device or NT object spelling, refused before any open."""
+
+
+def _drive_rest(name: str) -> str | None:
+    """The drive path inside a \\\\?\\ spelling, or None for another kind."""
+    rest = name[4:]
+    return rest if len(rest) >= 3 and rest[0].isascii() and rest[0].isalpha() and rest[1:3] == ':\\' else None
+
+
+def _comparable(name: str) -> bool:
+    return 0 < len(name.encode('utf-8', 'surrogatepass')) <= 4096 and os.path.isabs(name) \
+        and not any(char in name for char in '\0\r\n')
+
+
+def _upcase(text: str) -> str:
+    """Each UTF-16 code unit through the system uppercase table NTFS compares names with."""
+    import array
+    import ctypes
+    upcase = ctypes.WinDLL('ntdll.dll').RtlUpcaseUnicodeChar
+    upcase.argtypes = (ctypes.c_uint16,)
+    upcase.restype = ctypes.c_uint16
+    units = array.array('H', text.encode('utf-16-le', 'surrogatepass'))
+    return array.array('H', (upcase(unit) for unit in units)).tobytes().decode('utf-16-le', 'surrogatepass')
+
+
+def _long_spelling(name: str) -> str:
+    """name with every 8.3 alias in its existing part expanded to the long name."""
+    if '~' not in name:
+        return name
+    import ctypes
+    from ctypes import wintypes
+    query = ctypes.WinDLL('kernel32.dll', use_last_error=True).GetLongPathNameW
+    query.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    query.restype = wintypes.DWORD
+    existing, rest = name, []
+    while True:
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = query(existing, buffer, len(buffer))
+        if 0 < length < len(buffer):
+            return os.path.join(buffer.value, *reversed(rest))
+        parent, leaf = os.path.split(existing)
+        if not leaf or parent == existing:
+            return name
+        rest.append(leaf)
+        existing = parent
+
+
+def _stored_spelling(path: os.PathLike[str] | str) -> str:
+    """The one spelling a stored name takes, as fileid's storedSpelling gives it.
+
+    On Windows forward slashes become backslashes, a \\\\?\\ drive path keeps
+    its prefix only while a component ends in a dot or a space, any other path
+    loses the trailing dots and spaces Win32 strips from a name, and an 8.3
+    alias in the existing part expands to its long name. Elsewhere the name is
+    cleaned; on macOS /var, /tmp and /etc take their /private form."""
+    name = os.fspath(path)
+    if os.name != 'nt':
+        name = os.path.normpath(name)
+        if sys.platform == 'darwin':
+            for alias in ('/var', '/tmp', '/etc'):
+                if name == alias or name.startswith(alias + '/'):
+                    return '/private' + name
+        return name
+    name = name.replace('/', '\\')
+    rest = _drive_rest(name) if name.startswith('\\\\?\\') else None
+    if rest is not None:
+        rest = os.path.normpath(rest)
+        if any(part != part.rstrip('. ') for part in rest[3:].split('\\')):
+            return '\\\\?\\' + rest
+        return _long_spelling(rest)
+    if name.startswith('\\\\'):
+        return name
+    drive, tail = os.path.splitdrive(name)
+    parts = [part.rstrip('. ') or part for part in tail.split('\\')]
+    return _long_spelling(os.path.normpath(drive + '\\'.join(parts)))
+
+
+def _key_of(text: str) -> str:
+    return _upcase(text) if os.name == 'nt' else text
+
+
+def key(path: os.PathLike[str] | str) -> str:
+    """The key stored today for a name: two names have one key exactly when
+    their stored spellings are one name under the volume's case rule. On
+    Windows that is the system uppercase table, elsewhere the bytes. Hard
+    links with different names have two keys and a junction is not followed.
+    An empty or relative name, as a record may hold it, keys as itself."""
+    if isinstance(path, Place):
+        return path.key
+    name = os.fspath(path)
+    return _key_of(_stored_spelling(name)) if _comparable(name) else name
+
+
+def _local_spelling(name: str) -> str:
+    if not _comparable(name):
+        raise ValueError('a path needs an absolute name without NUL, CR or LF')
+    if os.name == 'nt':
+        spelled = name.replace('/', '\\')
+        if spelled.startswith('\\??\\') or spelled.startswith('\\\\') and (
+                not spelled.startswith('\\\\?\\') or _drive_rest(spelled) is None):
+            raise NotLocal('share, device or NT object spelling: ' + name)
+    return _stored_spelling(name)
+
+
+class Place:
+    """A path as OpenAbstractions holds it once it has entered: from a
+    connected program, sys.executable, TEMP, a typed or configured path, a
+    stored record or a listing. text is the spelling stored today and key the
+    key stored today; file_id is read from the volume when asked. A Place
+    never changes once made. place_of makes one."""
+    __slots__ = ('text', 'key', '_local')
+
+    def __init__(self, text: str, local: bool = True):
+        object.__setattr__(self, 'text', text)
+        object.__setattr__(self, 'key', _key_of(text))
+        object.__setattr__(self, '_local', local)
+
+    def __setattr__(self, name, value):
+        raise AttributeError('a Place never changes')
+
+    def __repr__(self) -> str:
+        return f'Place({self.text!r})'
+
+    def __fspath__(self) -> str:
+        return self.text
+
+    @property
+    def file_id(self) -> tuple[int, int]:
+        """The volume serial number and file index of the existing file, links
+        followed. A missing or unreadable file raises its OSError; a Place off
+        a local drive raises NotLocal and is never opened."""
+        if not self._local:
+            raise NotLocal('share, device or NT object spelling: ' + self.text)
+        info = os.stat(extended_path(self.text))
+        return info.st_dev, info.st_ino
+
+
+def place_of(path: 'os.PathLike[str] | str | Place', *, off_local: bool = False) -> Place:
+    """The Place of a path that enters from outside. A relative path is made
+    absolute against the working folder; an absolute path is spelled as it is
+    stored today (see _stored_spelling). Nothing on the path is opened except
+    to expand an 8.3 alias. A share, device or NT object spelling raises
+    NotLocal, unless off_local admits it as a name: then its text is kept as
+    written, nothing is folded, and same and inside compare its exact text."""
+    if isinstance(path, Place):
+        return path
+    name = os.fspath(path)
+    if name and not os.path.isabs(name):
+        name = os.path.abspath(name)
+    try:
+        return Place(_local_spelling(name))
+    except NotLocal:
+        if not off_local:
+            raise
+        return Place(name.replace('/', '\\') if os.name == 'nt' else name, local=False)
+
+
+def _present(name: str) -> bool:
+    try:
+        os.lstat(extended_path(name))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _one_name_in(folder: str, left: str, right: str) -> bool:
+    """Whether folder's volume keeps left and right as one name: left is
+    created in a probe folder of OpenAbstractions' own and right looked for."""
+    if left == right:
+        return True
+    try:
+        probe = tempfile.mkdtemp(prefix='.oa-name-probe-', dir=extended_path(folder))
+    except OSError:
+        return os.name == 'nt' and _upcase(left) == _upcase(right)
+    try:
+        Path(probe, left).touch()
+        return _present(os.path.join(probe, right))
+    except OSError:
+        return os.name == 'nt' and _upcase(left) == _upcase(right)
+    finally:
+        remove_tree(probe)
+
+
+def same(left: 'os.PathLike[str] | str | Place', right: 'os.PathLike[str] | str | Place') -> bool:
+    """Whether two paths name one file, existing or not, as the volume decides.
+
+    When both exist, file identity answers, so an 8.3 alias, a junction and
+    its target and a \\\\?\\ spelling are one file. When one exists and the
+    other does not, they are two. When neither exists, the folders above them
+    are compared the same way and the two last names by the rule of the
+    nearest existing folder. A path given as text enters through place_of; a
+    Place off a local drive is one with another only when their texts are
+    equal, case never folded, and nothing is opened. Lookup errors propagate."""
+    a, b = place_of(left), place_of(right)
+    if not (a._local and b._local):
+        return a.text == b.text
+    present = _present(a.text), _present(b.text)
+    if all(present):
+        return same_existing_file(a.text, b.text)
+    if any(present):
+        return False
+    (left_folder, left_name), (right_folder, right_name) = os.path.split(a.text), os.path.split(b.text)
+    if not left_name or not right_name or not same(left_folder, right_folder):
+        return False
+    folder = left_folder
+    while not _present(folder):
+        folder = os.path.dirname(folder)
+    return _one_name_in(folder, left_name, right_name)
+
+
+def _spelled_below(path: str, folder: str) -> bool:
+    return path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def inside(path: 'os.PathLike[str] | str | Place', folder: 'os.PathLike[str] | str | Place') -> bool:
+    """Whether path lies strictly inside folder.
+
+    An existing folder decides by file identity: the deepest existing part of
+    path is resolved through links, so a file reached through a junction
+    counts where it lies, and each folder above it is compared with folder by
+    identity. A folder that does not exist yet holds only a path spelled
+    exactly below it, no case folded. A Place off a local drive is never
+    opened and lies inside only when its text is spelled exactly below.
+    Lookup errors propagate."""
+    p, f = place_of(path), place_of(folder)
+    if not (p._local and f._local) or not _present(f.text):
+        return _spelled_below(p.text, f.text)
+    folder_info = os.stat(extended_path(f.text))
+    if not stat.S_ISDIR(folder_info.st_mode):
+        return False
+    target = folder_info.st_dev, folder_info.st_ino
+    at = p.text
+    while not _present(at):
+        parent = os.path.dirname(at)
+        if parent == at:
+            return False
+        at = parent
+    real = Path(os.path.realpath(extended_path(at)))
+    for candidate in (real.parents if at == p.text else (real, *real.parents)):
+        info = os.stat(candidate)
+        if (info.st_dev, info.st_ino) == target:
+            return True
+    return False
+
+
 class OutsideRoot(ValueError):
     """An observed directory walk did not reach the admitted root identity."""
 
@@ -301,6 +547,26 @@ def extended_path(path: os.PathLike[str] | str) -> Path:
     return absolute
 
 
+def _is_reparse(name: os.PathLike[str] | str) -> bool:
+    info = os.lstat(name)
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _grant_owner(entry: os.PathLike[str] | str, root: Path) -> None:
+    """Give the owner full control of one entry at or below root that is no link."""
+    path = Path(entry)
+    if path != root and root not in path.parents:
+        raise PermissionError(f"refusing to change permissions outside the owned tree: {path}")
+    if _is_reparse(path):
+        raise ValueError(f"refusing to change permissions of a link: {path}")
+    plain = str(path).removeprefix('\\\\?\\')
+    done = subprocess.run(['icacls', plain, '/grant', '*S-1-3-4:(F)', '/L', '/Q'],
+                          capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise PermissionError(f"owner grant on {plain} failed: {(done.stdout + done.stderr).strip()}")
+
+
 def remove_tree(path: os.PathLike[str] | str) -> None:
     """Remove one owned tree without following links or losing deep Windows files."""
     target = extended_path(path)
@@ -321,7 +587,23 @@ def remove_tree(path: os.PathLike[str] | str) -> None:
 
     def writable(function, name, error):
         if os.name == 'nt':
-            os.chmod(name, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            # The read-only attribute and the ACL change only on entries that
+            # are no link, so a link's target stays as it is.
+            link = _is_reparse(name)
+            try:
+                if not link:
+                    os.chmod(name, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+                function(name)
+                return
+            except PermissionError:
+                pass
+            # A folder sealed to read and run for its owner: the owner may
+            # still change its ACL. Full control of the refused entry gives
+            # it DELETE. A link takes no grant, since icacls would change its
+            # target; its parent inside the tree takes the grant instead.
+            _grant_owner(os.path.dirname(name) if link else name, target)
+            if not link:
+                os.chmod(name, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
             function(name)
             return
         failure = error if isinstance(error, BaseException) else error[1]

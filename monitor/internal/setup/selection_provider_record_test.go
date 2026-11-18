@@ -42,7 +42,7 @@ func TestStateReadRunsAnInstalledSelectionProvidersSetupInfoOnce(t *testing.T) {
 	f := newUpdateFixture(t, "lemonade-engine", packageEntries("lemonade-engine", "2.0.0"))
 	withSelectionProviderJournal(t, f.journal)
 	reply = func() ([]byte, error) { return nil, errors.New("inert provider failure") }
-	if err := record(); err == nil || err.Error() != "Lemonade installed models: inert provider failure" || calls != 1 {
+	if err := record(); err == nil || err.Error() != "Lemonade Image installed models: inert provider failure" || calls != 1 {
 		t.Fatalf("failed setup-info: %d calls, %v", calls, err)
 	}
 	now = now.Add(59 * time.Second)

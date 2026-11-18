@@ -154,6 +154,7 @@ func TestNativePrincipalsAndDurableRecoveryThroughMCP(t *testing.T) {
 	var recordMu sync.Mutex
 	var records []inference.Record
 	cfg := oatest.NewConfig("native")
+	// The gateway completes on chat@3, which the runtime serves.
 	cfg.JobRoot, cfg.Allowed, cfg.Prepares, cfg.ExecutorEnabled, cfg.Upstream = filepath.Join(dir, "jobs"), []string{a, b}, &prepares, &executorEnabled, upstream.URL
 	cfg.Applications = map[string]string{a: "visible-a", b: "visible-b"}
 	cfg.Record = func(record inference.Record) {

@@ -127,7 +127,11 @@ func pairedMessagesFixture(t *testing.T, configure ...func(int, *runtimePairingS
 		if err = h.messageRights.policy.Set(rights.Subject{Account: h.owner, Program: "remote:" + f.keys[1-i]}, remoteServeAction, "account", true); err != nil {
 			t.Fatal(err)
 		}
-		decision := h.messageRights.decideRemote(t.Context(), pairingStateAdmission(certs[1-i]), func(peer remote.Peer) error { return state.admitContext(t.Context(), peer) }, remoteServeAction, "account", "")
+		// The fixture waits for the decision until the test's own deadline;
+		// a context without one leaves the read only its short fallback.
+		decided, cancelDecided := testWaitContext(t, t.Context())
+		decision := h.messageRights.decideRemote(decided, pairingStateAdmission(certs[1-i]), func(peer remote.Peer) error { return state.admitContext(decided, peer) }, remoteServeAction, "account", "")
+		cancelDecided()
 		if decision.Outcome != rights.DecisionOutcomePermitted {
 			t.Fatalf("fixture remote gate: %+v", decision)
 		}
@@ -1034,6 +1038,10 @@ func TestRemoteSendSurvivesBusyPeerMetadataRefresh(t *testing.T) {
 		return policy.refreshApplicationRoles(ctx)
 	}
 	for i := 0; i < 20; i++ {
+		// The sender renews its one-minute presence as a running helper does.
+		if renewed := messages1608Presence(t, f.nodes[0].run, f.nodes[0].reader.call, instance, contextName); renewed != instance {
+			t.Fatalf("turn %d: the renewal gave instance %q, want %q", i, renewed, instance)
+		}
 		if i%2 == 0 {
 			directory := host.directory
 			directory.mu.Lock()

@@ -289,7 +289,7 @@ type reader struct {
 	// before provenEnd; a nested value with a limit at least as large is
 	// no larger and is not scanned again.
 	proven, provenEnd int
-}
+@SECRETREADER@}
 
 func(r *reader)depthLimit()int{ceiling:=depthLimit;if r.ceiling>0{ceiling=r.ceiling};if r.limit>0 && r.limit<ceiling{return r.limit};return ceiling}
 
@@ -336,10 +336,10 @@ func (r *reader) str() (string, error) {
 	}
 	end := r.pos
 	if !escaped {
-		return string(r.buf[start : end-1]), nil
+@SECRETSTR@		return string(r.buf[start : end-1]), nil
 	}
 	out := make([]byte, 0, end-1-start)
-	for r.pos = start; r.pos < end-1; {
+@SECRETESCAPED@	for r.pos = start; r.pos < end-1; {
 		if r.buf[r.pos] != '\\' {
 			out = append(out, r.buf[r.pos])
 			r.pos++
@@ -350,7 +350,7 @@ func (r *reader) str() (string, error) {
 		}
 	}
 	r.pos = end
-	return string(out), nil
+@SECRETESCVIEW@	return string(out), nil
 }
 
 // scanString checks a string's spelling after its opening quote and moves
@@ -653,7 +653,7 @@ func (r *reader) rawValue() (Raw, error) {
 	if err := r.skipValue(); err != nil {
 		return "", err
 	}
-	return Raw(r.buf[start:r.pos]), nil
+@SECRETRAW@	return Raw(r.buf[start:r.pos]), nil
 }
 
 func (r *reader) skipValue() error {
@@ -1302,6 +1302,11 @@ func genGo(s *Definition) string {
 		"@SKIPSEEN@", skipSeen,
 		"@SKIPKEY@", skipKey,
 		"@SKIPDUP@", skipDup,
+		"@SECRETREADER@", secretReader(s, "reader"),
+		"@SECRETSTR@", secretReader(s, "str"),
+		"@SECRETESCAPED@", secretReader(s, "escaped"),
+		"@SECRETESCVIEW@", secretReader(s, "escview"),
+		"@SECRETRAW@", secretReader(s, "raw"),
 	).Replace(decode))
 	if s.Timestamps() {
 		b.WriteString(goTimestamp)
@@ -1317,7 +1322,7 @@ func genGo(s *Definition) string {
 	goJSONAPI(&b, s)
 	goProtocol(&b, s)
 	if hasBinary(s) {
-		b.WriteString(goBinary)
+		b.WriteString(strings.NewReplacer("@SECRETTEXT@", secretReader(s, "text"), "@SECRETBINARY@", secretReader(s, "binary")).Replace(goBinary))
 	}
 	goService(&b, s)
 	goIdempotencyKey(&b, s)
@@ -1348,8 +1353,14 @@ func goImports(s *Definition) []string {
 			imports = append(imports, "time")
 		}
 	}
-	if goHasParkedHold(s) || goHasParkedSetupReceive(s) {
+	if goParkedNeedsErrors(s) {
 		imports = append(imports, "errors")
+	}
+	if hasReplies(s) && hasRequestStream(s) {
+		imports = append(imports, "io")
+	}
+	if s.hasSecretMethod() {
+		imports = append(imports, "reflect", "unsafe")
 	}
 	for _, name := range goKeyImports(s) {
 		if !contains(imports, name) {
@@ -1673,6 +1684,9 @@ func goValue(s *Definition, f Field, e string) string {
 	}
 	switch f.Type {
 	case "binary":
+		if s.hasSecretMethod() {
+			return "out = appendBinary(out, " + e + ")"
+		}
 		return "out = esc(out, encodeBinary(" + e + "))"
 	case "string":
 		return "out = esc(out, " + e + ")"

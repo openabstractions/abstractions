@@ -10,7 +10,7 @@ its MCP protocol versions and its command line. The services it calls keep
 their own contracts; every OA call it makes uses the transport of the
 abstraction-ipc contract, and
 its translation of OA outcomes into MCP follows IPC-E2. [README.md](README.md)
-is the walkthrough: building it and configuring OpenCode.
+is the walkthrough: building it and connecting a product to it.
 
 Trust domain: one account on one machine. The gateway is one OA client
 program; the runtime binds it as the executable that runs it, and every MCP
@@ -79,7 +79,7 @@ fails when either differs from this table.
 | `oa_models_connect` | composed `abstraction.asks/permission@1` Request/Observe and `abstraction.router/router@1` Hosts | setup | one fixed catalogue name; native person-only setup, actual submitted question IDs and own-caller servable readback; no key or inference input | printed |
 | `oa_setup_fit` | `abstraction.model/catalog@1` | read | one use; the catalogue's ranked entries with fit word, sizes and the pick, without source or digest | printed |
 | `oa_setup_prepare` | `abstraction.facade/applications@3` RequestSetup | effect | one use, code, image or video; asked, already_set_up or cannot_run with a reason; the person answers OA's own question and no download decision is reported | printed |
-| `oa_inference_complete` | `abstraction.inference/chat@3`; `chat@2` on a runtime that refuses that version before Start | effect | an explicit route; 65,536 input bytes; 4,096 output tokens; 262,144 returned bytes; an optional `conversation` label of at most 128 bytes, defaulting to the connection's own chat for a local call, used only for engine slot affinity inside the caller's own cache partition | printed |
+| `oa_inference_complete` | `abstraction.inference/chat@3` | effect | an explicit route; 65,536 input bytes; 4,096 output tokens; 262,144 returned bytes; an optional `conversation` label of at most 128 bytes, defaulting to the connection's own chat for a local call, used only for engine slot affinity inside the caller's own cache partition | printed |
 | `oa_inference_requests` | `abstraction.inference/operator@1` Requests | read | native audit.read; integer cursor and 1..256 entries with recorded selection and placement | printed |
 | `oa_image_generate` | composed `abstraction.job/acceptance@1` and `operations@1` with the inference job document, `abstraction.inference/selection-operator@2` ReadEffective and `abstraction.storage/content-reader@1` | effect | listed only while the caller's `oa-image-default` policy names a local model; `prompt` with optional `size`, `model` or `selectionPolicy`, and `inputImage` with optional `mask` to edit, or `handle` alone; one local picture; at most 50 seconds of waiting; the file is created exclusively in `Pictures/OpenAbstractions` | printed |
 | `oa_video_generate` | composed `abstraction.job/acceptance@1` and `operations@1` with the inference job document, `abstraction.inference/selection-operator@2` ReadEffective and `abstraction.storage/content-reader@1` | effect | listed only while the caller's `oa-video-default` policy names a local model; `prompt` with optional `model`, `preset` (`quick` or `quality`), `size` and `duration_ms`, or `handle` alone; one local video; `wait_ms` at most 50,000; answers `path` when the job ends within the wait, else `handle` and `phase`; the clip is created exclusively in `Videos/OpenAbstractions` when the job ends | printed |
@@ -89,11 +89,8 @@ fails when either differs from this table.
 | `oa_inference_job_cancel` | `abstraction.job/acceptance@1` | cancel | explicit cancellation intent for one handle | printed |
 | `oa_jobs_follow` | `abstraction.job/operations@1` FollowWork | read | native acceptance scope and request identity; opaque cursor at most 256 bytes; wait 0..30000ms; 1 MiB generated reply | printed |
 | `oa_logs_follow` | `abstraction.logging/reader@2` and `observer@2` | read | one registered application, the runtime, or this caller's requests; with `limit`, the newest matching records through `abstraction.logging/view@1` `Read`; at most 64 records / 65,536 encoded bytes; at most 25 seconds | printed |
-| `oa_asks_request_answering` | composed `abstraction.asks/permission@1` Request/ObserveQuestion and `abstraction.asks/responder@1` RequestAnswering | effect | listed only while MCPG-A7 binds the answerer; empty input; this native program's enrollment only; person-only approval, with no caller identity input | printed |
-| `oa_asks_list_answerable` | `abstraction.asks/responder@1` ListAnswerable | read_open | caller-bound cursor at most 256 bytes; 1..64 currently answerable routine questions | printed |
-| `oa_asks_list_choices` | `abstraction.asks/responder@1` ListChoices | read_open | caller-bound cursor at most 256 bytes; 1..64 shared ordinary choices | printed |
-| `oa_asks_answer` | `abstraction.asks/responder@1` Answer | answer | listed only while MCPG-A7 binds the answerer; exact listed question and option IDs, each 1..128 characters; current native enrollment and party checks | printed |
-| `oa_asks_answer_choice` | `abstraction.asks/responder@1` AnswerChoice | answer | listed only while MCPG-A7 binds the answerer; exact shared choice and option IDs, each 1..128 characters; no permission effect | printed |
+| `oa_asks_list_action_approvals` | `abstraction.asks/responder@1` ListActionApprovals | read_open | listed only while the chat's app may answer action approvals; caller-bound cursor at most 256 bytes; 1..64 other apps' stopped tool calls this chat may answer | not printed |
+| `oa_asks_answer_action_approval` | `abstraction.asks/responder@1` AnswerActionApproval | answer | listed only while the chat's app may answer action approvals, with `oa_asks_list_action_approvals`; one listed approval ID and `once` or `refuse`; the runtime checks the pair rule and this chat on every answer | not printed |
 | `oa_tools_more` | this MCP session's tool list (MCPG-T1) | read | an optional group name; with none, each group and its tool names; with one, the added tools' names, descriptions and input schemas, and `notifications/tools/list_changed`; reaches no OA service | printed |
 | `oa_tools_call` | the gateway's tool inventory (MCPG-T1) | command | an OA tool name and that tool's arguments object; calls any OA tool the gateway serves by name, listed or not, with the inner call carrying the inner tool's authority; refuses itself; reaches no OA service of its own | not printed |
 
@@ -107,7 +104,7 @@ seven `oa_messages_*` tools the server instructions name, `oa_models_list`,
 `oa_tools_call`, the
 host's own session tools and the picture and video tools under their
 conditions below. A host adapter that reaches OA only through the host's tool
-list keeps the tools it calls listed: the Claude Mod's `oa_messages_watch`.
+list keeps the tools it calls listed, such as its `oa_messages_watch`.
 A group is the area word of its tools' names (`oa_<area>_…`) and holds every
 such tool outside the core; a new tool joins its group by its name. The groups
 today are `applications`, `asks`, `models`, `inference`, `jobs`, `api`,
@@ -233,8 +230,8 @@ acknowledgment. `oldest_wake` is the least opaque key in the same wake-eligible
 set whose greatest key is `wake`. `asks_wake` is the ordered
 key of the Asks occurrences this connection's enrolled program may answer
 (asks ASK-R14) while its answerer is bound (MCPG-A7); it is empty when none is, and while the program is enrolled a
-held watch lasts at most 15 seconds. The Claude Mod and the OpenCode plugin
-wake an idle open chat once per greater key with the fixed pointer
+held watch lasts at most 15 seconds. A host adapter that wakes chats
+wakes an idle open chat once per greater key with the fixed pointer
 `OpenAbstractions: a question is waiting for your answer.`. The optional closed-vocabulary
 `health` input is an untrusted claim about this native connection's host
 observer. `health_supported: true` advertises that input before a companion uses
@@ -253,9 +250,7 @@ receiver rules below.
 A model can call every tool its host lists, `oa_messages_watch` included. The
 watch inputs `turn`, `reserve_wake` and `wake_ticket` steer this inbox's wake
 chain, so the gateway honors them only with `adapter_key`: the key the host
-adapter registered for this child before any model turn. The Claude Mod
-registers it on `oa_claude_session_start` after a plain start answers
-`adapter: supported`. A plug's host piece passes it as `oa_chat_start`'s
+adapter registered for this child before any model turn. A plug's host piece passes it as `oa_chat_start`'s
 `adapter_key`, or the plug's program hands it to the plug at start and the
 plug latches it before it serves the first request; `oa_chat_start` then
 answers `adapter: accepted`. The first key latches for the child's lifetime and a
@@ -281,6 +276,11 @@ answer's `headers_watch` is `available` when the plug can push and the watch
 id once a watch runs. `stop: true` ends the host's own earlier watch. A start
 with `headers_watch` is never replayed to a successor helper.
 
+On a plug bound to one chat, an `oa_messages_*` call whose metadata names
+another valid chat of the host answers `isError` with `outcome`
+`not_permitted` and a plain `reason` that names the chat connected to
+OpenAbstractions.
+
 A plug whose integration's host pieces of an earlier release call
 `oa_<name>_session_start` or `oa_<name>_session_end`, `<name>` being its
 catalogue name, serves those names as `oa_chat_start` and `oa_chat_end` with
@@ -295,126 +295,16 @@ while no form is set an end of either form ends the binding. A successor
 helper treats either end as the end of either start. The names are served
 for as long as updates from 0.9.0 are supported.
 
-An admitted, nonempty Claude composer prompt signals a person turn through the
-keyed watch. An idle submission counts immediately. A submission that joins a
-running turn waits for that turn's completion and its `ended` signal. The
-gateway states an empty `TurnWake` before calling the local `PersonTurn` for
-that exact inbox. An earlier runtime's `unknown_method` leaves the watch
-available. Codex and OpenCode prompt events never reset a reply-loop count.
+Rules that hold for the Claude adapter alone are in [adopters/claude/CONTRACT.md](../adopters/claude/CONTRACT.md).
 
-The dedicated native Codex composition alone additionally exposes the internal
-`oa_codex_session_start` tool. Its input MUST be an empty object and its schema
-MUST refuse arguments. It answers `observed` or `unavailable` and grants no OA
-right, enrollment or vendor identity claim. The call lets the existing receiving
-middleware observe independently supplied host `_meta.threadId`. The first valid
-thread proven top-level binds the connection's receiving; the binding MUST never retarget or
-restart while the connection lives. One helper serves a chat and its sub-agent
-threads. A later call with missing, invalid or another thread's metadata leaves
-the binding and its receiver running and is handled per call. Tools that are
-not chat-bound run as before under the helper program's own rights; threads
-gain no authority. `oa_messages_inbox_open`, `oa_messages_wait`,
-`oa_messages_watch`, `oa_messages_send`, `oa_messages_reply` and
-`oa_messages_prepare` act as the bound chat and MUST refuse such a call with
-outcome `not_permitted` and reason "This thread isn't the Codex chat connected
-to OpenAbstractions. Ask the main chat to send it." A refused send MUST NOT
-become a note without a return route. Only the bound thread acts as the chat,
-and no thread's wakes or inbox reach another thread. When receiving has ended
-while the connection is open, the bound thread's inbox open, wait and watch
-answer `unavailable` with reason "receiving ended for this connection; restart
-the OA connection in Codex". Architect ruling 2026-11-22 in
-`backlog/AB-1p.md`. Tool arguments and `session_id` MUST NOT supply this binding.
-The shared generic gateway and other native-agent inventories omit this tool.
-Held by: `TestCodexSessionStartProductionCompositionInventory`,
-`TestCodexSessionStartPrivateToolUsesOnlyHostMetadata`,
-`TestCodexReceivingForeignOrMissingMetadataKeepsTheBinding` and
-`TestChaosCodexForeignThreadKeepsTheChatReceiving`.
+Rules that hold for the Codex adapter alone are in [adopters/codex/CONTRACT.md](../adopters/codex/CONTRACT.md).
 
-Codex runs SessionStart hooks when a thread's first turn begins, and its
-initialize and tools/list requests carry no thread. A restarted Codex Desktop
-resumes the open thread and starts the helper with no turn. While no host
-metadata has bound the connection, the Windows helper reads which processes
-hold the thread writer locks in Codex's thread-writer-locks folder through the
-Restart Manager, without opening them. It restores only while its parent
-process started before it and at most two minutes before it, as on a restart;
-an older parent may have started it for a new chat whose lock is not there yet,
-and a younger one is a reused PID. When that parent, identified by PID and
-creation time, holds exactly one thread lock, the helper binds that thread as
-host correlation. Several, none, or another holder bind nothing. A per-thread
-lock in the state folder keeps one helper on a thread: the restoring helper,
-or the helper bound by host metadata, which retries it until it holds it. A
-restore never replaces a binding, and later host metadata MUST name the same
-thread. Native enrollment and message rights keep all authority. The bound
-helper names its chat from the newest line of Codex's session index for
-the thread and rereads it every 30 seconds. Held by:
-`TestRestoreCodexThreadBindsTheParentsOnlyLoadedThread`,
-`TestRestoreCodexThreadWaitsWhenTheLoadedThreadIsAmbiguous`,
-`TestRestoreCodexThreadNeverReplacesABinding`,
-`TestCodexParentEligibleOnlyJustBeforeTheHelper`,
-`TestHoldCodexThreadWaitsForTheLockAndKeepsIt`,
-`TestCodexLockHoldersNamesTheHoldingProcess` and
-`TestFollowCodexThreadTitleCarriesARename`.
-
-Architect ruling 3, 2026-11-22, Codex worker threads, is recorded in
-`decisions/RULING-2026-11-22-codex-wake.md`.
-
-The parent proof is the restore rule above: the parent holds that thread's
-writer lock and no other. The session record is
-`CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl`, found in the
-day folders around the time the thread's UUIDv7 ID names. The helper reads only
-its first line, at most 1 MiB, and opens no other Codex file. That line is
-`{"type":"session_meta","payload":{...}}`, and a worker thread's payload has
-`"source":{"subagent":{"thread_spawn":{"parent_thread_id":...}}}`,
-`"thread_source":"subagent"` and a non-null `"parent_thread_id"`. A thread is
-top-level when `payload.id` is the thread, `source` is a plain string and the
-payload names no parent and no `subagent` thread source. A missing, unreadable
-or different record proves nothing. A call from an unproven thread binds
-nothing and is handled as another thread's call: its chat-bound tools refuse
-with the reason above. `oa_messages_inboxes_list` from another thread answers
-the bound chat's listing with no row marked `mine` and no `other_chats`;
-`needs_permission` is unchanged. Held by:
-`TestCodexSessionRecordNamesTopLevelThreads` and
-`TestCodexWorkerCallingFirstLeavesTheRestartedHelperUnbound`.
-
-A question to a retained Codex chat whose inbox is closed wakes that chat
-through the Codex integration's own `wake` verb, as for every integration that
-declares one. The runtime no longer starts a registered `codex-v1` recipe: a
-0.9.0 `codex-v1` registration keeps its start permits, which carry to the
-integration's wake when its name moves to the placed image. Held by:
-`TestCodexFrom090WakesWithItsOwnSettings` and
-`TestRetainedChatInboxReach`.
+Rules that hold for the OpenCode adapter alone are in [adopters/opencode/CONTRACT.md](../adopters/opencode/CONTRACT.md).
 
 A sent result with reason `receiver_closed` adds "The receiving app is closed;
 the message waits until it opens." A runtime that answers `<name>_closed` for
 a catalogue app reads as `receiver_closed`. Held by:
 `TestReceiverClosedTextNamesNoApp`.
-
-Architect ruling 1, 2026-11-22, waking a Codex chat after its helper has
-gone, is recorded in `decisions/RULING-2026-11-22-codex-wake.md`.
-
-A closed Claude Code chat is resumed in place only while no Claude desktop
-app or Claude Code CLI process (`claude.exe`) runs in this session: a missing
-OA inbox proves no host absence. An unreadable process inventory counts as
-running. While one runs, the `claude-v1` recipe answers in a copy: `--resume
-<original> --fork-session --session-id <OA UUID>` in the original's folder,
-held under the chat's context, whose helper (`--claude-resume-copy <OA UUID>`)
-binds and reads the original chat's inbox. Later questions resume the same
-copy while the original's session file keeps its change time; a changed
-original is copied again. Every spawn names `--resume`. A Claude started
-between the choice and an in-place spawn refuses that spawn (`claude_open`).
-The resume accepts Claude Code 2.1.317 and every later 2.x release; an older
-release or another major refuses with `cold_resume_capability_unavailable`.
-The launcher reports the delivery `resumed` or `copy`. Held by:
-`TestColdClaudeStartResumesInPlaceOrCopies` and
-`TestColdClaudeResumeArgumentsAreOriginalSessionAndFixedReplyOnly`.
-
-C1 installs/removes its exactly owned local SessionStart plugin through vendor
-CLI plugin/marketplace commands. The person MUST review and trust it in Codex
-`/hooks`. Its separate `session_start` status is `absent`, `installed`,
-`unavailable` or `preserved`; hook failures MUST preserve the ordinary MCP
-connect/status/disconnect outcome. Status with no hook marker MUST run no plugin
-commands. Changed/unowned vendor entries and caches MUST be preserved, including
-unknown entries left after factory reset. Startup/resume hooks are best effort;
-installed first-start ordering and host metadata remain separate acceptance.
 
 The native chat adapters MUST open their original source through typed
 InboxOpenChat with an empty ChatBinding. Independently supplied host chat
@@ -438,35 +328,8 @@ permission-filtered title selection, including duplicate-title conflicts.
 Chats of one program that share a title are listed with the time OA first
 bound each chat, which stays through host reconnects and runtime restarts
 (`TestMessagesChatReconnectKeepsListedTitle`).
-Claude correlates its documented stdio child CLAUDE_CODE_SESSION_ID with the
-Mod's independently obtained session ID. A stale child after clear or implicit
-resume remains unbound until the host replaces it. Missing titles remain unnamed.
-A model's `oa_messages_inbox_open`, `oa_messages_wait`, `oa_messages_prepare`
-or `oa_messages_reply` that reaches the helper before the Mod has bound its
-chat waits for that binding within the call's admission wait, then answers
-from the bound chat; the host's own watch answers `unavailable` at once
-(`TestClaudeInboxOpenBeforeBindingWaitsForTheChat`).
-The bound Claude helper also names its chat from its session's transcript in
-Claude Code's projects folder: the session's newest custom title, else its
-newest Claude-made title, read every 30 seconds when the file changed from
-where the last read ended, its tail first. A transcript without title lines is
-read once, and afterwards only as it grows. A rename reaches OA's listing
-without a person message.
-The Mod's lifecycle title is applied when it changes, so its repeated older
-title never reverts a rename. Held by
-`TestClaudeTranscriptTitlePrefersTheSessionsCustomTitle`,
-`TestClaudeTranscriptTitlesReadOnlyNewLines` and
-`TestClaudeRenameReachesNativeClaimFromTheTranscript`.
-Private Claude lifecycle start returns an opaque child/association generation
-from adapter-lifetime memory. The Mod echoes that fixed metadata and the exact
-returned launch session ID for scoped end. A session mismatch retires only that
-generation and prevents later receiving starts on the child. Ordinary scoped
-end permits reopening with a fresh generation. Empty, missing, stale or mismatched
-teardown metadata closes nothing; EOF still cleans up the owned child. No
-caller-supplied ID establishes a native chat binding. Unknown teardown completion
-supplies no proof that the native association ended.
-Held by `TestChaosCodexRoutingBoundAdvertisement` and
-`TestVersionedReceiverDiscoveryPreservesExactTargetAndAmbiguity`.
+
+Held by `TestVersionedReceiverDiscoveryPreservesExactTargetAndAmbiguity`.
 The helper lives for its whole MCP stdio connection (owner, 2026-11-01): it
 serves MCP from the first byte, and only the host closing stdio or the process
 being stopped ends it (ruling 2026-11-26, 1). Its presence lease is 30
@@ -545,17 +408,10 @@ step: `resolve`, `source_proof`, `announce`, `inbox_open` or
 keeps for longer than one lease length, or a runtime answer this helper's
 decoder refuses as an unknown field (version skew), is retried every five
 minutes with `state` `refused`; a held context is never taken over while it is
-held. The Codex wake receiver joins each stopped run and starts again with capped
-backoff once native admission is current. A first forbidden header observation
-ends that run and requires another observation after admission is current; a
-successful admitted page clears this confirmation streak. A second forbidden
-observation before a successful page, or an authorization verdict that is
-terminal across generations, retires receiving for this connection. Connection end or missing,
-invalid or changed thread metadata also ends receiving. A temporary observation
-or queue failure preserves the binding and its queued-or-unknown progress.
+held.
 On a verified replacement runtime, a pre-receipt chat that OA first bound no
 earlier than the current Keep is re-admitted under that Keep at its original
-address, with its inbox, and gains that Keep's receipt. A boxed OpenCode
+address, with its inbox, and gains that Keep's receipt. A boxed
 launcher chat has no start record; it is re-admitted the same way when the
 person kept the helper before OA's first launcher roster could exist. Any other pre-receipt
 chat has unproved Keep lineage and can return a typed allocation of its single fresh inbox. The original
@@ -564,9 +420,7 @@ fresh receiver and watches from the new inbox's own cursor. An existing
 receipt for a different Keep, a real takeover, and a different host chat
 remain terminal across runtime changes.
 A resumed, forked or compacted host chat gets a new chat ID. When the host's
-own session record of the new chat names its predecessor (a Claude
-transcript's `derived-from` line with a `resume`, `fork` or `compact` entry, or
-a top-level Codex rollout's `forked_from_id`), the helper sends it as
+own session record of the new chat names its predecessor, the helper sends it as
 `InboxOpenChat`'s trailing `predecessor` argument on a session whose Describe
 result admits it. An older runtime opens the chat at its own address. The runtime honours it on the chat's first binding
 only, for a predecessor of the same account, program and Keep receipt that no
@@ -599,11 +453,11 @@ is confirmed to run that same file. The runtime identifies the successor when
 it connects, and rights decide its standing (`ImageStanding`); a refused
 successor gets no inbox and is stopped, and the moved helper keeps serving.
 The successor starts with the arguments and environment
-the helper started with, before the OpenCode owner removed its adapter key.
+the helper started with, before its host adapter removed its adapter key.
 It receives the host's recorded `initialize` and `notifications/initialized`
 when the host's protocol has them, and the latest session binding call
-(`oa_claude_session_start` or `oa_opencode_session_start`) that the old helper
-answered `observed`; `oa_claude_session_end` drops it, and an end with
+(`oa_chat_start` or an earlier release's name for it) that the old helper
+answered `observed`; the matching end drops it, and an end with
 `retire` stops every later replay. A successor that does not answer the
 binding `observed` within 10 seconds is stopped, and the handover is retried
 after 30 seconds. The answers to these replays never reach the host. A final
@@ -638,27 +492,16 @@ and `mcp-gateway/gateway/internal/agentconn/agent_handover_process_windows_test.
 The runtime's opaque ordered Page.wake owns eligibility. Adapters compare its
 UTF-8 bytes with a durable per-binding submitted high-water and forward only a
 nonempty greater key. Header rows, revisions, outgoing events, terminal states
-and elapsed time supply no additional eligibility. Codex retains this receipt
-in its protected native helper state; Claude uses documented durable $.store
-under its host-session/native-context binding. A final native observation at
+and elapsed time supply no additional eligibility. Each adapter retains this receipt
+in durable state of its own, as its adapter contract says. A final native observation at
 submission drops adapter-held stale pointers. The high-water is reserved before
 the vendor call so an unknown acceptance cannot be replayed after restart.
 Both adapters retain one outstanding pointer per bound thread. Its opaque
 adapter-local wake ticket clears only after a successful native body Wait
 presents that exact ticket for its bound program/chat/context. Manual reads
-clear nothing, except a Codex slot whose pointer the host deleted unread. A
-30-minute lease permits one replacement only for a strictly higher wake.
-A Codex chat holds at most one OA wake in its host queue. Before the helper or
-the runtime start queues a pointer, it deletes every OA wake pointer still
-queued in that thread through the app-server's experimental
-`thread/queue/list` and `thread/queue/delete`; other queued inputs stay. A
-read by the chat while a pointer is held withdraws the OA wakes it covered: a
-body Wait without that pointer's ticket, or an inbox open or a reply that
-leaves nothing unread. When the host deleted the held pointer, its slot clears
-and the high-water rises to the newest incoming wake key the read covered. A
-failed withdrawal writes a log line and the new pointer still queues. Held by:
-`TestCodexBusyChatHoldsOneQueuedWake`, `TestCodexChatOwnReadLeavesNoStaleWake`,
-`TestCodexReplyWithdrawsWakeOnceAllRead` and `TestCodexTicketedReadKeepsHostQueue`. A definitive Mod admission drop may durably record host-local
+clear nothing, except a slot whose pointer the host deleted unread, where the
+adapter contract allows it. A
+30-minute lease permits one replacement only for a strictly higher wake. A definitive Mod admission drop may durably record host-local
 knownDrop evidence and retry the same unexpired ticket through native Refresh;
 the evidence is cleared before another possibly effective submit. Unknown or
 accepted calls retain their slot. Model arguments cannot claim no submission.
@@ -699,13 +542,10 @@ Held by: `mcp-gateway/gateway/messages_test.go`,
 `mcp-gateway/gateway/internal/agentconn/agent_mcp_test.go`, `mcp-gateway/gateway/internal/agentconn/agent_presence_test.go` and
 `mcp-gateway/gateway/internal/agentconn/agent_presence_readmit_test.go`.
 
-That same admitted native composition exposes `oa_asks_request_answering`,
-`oa_asks_list_answerable`, `oa_asks_list_choices`, `oa_asks_answer` and
-`oa_asks_answer_choice` through the existing `abstraction.asks/responder@1`
-client; the three answering tools follow MCPG-A7. These tools are also listed by the shared generic gateway, whose
-native subject remains subject to MCPG-A3 and the service's typed refusals.
-The admitted composition's native caller remains the kept helper. Registration grants no
-enrollment; RequestAnswering requests the normal person-only permission.
+That same admitted native composition exposes `oa_asks_list_action_approvals`
+and `oa_asks_answer_action_approval` through the `abstraction.asks/responder@1`
+client, under MCPG-A7.
+The admitted composition's native caller remains the kept helper.
 The shared generic gateway subject remains subject to MCPG-A3; this native
 composition uses its separately admitted kept helper subject.
 The authenticated principal is that native launcher. The same-account
@@ -733,11 +573,11 @@ no roots, resources, prompts, sampling, elicitation, subscriptions, MCP Apps,
 remote transport or callback into the host. Held by:
 `mcp-gateway/gateway/server_test.go` (`TestProtocolMatrixAndCuratedToolList`).
 
-**[MCPG-T4] One catalogue.** The gateway's tools and the OpenCode plugin's OA
+**[MCPG-T4] One catalogue.** The gateway's tools and every host plug's OA
 tools MUST come from one generated catalogue, which also writes `--help`, the
 README table and the installer's description. Untestable here: the tool list
 is hand-written in `gateway/server.go`, `main.go` and `README.md`; CC-26 with
-P-J4 generates them and removes the plugin's second catalogue.
+P-J4 generates them and removes any plug's second catalogue.
 
 ## Admission
 
@@ -769,8 +609,8 @@ enrolled as an answerer, and a question admitted on behalf of a call through
 the gateway is answered by the person until the admission records a bound
 initiator. No assistant answers a question about its own action. Untestable
 here: answerer eligibility moves to asks in W1-14, and its scenario is an
-`edit` proposal through the gateway while OpenCode is enrolled, which
-OpenCode's `Answer` reads `forbidden` for.
+`edit` proposal through the gateway while an agent app is enrolled, which
+that app's `Answer` reads `forbidden` for.
 
 **[MCPG-A4] An agent program gets its own subject.** An agent program whose
 own launcher the person kept (P-J15) MUST reach OA as itself, and a standing
@@ -807,22 +647,21 @@ the existing "Published content is untrusted" requirement in
 `research/release-0.8.0/PLAN.md`. These checks cover the Messages and AppModel
 constructors, without a coverage claim for every other published-content path.
 
-**[MCPG-A7] Connector helpers cannot use the existing answering services.**
-A connector never lists `oa_asks_request_answering`, `oa_asks_answer` or
-`oa_asks_answer_choice` through `tools/list` or `oa_tools_more`. A call
-answers `isError` with the text "Answering is being moved to a safer check."
-before admission or any OA service. The runtime also refuses older helpers
-and produces no Asks wake (ASK-R15, question 32). On Windows an agent helper
-still holds the process that started it, opened while it is running and
-created before the helper. The private responder-wait read retains evidence
-for A-1. Other tools continue to follow their existing rules.
-Held by: `mcp-gateway/gateway/asks_test.go`
-(`TestAsksAnsweringUnlistedAndRefusedUntilBound`, `TestAsksAnswerToolHints`),
-`mcp-gateway/gateway/internal/agentconn/asks_answering_test.go`
-(`TestHelperWithoutALauncherRefusesAsksAnswering`) for the Claude, Codex and
-OpenCode helpers, `mcp-gateway/gateway/internal/agentconn/asks_launcher_windows_test.go`
+**[MCPG-A7] A connector answers only another app's action approval.**
+A connector lists `oa_asks_list_action_approvals` and
+`oa_asks_answer_action_approval` when the catalogue lets its app answer action
+approvals, and lists them in no other chat. Every other OpenAbstractions
+permission question and every shared choice goes to the person: a connector
+lists no tool that answers one, and a call by such a name answers `isError`.
+The runtime refuses an older helper that calls the responder's routine or
+choice methods (ASK-R15). On Windows an agent helper still holds the process
+that started it, opened while it is running and created before the helper.
+Held by: `mcp-gateway/gateway/internal/agentconn/retired_answering_test.go`
+(`TestConnectorOffersNoRetiredAnsweringTools`) for every agent helper, `mcp-gateway/gateway/internal/agentconn/action_approval_tools_test.go`
+(`TestProductionBackendServesActionApprovalTools`),
+`mcp-gateway/gateway/internal/agentconn/asks_launcher_windows_test.go`
 (`TestLauncherHeldPinsTheProcessThatStartedIt`) and
-`mcp-gateway/gateway/internal/agentconn/asks_wake_test.go` (`TestMessagesWatchWakesNoUnboundAnswerer`).
+`serve/runtime_retired_answering_test.go` (`TestRuntimeRefusesConnectorAnswerOnEveryOtherAsk`).
 
 ## Reply-only turns (S5)
 
@@ -833,7 +672,15 @@ allows more, in the words of the architect ruling
 
 - The gateway marks the inbox's turn at the adapter's keyed wake
   reservation, at a read that confirms a wake key, and, for Codex, at a body
-  read while the queued pointer is held. The adapter's keyed turn signal or
+  read while the queued pointer is held. A body read after the adapter's
+  keyed person-turn signal for one prompt id, before that turn's end signal, a
+  wake reservation or a pointer OA issues, answers the person's prompt and
+  sets no mark; the queued pointer keeps its own reply-only turn (architect
+  ruling 2026-12-28 point 6). The Codex adapter sends no person-turn signal,
+  so every Codex body read while the pointer is held is marked. A host that
+  hands its plug the adapter key at start latches no first key from a call,
+  also when that key is missing or malformed; a call only matches the key
+  latched at start. The adapter's keyed turn signal or
   the 30-minute wake lease ends the mark; the model cannot end it. A wake
   waits until the chat is idle; if a person's prompt entered first, the wake
   is put back and marks nothing. The mark is
@@ -892,32 +739,7 @@ allows more, in the words of the architect ruling
   stays framed as untrusted text with its sender named, and the host's own
   approvals govern the tools. A peer's text can still steer what the agent
   does in that turn, within those approvals.
-- The Claude Mod (`claude-plugin/hooks/register.js`) marks the turn its
-  wake pointer starts and refuses every tool outside the list through its
-  `tool.call` hook. Read, Glob and Grep pass only inside the chat's
-  working directory after the host resolves links; a working directory that
-  is a drive or file-system root or a home folder allows none, and the
-  refusal says so. A turn is reply-only exactly when the Mod submitted its
-  prompt as a wake pointer it validated: the ticket it reserved and the
-  pointer text it holds for that ticket. Every other prompt that enters,
-  whatever its origin (`composer`, `sdk`, `bridge`, a cross-session send,
-  another plugin) or text, an imitated pointer included, starts a normal turn
-  and ends the mark; delivered into a running woken turn, it ends the mark
-  when that turn completes. A peer message read inside such a normal turn is
-  the known limit below: untrusted text, not tool-restricted. The
-  mark is kept per conversation in the plugin store across a reload. Full use is asked of OA again after every `oa_messages_wait`.
-- The OpenCode plugin (`adopters/opencode/reply-only.js`) does the same
-  through `tool.execute.before`, including the folder rule and the re-ask
-  after every read. Its mark comes only from its own `promptAsync` pointer;
-  the next busy turn it did not start ends it.
-- Codex: OA enforces the rule on OA's tools only. Codex's built-in tools
-  follow Codex's own approval policy. An ordinary Codex body read reports
-  the live mark's `peer_full_tools` choice at the top level and in separate
-  assistant guidance outside the peer text. The queued pointer is unchanged.
-  An OA refusal names the tool that can ask for more access.
-- A cold start of Claude for a peer message keeps its fixed reply-only
-  profile (`agent_cold_resume.go`): no built-in tools and only the Messages
-  reply tools. The pair rule does not widen it in 0.8.1.
+- Each host adapter limits its host's own tools in a woken turn as its adapter contract says: [adopters/claude/CONTRACT.md](../adopters/claude/CONTRACT.md), [adopters/opencode/CONTRACT.md](../adopters/opencode/CONTRACT.md) and [adopters/codex/CONTRACT.md](../adopters/codex/CONTRACT.md).
 
 Held by: `mcp-gateway/gateway/internal/agentconn/messages_reply_only_test.go`,
 `mcp-gateway/gateway/internal/agentconn/messages_reply_only_thread_test.go` (the thread rule for Codex,
@@ -925,7 +747,7 @@ Claude and OpenCode through the production server),
 `mcp-gateway/gateway/internal/agentconn/messages_reply_only_promotion_test.go`
 (`TestReplyOnlyPromotionAllowsOneThreadFor24Hours`),
 `serve/messages_full_tools_windows_test.go`,
-`mcp-gateway/gateway/connector/claude-plugin/hooks/register.test.mjs` (S5 tests),
+`adopters/claude/plugin/register.test.mjs` (S5 tests),
 `adopters/opencode/test/reply-only.test.mjs`,
 `monitor/rights_message_tools_test.go`,
 `serve/messages_full_tools_catalog_test.go` (the receiver-only decision with the runtime's real policy).
@@ -950,10 +772,8 @@ context. An explicit `wait_ms` bounds observation, with the working handle avail
 to resume on the connection. Progress notifications carry observed changes.
 Caller cancellation or connection close cancels the accepted chat. Text
 inference takes at most 65,536 input bytes and 4,096 output tokens, with
-`max_output` defaulting to 1,024. Held by: `mcp-gateway/gateway/oa_test.go`
-(`TestFoldCompletionBoundsAllRetainedFields`,
-`TestFoldCompletionStopsAndCancelsOversizedIteratorEarly`) for the output
-bounds. Untestable here, for the eight-call and deadline bounds: no test
+`max_output` defaulting to 1,024. Held by: `mcp-gateway/gateway/complete_chat3_test.go`
+(`TestChat3CompleteBoundsInputAndOutput`) for the input and output bounds. Untestable here, for the eight-call and deadline bounds: no test
 saturates the server; CC-26's catalogue declares the bounds as data and its
 test holds them.
 
@@ -1049,24 +869,6 @@ tooling, outside this package.
 
 ## Command line
 
-`plugin claude install|update|remove --project ABS --state-dir ABS --claude ABS`
-delegates personal setup for that project to the native Claude Code CLI's LOCAL
-plugin/marketplace modes. Its selected local settings and private ownership
-record must match before update or removal; shared project settings are preserved.
-This opt-in package lifecycle supplies no session, permission, message-delivery
-or wake proof. Held by: `mcp-gateway/gateway/internal/agentconn/claude_plugin_test.go@c926e63007`.
-
-The Codex companion uses the selected native CLI's user-scoped MCP configuration,
-shared by desktop, CLI and IDE. `connect codex --state-dir ABS --codex ABS_EXE`,
-`disconnect codex` and `connections codex` read only the named entry through
-`mcp get NAME --json`. OA never edits TOML or lists the account's other entries.
-Positive private ownership and exact readback are required for idempotence and
-removal; unknown, foreign or changed entries are preserved. Removal uses the
-installed management image and can name a revoked/deleted saved target without
-executing it. Vendor remove is name-based and cannot atomically exclude an
-external edit after preflight. Saved setup supplies no connection, permission or
-wake proof. Held by: `mcp-gateway/gateway/internal/agentconn/codex_setup_test.go@568ec30a35`.
-
 **[MCPG-C1] Explicit command modes.** The default `openabstractions-mcp`
 invocation serves stdio, with the existing `--state-dir ABSOLUTE_PATH` option.
 `--help` prints usage, the tool inventory, authority boundary and supported MCP
@@ -1076,52 +878,9 @@ models probes, uses owned transient state and a trusted explicit endpoint withou
 activation, and exits within twenty seconds. Its zero exit requires both reads
 and confirmed child cleanup; output contains counts and fixed error categories.
 
-The additive `connect claude` and `disconnect claude` modes require `--project
-ABSOLUTE_PATH --state-dir ABSOLUTE_PATH`, with optional `--claude
-ABSOLUTE_CODE_CLI_PATH` and `--name NAME` (default `openabstractions`). They manage
-only project-scoped Claude Code registration through its supported vendor CLI.
-Disconnect also accepts `--registered-program ABSOLUTE_PATH`: a trusted management
-image removes only the exact command owned by the existing marker/current entry,
-without opening or executing that configured target. Connect refuses this flag.
-The agent `connect` modes, the project plugin `install|update` modes and the
-agent `update` modes accept `--helper-program ABSOLUTE_PATH --helper-key FILE_KEY`
-together. They save that agent helper in the agent's settings. The gateway opens
-the helper for its file identity, refuses it when the key differs, and never
-starts it. Without the pair they save the gateway itself. An inactive ownership
-record blocks no Connect. An active record whose exact entry is still in the
-settings moves to the named helper. A failed setup command prints
-`OA_AGENT_SETUP_ERROR <agent> <reason>` on standard error, where the
-reason is `record`, `settings_file`, `foreign_entry`, `cli`, `not_saved`,
-`helper`, `deadline` or `other`. An agent integration's own program serves
+An agent integration's own program serves
 `--oa-instance`, `--state-dir ABSOLUTE_PATH` and an empty command line, and exits
 2 with one line for any other.
-The vendor CLI is the public configuration writer. Exact public project-record
-readback and a bounded private ownership marker guard idempotence and removal;
-foreign, changed or unowned same-name entries are preserved at preflight. The
-vendor's name-based removal has no compare-and-delete: a replacement after
-validation can be removed. Setup provides no atomic guarantee against external
-concurrent configuration edits. Registration saved,
-host approval/connection and OA capability access are separate facts. Removing
-registration leaves job state and OA grants intact.
-
-`connections claude --state-dir ABSOLUTE_PATH` reads the existing private setup
-markers and their selected public project records. It emits bounded JSON saved
-registration facts, including exact project/program file keys and saved names;
-those keys are observations, not identity grants. It admits at most 128 entries
-in that one state directory (one extra detects overflow), and returns at most
-64 connections and 1 MiB of JSON.
-Missing, changed, corrupt or over-bound ownership is unavailable, never a partial
-empty-success claim. It creates no state, runs no vendor command and scans no
-projects or agent profiles. It makes no host approval, live connection, permission
-or Messages claim. A complete page exits 0; unavailable exits 1 with no current
-connection claims. Held by: `mcp-gateway/gateway/internal/agentconn/claude_connections_test.go@c926e63007`.
-
-An unavailable target image leaves its owned configuration visible with an empty
-program key. That row supplies configuration-removal provenance only; it supplies
-no native image identity, enrollment or execution authority. The installed
-management gateway performs the existing positive-marker removal without opening
-or executing that target. Held by: `mcp-gateway/gateway/internal/agentconn/claude_connections_test.go@c926e63007` and
-`mcp-gateway/gateway/internal/agentconn/claude_setup_management_test.go@c926e63007`.
 
 Unknown flags or arguments outside these explicit modes exit 2; recognized help
 exits 0. A state folder that cannot be created, failed server or failed setup
@@ -1179,7 +938,7 @@ is separate from its rule effect: reporting permitted requires a current Rights
 decision and a live receiver inbox returned by the enforcing Messages owner.
 Refusal, unknown/unavailable, caller cancellation and deadline retain their
 meaning; a retained pending/answered result at the deadline supplies no grant,
-delivery or idle-model wake. Friendly Claude/Codex labels select existing
+delivery or idle-model wake. Friendly agent labels select existing
 registered receivers; native services retain all identity/enrollment authority.
 The model discovers authorized inbox/context values through tools and never
 asks the person for internal application names or connection tokens.
@@ -1195,7 +954,7 @@ asks the person for internal application names or connection tokens.
 - `oa_api_call`, generic effects and every `not_built` method row in
   `projection.tsv`, tracked by `backlog/MCP-API-EMITTER.md` for 0.9.0.
 
-- The generated tool catalogue shared with the OpenCode plugin (`MCPG-T4`;
+- The generated tool catalogue shared with host plugs (`MCPG-T4`;
   CC-26 with P-J4).
 - The read-only help-desk tools `oa_runtime_status`, `oa_diagnose(ref)` and
   `oa_can(action, resource)` (P-J4). Each joins the inventory with its row.

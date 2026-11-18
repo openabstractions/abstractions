@@ -2,15 +2,13 @@ package main
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	identity "github.com/openabstractions/abstraction-identity"
-	resclient "github.com/openabstractions/abstraction-resource/go/client"
+	reswire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
@@ -70,7 +68,7 @@ func TestFreeMemoryAsksOnlyTheModelHostsLeaseOfThatModel(t *testing.T) {
 	}()
 	got := residents.Unload(context.Background(), &identity.Peer{}, modelHostName, "qwen")
 	request := <-answered
-	if request.Lease != held || request.Reason != resclient.UnloadReason(false, panel.Program) {
+	if request.Lease != held || request.Reason != reswire.UnloadApp+" "+panel.Program {
 		t.Fatalf("the model host was asked %+v", request)
 	}
 	if got.Outcome != routerwire.ResidentOutcomeUnloaded || got.Freed != 40*askersGiB {
@@ -108,43 +106,6 @@ func callerResidents(t *testing.T, book *resourceservice.Book, caller resourcese
 	r.operatorDirect = func(*identity.Peer) bool { return panel }
 	return &runtimeResidents{book: book, modelHosts: func() []string { return hosts }, gate: func() *rightsChanges { return c },
 		subject: func(*identity.Peer) (resourceservice.Subject, error) { return caller, nil }}
-}
-
-// With no presenter watching, an Unload of a model whose app the person
-// keeps asks nothing and reads kept, the console image's and the Panel
-// window's alike: past the switch only the elevated route or an Allow acts.
-func TestFreeMemoryPastTheKeepSwitchReadsKeptWithoutAPresenter(t *testing.T) {
-	in := newAskerFixture(120 * askersGiB)
-	modelHost := askerSubject("modelhostd")
-	table := resourceservice.NewTable(in, nil, time.Nanosecond)
-	book, err := resourceservice.OpenBook(resourceservice.BookOptions{
-		Table: table, Settle: 3 * time.Second, Hold: permitFixtureHold,
-		Yield: func(_ context.Context, program string) error {
-			if program == modelHost.Program {
-				return errors.New("the person keeps this app's memory")
-			}
-			return nil
-		}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := book.Acquire(context.Background(), modelHost, fixturePeer(), instrument.Card0, 40*askersGiB, 0)
-	if held.Outcome != rwire.AcquireOutcomeAcquired {
-		t.Fatal(held.Outcome)
-	}
-	book.Label(modelHost, held.Lease.ID, "qwen")
-	console := askerSubject("openabstractions")
-	got := callerResidents(t, book, console, false, modelHost.Program).Unload(context.Background(), &identity.Peer{}, modelHostName, "qwen")
-	if got.Outcome != routerwire.ResidentOutcomeKept || got.Reason != errHeldNoPresenter.Error() {
-		t.Fatalf("the console's Free memory on a kept app read %+v", got)
-	}
-	panel := askerSubject("panel")
-	if got := callerResidents(t, book, panel, true, modelHost.Program).Unload(context.Background(), &identity.Peer{}, modelHostName, "qwen"); got.Outcome != routerwire.ResidentOutcomeKept {
-		t.Fatalf("the Panel window's Free memory on a kept app read %+v", got)
-	}
-	if page, err := book.Observe(context.Background(), modelHost, "", 0); err == nil && len(page.Requests) != 0 {
-		t.Fatalf("the kept model host was asked %+v", page.Requests)
-	}
 }
 
 // Every operator program but the question presenter holds Free memory and

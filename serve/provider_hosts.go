@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -33,6 +34,10 @@ type providerHost struct {
 	Credential string             `json:"credential,omitempty"`
 	Ceiling    *inference.Ceiling `json:"ceiling,omitempty"`
 }
+
+// declaredByStanding is the declarer 0.9.0 recorded on the model host
+// declaration the runtime wrote itself, a word no caller can be bound to.
+const declaredByStanding = "standing"
 
 func hostOf(h *wire.DeclarationHost) *providerHost {
 	if h == nil {
@@ -369,7 +374,7 @@ func (p *runtimeProviders) outdatedDeclarerOurs(ctx context.Context, declaration
 		// A caller that ended during the read leaves no answer behind.
 		return false
 	}
-	if err != nil && !errors.Is(err, errImageUntrusted) {
+	if err != nil && !errors.Is(err, oasetup.ErrImageUntrusted) {
 		slog.Info("the signer of a too-old integration's program could not be read", "app", app, "error", err.Error())
 	}
 	p.outdatedOurs.Store(key, err == nil)

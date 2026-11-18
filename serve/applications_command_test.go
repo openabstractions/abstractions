@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -106,7 +107,7 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 
 	var denied bytes.Buffer
 	err = applicationsCommand(withRuntimeProgram(t, []string{"activate", "editor", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}), &denied, io.Discard)
-	assertExit(t, err, exitRefusedCall, "applications activate without a grant")
+	assertExit(t, err, oasetup.ExitRefusedCall, "applications activate without a grant")
 	if !strings.Contains(denied.String(), `"outcome":"forbidden"`) {
 		t.Fatalf("typed activation refusal missing: %s %v", denied.String(), err)
 	}
@@ -151,20 +152,20 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 func TestApplicationsCommandUsageAndAbsentRuntime(t *testing.T) {
 	for _, args := range [][]string{{"unknown"}, {"list", "extra"}, {"activate"}, {"activate", "editor", "extra"}, {"remove"}, {"remove", "editor", "extra"}, {"list", "--timeout", "-1s"}} {
 		err := applicationsCommand(withRuntimeProgram(t, args), io.Discard, io.Discard)
-		assertExit(t, err, exitUsage, strings.Join(args, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(args, " "))
 	}
 	var help bytes.Buffer
 	if err := applicationsCommand([]string{"--help"}, &help, io.Discard); err != nil || !strings.Contains(help.String(), "activate <name>") || !strings.Contains(help.String(), "remove <name>") {
 		t.Fatalf("help: %v %s", err, help.String())
 	}
 	err := applicationsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}), io.Discard, io.Discard)
-	assertExit(t, err, exitNotResolved, "applications list without runtime")
+	assertExit(t, err, oasetup.ExitNotResolved, "applications list without runtime")
 	// activate's argument format is not checked client-side (item 1, round
 	// 5): exactly one argument of any shape, including one that looks like a
 	// path, reaches the runtime's own not-ready/unknown outcome instead of a
 	// usage mistake.
 	err = applicationsCommand(withRuntimeProgram(t, []string{"activate", "../editor", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}), io.Discard, io.Discard)
-	assertExit(t, err, exitNotResolved, "applications activate ../editor without runtime")
+	assertExit(t, err, oasetup.ExitNotResolved, "applications activate ../editor without runtime")
 }
 
 // TestApplicationsActivateArgumentCount is item 1's own test: one argument
@@ -176,12 +177,12 @@ func TestApplicationsActivateArgumentCount(t *testing.T) {
 	// named (mixed case; providerName, the registry's own format, is
 	// lowercase-only): the runtime decides unknown, not this command.
 	err := applicationsCommand(withRuntimeProgram(t, []string{"activate", "SingleName", "--endpoint", endpoint, "--timeout", "2s"}), io.Discard, io.Discard)
-	assertExit(t, err, exitNotResolved, "activate SingleName")
+	assertExit(t, err, oasetup.ExitNotResolved, "activate SingleName")
 	err = applicationsCommand(withRuntimeProgram(t, []string{"remove", "editor", "--endpoint", endpoint, "--timeout", "2s"}), io.Discard, io.Discard)
-	assertExit(t, err, exitNotResolved, "remove editor without runtime")
+	assertExit(t, err, oasetup.ExitNotResolved, "remove editor without runtime")
 	for _, args := range [][]string{{"activate"}, {"activate", "one", "two"}, {"remove"}, {"remove", "one", "two"}} {
 		err := applicationsCommand(withRuntimeProgram(t, append(args, "--endpoint", endpoint, "--timeout", "2s")), io.Discard, io.Discard)
-		assertExit(t, err, exitUsage, strings.Join(args, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(args, " "))
 	}
 }
 
@@ -210,13 +211,13 @@ func TestApplicationsRemoveDeletesARegisteredApplicationAndReportsAnUnknownOne(t
 
 	var again bytes.Buffer
 	err = applicationsCommand(withRuntimeProgram(t, []string{"remove", "editor", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}), &again, io.Discard)
-	assertExit(t, err, exitUncertain, "applications remove of an already removed application")
+	assertExit(t, err, oasetup.ExitUncertain, "applications remove of an already removed application")
 	var result applicationRemovalOutput
 	if err := json.Unmarshal(again.Bytes(), &result); err != nil || result.Outcome != "unknown" || result.Application != "editor" {
 		t.Fatalf("typed removal refusal: %+v %v %s", result, err, again.String())
 	}
 	err = applicationsCommand(withRuntimeProgram(t, []string{"remove", "never-registered", "--endpoint", options.endpoint, "--timeout", "10s"}), io.Discard, io.Discard)
-	assertExit(t, err, exitUncertain, "applications remove of an unknown application")
+	assertExit(t, err, oasetup.ExitUncertain, "applications remove of an unknown application")
 }
 
 func TestCredentialAndInferenceHelpNameCurrentHostedRequirements(t *testing.T) {
@@ -229,6 +230,25 @@ func TestCredentialAndInferenceHelpNameCurrentHostedRequirements(t *testing.T) {
 	if err := inferenceCommand([]string{"--help"}, &inferenceHelp, io.Discard); err != nil ||
 		!strings.Contains(inferenceHelp.String(), "image, live") || !strings.Contains(inferenceHelp.String(), "all six") {
 		t.Fatalf("inference help: %v\n%s", err, inferenceHelp.String())
+	}
+}
+
+// The command line lists an app's title as DisplayTitle shows it: a title
+// with a platform mark whose program no vendor signed reads as its file name.
+func TestApplicationsListShowsTitlesAsPeopleReadThem(t *testing.T) {
+	marks := identity.TitleMarks()
+	if len(marks) == 0 {
+		t.Skip("no vendor owns a title mark on this platform")
+	}
+	program := filepath.Join(t.TempDir(), "notes.exe")
+	if err := os.WriteFile(program, []byte("unsigned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	page := wire.ApplicationPage{Applications: []wire.ApplicationEntry{{Descriptor: wire.ApplicationDescriptor{
+		Name: "example.notes", Program: program, Title: marks[0].Word + " Security"}}}}
+	out := projectApplications(page)
+	if len(out.Applications) != 1 || !strings.HasPrefix(out.Applications[0].Title, "notes") {
+		t.Fatalf("listed %+v, want the file name notes", out.Applications)
 	}
 }
 

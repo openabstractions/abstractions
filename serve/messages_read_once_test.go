@@ -84,7 +84,7 @@ func TestMessagesSeenByLiveTurnWakesNobody(t *testing.T) {
 	}
 	seen := func(alive bool) bool {
 		live := func(process string) bool { return alive && process == messageOwnerProcess(reader) }
-		return s.seenByLiveTurn(ctx, sender.Account, "receiver", request.Context, live)[key+"\x00"+record.Token+"\x00"]
+		return s.seenByLiveTurn(ctx, sender.Account, "receiver", request.Context, live)[messagePointerIdentity(messagePointer{Key: key, Token: record.Token})]
 	}
 	if !seen(true) {
 		t.Fatal("a page a live turn has seen still wakes the chat")

@@ -13,8 +13,10 @@ func composeOpenAsks(t testing.TB, options runtimeFlags, r *runtimeRights, repor
 	if err != nil || a == nil || a.book == nil {
 		return a, err
 	}
-	if _, err := a.book.OpenAfterRights(func() (string, error) { return "test-epoch", nil }, func(string) (bool, error) { return true, nil }); err != nil {
+	if _, err := a.book.OpenAfterRights(t.Context(), func() (string, error) { return "test-epoch", nil }, func(string) (bool, error) { return true, nil }); err != nil {
 		t.Fatal(err)
 	}
+	a.opening.closed.Store(nil)
+	a.opening.end()
 	return a, nil
 }

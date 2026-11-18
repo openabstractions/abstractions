@@ -26,6 +26,12 @@ import (
 // program file with its real size and digest. The program never runs.
 func enginePackageFixture(t *testing.T, name, device string) string {
 	t.Helper()
+	return boundPackageFixture(t, name, device, map[string]any{"kind": "oa-ipc"})
+}
+
+// boundPackageFixture is enginePackageFixture with the manifest's binding.
+func boundPackageFixture(t *testing.T, name, device string, binding map[string]any) string {
+	t.Helper()
 	stage := t.TempDir()
 	dir := filepath.Join(stage, name)
 	system, arch := runtime.GOOS, runtime.GOARCH
@@ -51,7 +57,7 @@ func enginePackageFixture(t *testing.T, name, device string) string {
 	manifest := map[string]any{
 		"name": name, "version": "0.1.0", "publisher": "OpenAbstractions tests",
 		"serves":  []string{"abstraction.inference/chat@3"},
-		"binding": map[string]any{"kind": "oa-ipc"},
+		"binding": binding,
 		"builds": []any{map[string]any{"os": system, "arch": arch, "backend": "cpu", "program": program,
 			"files": []any{map[string]any{"path": program, "size": len(body), "sha256": hex.EncodeToString(sum[:])}}}},
 		"arguments": []any{map[string]any{"words": []string{"--endpoint", "{endpoint}"}}},
@@ -109,6 +115,36 @@ func declareOn(t *testing.T, endpoint string, d wire.Declaration) wire.Declarati
 		t.Fatal(err)
 	}
 	return change
+}
+
+// declareOnRuntime declares d on the runtime options start and prints the
+// runtime's records when the Declare answers unavailable.
+func declareOnRuntime(t *testing.T, options runtimeFlags, d wire.Declaration) wire.DeclarationChange {
+	t.Helper()
+	change := declareOn(t, options.endpoint, d)
+	if change.Outcome == wire.DeclarationEditOutcomeUnavailable {
+		logRuntimeRecords(t, options.out)
+	}
+	return change
+}
+
+// logRuntimeRecords prints the text of every records file under out.
+func logRuntimeRecords(t *testing.T, out string) {
+	t.Helper()
+	err := filepath.WalkDir(out, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		t.Logf("runtime records %s:\n%s", path, data)
+		return nil
+	})
+	if err != nil {
+		t.Logf("runtime records under %s: %v", out, err)
+	}
 }
 
 func declarationState(t *testing.T, endpoint, name string) *wire.DeclarationState {
@@ -180,7 +216,7 @@ func TestAPackageByPathIsRefusedOnAPersonsRuntime(t *testing.T) {
 	}
 	startInferenceRuntime(t, options)
 
-	change := declareOn(t, options.endpoint, servePackageDeclaration("declared-package", modelhostd, pkg))
+	change := declareOnRuntime(t, options, servePackageDeclaration("declared-package", modelhostd, pkg))
 	if change.Outcome != wire.DeclarationEditOutcomeForbidden || change.Reason != enginePackageByPathReason {
 		t.Fatalf("Declare of a package by path: %s %q, want forbidden %q", change.Outcome, change.Reason, enginePackageByPathReason)
 	}
@@ -221,7 +257,7 @@ func TestAnEnginePackageHoldsTheResourceItsDeviceNames(t *testing.T) {
 		t.Run(c.device, func(t *testing.T) {
 			modelhostd := fakeModelhostd(t)
 			name := c.device + "-engine"
-			change := declareOn(t, options.endpoint, servePackageDeclaration(name, modelhostd, enginePackageFixture(t, name, c.device), c.cards...))
+			change := declareOnRuntime(t, options, servePackageDeclaration(name, modelhostd, enginePackageFixture(t, name, c.device), c.cards...))
 			if change.Outcome != wire.DeclarationEditOutcomeApplied {
 				t.Fatalf("Declare on engine check's runtime: %s %q", change.Outcome, change.Reason)
 			}

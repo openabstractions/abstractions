@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"time"
@@ -81,7 +82,7 @@ func requestBundle(operator setOperator, command, bundle string, subject rights.
 	switch {
 	case err != nil && unknownChangeMethod(err):
 		reply.Outcome = "unavailable"
-		failure = &exitError{exitRefusedCall, fmt.Errorf("%s: OpenAbstractions needs an update to ask for these permissions in one question; nothing changed", command)}
+		failure = &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: OpenAbstractions needs an update to ask for these permissions in one question; nothing changed", command)}
 	case err != nil:
 		reply.Outcome = "uncertain"
 		failure = changeUncertain(command, err)

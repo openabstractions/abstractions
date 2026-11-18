@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/leejet/stable-diffusion.cpp",
+  "tag": "master-843-462d675",
+  "commit": "462d675018dee398881ab50a86df58aaaa5aab40",
+  "tree": "03795521b00ec7ce6b37a6d644a5d991df0b0158",
+  "license": "MIT",
+  "bare_repository": "sd.git",
+  "submodules": [
+    {
+      "path": "ggml",
+      "url": "https://github.com/leejet/ggml",
+      "repository": "ggml.git",
+      "commit": "e20c3a14aa70ee84ca58499814206dd08d8026bc",
+      "tree": "99fd2bba9785b32baf42487b445e37d18d0198cc",
+      "links_left_out": [
+        ".pi/SYSTEM.md"
+      ]
+    }
+  ],
+  "left_out": [
+    {
+      "path": "examples/server/frontend",
+      "url": "https://github.com/leejet/sdcpp-webui",
+      "commit": "c4bce3d6b3f236614cca21014f076083b7270ba8"
+    },
+    {
+      "path": "thirdparty/libwebm",
+      "url": "https://github.com/webmproject/libwebm",
+      "commit": "5bf12267eea773a32fcf4949de52b0add158a8d5"
+    },
+    {
+      "path": "thirdparty/libwebp",
+      "url": "https://github.com/webmproject/libwebp",
+      "commit": "0c9546f7efc61eac7f79ae115c3f99c91c21c443"
+    }
+  ],
+  "patches": [
+    {
+      "file": "0001-httplib-adopted-socket.patch",
+      "sha256": "ecb52b53db00df5965dbb85c2dea3440094446926900d02e7c33e3875211f892"
+    },
+    {
+      "file": "0002-memory-region-file.patch",
+      "sha256": "95535a3cc4716cd185222764af0e01305c8183a4cf7e1009036bb02d421c14c5"
+    },
+    {
+      "file": "0003-hires-upscaler-file.patch",
+      "sha256": "fc9d6a89122f5ca067d5efacf6cf635c7cd935ece1089044fd743ca92079be4f"
+    },
+    {
+      "file": "0004-inherited-endpoint.patch",
+      "sha256": "49a5b7187c39b37b1798e910f6f6088f18729c0554bd44d8401fb92990cd5f5c"
+    }
+  ],
+  "patched_tree": "d4c38c1721d365d0e3f4bd64fb072a84a01bb7a8",
+  "files_changed": 14
+}

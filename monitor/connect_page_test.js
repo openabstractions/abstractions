@@ -68,7 +68,7 @@ vm.runInNewContext(script, context);
  assert.deepEqual(rows.map(r => r.parts.label.textContent), ['DeepSeek', 'OpenRouter', 'GitHub private downloads', 'Another OpenAI-compatible service']);
  // DeepSeek's replies carry tokens and no cost, so its row reads tokens.
  assert.equal(rows[0].parts.caption.textContent, 'Connected · 12,000 tokens today, budget 1,000,000 tokens a day', 'a confirmed connection reads today\'s spend and the budget');
- assert.equal(rows[1].parts.caption.textContent, 'Not connected');
+ assert.equal(rows[1].parts.caption.textContent, 'Not turned on yet');
  assert.equal(presets.presets.find(p=>p.id==='deepseek').reports_cost,false);
  assert.equal(context.connectSpendLine('tokens',{Entry:{},Spend:{Tokens:12,Micros:999999}}),'12 tokens today, no daily token limit','tokens are never converted to money');
  assert.equal(context.connectSpendLine('money',{Entry:{},Spend:{Micros:123456}}),'0.12 today, no daily spending limit');

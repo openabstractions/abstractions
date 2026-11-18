@@ -24,9 +24,9 @@ func TestProviderProgramsReadByProviderTitle(t *testing.T) {
 		{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "openabstractions-helper", Program: platformProgram(`C:\Other\helper.exe`)}}},
 	}
 	for program, want := range map[string]string{
-		platformProgram(`C:\OA\tools\lemonaded.exe`):  "Lemonade",
+		platformProgram(`C:\OA\tools\lemonaded.exe`):  "Lemonade Image",
 		platformProgram(`C:\OA\tools\inventoryd.exe`): "Model folders",
-		platformProgram(`C:\OA\tools\pytorchd.exe`):   "Diffusers",
+		platformProgram(`C:\OA\tools\pytorchd.exe`):   "Diffusers Image",
 		platformProgram(`C:\Other\provider.exe`):      "My new provider",
 		platformProgram(`C:\Other\stray.exe`):         "stray (not registered)",
 		platformProgram(`C:\Other\helper.exe`):        "helper (not registered)",
@@ -38,7 +38,7 @@ func TestProviderProgramsReadByProviderTitle(t *testing.T) {
 	if titler.isOwn(platformProgram(`C:\OA\tools\lemonaded.exe`)) {
 		t.Error("a provider title grants no own-program standing")
 	}
-	if title, does := providerDisplay("lemonade-image", true); title != "Lemonade" || does != "Pictures, speech and transcription" {
+	if title, does := providerDisplay("lemonade-image", true); title != "Lemonade Image" || does != "Pictures, transcription and speech" {
 		t.Errorf("providerDisplay = %q, %q", title, does)
 	}
 	for name, want := range map[string]string{"oa-setup-chat-467d9c6e43391a07c5853578": "Chat model", "comfy-image-1828": "Comfy image", "image-2-go": "Image 2 go"} {
@@ -54,12 +54,12 @@ func TestProviderProgramsReadByProviderTitle(t *testing.T) {
 // Engines read by their upstream projects (architect ruling 2026-11-09,
 // second block): never "PyTorch", "modelhostd" or "pytorchd".
 func TestEngineProvidersReadByUpstreamName(t *testing.T) {
-	for name, want := range map[string]string{"modelhost": "llama.cpp", "pytorch-image": "Diffusers", "thenoise-image": "TheNoise"} {
+	for name, want := range map[string]string{"modelhost": "llama.cpp", "pytorch-image": "Diffusers Image"} {
 		if title, _ := providerDisplay(name, true); title != want {
 			t.Errorf("providerDisplay(%s) = %q, want %q", name, title, want)
 		}
 	}
-	if title, caption := providerDisplay("pytorch-1828", true); title != "Diffusers" || caption != "Provides services to your apps" {
+	if title, caption := providerDisplay("pytorch-1828", true); title != "Diffusers Image" || caption != "Provides services to your apps" {
 		t.Errorf("shipped models-host declaration reads %q, %q", title, caption)
 	}
 	if title, _ := providerDisplay("pytorch-1828", false); title != "Pytorch" {

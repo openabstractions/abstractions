@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The installer of one OpenAbstractions engine package root, written by
+     pack.py installer. It places the root, exactly as pack.py root wrote
+     it, in the installed OpenAbstractions' tools\engines\<PackageName>,
+     in the scope of that installation: everyone's under Program Files when
+     the computer has one, the account's under %LOCALAPPDATA%\Programs
+     otherwise. The runtime reads the root's declaration.json there. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="OpenAbstractions for $(var.Title)"
+           Manufacturer="$(var.Manufacturer)"
+           Version="$(var.Version)"
+           UpgradeCode="$(var.UpgradeCode)"
+           Scope="perUserOrMachine"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="OpenAbstractions for $(var.Title)" />
+    <!-- The earlier package's removal belongs to this transaction: a failed
+         update puts the earlier package, and its program, back. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer OpenAbstractions for $(var.Title) is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <?if $(var.AboutURL) != "" ?>
+    <Property Id="ARPURLINFOABOUT" Value="$(var.AboutURL)" />
+    <?endif?>
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="MSIUSEREALADMINDETECTION" Value="1" />
+
+    <!-- The installed core records its version in the hive of its scope
+         (abstraction.wxs, RegistryRootForMe and RegistryRootForEveryone);
+         an everyone's core makes this package everyone's. -->
+    <Property Id="OAMACHINECORE" Secure="yes">
+      <RegistrySearch Id="MachineCoreVersion" Root="HKLM" Key="Software\OpenAbstractions\Abstraction"
+                      Name="version" Type="raw" Bitness="always64" />
+    </Property>
+    <!-- The installed core's tools folder, in either scope, wherever the person
+         put the core (abstraction.wxs RegistryRootFor*). Program Files and
+         the account's Programs folder are only its defaults. -->
+    <Property Id="OAMACHINETOOLS" Secure="yes">
+      <RegistrySearch Id="MachineCoreTools" Root="HKLM" Key="Software\OpenAbstractions\Abstraction"
+                      Name="tools" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="OAUSERTOOLS" Secure="yes">
+      <RegistrySearch Id="UserCoreTools" Root="HKCU" Key="Software\OpenAbstractions\Abstraction"
+                      Name="tools" Type="raw" />
+    </Property>
+    <!-- The package installs on a core of min_core or newer
+         (pack.py installer, its minimum core). FindRelatedProducts
+         finds that core by the core MSI's UpgradeCode in this package's scope,
+         and compares versions as Windows Installer does. -->
+    <Upgrade Id="$(var.CoreUpgradeCode)">
+      <UpgradeVersion Minimum="$(var.MinCore)" IncludeMinimum="yes" OnlyDetect="yes" Property="OACORE" />
+    </Upgrade>
+    <!-- OpenAbstractions Setup installs engine packages before the core in
+         one chain and sets OACHAINCORE to the version of the core it
+         installs next; build_bundle.py builds a chain only when that
+         version is OAMinCore or newer. -->
+    <Property Id="OAMinCore" Value="$(var.MinCore)" />
+    <Property Id="OACHAINCORE" Secure="yes" />
+    <Launch Condition="Installed OR OACORE OR OACHAINCORE"
+            Message="Install OpenAbstractions $(var.MinCore) or newer before OpenAbstractions for $(var.Title)." />
+
+    <!-- The core's scope decides this package's: ALLUSERS=1 is everyone's
+         installation, and the package default (ALLUSERS=2 with
+         MSIINSTALLPERUSER=1) is the account's. Windows Installer fixes the
+         installation context, and with it the folders, when the execute
+         sequence starts, so the choice is made in the UI sequence; a quiet
+         install names it on its command line. A quiet install for the
+         account beside everyone's core would place the program where the
+         Panel never looks, and it stops with the sentence that names the
+         remedy. The search runs before FindRelatedProducts
+         so an upgrade finds its predecessor in that scope. -->
+    <InstallUISequence>
+      <AppSearch Before="FindRelatedProducts" />
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <AppSearch Before="FindRelatedProducts" />
+      <Custom Action="RefuseAccountScope" After="AppSearch" Condition="OAMACHINECORE AND NOT ALLUSERS AND NOT Installed" />
+    </InstallExecuteSequence>
+    <SetProperty Id="ALLUSERS" Value="1" After="AppSearch" Sequence="ui"
+                 Condition="OAMACHINECORE AND NOT Installed" />
+    <CustomAction Id="RefuseAccountScope"
+                  Error="OpenAbstractions is installed for everyone on this computer, so install OpenAbstractions for $(var.Title) for everyone too: open the installer, or pass ALLUSERS=1 to a quiet install." />
+    <SetDirectory Id="APPLICATIONFOLDER" Value="[LocalAppDataFolder]Programs\OpenAbstractions" Sequence="both"
+                  Condition="ALLUSERS&lt;&gt;1" />
+    <!-- The program goes into the core's own tools folder. Windows Installer
+         resolves the standard folders for the account's context when the
+         package opens, so everyone's Program Files cannot come from them; the core's record names the folder. -->
+    <SetProperty Action="SetMachineToolsFolder" Id="ToolsFolder" Value="[OAMACHINETOOLS]" After="CostInitialize"
+                 Sequence="both" Condition="ALLUSERS=1 AND OAMACHINETOOLS AND NOT Installed" />
+    <SetProperty Action="SetUserToolsFolder" Id="ToolsFolder" Value="[OAUSERTOOLS]" After="CostInitialize"
+                 Sequence="both" Condition="ALLUSERS&lt;&gt;1 AND OAUSERTOOLS AND NOT Installed" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="APPLICATIONFOLDER" Name="OpenAbstractions">
+        <Directory Id="ToolsFolder" Name="tools">
+          <Directory Id="DeclarationsFolder" Name="declarations" />
+          <!-- An engine package root goes to
+               tools\engines\<root folder name> exactly as its publisher
+               made it: provider program, engine files, oa-engine.json,
+               models.json and declaration.json. The runtime reads the
+               declaration there. -->
+          <Directory Id="ToolsEnginesFolder" Name="engines">
+            <Directory Id="EnginePackageFolder" Name="$(var.PackageName)" />
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <ComponentGroup Id="EngineFiles">
+      <Files Directory="EnginePackageFolder" Include="!(bindpath.package)payload\tools\engines\$(var.PackageName)\**" />
+    </ComponentGroup>
+    <!-- A package root's provider makes the engine folders it stages
+         read-only for the account (inference CONTRACT.md INF-F3). A real
+         removal of the package, never an upgrade and never an elevated
+         removal of an account installation, first runs the root's own
+         program as `engine unlock` to give the removing account's folders
+         back. A failure never stops the removal. -->
+    <CustomAction Id="UnlockPackageEngine" Directory="EnginePackageFolder"
+                  ExeCommand="&quot;[EnginePackageFolder]$(var.PackageProgram)&quot; engine unlock"
+                  Execute="immediate" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="UnlockPackageEngine" Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT (AdminUser AND NOT ALLUSERS)" />
+    </InstallExecuteSequence>
+
+    <?define AsidePath = "engines\$(var.PackageName)\$(var.PackageProgram)" ?>
+    <?define InUseTitle = "$(var.Title)" ?>
+    <?include package_aside.wxi ?>
+
+    <Feature Id="Engine" Level="1" AllowAdvertise="no" Title="$(var.Title)">
+      <ComponentGroupRef Id="EngineFiles" />
+    </Feature>
+
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+    <!-- The dialogs show OpenAbstractions' mark in place of Windows Installer's
+         stock art; both pictures lie beside this file. -->
+    <WixVariable Id="WixUIBannerBmp" Value="oa-banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="oa-dialog.bmp" />
+
+  </Package>
+</Wix>

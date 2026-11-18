@@ -11,7 +11,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
 	"os"
 
 	// The presenter's icon, native manifest and version resource.
@@ -39,21 +38,25 @@ func main() {
 	}
 	if *endpoint != "" || *program != "" || *stateDir != "" {
 		if err := bindExplicitRuntime(*endpoint, *program, *stateDir); err != nil {
-			log.Fatal(err)
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
 		}
 	}
+	logRoute := startPanelLogging("presenter")
+	defer logRoute.Stop()
 	release, err := panelSettingsGuard(context.Background())
 	if err != nil {
-		log.Fatal(err)
+		panelFatal(err)
 	}
 	if *present != "" {
 		code := runPresentOnce(*present)
 		release()
+		logRoute.Stop()
 		os.Exit(code)
 	}
 	defer release()
 	if err := runPresenter(); err != nil {
 		release()
-		log.Fatal(err)
+		panelFatal(err)
 	}
 }

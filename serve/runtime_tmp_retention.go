@@ -36,8 +36,9 @@ var runtimeJobTmpClock = time.Now
 // tmpPassNames is how many removed names one pass's log line lists.
 const tmpPassNames = 32
 
-// serveRuntimeJobTmp runs one collection pass at start and another each time
-// work ends, for the runtime's lifetime; it keeps no timer. Each pass reads
+// serveRuntimeJobTmp runs a collection pass each time work ends and once a
+// day, the least temporary grace, for the runtime's lifetime. A start runs
+// none: the finished history waits for the first of the two. Each pass reads
 // tmp_max_retention again, and a pass whose policy cannot be read removes
 // nothing. The returned function waits for a running pass after ctx ends.
 func serveRuntimeJobTmp(ctx context.Context, options runtimeFlags, collector jobTmpCollector, sink logstore.Sink, report func(error)) func() {
@@ -48,10 +49,10 @@ func serveRuntimeJobTmp(ctx context.Context, options runtimeFlags, collector job
 		}
 		return reader.ReadTypedContext(ctx, keys)
 	}
-	return scheduleRuntimeJobTmp(ctx, runtimeJobTmpClock, collector, sink, read, report)
+	return scheduleRuntimeJobTmp(ctx, runtimeJobTmpClock, time.After, collector, sink, read, report)
 }
 
-func scheduleRuntimeJobTmp(ctx context.Context, clock func() time.Time, collector jobTmpCollector, sink logstore.Sink, read func(context.Context, []string) (wire.ReadResult, error), report func(error)) func() {
+func scheduleRuntimeJobTmp(ctx context.Context, clock func() time.Time, after func(time.Duration) <-chan time.Time, collector jobTmpCollector, sink logstore.Sink, read func(context.Context, []string) (wire.ReadResult, error), report func(error)) func() {
 	ended := make(chan struct{}, 1)
 	if collector != nil {
 		collector.OnJobEnded(func() {
@@ -69,14 +70,15 @@ func scheduleRuntimeJobTmp(ctx context.Context, clock func() time.Time, collecto
 			defer collector.OnJobEnded(nil)
 		}
 		for {
-			err := collectRuntimeJobTmpWith(ctx, clock(), collector, sink, read)
-			if err != nil && ctx.Err() == nil && report != nil {
-				report(errors.Join(errors.New("runtime: job temporary collection"), err))
-			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-ended:
+			case <-after(minimumTmpGrace):
+			}
+			err := collectRuntimeJobTmpWith(ctx, clock(), collector, sink, read)
+			if err != nil && ctx.Err() == nil && report != nil {
+				report(errors.Join(errors.New("runtime: job temporary collection"), err))
 			}
 		}
 	}()

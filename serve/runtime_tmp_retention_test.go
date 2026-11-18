@@ -221,10 +221,10 @@ func TestRuntimeJobTmpAgeNeverBelowOneDay(t *testing.T) {
 	}
 }
 
-// The schedule runs a pass at start and one after each ended operation,
-// reports a failed pass and keeps going, and stops with its context. It
-// runs no pass on a clock.
-func TestRuntimeJobTmpPassesAtStartAndWhenWorkEnds(t *testing.T) {
+// The schedule runs no pass at start. It runs one after each ended operation
+// and one when the daily retention time comes, reports a failed pass and
+// keeps going, and stops with its context.
+func TestRuntimeJobTmpPassesWhenWorkEndsAndDailyButNotAtStart(t *testing.T) {
 	collector := &tmpPassFixture{}
 	var mu sync.Mutex
 	var reported []error
@@ -238,37 +238,53 @@ func TestRuntimeJobTmpPassesAtStartAndWhenWorkEnds(t *testing.T) {
 		}
 		return tmpConfigFixture(), nil
 	}
+	// Each wait of the schedule asks for its daily timer here, so the test
+	// knows the schedule is waiting and how many passes ran before it.
+	type wait struct {
+		passes int
+		at     time.Duration
+		fire   chan time.Time
+	}
+	waits := make(chan wait)
+	after := func(d time.Duration) <-chan time.Time {
+		w := wait{passes: collector.passes(), at: d, fire: make(chan time.Time, 1)}
+		select {
+		case waits <- w:
+		case <-t.Context().Done():
+		}
+		return w.fire
+	}
+	next := func() wait {
+		select {
+		case w := <-waits:
+			return w
+		case <-t.Context().Done():
+			t.Fatal("the schedule did not wait")
+			return wait{}
+		}
+	}
 	ctx, cancel := context.WithCancel(t.Context())
-	wait := scheduleRuntimeJobTmp(ctx, time.Now, collector, &tmpLogFixture{}, read, func(err error) {
+	done := scheduleRuntimeJobTmp(ctx, time.Now, after, collector, &tmpLogFixture{}, read, func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
 		reported = append(reported, err)
 	})
-	waitReads := func(want int) {
-		for {
-			mu.Lock()
-			n := reads
-			mu.Unlock()
-			if n >= want {
-				return
-			}
-			select {
-			case <-t.Context().Done():
-				t.Fatal("pass did not run")
-			case <-time.After(time.Millisecond):
-			}
-		}
+	first := next()
+	if first.passes != 0 {
+		t.Fatalf("%d passes ran at start", first.passes)
 	}
-	waitReads(1)
+	if first.at != minimumTmpGrace {
+		t.Fatalf("the retention pass waits %s, want %s", first.at, minimumTmpGrace)
+	}
 	collector.end()
-	waitReads(2)
-	collector.end()
-	waitReads(3)
+	second := next()
+	second.fire <- time.Now()
+	third := next()
 	cancel()
-	wait()
+	done()
 	mu.Lock()
 	defer mu.Unlock()
-	if reads != 3 || collector.passes() != 2 || len(reported) != 1 {
+	if reads != 2 || third.passes != 1 || collector.passes() != 1 || len(reported) != 1 {
 		t.Fatalf("reads %d passes %d reported %v", reads, collector.passes(), reported)
 	}
 	if collector.ended != nil {

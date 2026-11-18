@@ -1,11 +1,9 @@
 package product
 
 import (
-	"path/filepath"
-	"runtime"
 	"slices"
 
-	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug"
 )
 
 // coreToolPrograms are the programs the core installer places in the tools
@@ -15,7 +13,6 @@ var coreToolPrograms = []string{
 	"Abstraction Panel.exe",
 	"OpenAbstractions Presenter.exe",
 	"inventoryd.exe",
-	"modelhostd.exe",
 	"modelpack.exe",
 	"openabstractions-mcp.exe",
 	"openabstractions-system.exe",
@@ -28,30 +25,10 @@ var coreToolPrograms = []string{
 // places in the per-machine tools folder.
 func CoreToolPrograms() []string { return slices.Clone(coreToolPrograms) }
 
-// IntegrationsFolder is the per-machine folder that holds each integration's
-// programs in a subfolder named after its helper,
-// <root>\integrations\<helper>: on Windows under the ProgramFiles known
-// folder, "" when it cannot be read; "" on Linux, where integrations install
-// per user; "" on macOS until its developer-machine signal is read.
-func IntegrationsFolder() string {
-	if runtime.GOOS != "windows" {
-		return ""
-	}
-	if dir, err := layout.ProgramFiles(); err == nil {
-		return filepath.Join(dir, "OpenAbstractions", "integrations")
-	}
-	return ""
-}
+// IntegrationsFolder is the per-machine folder of installed integrations
+// (plug.IntegrationsFolder).
+func IntegrationsFolder() string { return plug.IntegrationsFolder() }
 
 // UserIntegrationsFolder is the person's own folder of installed
-// integrations, one subfolder per helper: on Windows
-// %LOCALAPPDATA%\Programs\OpenAbstractions\integrations, on Linux
-// $HOME/.local/lib/openabstractions/integrations, "" on macOS and when the
-// folder's base cannot be read.
-func UserIntegrationsFolder() string {
-	root, err := layout.AccountInstallRoot()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(root, "integrations")
-}
+// integrations (plug.UserIntegrationsFolder).
+func UserIntegrationsFolder() string { return plug.UserIntegrationsFolder() }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"path/filepath"
 
@@ -29,13 +30,13 @@ func installEvidence(program, install, account string) bool {
 	}
 	folder := filepath.Dir(program)
 	machine := false
-	if root := integrationMachineRoot(); root != "" {
+	if root := oasetup.IntegrationMachineRoot(); root != "" {
 		if same, err := identity.SameFile(filepath.Dir(folder), root); err == nil && same {
 			machine = true
 		}
 	}
 	if !machine {
-		root := integrationAccountRoot()
+		root := oasetup.IntegrationAccountRoot()
 		if root == "" {
 			return false
 		}
@@ -43,8 +44,8 @@ func installEvidence(program, install, account string) bool {
 			return false
 		}
 	}
-	r, ok := readIntegrationInstall(folder, machine)
-	if !ok || r.Install != install || !r.installedBy(account) {
+	r, ok := oasetup.ReadIntegrationInstall(folder, machine)
+	if !ok || r.Install != install || !r.InstalledByAccount(account) {
 		return false
 	}
 	if !machine {
@@ -61,13 +62,13 @@ func installEvidence(program, install, account string) bool {
 // runtime's account, when found's connect.json names this account as the
 // one that ran its installer. An enrollment that already rests on the
 // person's question, Turn on or this install stays as it is.
-func (d *applicationDirectory) enrollByInstall(ctx context.Context, name string, found integrationFound) {
-	if found.install.Install == "" || !found.install.installedBy(d.owner) || !d.registeredName(name) {
+func (d *applicationDirectory) enrollByInstall(ctx context.Context, name string, found oasetup.IntegrationFound) {
+	if found.Install.Install == "" || !found.Install.InstalledByAccount(d.owner) || !d.registeredName(name) {
 		return
 	}
 	// A per-user folder grants nothing: the registered program connects by
 	// its install only when its image is admitted as discovery admits it.
-	if !found.machine {
+	if !found.Machine {
 		if !d.lock(ctx) {
 			return
 		}
@@ -85,7 +86,7 @@ func (d *applicationDirectory) enrollByInstall(ctx context.Context, name string,
 	}
 	// An app whose enrollment already rests on an earlier install is an
 	// agent app whatever its registration declares; its reinstall moves on.
-	moved := d.installMarkMovedOn(name, found.install.Install)
+	moved := d.installMarkMovedOn(name, found.Install.Install)
 	if !moved && !d.declaresAgentSection(ctx, name) || d.turnedOff(ctx, name) {
 		return
 	}
@@ -97,12 +98,12 @@ func (d *applicationDirectory) enrollByInstall(ctx context.Context, name string,
 		}
 		revision = current.Enrollment.Revision
 	}
-	got := d.enrollInstall(ctx, name, found.install.Install, revision)
+	got := d.enrollInstall(ctx, name, found.Install.Install, revision)
 	if got.Outcome != applications.OutcomeApplied || got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
-		slog.Warn("applications: installing did not connect the app", "app", name, "install", found.install.Install, "outcome", got.Outcome.String(), "reason", got.Reason)
+		slog.Warn("applications: installing did not connect the app", "app", name, "install", found.Install.Install, "outcome", got.Outcome.String(), "reason", got.Reason)
 		return
 	}
-	slog.Info("applications: connected because its OpenAbstractions installer ran in this account", "app", name, "install", found.install.Install)
+	slog.Info("applications: connected because its OpenAbstractions installer ran in this account", "app", name, "install", found.Install.Install)
 }
 
 // agentInstallRecheckKey marks the one admission that follows a discovery
@@ -121,6 +122,18 @@ func (d *applicationDirectory) enrollReinstalled(ctx context.Context, name strin
 	enrolled := got.Enrollment != nil && got.Enrollment.State == applications.AgentEnrollmentStateEnrolled
 	slog.Info("applications: an install enrollment no longer matched connect.json; its app was discovered again", "app", name, "enrolled", enrolled)
 	return enrolled
+}
+
+// reinstallNamesAnotherAccount reports whether name's installed
+// integration's connect.json names an account other than this runtime's as
+// the one that ran its installer. A record that names no account, an
+// unread record and a failed enrollment name none.
+func (d *applicationDirectory) reinstallNamesAnotherAccount(name string) bool {
+	found, ok := d.installedIntegrationFound(name)
+	if !ok || found.Install.Own || found.Install.InstalledBy == "" {
+		return false
+	}
+	return !found.Install.InstalledByAccount(d.owner)
 }
 
 // enrollInstall writes name's install enrollment for install at the

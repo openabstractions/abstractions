@@ -14,11 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
-const pictureEngineHost = product.Lemonade
+const pictureEngineHost = "lemonade-image"
 
 func picturePermissionRules() ([]setup.ApprovedRule, error) {
 	return picturePermissionRulesFor(pictureEngineHost)
@@ -137,7 +136,7 @@ func TestInstallStartsOnlyItsExplicitCodingChoiceAndReopensWork(t *testing.T) {
 		p.handler("setup-test-key").ServeHTTP(got, req)
 		return got
 	}
-	choice := setupChoiceRequest{Selected: []setup.AppID{setup.OpenCode}}
+	choice := setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}}
 	review := call(panel, "/setup/plan", choice)
 	var plan setupPlanReview
 	if review.Code != 200 || json.Unmarshal(review.Body.Bytes(), &plan) != nil || plan.CodingModel != nil {

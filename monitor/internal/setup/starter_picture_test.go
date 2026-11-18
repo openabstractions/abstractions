@@ -29,11 +29,9 @@ func TestPictureEngineOfAndItsStarterModel(t *testing.T) {
 		app      bool
 		model    string
 	}{
-		{[]AppID{TheNoise}, TheNoise, false, TheNoiseModelPlan().ID},
 		{[]AppID{PyTorch}, PyTorch, false, testOfferPlan("flux2-klein-4b-compact").ID},
-		{[]AppID{TheNoise, PyTorch}, PyTorch, false, testOfferPlan("flux2-klein-4b-compact").ID},
+		{[]AppID{SelectionEngine, PyTorch}, PyTorch, false, testOfferPlan("flux2-klein-4b-compact").ID},
 		{[]AppID{SelectionEngine}, "", false, ""},
-		{[]AppID{OpenCode}, "", false, ""},
 	} {
 		engine, app := PictureEngineOf(plan(c.selected...))
 		model, _ := StarterPictureModel(Journal{}, engine)
@@ -54,7 +52,7 @@ func TestPictureEngineOfAndItsStarterModel(t *testing.T) {
 func TestStarterPictureConfiguredReadsTheEngineModelJournal(t *testing.T) {
 	ctx := context.Background()
 	journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	for _, engine := range []AppID{SelectionEngine, PyTorch, TheNoise} {
+	for _, engine := range []AppID{SelectionEngine, PyTorch} {
 		read := func() (bool, error) { return starterPictureConfigured(ctx, journal, engine) }
 		if got, err := read(); err != nil || got {
 			t.Fatalf("%s without a journal: %v %v", engine, got, err)
@@ -145,7 +143,6 @@ func TestInstalledPictureModelUsesEligibleOffersAndRecordedServedModel(t *testin
 	}
 	t.Run("eligible offers in default order", func(t *testing.T) {
 		journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-		prepare(t, journal, TheNoiseModelPlan())
 		check(t, journal, "")
 		selection := ApprovedBF16Plan()
 		prepare(t, journal, selection)

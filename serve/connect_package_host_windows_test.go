@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"os/user"
@@ -46,7 +47,7 @@ func TestConnectHoldsADeclaredPackageHost(t *testing.T) {
 	installed := true
 	saved := openInstalledPackageImage
 	t.Cleanup(func() { openInstalledPackageImage = saved })
-	openInstalledPackageImage = func(_ context.Context, family, rel string) (packageImage, error) {
+	openInstalledPackageImage = func(_ context.Context, family, rel string) (oasetup.PackageImage, error) {
 		if !installed || family != "Vendor.App_aaaaaaaaaaaaa" || rel != "vendor.exe" {
 			return nil, packaged.ErrNotRegistered
 		}
@@ -79,8 +80,8 @@ func TestConnectHoldsADeclaredPackageHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the installed package's program was refused: %v", err)
 	}
-	if !identity.SameSubjectProgram(held.program, program) || source.Code != code || !source.signed() {
-		t.Fatalf("held %q, source %+v", held.program, source)
+	if !identity.SameSubjectProgram(held.Program, program) || source.Code != code || !source.signed() {
+		t.Fatalf("held %q, source %+v", held.Program, source)
 	}
 	if err := held.Recheck(t.Context()); err != nil {
 		t.Fatalf("recheck: %v", err)

@@ -3,10 +3,11 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"math"
 	"sync"
 	"time"
+
+	"github.com/openabstractions/abstraction-resource/go/platform/dbus"
 )
 
 // Until Linux can prove the session is unlocked, the desktop gets only
@@ -16,7 +17,7 @@ const linuxQuestionsGroup = "linux-questions"
 
 type linuxNotificationSurface struct {
 	ctx     context.Context
-	address linuxBusAddress
+	address dbus.Address
 	mu      sync.Mutex
 	bus     *linuxNoticeBus
 	native  map[[2]string]linuxNativeNotification
@@ -42,11 +43,12 @@ func (s *linuxNotificationSurface) connectionLocked(ctx context.Context) (*linux
 }
 
 func (s *linuxNotificationSurface) resetLocked() {
-	if s.bus != nil {
+	if s.bus != nil && s.bus.conn != nil {
 		//unchecked: a closing bus has no further disposition to report
 		_ = s.bus.conn.Close()
-		s.bus = nil
 	}
+	// A reset connection is never used again, whether or not it had opened.
+	s.bus = nil
 	clear(s.native)
 }
 
@@ -73,19 +75,12 @@ func (s *linuxNotificationSurface) Show(n shownNotification) (err error) {
 	if err != nil {
 		return err
 	}
-	list := capabilities.body
-	bytes := list.number()
-	if int(bytes) != len(list.bytes)-list.at {
-		return errLinuxBusFrame
-	}
+	list, _ := capabilities.Body[0].([]any)
 	canOpenQuestions := false
-	for list.at < len(list.bytes) && !list.invalid {
-		if list.string() == "actions" {
+	for _, capability := range list {
+		if capability == "actions" {
 			canOpenQuestions = true
 		}
-	}
-	if !list.complete() {
-		return errLinuxBusFrame
 	}
 	if err := bus.watchNotices(ctx); err != nil {
 		return err
@@ -112,8 +107,8 @@ func (s *linuxNotificationSurface) Show(n shownNotification) (err error) {
 	if err != nil {
 		return err
 	}
-	id := reply.body.number()
-	if id == 0 || !reply.body.complete() || native.id != 0 && native.id != id {
+	id, _ := reply.Body[0].(uint32)
+	if id == 0 || native.id != 0 && native.id != id {
 		return errLinuxBusFrame
 	}
 	if current, err := bus.owner(ctx); err != nil || current != owner {
@@ -140,36 +135,27 @@ func (s *linuxNotificationSurface) Show(n shownNotification) (err error) {
 	return nil
 }
 
-func linuxNotificationRequest(n shownNotification, replacement uint32, remaining time.Duration, action string) []byte {
+// linuxNotificationRequest is the body of Notify, signature
+// "susssasa{sv}i": app name, replaced ID, icon, title, text, actions, hints
+// and expiry in milliseconds.
+func linuxNotificationRequest(n shownNotification, replacement uint32, remaining time.Duration, action string) []any {
 	title, text := "OpenAbstractions", "A notification is available in the Panel."
 	if n.Group == linuxQuestionsGroup {
 		title, text = "OpenAbstractions has a question", "Open Questions in the Panel."
 	}
-	message := linuxBusString(nil, "OpenAbstractions")
-	message = linuxBusNumber(message, replacement)
-	message = linuxBusString(message, "") // App icon is optional.
-	message = linuxBusString(message, title)
-	message = linuxBusString(message, text)
-	message = linuxBusNumber(message, 0)
+	actions := []string{}
 	if action != "" {
-		start := len(message)
-		message = linuxBusString(message, action)
-		message = linuxBusString(message, "Open Questions")
-		binary.LittleEndian.PutUint32(message[start-4:], uint32(len(message)-start))
+		actions = []string{action, "Open Questions"}
 	}
-	message = linuxBusNumber(message, 0)
-	hintsLen := len(message) - 4
-	message = alignLinuxBus(message, 8)
+	hints := map[string]dbus.Variant{}
 	if n.Silently {
 		// Notifications has a low-urgency hint. Actual presentation is
 		// chosen by the desktop server.
-		start := len(message)
-		message = linuxBusString(message, "urgency")
-		message = append(message, 1, 'y', 0, 0)
-		binary.LittleEndian.PutUint32(message[hintsLen:], uint32(len(message)-start))
+		hints["urgency"] = dbus.Variant{Sig: "y", Value: byte(0)}
 	}
 	expiry := max(1, min(remaining.Milliseconds(), math.MaxInt32))
-	return linuxBusNumber(message, uint32(expiry))
+	// The app icon is optional.
+	return []any{"OpenAbstractions", replacement, "", title, text, actions, hints, int32(expiry)}
 }
 
 func (s *linuxNotificationSurface) Remove(id, group string) (err error) {
@@ -211,14 +197,8 @@ func (s *linuxNotificationSurface) Remove(id, group string) (err error) {
 	if s.native[key].closedAt != 0 || !time.Now().Before(native.expires) {
 		return nil
 	}
-	reply, err := bus.call(ctx, owner, linuxNoticePath, linuxNoticeName, "CloseNotification", "u", linuxBusNumber(nil, native.id), "")
-	if err != nil {
-		return err
-	}
-	if !reply.body.complete() {
-		return errLinuxBusFrame
-	}
-	return nil
+	_, err = bus.call(ctx, owner, linuxNoticePath, linuxNoticeName, "CloseNotification", "u", []any{native.id}, "")
+	return err
 }
 
 func (n linuxNativeNotification) belongsTo(bus *linuxNoticeBus, owner string) bool {

@@ -74,6 +74,7 @@ struct EngineBuild
   std::optional<PackageArchive> bundle
   std::vector<std::string> excluded
   std::string review
+  std::map<std::string, std::string> requires_
 struct ArgumentGroup
   std::vector<std::string> words
 struct PartShape
@@ -105,6 +106,8 @@ struct EngineManifest
   std::map<std::string, std::string> folders
   std::vector<std::string> engine_ids
   std::string title
+  std::map<std::string, std::string> package_files
+  std::vector<std::string> uses
 inline std::string encode(const EngineManifest& v)
 inline EngineManifest decode(std::string_view data)
 T from_json(std::string_view data)

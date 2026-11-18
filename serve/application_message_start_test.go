@@ -193,7 +193,7 @@ func TestApplicationMessageStartReservationFailsClosed(t *testing.T) {
 func TestApplicationRegisteredRecipeRechecksBeforeLaunch(t *testing.T) {
 	d, _, _, descriptor := activationFixture(t, time.Second)
 	called := false
-	d.launch = func(string, []string) error { called = true; return nil }
+	d.launch = func(context.Context, string, []string) error { called = true; return nil }
 	if err := d.launchRegisteredRecipe(context.Background(), descriptor, func(context.Context) error { return errors.New("revoked") }); err == nil || called {
 		t.Fatal("launched revoked recipe")
 	}
@@ -248,7 +248,7 @@ func messageStartFixture1871(t *testing.T) (*applicationDirectory, applicationMe
 func TestApplicationMessageStartExitAndAnnounceDoNotEstablishReadiness(t *testing.T) {
 	d, r := messageStartFixture1871(t)
 	var calls atomic.Int32
-	d.launch = func(string, []string) error { calls.Add(1); return nil }
+	d.launch = func(context.Context, string, []string) error { calls.Add(1); return nil }
 	got := d.startMessageReceiver(context.Background(), r)
 	if got.State != "unknown" || calls.Load() != 1 {
 		t.Fatalf("%+v calls %d", got, calls.Load())
@@ -263,7 +263,7 @@ func TestApplicationMessageStartRejectsChangedBindings(t *testing.T) {
 		t.Run(mutate, func(t *testing.T) {
 			d, r := messageStartFixture1871(t)
 			called := false
-			d.launch = func(string, []string) error { called = true; return nil }
+			d.launch = func(context.Context, string, []string) error { called = true; return nil }
 			switch mutate {
 			case "account":
 				r.Account = "other"
@@ -318,7 +318,7 @@ func TestApplicationMessageStartNeverFallsBackToLegacyLauncher(t *testing.T) {
 	d, r := messageStartFixture1871(t)
 	d.launchMessageStart = nil
 	called := false
-	d.launch = func(string, []string) error { called = true; return nil }
+	d.launch = func(context.Context, string, []string) error { called = true; return nil }
 	if got := d.startMessageReceiver(context.Background(), r); got.State != "refused" || called {
 		t.Fatalf("%+v legacy launch %v", got, called)
 	}
@@ -331,7 +331,7 @@ func TestApplicationMessageStartReadinessCountsFromTheLaunch(t *testing.T) {
 	d, r := messageStartFixture1871(t)
 	var calls atomic.Int32
 	slow := time.Duration(r.Descriptor.Activation.ReadinessTimeoutMs) * time.Millisecond * 3
-	d.launch = func(string, []string) error { calls.Add(1); return nil }
+	d.launch = func(context.Context, string, []string) error { calls.Add(1); return nil }
 	launch := d.launchMessageStart
 	d.launchMessageStart = func(ctx context.Context, r applicationMessageStartRequest, authority func(context.Context) error) error {
 		time.Sleep(slow)

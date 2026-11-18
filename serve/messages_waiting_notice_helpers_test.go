@@ -30,6 +30,7 @@ func TestInstalledHelpersHoldTheNotifyDefault(t *testing.T) {
 	}
 	for _, start := range []string{"fresh install", "after an update"} {
 		policy, err := composeRights(options)
+		closeRightsAtCleanup(t, policy)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +51,7 @@ func TestPairedSenderLabelCannotRewriteTheSentence(t *testing.T) {
 	h, _, _, _ := messagesNoticeFixture(t)
 	for _, c := range []struct{ app, peer, want string }{
 		{"opencode", "Studio PC", "opencode on Studio PC"},
-		{"", "", "An app on a paired computer"},
+		{"", "", "An app on a paired PC"},
 		{"x” is done. “y", "pc‮​\"z", "x is done. y on pc z"},
 		{strings.Repeat("a", 60), "pc", strings.Repeat("a", 39) + "… on pc"},
 	} {
@@ -61,7 +62,7 @@ func TestPairedSenderLabelCannotRewriteTheSentence(t *testing.T) {
 	}
 }
 
-// pairedQuestions sends n questions from a paired computer and runs each
+// pairedQuestions sends n questions from a paired PC and runs each
 // one's notice; it returns the live notices.
 func pairedQuestions(t *testing.T, h *applicationsHost, actor messageActor, request msg.SendRequest, n int) {
 	t.Helper()

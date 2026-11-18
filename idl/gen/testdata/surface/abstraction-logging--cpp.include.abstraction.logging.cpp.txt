@@ -46,4 +46,4 @@ class AsyncHandler
   HandlerCounts counts() const
   void flush(std::chrono::milliseconds timeout)
   HandlerCounts close(std::chrono::milliseconds timeout)
-inline std::unique_ptr<AsyncHandler> make_async_handler(Logger bound, std::function<Logger()> resolve = { }, AsyncOptions options = { })
+inline std::unique_ptr<AsyncHandler> make_async_handler(Bound bound, std::function<std::remove_cv_t<Bound>()> resolve = { }, AsyncOptions options = { })

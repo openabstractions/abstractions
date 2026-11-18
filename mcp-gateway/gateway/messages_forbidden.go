@@ -2,7 +2,8 @@ package gateway
 
 // MessageForbiddenGuidance is the plain step for a forbidden message
 // outcome. Every forbidden result names its cause; an unknown or empty
-// reason still says what the person can check.
+// reason still says what the person can check. receiver is the app as
+// AgentTitleText writes it.
 func MessageForbiddenGuidance(receiver, reason string) string {
 	if receiver == "" {
 		receiver = "that agent app"

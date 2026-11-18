@@ -2,8 +2,10 @@ package setup
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -88,4 +90,47 @@ func manifestFolder(m *engine.EngineManifest, root, name string) (string, error)
 		return "", fmt.Errorf("the %s package names no %s folder", m.Name, name)
 	}
 	return filepath.Join(root, filepath.FromSlash(folder)), nil
+}
+
+// InstalledPackageFormats are the model formats the parts of the engine
+// packages installed beside the Panel read, each once: the packages in its
+// packages and engines folders. It is empty when no installed package states
+// a format; a manifest that can't be read is skipped with a log line.
+func InstalledPackageFormats() []string {
+	one, err := enginePackageManifestPath("any")
+	if err != nil {
+		slog.Warn("installed engine packages: {cause}", "component", "setup", "cause", err)
+		return nil
+	}
+	packages := filepath.Dir(filepath.Dir(one))
+	var formats []string
+	for _, folder := range []string{packages, filepath.Join(filepath.Dir(packages), "engines")} {
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			path := filepath.Join(folder, entry.Name(), "oa-engine.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			m, err := engine.Decode(raw)
+			if err != nil {
+				slog.Warn("the engine package manifest at {path} is invalid: {cause}", "component", "setup", "path", path, "cause", err)
+				continue
+			}
+			for _, part := range m.Parts {
+				for _, f := range part.Formats {
+					if !slices.Contains(formats, f) {
+						formats = append(formats, f)
+					}
+				}
+			}
+		}
+	}
+	return formats
 }

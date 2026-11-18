@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log"
 	"os"
@@ -38,7 +39,7 @@ func readMessageStoreOwner(raw []byte) (messageStoreOwner, error) {
 	if err := messageStoredJSON(raw, &owner); err != nil {
 		return owner, err
 	}
-	if owner.Profile != "messages-owner@1" || !agentHex(owner.Nonce, 24) || owner.Next == nil {
+	if owner.Profile != "messages-owner@1" || !oasetup.AgentHex(owner.Nonce, 24) || owner.Next == nil {
 		return owner, errors.New("messages: durable owner/counter corrupted")
 	}
 	return owner, nil
@@ -353,7 +354,7 @@ func (s *messageStore) bindAdmittedChat(ctx context.Context, account, program, c
 		// A legacy row's inbox is its own name, or the stored inbox of a row
 		// carried from the app's former program; a replacement or a
 		// continued chat stays history.
-		if !errors.Is(err, errMessageChatEnrollmentMissing) || !agentHex(enrollment, 24) || recordKey != key || continued != "" ||
+		if !errors.Is(err, errMessageChatEnrollmentMissing) || !oasetup.AgentHex(enrollment, 24) || recordKey != key || continued != "" ||
 			canonical == nativecli.LegacyChatReplacement(s.chatContextName(account, program, chat)) {
 			return err
 		}

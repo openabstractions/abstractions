@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -55,11 +55,11 @@ func TestInstalledSetupTransportRefusesUntrustedPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint := listen.Endpoint(fmt.Sprintf("oa-installed-qualification-foreign-%d", os.Getpid()))
-	catalog, err := resolution.New(nil)
+	catalog, err := resolverhost.New(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := resolution.Listen(endpoint, catalog, func(*identity.Peer, wire.ServiceReference) bool { return false })
+	host, err := resolverhost.Listen(endpoint, catalog, func(*identity.Peer, wire.ServiceReference) bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}

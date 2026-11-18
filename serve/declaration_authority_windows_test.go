@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,10 +66,10 @@ func newDeclarationAuthorityRun(t *testing.T, places authorityPlaces) *declarati
 		}
 		return nil
 	})
-	savedSigners, savedVersion := oaReleaseSigners, packageVersion
-	oaReleaseSigners = []identity.SignerKeys{authorityRelease}
-	packageVersion = func(*os.File) (identity.FileVersion, bool, error) { return places.version, places.versioned, nil }
-	t.Cleanup(func() { oaReleaseSigners, packageVersion = savedSigners, savedVersion })
+	savedSigners, savedVersion := oasetup.OaReleaseSigners, oasetup.PackageVersion
+	oasetup.OaReleaseSigners = []identity.SignerKeys{authorityRelease}
+	oasetup.PackageVersion = func(*os.File) (identity.FileVersion, bool, error) { return places.version, places.versioned, nil }
+	t.Cleanup(func() { oasetup.OaReleaseSigners, oasetup.PackageVersion = savedSigners, savedVersion })
 	// The runtime is unsigned: either in the install folder or in a folder
 	// of the account's own.
 	runtimeFolder := account
@@ -82,9 +83,9 @@ func newDeclarationAuthorityRun(t *testing.T, places authorityPlaces) *declarati
 	if err := os.WriteFile(runtimeImage, manifestPE([]byte(`{"runtime":"`+t.Name()+`"}`), false), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	saved := runtimeImageName
-	runtimeImageName = func() (string, error) { return runtimeImage, nil }
-	t.Cleanup(func() { runtimeImageName = saved })
+	saved := oasetup.RuntimeImageName
+	oasetup.RuntimeImageName = func() (string, error) { return runtimeImage, nil }
+	t.Cleanup(func() { oasetup.RuntimeImageName = saved })
 
 	vendor := filepath.Join(localData, "Programs", "Vendor", "Host.exe")
 	vendorBytes := manifestPE([]byte(`{"vendor":"`+t.Name()+`"}`), false)
@@ -362,36 +363,5 @@ func TestCatalogOutsideMachineOwnedFolderIgnored(t *testing.T) {
 		catalog: catalogOf("0.9.1"), looseCatalogs: true, version: identity.FileVersion{0, 9, 1, 0}, versioned: true})
 	if r.declaresHost(t) {
 		t.Fatal("a catalog other users can change vouched for a package")
-	}
-}
-
-func TestPackageCatalogParsesStrictly(t *testing.T) {
-	sha := strings.Repeat("ab", 32)
-	good := "floor 0.9.1\n" + sha + " oa-claude-integration.exe 0.9.1\n"
-	if c := parsePackageCatalog([]byte(good)); !c.valid || c.digests[sha] != (identity.FileVersion{0, 9, 1, 0}) || c.floor != (identity.FileVersion{0, 9, 1, 0}) {
-		t.Fatalf("a good catalog: %+v", c)
-	}
-	for _, bad := range []string{
-		"", sha + " a.exe 0.9.1\n", "floor 0.9.1\nfloor 0.9.1\n" + sha + " a.exe 0.9.1\n", "floor 0.9.1\r\n" + sha + " a.exe 0.9.1\n",
-		"floor 0.9.1\n" + strings.ToUpper(sha) + " a.exe 0.9.1\n", "floor 0.9.1\n" + sha + "\n", "floor 0.9.1\n" + sha + " a.exe 0.9.1",
-		"floor 0.9.1\n" + sha + " a.exe\n", "floor 0.9.1\n" + sha + " a.exe  0.9.1\n", "floor 0.9.1\n" + sha + " a.exe v0.9.1\n",
-		"floor 0.9.1\n\n" + sha + " a.exe 0.9.1\n", "floor v0.9.1\n" + sha + " a.exe 0.9.1\n", "floor 0.9.65536\n" + sha + " a.exe 0.9.1\n",
-		"floor 0.9.1\n" + strings.Repeat("x", maxPackageCatalogBytes),
-	} {
-		if c := parsePackageCatalog([]byte(bad)); c.valid || len(c.digests) != 0 {
-			t.Fatalf("a malformed catalog listed: %q", bad[:min(len(bad), 80)])
-		}
-	}
-	// The highest floor line among the catalogs applies to every line, and a
-	// void catalog's floor that parsed still counts: a rollback that brings
-	// an older catalog never lowers it.
-	older := parsePackageCatalog([]byte("floor 0.9.0\n" + sha + " a.exe 0.9.0\n"))
-	void := parsePackageCatalog([]byte("floor 0.9.2\nnot a line\n"))
-	joined := joinPackageCatalogs([]packageCatalog{older, void})
-	if joined.vouches(sha) || joined.floor != (identity.FileVersion{0, 9, 2, 0}) {
-		t.Fatalf("the highest floor did not apply: %+v", joined)
-	}
-	if !joinPackageCatalogs([]packageCatalog{older}).vouches(sha) {
-		t.Fatal("a listed digest at the floor did not vouch")
 	}
 }

@@ -5,14 +5,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/remote"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
@@ -31,14 +32,14 @@ import (
 // startTranslationWhy is the reason a translated rule carries.
 const startTranslationWhy = receiveUpgradeWhy
 
-// formerStartProfileOf reads the earlier start profile of an app's
-// catalogue entry. Tests pair a fixture receiver with a fixture entry.
-var formerStartProfileOf = integrations.FormerStartProfileOf
+// formerStartProfileOf reads the start profile an earlier release stored
+// for an app. Tests pair a fixture receiver with a fixture profile.
+var formerStartProfileOf = startprofile.FormerOf
 
 // chatSettingsRecipe reports whether t is a 0.9.0 recipe target of receiver
 // whose woken turns ran with the chat's own settings: its stored profile is
-// the earlier start profile of receiver's catalogue entry, and that entry
-// says the profile woke with the chat's settings.
+// the earlier start profile of receiver, which woke with the chat's
+// settings.
 func chatSettingsRecipe(receiver string, t applicationMessageStartRequest) bool {
 	if t.Integration != nil || t.Descriptor.Activation == nil {
 		return false
@@ -101,8 +102,13 @@ func (d *applicationDirectory) startCarries(ctx context.Context, r *runtimeRight
 		if view.Enrollment == nil || view.Enrollment.State != applications.AgentEnrollmentStateEnrolled || image.Program == "" {
 			continue
 		}
-		senders = append(senders, startTranslationSender{name: name, subject: rwire.Subject{Account: d.owner, Program: image.Program},
-			capture: capturedMessageAgent(*view.Enrollment, image)})
+		capture := capturedMessageAgent(*view.Enrollment, image)
+		senders = append(senders, startTranslationSender{name: name, subject: rwire.Subject{Account: d.owner, Program: image.Program}, capture: capture})
+		// The sender's address, when it is no path, holds its start
+		// answers too; answers saved under the path are carried as well.
+		if address := heldAddress(image.Program, identity.Code{}, identity.ProofNone); strings.HasPrefix(address, identity.PackagedProgramPrefix) {
+			senders = append(senders, startTranslationSender{name: name, subject: rwire.Subject{Account: d.owner, Program: address}, capture: capture})
+		}
 	}
 	peers, peerErr := pairedStartSenders(ctx, r.messagePairing, d.owner)
 	err = errors.Join(err, peerErr)
@@ -176,13 +182,13 @@ func (d *applicationDirectory) startCarries(ctx context.Context, r *runtimeRight
 	return carries, err
 }
 
-// pairedStartSender is one active paired computer as a start permit names it.
+// pairedStartSender is one active paired PC as a start permit names it.
 type pairedStartSender struct {
 	subject         rwire.Subject
 	key, generation string
 }
 
-// pairedStartSenders lists the active paired computers.
+// pairedStartSenders lists the active paired PCs.
 func pairedStartSenders(ctx context.Context, s *runtimePairingState, account string) ([]pairedStartSender, error) {
 	if s == nil {
 		return nil, nil

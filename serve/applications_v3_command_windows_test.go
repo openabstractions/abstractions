@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -120,11 +121,11 @@ func TestApplicationsCommandsAndCallAgainstTheGateway(t *testing.T) {
 	}
 	t.Logf("applications call --json: %s", out)
 	_, _, err = runAppsCLI(t, applicationsCommand, "call", "fixture", "note.secret")
-	exit := assertExit(t, err, exitRefusedCall, "call of a served command the manifest does not declare")
+	exit := assertExit(t, err, oasetup.ExitRefusedCall, "call of a served command the manifest does not declare")
 	if !strings.Contains(exit.Error(), "manifest:note.secret") {
 		t.Fatalf("undeclared call refusal names the manifest: %v", exit)
 	}
-	t.Logf("applications call fixture note.secret: exit %d: %v", exit.code, exit)
+	t.Logf("applications call fixture note.secret: exit %d: %v", exit.Code, exit)
 	if f.effects.Load() != 2 {
 		t.Fatalf("the undeclared call reached the application: effects=%d", f.effects.Load())
 	}
@@ -138,7 +139,7 @@ func TestApplicationsCommandsNeedALiveInstance(t *testing.T) {
 	delete(d.instances, f.instance)
 	d.mu.Unlock()
 	_, _, err := runAppsCLI(t, applicationsCommand, "commands", "fixture")
-	exit := assertExit(t, err, exitUnavailable, "commands without a live instance")
+	exit := assertExit(t, err, oasetup.ExitUnavailable, "commands without a live instance")
 	if !strings.Contains(exit.Error(), "no live instance") {
 		t.Fatalf("sentence: %v", exit)
 	}

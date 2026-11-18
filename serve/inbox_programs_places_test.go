@@ -15,7 +15,7 @@ import (
 // counts at a chat's inbox.
 var inboxProgramsAnswers = map[string]bool{
 	"inboxPrograms": true, "inboxProgramCounts": true, "inboxProgramsInclude": true,
-	"sendRecord": true, "inboxReceiverRunning": true, "messageEventReceiverFor": true,
+	"sendRecord": true, "inboxReceiverRunning": true, "messageEventReceiverFor": true, "remoteReceiverCurrent": true,
 }
 
 // inboxProgramsPlaces names every place that decides whether a waiting
@@ -23,7 +23,7 @@ var inboxProgramsAnswers = map[string]bool{
 // function. Each answers through inboxProgramsAnswers.
 var inboxProgramsPlaces = map[string][]string{
 	"messages.go":                 {"send", "bodySnapshot"},
-	"messages_delivery.go":        {"queueCandidates", "headerQueueCandidates", "deliveryPage", "acknowledgeShown"},
+	"messages_delivery.go":        {"queueCandidates", "headerQueueCandidates", "deliveryRun", "acknowledgePointers"},
 	"messages_event_scope.go":     {"messageEventReceiverFor"},
 	"messages_headers.go":         {"headerPermitted", "headerSnapshot"},
 	"messages_launcher_roster.go": {"retireChatQueue"},

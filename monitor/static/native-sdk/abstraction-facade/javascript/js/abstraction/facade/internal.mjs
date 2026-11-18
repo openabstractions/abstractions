@@ -7697,19 +7697,44 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-// The frame is encoded once. Its arguments were checked before encoding;
-// the receiver decodes them.
+// identity's ipc_client_max_frame: no client binding sends a larger request in
+// one frame, and a request in parts never carries timeout_ms.
+const _serviceClientMaxFrame = 2097152;
+let _serviceTimed;
+// The bytes the depth-zero writer puts in place of a request's closing LF and }
+// when it carries timeout_ms, up to the value, and the closing bytes. The
+// writer puts timeout_ms last and ends it with 0, LF, and }.
+function _serviceTimedParts() {
+  if (_serviceTimed === undefined) {
+    const empty = new TextEncoder().encode("{}");
+    const plain = _serviceRequest("a.b/c@1", "M", empty);
+    const timed = _serviceRequest("a.b/c@1", "M", empty, 0n);
+    const cut = plain.length - 2, at = timed.length - 3;
+    let same = cut >= 0 && plain[cut] === 0x0a && plain[cut+1] === 0x7d &&
+      timed[at] === 0x30 && timed[at+1] === 0x0a && timed[at+2] === 0x7d;
+    for (let i = 0; same && i < cut; i++) same = plain[i] === timed[i];
+    if (!same) throw new Refusal("malformed", Math.max(0,at));
+    _serviceTimed = [timed.slice(cut, at), timed.slice(at+1)];
+  }
+  return _serviceTimed;
+}
+// The frame is encoded once and is the frame that is sent. Its arguments were
+// checked before encoding; the receiver decodes them. A transport that reads
+// timeout_ms gets the timed form only for a request that fits one frame.
 function _serviceExchange(transport, service, method, argumentsBytes) {
   const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
-  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  // The generated depth-zero writer ends its last member with 0, LF, and }.
-  const at = timed.length - 3;
-  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
-    throw new Refusal("malformed", Math.max(0,at));
-  }
-  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+  const [insert, tail] = _serviceTimedParts();
+  const max = transport.maxFrame;
+  const limit = Number.isInteger(max) && max > 0 && max <= _serviceClientMaxFrame ? max : _serviceClientMaxFrame;
+  if (frame.length + insert.length + 10 > limit) return transport.exchangeFrame(frame);
+  const cut = frame.length - tail.length;
+  if (cut < 0 || frame[cut] !== tail[0] || frame[cut+1] !== tail[1]) throw new Refusal("malformed", Math.max(0,cut));
+  const head = new Uint8Array(cut + insert.length);
+  head.set(frame.subarray(0,cut));
+  head.set(insert, cut);
+  return timedExchange.call(transport, frame, head, tail);
 }
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
@@ -7724,8 +7749,18 @@ function _serviceResponse(frame, service, method) {
   return reply.payload;
 }
 
+// The transport with its own time limit widened by waitMs, the time the
+// receiver may hold this call's reply, when it offers withCallWait as a facade
+// Binding does; any other transport is unchanged.
+function _withCallWait(transport, waitMs) {
+  const widen = transport?.withCallWait;
+  return typeof widen === "function" && waitMs > 0 ? widen.call(transport, waitMs) : transport;
+}
+
 export class ResolverClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async resolve(request) {
     const _args = newOAResolverResolveArguments();
@@ -7754,6 +7789,8 @@ export const ResolverService = Object.freeze({wireName:"abstraction.facade/resol
 
 export class CallerClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async observe() {
     const _args = newOACallerObserveArguments();
@@ -7769,6 +7806,8 @@ export const CallerService = Object.freeze({wireName:"abstraction.facade/caller@
 
 export class EndpointClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async describe() {
     const _args = newOAEndpointDescribeArguments();
@@ -7784,6 +7823,8 @@ export const EndpointService = Object.freeze({wireName:"abstraction.facade/endpo
 
 export class RegistryClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async declarations() {
     const _args = newOARegistryDeclarationsArguments();
@@ -7837,7 +7878,7 @@ export class RegistryClient {
     _args.waitMs = waitMs;
     _serviceCheck("OARegistryObserveArguments", _args);
     const _payload = _serviceEncode(writeOARegistryObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@1", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.facade/registry@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Observe");
     const _result = _serviceDecode(readOARegistryObserveResult, _reply, 1);
     return _result.value;
@@ -7847,6 +7888,8 @@ export const RegistryService = Object.freeze({wireName:"abstraction.facade/regis
 
 export class RegistryV2Client {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async declarations() {
     const _args = newOARegistryV2DeclarationsArguments();
@@ -7888,7 +7931,7 @@ export class RegistryV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OARegistryV2ObserveArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2ObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.facade/registry@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Observe");
     const _result = _serviceDecode(readOARegistryV2ObserveResult, _reply, 1);
     return _result.value;
@@ -7934,7 +7977,7 @@ export class RegistryV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OARegistryV2ObservePinnedArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2ObservePinnedArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "ObservePinned", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.facade/registry@2", "ObservePinned", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "ObservePinned");
     const _result = _serviceDecode(readOARegistryV2ObservePinnedResult, _reply, 1);
     return _result.value;
@@ -7954,6 +7997,8 @@ export const RegistryV2Service = Object.freeze({wireName:"abstraction.facade/reg
 
 export class ApplicationsClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async register(descriptor) {
     const _args = newOAApplicationsRegisterArguments();
@@ -8017,7 +8062,7 @@ export class ApplicationsClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsObserveArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsObserveArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "Observe", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.facade/applications@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Observe");
     const _result = _serviceDecode(readOAApplicationsObserveResult, _reply, 1);
     return _result.value;

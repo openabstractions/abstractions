@@ -165,7 +165,8 @@ func definitionKey(s *Definition) (*idempotencyKey, error) {
 						refusal = fmt.Errorf("service %s method %s: a %s idempotency key is %d characters, outside %s = %s..%s", svc.Name, m.Name, key.Form, n, f.Name, c.Min, c.Max)
 					}
 				case checkPattern:
-					if c.Class != "no_control" && c.Class != "ascii_name" {
+					// A random key is base64url, which request_key admits.
+					if c.Class != "no_control" && c.Class != "ascii_name" && (c.Class != "request_key" || key.Form != keyFormRandom) {
 						refusal = fmt.Errorf("service %s method %s: a %s idempotency key does not meet %s's pattern %s", svc.Name, m.Name, key.Form, f.Name, c.Class)
 					}
 				}

@@ -143,44 +143,44 @@ func TestAnIPv6LoopbackListenerKeepsTheWindowsClosedAndIsNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gateway, err := operator.Gateway(ctx)
+	gateway, err := operator.WithContext(ctx).Gateway()
 	if err != nil || gateway.Outcome != iwire.ListOutcomePage {
 		t.Fatalf("Gateway: %+v %v", gateway, err)
 	}
-	change, err := operator.SetGateway(ctx, gateway.Revision, true, gatewayAt)
+	change, err := operator.WithContext(ctx).SetGateway(gateway.Revision, true, gatewayAt)
 	if err != nil || change.Outcome != iwire.EditOutcomeUnavailable || !names(change.Reason, gatewayPort, gatewayPID) {
 		t.Fatalf("SetGateway with [::1]:%d held: %+v %v", gatewayPort, change, err)
 	}
 	t.Logf("SetGateway: %s", change.Reason)
-	if gateway, err = operator.Gateway(ctx); err != nil || gateway.Listening || !names(gateway.Why, gatewayPort, gatewayPID) {
+	if gateway, err = operator.WithContext(ctx).Gateway(); err != nil || gateway.Listening || !names(gateway.Why, gatewayPort, gatewayPID) {
 		t.Fatalf("Gateway with [::1]:%d held: %+v %v", gatewayPort, gateway, err)
 	}
 	if listening(gatewayAt) {
 		t.Fatalf("the closed window kept %s", gatewayAt)
 	}
 
-	ollama, err := operator.Ollama(ctx)
+	ollama, err := operator.WithContext(ctx).Ollama()
 	if err != nil || ollama.Outcome != iwire.ListOutcomePage || ollama.PortFree {
 		t.Fatalf("Ollama with [::1]:%d held reads the port free: %+v %v", ollamaPort, ollama, err)
 	}
-	set, err := operator.SetOllama(ctx, ollama.Revision, true, nil)
+	set, err := operator.WithContext(ctx).SetOllama(ollama.Revision, true, nil)
 	if err != nil || set.Outcome != iwire.EditOutcomeUnavailable || !names(set.Reason, ollamaPort, ollamaPID) {
 		t.Fatalf("SetOllama with [::1]:%d held: %+v %v", ollamaPort, set, err)
 	}
-	if ollama, err = operator.Ollama(ctx); err != nil || ollama.Listening || !names(ollama.Why, ollamaPort, ollamaPID) {
+	if ollama, err = operator.WithContext(ctx).Ollama(); err != nil || ollama.Listening || !names(ollama.Why, ollamaPort, ollamaPID) {
 		t.Fatalf("Ollama with [::1]:%d held: %+v %v", ollamaPort, ollama, err)
 	}
 
 	// The program lets the ports go; each window then holds both addresses.
 	gatewaySquatter()
 	ollamaSquatter()
-	if ollama, err = operator.Ollama(ctx); err != nil || !ollama.PortFree {
+	if ollama, err = operator.WithContext(ctx).Ollama(); err != nil || !ollama.PortFree {
 		t.Fatalf("Ollama once [::1]:%d is free: %+v %v", ollamaPort, ollama, err)
 	}
-	if change, err = operator.SetGateway(ctx, gateway.Revision, true, gatewayAt); err != nil || change.Outcome != iwire.EditOutcomeApplied {
+	if change, err = operator.WithContext(ctx).SetGateway(gateway.Revision, true, gatewayAt); err != nil || change.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("SetGateway once [::1]:%d is free: %+v %v", gatewayPort, change, err)
 	}
-	if set, err = operator.SetOllama(ctx, ollama.Revision, true, nil); err != nil || set.Outcome != iwire.EditOutcomeApplied {
+	if set, err = operator.WithContext(ctx).SetOllama(ollama.Revision, true, nil); err != nil || set.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("SetOllama once [::1]:%d is free: %+v %v", ollamaPort, set, err)
 	}
 	for _, port := range []int{gatewayPort, ollamaPort} {
@@ -188,10 +188,10 @@ func TestAnIPv6LoopbackListenerKeepsTheWindowsClosedAndIsNamed(t *testing.T) {
 			t.Fatalf("the window on port %d does not hold both loopback addresses", port)
 		}
 	}
-	if gateway, err = operator.Gateway(ctx); err != nil || !gateway.Listening || gateway.Why != "" || gateway.ListeningAddress != gatewayAt {
+	if gateway, err = operator.WithContext(ctx).Gateway(); err != nil || !gateway.Listening || gateway.Why != "" || gateway.ListeningAddress != gatewayAt {
 		t.Fatalf("Gateway once open: %+v %v", gateway, err)
 	}
-	if ollama, err = operator.Ollama(ctx); err != nil || !ollama.Listening || ollama.Why != "" {
+	if ollama, err = operator.WithContext(ctx).Ollama(); err != nil || !ollama.Listening || ollama.Why != "" {
 		t.Fatalf("Ollama once open: %+v %v", ollama, err)
 	}
 }

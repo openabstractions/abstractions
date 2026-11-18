@@ -4,17 +4,14 @@ package main
 
 import (
 	"errors"
-	"os"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"testing"
 )
 
 func TestProgramReviewCaptureRefusesUnsupportedPlatform(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	held, digest, err := captureProgramReviewImage(t.Context(), program)
-	if held != nil || digest != "" || !errors.Is(err, errApplicationManifestUnsupported) {
+	if held != nil || digest != "" || !errors.Is(err, oasetup.ErrApplicationManifestUnsupported) {
 		if held != nil {
 			held.Close()
 		}

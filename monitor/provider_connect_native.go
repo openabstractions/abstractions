@@ -11,6 +11,7 @@ import (
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	inference "github.com/openabstractions/abstraction-inference/go"
+	inferencewire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -22,8 +23,8 @@ type providerFormFactory func(context.Context, *askclient.PermissionRequest, fun
 type providerHostConflict struct{ label string }
 
 type providerHostOperator interface {
-	Hosts(context.Context) (iclient.HostList, error)
-	AddHost(context.Context, string, iclient.HostEntry) (iclient.HostChange, error)
+	Hosts() (iclient.HostList, error)
+	AddHost(string, iclient.HostEntry) (iclient.HostChange, error)
 }
 
 func (e *providerHostConflict) Error() string {
@@ -60,7 +61,7 @@ func configureProviderHost(ctx context.Context, operator providerHostOperator, p
 	}
 	preset, _ := hostedcatalogue.Lookup(provider)
 	for attempt := 0; attempt < 2; attempt++ {
-		list, err := operator.Hosts(ctx)
+		list, err := operator.Hosts()
 		switch {
 		case err != nil:
 			return providerHostFailed("the host list could not be read", err)
@@ -79,7 +80,7 @@ func configureProviderHost(ctx context.Context, operator providerHostOperator, p
 				return nil
 			}
 		}
-		change, err := operator.AddHost(ctx, list.Revision, iclient.HostEntry{Name: binding.Name, Hosted: true, Base: binding.Base, Kind: binding.Kind, Credential: binding.Credential})
+		change, err := operator.AddHost(list.Revision, iclient.HostEntry{Name: binding.Name, Hosted: true, Base: binding.Base, Kind: binding.Kind, Credential: binding.Credential})
 		if err != nil {
 			return providerHostFailed("the host could not be added", err)
 		}
@@ -130,7 +131,7 @@ func nativeProviderForm(ctx context.Context, permission *askclient.PermissionReq
 	read := func(ctx context.Context) (*cwire.Metadata, error) {
 		cursor := ""
 		for page := 0; page < 64; page++ {
-			result, err := holder.List(ctx, cursor, 64)
+			result, err := holder.WithContext(ctx).List(cursor, 64)
 			if err != nil || result.Outcome != cwire.PageOutcomePage {
 				return nil, errProviderConnectionChanged
 			}
@@ -165,7 +166,7 @@ func nativeProviderForm(ctx context.Context, permission *askclient.PermissionReq
 	}
 	c := &providerConnectController{provider: provider, missing: metadata == nil, validate: router.ValidateHostedCandidate, grant: grant}
 	var budgetChosen *int64
-	budgetOperator := func(ctx context.Context) (*iclient.Operator, error) {
+	budgetOperator := func(ctx context.Context) (*inferencewire.OperatorClient, error) {
 		if permission.Targets[0].Account != panelAccount(ctx) {
 			return nil, errProviderConnectionChanged
 		}
@@ -173,7 +174,7 @@ func nativeProviderForm(ctx context.Context, permission *askclient.PermissionReq
 		if err != nil {
 			return nil, errProviderBudget
 		}
-		return operator, nil
+		return operator.WithContext(ctx), nil
 	}
 	initialOperator, err := budgetOperator(ctx)
 	if err != nil {
@@ -211,7 +212,7 @@ func nativeProviderForm(ctx context.Context, permission *askclient.PermissionReq
 		if err != nil {
 			return errProviderHost
 		}
-		return configureProviderHost(ctx, operator, provider)
+		return configureProviderHost(ctx, operator.WithContext(ctx), provider)
 	}
 	c.recheck = func(ctx context.Context) error {
 		if err := recheck(ctx); err != nil {
@@ -230,7 +231,7 @@ func nativeProviderForm(ctx context.Context, permission *askclient.PermissionReq
 		return nil
 	}
 	c.store = func(ctx context.Context, key []byte) error {
-		stored, err := holder.Store(ctx, "", cwire.Registration{Name: binding.Credential, Kind: "bearer", Scope: cwire.Scope{Targets: []string{binding.Target}, Consumers: presetConsumers}, Secret: key})
+		stored, err := holder.WithContext(ctx).Store("", cwire.Registration{Name: binding.Credential, Kind: "bearer", Scope: cwire.Scope{Targets: []string{binding.Target}, Consumers: presetConsumers}, Secret: key})
 		if err != nil || stored.Outcome != cwire.StoreOutcomeStored || stored.Revision == "" {
 			return errProviderConnectionChanged
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -153,7 +154,7 @@ func (s *messageStore) sweepLoopDirectory(ctx context.Context, directory string,
 		}
 		if old, ok := strings.CutSuffix(base, ".lock"); ok {
 			key, ok := strings.CutSuffix(old, ".json")
-			if !ok || !agentHex(key, 32) || key[:2] != shard {
+			if !ok || !oasetup.AgentHex(key, 32) || key[:2] != shard {
 				continue
 			}
 			// Only the Go CAS writer owns this shard. An active, named
@@ -164,7 +165,7 @@ func (s *messageStore) sweepLoopDirectory(ctx context.Context, directory string,
 			continue
 		}
 		key, ok := strings.CutSuffix(base, ".json")
-		if !ok || !agentHex(key, 32) || key[:2] != shard {
+		if !ok || !oasetup.AgentHex(key, 32) || key[:2] != shard {
 			continue
 		}
 		if err := visit(key); err != nil && first == nil {

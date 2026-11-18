@@ -1,8 +1,9 @@
-﻿package main
+package main
 
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"reflect"
 	"slices"
 
@@ -25,7 +26,7 @@ func legacyProviderFacet(file providerFile) registration.FacetReference {
 // Once the existing registration directory owns a program, old receiving
 // methods edit that same index. Original declaration files remain migration
 // inputs, never a competing publication point for these receiving mutations.
-func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, expected, name string, file providerFile, admit func() error, mutate providerMutation, binding *string, retirement *hostRemoval) (wire.DeclarationChange, bool) {
+func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, expected, name string, file providerFile, admit func() error, mutate providerMutation, binding *string, retirement *hostRemoval, act *notifyAct) (wire.DeclarationChange, bool) {
 	if p.registrationDirectory == nil {
 		return wire.DeclarationChange{}, false
 	}
@@ -48,6 +49,12 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 		p.forgetProducts()
 	}
 	p.productDeclarationsContext(ctx)
+	// The paired names are read before p.mu: the pairing state's holder may
+	// want p.mu, and this read waits for it within ctx.
+	var pairedErr error
+	if operation != "remove" {
+		pairedErr = p.admitPairedName(ctx, name)
+	}
 	p.mu.Lock()
 	if err := providerAdmit(ctx, admit); err != nil {
 		out := p.editFailureLocked(err)
@@ -104,7 +111,7 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 		}
 	}
 	if operation != "remove" {
-		if err := p.admitPairedName(name); err != nil {
+		if err := pairedErr; err != nil {
 			out := p.editFailureLocked(err)
 			p.mu.Unlock()
 			return out, true
@@ -208,7 +215,7 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 			}
 		}
 	}
-	modelHostContext := targetImage.revision != "" && samePrograms(targetImage.source.Program, ownModelHost())
+	modelHostContext := targetImage.revision != "" && oasetup.SamePrograms(targetImage.source.Program, ownModelHost())
 	// The Registry releases this phase after its CAS, before waking providers.
 	// A no-image edit has the same reservation boundary as a pinned edit.
 	p.mu.Lock()
@@ -339,10 +346,9 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 				record = registration.Registration{Key: key, Spec: registration.RegistrationSpec{Program: part.Program, Providers: []registration.ProviderFacet{}, Servers: []registration.ServerFacet{}, Remotes: []registration.RemoteFacet{}, Applications: []registration.ApplicationFacet{}}, Source: registration.SourceOperator, State: registration.StateEnabled, IdentityEvidence: registration.IdentityEvidenceNone, Accepted: registrationTime(d.now()), Applications: []registration.ApplicationReading{}, Described: []registration.ServiceState{}}
 			}
 			facet := legacyProviderFacet(file)
-			// The kept facet, epoch, image and condition before this edit,
-			// for the runtime's allowlist reconcile (REG-CFG2).
+			// The kept facet, epoch and image before this edit.
 			var kept *registration.ProviderFacet
-			keptEpoch, keptSource, keptCondition := record.Epoch, s.programSources[key], registrationConditionOf(s, key, facet)
+			keptEpoch, keptSource := record.Epoch, s.programSources[key]
 			if exists && oldKey == key {
 				if v, ok := registrationFacetValue(record.Spec, facet).(registration.ProviderFacet); ok {
 					c := cloneProviderFacet(v)
@@ -350,18 +356,16 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 				}
 			}
 			shared := targetImage.revision != "" && (oldKey != key || registrationFacetCount(record.Spec) > 1)
-			allowlistOnlyEdit := file.runtimeAllowlist && operation == "replace" && kept != nil &&
-				len(part.Providers) != 0 && allowlistOnly(*kept, part.Providers[0])
 			if targetImage.revision != "" && len(part.Providers) != 0 {
 				next := part.Providers[0]
 				sameFacet := kept != nil && reflect.DeepEqual(*kept, next)
 				keptApproval := s.programApprovals[key].KeptGeneration == keptEpoch
 				inheritsContext := shared && keptApproval && modelHostContext && hostdeclaration.ReadsContext(next) &&
-					!sameFacet && !allowlistOnlyEdit
+					!sameFacet
 				// Legacy callers cannot add typed config grants by editing a
 				// sibling that keeps its generation or by inheriting the
 				// product's special model-context grant.
-				if shared && len(next.ConfigKeys) > 0 && !allowlistOnlyEdit ||
+				if shared && len(next.ConfigKeys) > 0 ||
 					inheritsContext ||
 					machineCoreModelContext(keptSource, next) && (kept == nil || !machineCoreModelContext(keptSource, *kept)) {
 					domain.Outcome = wire.DeclarationEditOutcomeConflict
@@ -417,7 +421,7 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 				actualSource = registrationLegacySource(lowerSource)
 			}
 			if actualSource == registration.SourceInstallation {
-				file.DeclaredBy = declaredByInstallation
+				file.DeclaredBy = oasetup.DeclaredByInstallation
 			}
 			s.programFacetSources[key][facet] = actualSource
 			if s.programFacetConditions[key] == nil {
@@ -428,21 +432,6 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 				s.programFacetDigests[key] = map[registration.FacetReference]string{}
 			}
 			s.programFacetDigests[key][facet] = ""
-			// REG-CFG2: the runtime's own allowlist reconcile of a kept
-			// declaration carries the person's Keep to the new epoch when it
-			// widens nothing. Every other edit leaves the Keep behind.
-			sameKeptImage := targetImage.revision != "" || image != nil && *image == keptSource
-			if !shared && allowlistOnlyEdit && sameKeptImage && keptSource.FileKey != "" &&
-				!keptCondition.Disabled && !keptCondition.Pending && record.State == registration.StateEnabled {
-				approval := s.programApprovals[key]
-				if approval.KeptGeneration != "" && approval.KeptGeneration == keptEpoch && !approval.Pending && !approval.Removing {
-					approval.KeptGeneration = record.Epoch
-					s.programApprovals[key] = approval
-				}
-			}
-			// The carry intent belongs to this edit alone; the stored
-			// compatibility file never carries it into a later one.
-			file.runtimeAllowlist = false
 			file.Source = registrationSourceWord(actualSource)
 			file.Generation = record.Epoch
 			s.programCompatibility[key] = slices.DeleteFunc(s.programCompatibility[key], func(v providerFile) bool { return legacyProviderFacet(v) == facet })
@@ -497,12 +486,8 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 		domain.Outcome = wire.DeclarationEditOutcomeUnavailable
 	}
 	p.notify("legacy provider declaration edited")
-	if p.remotesChanged != nil && (domain.Reason != "disabled" || remotes) {
-		if err := p.remotesChanged(); err != nil {
-			p.report(err)
-			domain.Reason = "hosts:unavailable"
-		}
-	}
+	// The act's end renews the router hosts once for the whole edit.
+	act.renewHosts = domain.Reason != "disabled" || remotes
 	if domain.Outcome == wire.DeclarationEditOutcomeApplied && binding != nil && hostRightsDeclaration(file) {
 		*binding = file.bindingID()
 	}

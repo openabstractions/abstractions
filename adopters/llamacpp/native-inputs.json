@@ -1,28 +1,6 @@
 {
   "schema": 1,
-  "status": "OA build of llama-server b13171 with oa-loan model input and --prefill-share; b13171-oa.3 recipe 2026-12-22 (promise parts), built and pinned on Windows x64 Vulkan; signing pending (README.md)",
-  "upstream": {
-    "url": "https://github.com/ggml-org/llama.cpp",
-    "release": "b13171",
-    "commit": "88405c1afe4557e6e90e078650d94d61a3a568aa",
-    "tree": "961e89b72077a359535d7dea44f357d213753e17",
-    "tag_authenticity": "lightweight upstream tag; the commit, its tree and the archive's SHA-256 are pinned",
-    "source_archive": {
-      "url": "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13171.tar.gz",
-      "name": "llama.cpp-b13171.tar.gz",
-      "top": "llama.cpp-b13171",
-      "size": 40689219,
-      "sha256": "87436fb8d5c089eb4949cb6cc5374108dfb30617b9f57cf4f886295cc4133499"
-    },
-    "shipped_binary": "llama-b13171-bin-win-vulkan-x64.zip, sha256:71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd, the same commit"
-  },
-  "oa_delta": {
-    "file": "oa-native.patch",
-    "sha256": "2f3ed60ca19f530604f32a7452f666c36b731d134e3cb06027c9642f6cbf8522",
-    "expected_tree": "07c590f8050b441eb448b79cc5ef42bbf4e8556e",
-    "files_changed": 28,
-    "scope": "oa-loan:<N> model input through OA's generated loan receiver; memory-backed llama_file and llama_mmap; an engine on OA's SDK loads a lent part by llama_oa_view_set; ggml-vulkan imports lent device memory and the loader places weights in it (KIT-MB8); cpp-httplib's Windows accept loop blocks in accept(); llama-server's --prefill-share shares engine steps between a prompt and the other slots' replies; a lazily read table is read whole once its row reads cost as much (--lazy-read-rate, table-read-ahead.patch), a lent region gets the random-access hint for those tables on Linux and macOS; a lent model's CPU-resident tensors stay where they lie whatever the load mode, and a lent region has no path; a promised device part is imported at once, the context's reserve walks the prompt's and the 1-to-4-token graphs to compile their Vulkan pipelines, and the first graph waits for the part's ready byte (storage STO-L10)"
-  },
+  "status": "Build recipe of llama-server b13171-oa.3 from the source upstream/SOURCE.json pins; built and pinned on Windows x64 Vulkan",
   "oa_inputs": [
     {
       "source": "openabstractions-flat/abstraction-storage/c/abstraction/storage/lend2/rec.h",
@@ -37,7 +15,7 @@
       "dest": "oa-include/abstraction/rights/api/rec.h"
     },
     {
-      "source": "adopters/llamacpp/oa_model_bytes.h",
+      "source": "adopters/engine-template/oa_model_bytes.h",
       "dest": "oa-include/oa_model_bytes.h"
     }
   ],
@@ -98,183 +76,6 @@
       }
     ]
   },
-  "oa_engine": {
-    "scope": "llama-oa-engine: chat@3, embed@1 and preload@1 over OA IPC on the inherited endpoint, built by oa-engine/CMakeLists.txt against the patched tree unchanged; llama-chat-engine: the engine base and chat-engine@1 on OA's engine SDK, on the channel its launcher hands it",
-    "inputs": [
-      {
-        "source": "adopters/llamacpp/oa-engine/CMakeLists.txt",
-        "dest": "oa-engine/CMakeLists.txt"
-      },
-      {
-        "source": "adopters/llamacpp/oa-engine/engine.cpp",
-        "dest": "oa-engine/engine.cpp"
-      },
-      {
-        "source": "adopters/llamacpp/oa-engine/prompt_tokens.h",
-        "dest": "oa-engine/prompt_tokens.h"
-      },
-      {
-        "source": "adopters/llamacpp/oa-engine/prompt_check.cpp",
-        "dest": "oa-engine/prompt_check.cpp"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/receiver.hpp",
-        "dest": "oa-engine/include/abstraction/ipc/receiver.hpp"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/frame.hpp",
-        "dest": "oa-engine/include/abstraction/ipc/frame.hpp"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/client.hpp",
-        "dest": "oa-engine/include/abstraction/ipc/client.hpp"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/client.h",
-        "dest": "oa-engine/include/abstraction/ipc/client.h"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/process.hpp",
-        "dest": "oa-engine/include/abstraction/ipc/process.hpp"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-identity/cpp/abstraction/ipc/constants/rec.h",
-        "dest": "oa-engine/include/abstraction/ipc/constants/rec.h"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-inference/cpp/abstraction/inference/api/rec.h",
-        "dest": "oa-engine/include/abstraction/inference/api/rec.h"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-job/cpp/abstraction/job/acceptance/rec.h",
-        "dest": "oa-engine/include/abstraction/job/acceptance/rec.h"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-rights/cpp/abstraction/rights/api/rec.h",
-        "dest": "oa-engine/include/abstraction/rights/api/rec.h"
-      },
-      {
-        "source": "adopters/llamacpp/oa-engine/chat_engine.cpp",
-        "dest": "oa-engine/chat_engine.cpp"
-      },
-      {
-        "source": "adopters/llamacpp/oa-engine/llama_chat.h",
-        "dest": "oa-engine/llama_chat.h"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-provider-kit/cpp/abstraction/provider/engine/base/rec.h",
-        "dest": "oa-engine/include/abstraction/provider/engine/base/rec.h"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-inference/cpp/abstraction/inference/engine/rec.h",
-        "dest": "oa-engine/include/abstraction/inference/engine/rec.h"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-storage/cpp/abstraction/storage/lend2/rec.h",
-        "dest": "oa-engine/include/abstraction/storage/lend2/rec.h"
-      },
-      {
-        "source": "openabstractions-flat/abstraction-provider-kit/go/modelbytes/oa_model_bytes.h",
-        "dest": "oa-engine/include/oa_model_bytes.h"
-      }
-    ],
-    "program": "llama-oa-engine.exe",
-    "targets": [
-      "llama-oa-engine",
-      "llama-chat-engine",
-      "ggml-cpu-x64",
-      "ggml-cpu-sse42",
-      "ggml-cpu-sandybridge",
-      "ggml-cpu-haswell",
-      "ggml-cpu-skylakex",
-      "ggml-cpu-icelake",
-      "ggml-cpu-alderlake",
-      "ggml-cpu-cannonlake",
-      "ggml-cpu-cascadelake"
-    ],
-    "check": {
-      "target": "llama-oa-engine-prompt-check",
-      "program": "llama-oa-engine-prompt-check.exe",
-      "vocabulary": "models/ggml-vocab-qwen35.gguf",
-      "note": "runs after every engine build: message text never parses as chat-template tokens"
-    },
-    "outputs": [
-      "ggml-base.dll",
-      "ggml-cpu-alderlake.dll",
-      "ggml-cpu-cannonlake.dll",
-      "ggml-cpu-cascadelake.dll",
-      "ggml-cpu-haswell.dll",
-      "ggml-cpu-icelake.dll",
-      "ggml-cpu-sandybridge.dll",
-      "ggml-cpu-skylakex.dll",
-      "ggml-cpu-sse42.dll",
-      "ggml-cpu-x64.dll",
-      "ggml.dll",
-      "llama-common.dll",
-      "llama-chat-engine.exe",
-      "llama-oa-engine.exe",
-      "llama.dll"
-    ],
-    "backends": {
-      "vulkan": {
-        "cmake": [
-          "-DGGML_VULKAN=ON"
-        ],
-        "targets": [
-          "ggml-vulkan"
-        ],
-        "outputs": [
-          "ggml-vulkan.dll"
-        ]
-      },
-      "hip": {
-        "cmake": [
-          "-DGGML_VULKAN=OFF"
-        ],
-        "targets": [],
-        "outputs": [
-          "ggml-hip.dll"
-        ],
-        "hip_cmake": [
-          "-DGGML_HIP=ON",
-          "-DGGML_CPU=OFF",
-          "-DGGML_BACKEND_DL=ON",
-          "-DGGML_NATIVE=OFF",
-          "-DGGML_VULKAN=OFF",
-          "-DGGML_OPENMP=OFF",
-          "-DAMDGPU_TARGETS=gfx1151",
-          "-DLLAMA_BUILD_COMMON=OFF",
-          "-DLLAMA_BUILD_TOOLS=OFF",
-          "-DLLAMA_BUILD_SERVER=OFF",
-          "-DLLAMA_BUILD_APP=OFF",
-          "-DLLAMA_BUILD_TESTS=OFF",
-          "-DLLAMA_BUILD_EXAMPLES=OFF",
-          "-DLLAMA_OPENSSL=OFF",
-          "-DLLAMA_BUILD_BORINGSSL=OFF",
-          "-DLLAMA_LLGUIDANCE=OFF"
-        ],
-        "hip_targets": [
-          "ggml-hip"
-        ],
-        "runtime": {
-          "note": "ROCm runtime ggml-hip.dll loads, copied app-local from the HIP SDK's bin folder: the engine starts with no PATH, and the display driver's own amdhip64 in System32 would win otherwise (upstream issue 26929). Kernel folders keep only the gfx1151 objects and their index files.",
-          "files": [
-            "amdhip64_7.dll",
-            "amd_comgr.dll",
-            "rocm_kpack.dll",
-            "hipblas.dll",
-            "rocblas.dll",
-            "hipblaslt.dll"
-          ],
-          "kernel_folders": [
-            "rocblas/library",
-            "hipblaslt/library"
-          ],
-          "kernel_match": "gfx1151"
-        }
-      }
-    }
-  },
   "linux_cpu": {
     "platform": "linux-x64",
     "backend": "cpu",
@@ -282,9 +83,9 @@
     "minimum_glibc": "2.34",
     "minimum_glibcxx": "3.4.30",
     "bundle": {
-      "name": "llama-b13171-oa.1-linux-cpu-x64.zip",
-      "size": 19176438,
-      "sha256": "8bbfab075497402093d7660fd724cd838c7bcac03a45bbabd5e89217a72ffe4c"
+      "name": "llama-b13171-oa.3-linux-cpu-x64.zip",
+      "size": 19190118,
+      "sha256": "10e4b86625f74158eead417a926936cc824d41c38077d642e15f853c5baf4b54"
     }
   }
 }

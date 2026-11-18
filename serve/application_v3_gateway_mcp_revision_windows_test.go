@@ -79,28 +79,29 @@ func lastSentence(got *mcp.CallToolResult) string {
 	return text.Text
 }
 
-// Architect rulings 2026-11-22 review item 2 and 2026-11-24 item 37: through
-// oa_applications_command_call, a kept agent that has not read the app runs
-// workflow.run (commit) without a revision, and its node.set_widget (edit)
-// without one is refused invalid with the ruled sentence. The gateway decides
-// from the kept manifest: neither call lists commands or raises a question,
-// and the agent holds no command.read permit.
-func TestApplicationV3GatewayMCPAgentEditNeedsRevision(t *testing.T) {
+// Through oa_applications_command_call, a kept agent's edit and commit
+// without a revision are refused invalid with the sentence that says what to
+// do next, and its commit at the revision it read applies. The gateway decides
+// from the kept manifest: no call lists commands or raises a question, and the
+// agent holds no command.read permit.
+func TestApplicationV3GatewayMCPAgentChangeNeedsRevision(t *testing.T) {
 	a, permission := newCommandCallAppFor(t, true, "edit", "commit")
 	m := newCommandCallMCP(t, a)
 
-	got, raw := m.invoke(t, map[string]any{"tool": "node.set_widget", "arguments": json.RawMessage(`{"node":"5","value":30}`), "idempotency_key": "edit-1"})
-	if got.Outcome != appmodel.CommandOutcomeInvalid || got.Reason != "expected_revision" || got.IdempotencyKey != "edit-1" || !raw.IsError ||
-		lastSentence(raw) != "Read the app first; pass the revision you read." {
-		t.Fatalf("edit without expected_revision: %+v %+v", got, raw.Content)
+	for _, call := range []struct{ tool, arguments string }{{"node.set_widget", `{"node":"5","value":30}`}, {"workflow.run", `{"workflow":"w"}`}} {
+		got, raw := m.invoke(t, map[string]any{"tool": call.tool, "arguments": json.RawMessage(call.arguments), "idempotency_key": call.tool + "-1"})
+		if got.Outcome != appmodel.CommandOutcomeInvalid || got.Reason != "expected_revision" || got.IdempotencyKey != call.tool+"-1" || !raw.IsError ||
+			lastSentence(raw) != "Read the app first; pass the revision you read." {
+			t.Fatalf("%s without expected_revision: %+v %+v", call.tool, got, raw.Content)
+		}
 	}
 	if sent := a.sent(); len(sent) != 0 {
-		t.Fatalf("the refused edit reached the application: %+v", sent)
+		t.Fatalf("a refused change reached the application: %+v", sent)
 	}
-	got, _ = m.invoke(t, map[string]any{"tool": "workflow.run", "arguments": json.RawMessage(`{"workflow":"w"}`)})
+	got, _ := m.invoke(t, map[string]any{"tool": "workflow.run", "arguments": json.RawMessage(`{"workflow":"w"}`), "expected_revision": "r1"})
 	sent := a.sent()
 	if got.Outcome != appmodel.CommandOutcomeApplied || len(sent) != 1 || sent[0].invocation.ExpectedRevision != "r1" || sent[0].invocation.Mode != appmodel.InvokeModeApply {
-		t.Fatalf("commit without expected_revision: %+v sent %+v", got, sent)
+		t.Fatalf("commit at the revision read: %+v sent %+v", got, sent)
 	}
 	if pending := permission.a.book.List(true); len(pending) != 0 {
 		t.Fatalf("the calls raised questions: %+v", pending)
@@ -108,8 +109,9 @@ func TestApplicationV3GatewayMCPAgentEditNeedsRevision(t *testing.T) {
 	a.f.mu.Lock()
 	records := append([]appmodel.CallRecord(nil), a.f.records...)
 	a.f.mu.Unlock()
-	if len(records) != 2 || records[0].Command != "node.set_widget" || records[0].Reason != "expected_revision" || records[1].Command != "workflow.run" {
-		t.Fatalf("the gateway made other calls than the two: %+v", records)
+	if len(records) != 3 || records[0].Command != "node.set_widget" || records[0].Reason != "expected_revision" ||
+		records[1].Command != "workflow.run" || records[1].Reason != "expected_revision" || records[2].Command != "workflow.run" || records[2].Reason != "" {
+		t.Fatalf("the gateway made other calls than the three: %+v", records)
 	}
 }
 

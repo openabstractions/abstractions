@@ -6,7 +6,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	recipes "github.com/openabstractions/abstraction-job/go/abstraction/job/recipes"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/signal"
@@ -15,10 +17,10 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	fwire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/go/recordfile"
-	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
 )
@@ -141,14 +143,14 @@ func admission() client.Requirements {
 // runtime it named did not answer.
 func notResolved(command string, source endpointSource, err error) error {
 	if cause, ok := runtimeMismatchCause(err.Error()); ok {
-		return &exitError{exitNotResolved, fmt.Errorf("%s", wrongRuntime(command, cause))}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s", oasetup.WrongRuntime(command, cause))}
 	}
 	if isConnectFailure(err) {
 		if endpoint, ok := connectFailureText(err.Error()); ok {
-			return &exitError{exitNotResolved, errors.New(noRuntimeListensAt(command, endpoint, source))}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: errors.New(noRuntimeListensAt(command, endpoint, source))}
 		}
 	}
-	return &exitError{exitNotResolved, fmt.Errorf("%s: %s (endpoint: %s)\n%w", command, noRuntimeFirstLine, source, err)}
+	return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %s (endpoint: %s)\n%w", command, noRuntimeFirstLine, source, err)}
 }
 
 // notResolvedEndpoint is notResolved for a call bound to a caller-named
@@ -159,11 +161,11 @@ func notResolved(command string, source endpointSource, err error) error {
 // named themselves. Endpoints answer abstraction.facade/endpoint@1 beside
 // their own service, so this asks the one that just refused what it serves
 // and names it in the typed refusal notResolved still returns.
-func notResolvedEndpoint(command, endpoint string, source endpointSource, err error) error {
+func notResolvedEndpoint(command, endpoint, program string, source endpointSource, err error) error {
 	var refusal *fwire.ServiceError
 	if endpoint != "" && errors.As(err, &refusal) && refusal.Code == fwire.ServiceErrorCodeUnknownService {
-		if serves := endpointServices(endpoint); serves != "" {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %s %s serves %s; the endpoint wants the runtime's resolver endpoint", command, source, endpoint, serves)}
+		if serves := endpointServices(endpoint, program); serves != "" {
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %s %s serves %s; the endpoint wants the runtime's resolver endpoint", command, source, endpoint, serves)}
 		}
 	}
 	return notResolved(command, source, err)
@@ -171,9 +173,14 @@ func notResolvedEndpoint(command, endpoint string, source endpointSource, err er
 
 // endpointServices names every contract endpoint answers, read through
 // abstraction.facade/endpoint@1, which every dispatcher answers beside its
-// own service. Empty when the endpoint cannot describe itself either.
-func endpointServices(endpoint string) string {
-	transport := listen.FrameClient{Endpoint: endpoint, Timeout: 2 * time.Second, MaxFrame: 1 << 20, Sessions: true}
+// own service, served by program (--runtime-program) on a message endpoint.
+// Empty when the endpoint cannot describe itself either.
+func endpointServices(endpoint, program string) string {
+	transport, err := bootstrap.ServiceTransport(context.Background(), endpoint, program, "")
+	if err != nil {
+		return ""
+	}
+	transport.Timeout, transport.MaxFrame, transport.Sessions = 2*time.Second, 1<<20, true
 	description, err := fwire.NewEndpointClient(transport).Describe()
 	if err != nil || description.Outcome != fwire.DescriptionOutcomeDescribed || len(description.Services) == 0 {
 		return ""
@@ -188,21 +195,21 @@ func endpointServices(endpoint string) string {
 // refusal maps a contract outcome word to its exit code, printing the word as
 // the contract spells it.
 func refusal(command, outcome, reason string) error {
-	code := exitRefusedCall
+	code := oasetup.ExitRefusedCall
 	switch outcome {
 	case "unavailable":
-		code = exitUnavailable
+		code = oasetup.ExitUnavailable
 	case "unknown":
-		code = exitUncertain
+		code = oasetup.ExitUncertain
 	case "not_ready":
-		code = exitWaiting
+		code = oasetup.ExitWaiting
 	case "gap":
-		code = exitNotResolved
+		code = oasetup.ExitNotResolved
 	}
 	if reason == "" {
-		return &exitError{code, fmt.Errorf("%s: %s", command, outcome)}
+		return &oasetup.ExitError{Code: code, Err: fmt.Errorf("%s: %s", command, outcome)}
 	}
-	return &exitError{code, fmt.Errorf("%s: %s: %s", command, outcome, reason)}
+	return &oasetup.ExitError{Code: code, Err: fmt.Errorf("%s: %s: %s", command, outcome, reason)}
 }
 
 // waiting carries a bounded wait's own budget alongside the interrupt that
@@ -257,9 +264,9 @@ func (w *waiting) long() (context.Context, func()) {
 // expired names why a wait ended without the work ending.
 func (w *waiting) expired(command, id string) error {
 	if w.signaled.Err() != nil {
-		return &exitError{exitInterrupted, fmt.Errorf("%s: interrupted; the work continues: openabstractions jobs wait %s", command, id)}
+		return &oasetup.ExitError{Code: oasetup.ExitInterrupted, Err: fmt.Errorf("%s: interrupted; the work continues: openabstractions jobs wait %s", command, id)}
 	}
-	return &exitError{exitWaiting, fmt.Errorf("%s: still running: openabstractions jobs wait %s", command, id)}
+	return &oasetup.ExitError{Code: oasetup.ExitWaiting, Err: fmt.Errorf("%s: still running: openabstractions jobs wait %s", command, id)}
 }
 
 // followWait is the wait_ms of one follow read: the budget left, at most the
@@ -439,15 +446,31 @@ func printSnapshot(output io.Writer, s *api.OperationSnapshot) error {
 }
 
 // terminalExit maps an ended state onto its exit code. A live state returns nil.
+// errJobCancelled marks the error of a job that ended cancelled.
+var errJobCancelled = errors.New("the job was cancelled")
+
+// taggedError is err that also is tag for errors.Is.
+type taggedError struct {
+	error
+	tag error
+}
+
+func (t taggedError) Is(target error) bool { return target == t.tag }
+func (t taggedError) Unwrap() error        { return t.error }
+
 func terminalExit(command string, s *api.OperationSnapshot) error {
 	switch s.State {
 	case api.WorkStateComplete:
 		return nil
 	case api.WorkStateFailed, api.WorkStateCancelled:
-		if s.Failure == nil {
-			return &exitError{exitEnded, fmt.Errorf("%s: %s", command, s.State)}
+		err := fmt.Errorf("%s: %s", command, s.State)
+		if s.Failure != nil {
+			err = fmt.Errorf("%s: %s: %s", command, s.State, describeFailure(s))
 		}
-		return &exitError{exitEnded, fmt.Errorf("%s: %s: %s", command, s.State, describeFailure(s))}
+		if s.State == api.WorkStateCancelled {
+			err = taggedError{err, errJobCancelled}
+		}
+		return &oasetup.ExitError{Code: oasetup.ExitEnded, Err: err}
 	}
 	return nil
 }
@@ -520,12 +543,12 @@ func (s *jobSelector) parse(diagnostics io.Writer, command, usage string, flags 
 // contract needs. An operation id is found by traversing this caller's own
 // inventory; an id outside this scope is a refusal, never a silent empty result.
 // A key without --attempt names its latest attempt.
-func resolveIdentity(w *waiting, command string, source endpointSource, machine *client.Machine, jobs *client.JobsClient, selector jobSelector) (api.RequestIdentity, error) {
+func resolveIdentity(w *waiting, command string, source endpointSource, machine *client.Machine, jobs client.Binding, selector jobSelector) (api.RequestIdentity, error) {
 	if selector.key != "" {
 		id := api.RequestIdentity{Key: selector.key, HistoryEpoch: selector.epoch, Attempt: selector.attempt}
 		if id.HistoryEpoch == "" {
 			call, done := w.call()
-			window, err := jobs.GetHistoryWindow(call)
+			window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(call).GetHistoryWindow()
 			done()
 			if err != nil {
 				return api.RequestIdentity{}, notResolved(command, source, err)
@@ -550,16 +573,15 @@ func resolveIdentity(w *waiting, command string, source endpointSource, machine 
 			return snapshots[i].Receipt.Identity, nil
 		}
 	}
-	return api.RequestIdentity{}, &exitError{exitRefusedCall,
-		fmt.Errorf("%s: invalid: %s names no work this program submitted in this account", command, selector.id)}
+	return api.RequestIdentity{}, &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: invalid: %s names no work this program submitted in this account", command, selector.id)}
 }
 
-func resolveOperations(w *waiting, command string, source endpointSource, machine *client.Machine) (*client.JobsClient, error) {
+func resolveOperations(w *waiting, command string, source endpointSource, machine *client.Machine) (client.Binding, error) {
 	call, done := w.call()
 	defer done()
-	jobs, err := machine.ResolveJobOperations(call, admission())
+	jobs, err := machine.ResolveService(call, client.JobOperationsContract, admission())
 	if err != nil {
-		return nil, notResolved(command, source, err)
+		return client.Binding{}, notResolved(command, source, err)
 	}
 	return jobs, nil
 }
@@ -574,7 +596,9 @@ func listScope(w *waiting, command string, source endpointSource, machine *clien
 	if err != nil {
 		return nil, notResolved(command, source, err)
 	}
-	return listAll(w, command, inventory.ListWork)
+	return listAll(w, command, func(ctx context.Context, cursor string, limit int64) (api.InventoryPage, error) {
+		return inventory.WithContext(ctx).ListWork(cursor, limit)
+	})
 }
 
 // listAccount traverses every program's work in this account through the job
@@ -586,7 +610,9 @@ func listAccount(w *waiting, command string, source endpointSource, machine *cli
 	if err != nil {
 		return nil, notResolved(command, source, err)
 	}
-	return listAll(w, command, operator.ListAccountWork)
+	return listAll(w, command, func(ctx context.Context, cursor string, limit int64) (api.InventoryPage, error) {
+		return operator.WithContext(ctx).ListAccountWork(cursor, limit)
+	})
 }
 
 type pageReader func(ctx context.Context, cursor string, limit int64) (api.InventoryPage, error)
@@ -601,7 +627,7 @@ func listAll(w *waiting, command string, inventory pageReader) ([]api.OperationS
 			return snapshots, nil
 		}
 	}
-	return nil, &exitError{exitNotResolved, fmt.Errorf("%s: gap: the inventory changed under two complete traversals", command)}
+	return nil, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: gap: the inventory changed under two complete traversals", command)}
 }
 
 func traverse(w *waiting, command string, inventory pageReader) ([]api.OperationSnapshot, bool, error) {
@@ -613,7 +639,7 @@ func traverse(w *waiting, command string, inventory pageReader) ([]api.Operation
 		page, err := inventory(call, cursor, inventoryPage)
 		done()
 		if err != nil {
-			return nil, false, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			return nil, false, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 		}
 		switch page.Outcome {
 		case api.InventoryOutcomePage:
@@ -637,15 +663,15 @@ func traverse(w *waiting, command string, inventory pageReader) ([]api.Operation
 
 // observe reads one operation's current state. Observation seals nothing, so it
 // is safe to repeat.
-func observe(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity) (*api.OperationSnapshot, error) {
+func observe(w *waiting, command string, jobs client.Binding, id api.RequestIdentity) (*api.OperationSnapshot, error) {
 	call, done := w.call()
-	result, err := jobs.ObserveWork(call, id)
+	result, err := api.NewOperationControlClient(jobs.Transport()).WithContext(call).ObserveWork(id)
 	done()
 	if err != nil {
 		if w.ctx.Err() != nil {
 			return nil, w.expired(command, id.Key)
 		}
-		return nil, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return nil, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	if result.Outcome != api.ObservationOutcomeObserved {
 		return nil, refusal(command, result.Outcome.String(), "the runtime holds no observable acceptance for this identity")
@@ -677,18 +703,18 @@ func (e attemptEvidence) describe() string {
 // identity, so probing an absent attempt leaves it presentable; Reconcile would
 // seal it and is never used here. The provider stays the judge of eligibility:
 // evidence read here only chooses which attempt to present.
-func latestAttempt(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity) (attemptEvidence, error) {
+func latestAttempt(w *waiting, command string, jobs client.Binding, id api.RequestIdentity) (attemptEvidence, error) {
 	var latest attemptEvidence
 	for n := int64(0); n < maxAttemptProbe; n++ {
 		id.Attempt = n
 		call, done := w.call()
-		result, err := jobs.ObserveWork(call, id)
+		result, err := api.NewOperationControlClient(jobs.Transport()).WithContext(call).ObserveWork(id)
 		done()
 		if err != nil {
 			if w.ctx.Err() != nil {
 				return latest, w.expired(command, id.Key)
 			}
-			return latest, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			return latest, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 		}
 		switch result.Outcome {
 		case api.ObservationOutcomeObserved:
@@ -701,13 +727,25 @@ func latestAttempt(w *waiting, command string, jobs *client.JobsClient, id api.R
 			return latest, refusal(command, result.Outcome.String(), fmt.Sprintf("observing attempt %d of %s", n, id.Key))
 		}
 	}
-	return latest, &exitError{exitNotResolved, fmt.Errorf("%s: %s has more than %d attempts", command, id.Key, maxAttemptProbe)}
+	return latest, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %s has more than %d attempts", command, id.Key, maxAttemptProbe)}
 }
 
 // jobFollower is the operations@1 long-poll pair a wait reads through.
 type jobFollower interface {
 	FollowJob(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error)
 	FollowWork(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error)
+}
+
+// operationsFollower reads a binding's follows through the generated
+// operations client.
+type operationsFollower struct{ client.Binding }
+
+func (f operationsFollower) FollowJob(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
+	return api.NewOperationControlClient(f.Transport()).WithContext(ctx).FollowJob(id, after, waitMS)
+}
+
+func (f operationsFollower) FollowWork(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
+	return api.NewOperationControlClient(f.Transport()).WithContext(ctx).FollowWork(id, after, waitMS)
 }
 
 // follow waits for the work to end or the waiting budget to. Each read waits
@@ -739,8 +777,11 @@ func follow(w *waiting, command string, jobs jobFollower, id api.RequestIdentity
 				return last, expired()
 			}
 			var service *api.ServiceError
+			if errors.As(err, &service) && service.Code == api.ServiceErrorCodeUnknownMethod {
+				return last, refusal(command, "unsupported", "this runtime cannot follow work; update OpenAbstractions")
+			}
 			if errors.As(err, &service) {
-				return last, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+				return last, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 			}
 			// A dropped connection or a restarting runtime: read again from the
 			// same cursor once a share of the remaining wait has passed. A
@@ -783,9 +824,9 @@ func follow(w *waiting, command string, jobs jobFollower, id api.RequestIdentity
 // no copy when the sink is on the job store's volume; any other outcome
 // copies through ReadResult. verify, when supplied, inspects the partial
 // file before it replaces the sink.
-func copyResult(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity, sink string, verify func(string) error) (int64, error) {
+func copyResult(w *waiting, command string, jobs client.Binding, id api.RequestIdentity, sink string, verify func(string) error) (int64, error) {
 	if err := os.MkdirAll(filepath.Dir(sink), 0o700); err != nil {
-		return 0, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return 0, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	partial := sink + ".part"
 	if !linkResults {
@@ -796,25 +837,40 @@ func copyResult(w *waiting, command string, jobs *client.JobsClient, id api.Requ
 	}
 	file, err := os.Create(partial)
 	if err != nil {
-		return 0, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return 0, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
+	// The copy's many reads reuse verified connections to the runtime, and
+	// each read must come from the job service's logical owner.
+	transport := jobs.Transport()
+	transport.Sessions = true
 	call, done := w.long()
-	written, copyErr := jobs.CopyResult(call, id, resultSink(file))
+	window, copyErr := api.NewRecoverableAcceptanceClient(transport).WithContext(call).GetHistoryWindow()
+	var copied recipes.CopyResultOutput
+	if copyErr == nil {
+		copied, copyErr = recipes.CopyResult(call, transport, recipes.CopyResultInput{Identity: id, Owner: window.LogicalOwner, Destination: resultSink(file), Parallel: 16})
+	}
 	done()
+	written := copied.Written
 	closeErr := file.Close()
 	if copyErr != nil {
 		//unchecked: best-effort temp-file cleanup on an error path that already returns a definite error
 		os.Remove(partial)
+		var step *recipes.StepError
+		if errors.As(copyErr, &step) {
+			if read, ok := step.Response.(api.ResultRead); ok && read.Outcome != api.ResultOutcomeData {
+				return written, resultRefusal(command, read.Outcome.String())
+			}
+		}
 		var service *api.ServiceError
 		if errors.As(copyErr, &service) {
 			return written, resultRefusal(command, string(service.Code))
 		}
-		return written, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, copyErr)}
+		return written, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, copyErr)}
 	}
 	if closeErr != nil {
 		//unchecked: best-effort temp-file cleanup on an error path that already returns a definite error
 		os.Remove(partial)
-		return written, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, closeErr)}
+		return written, &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, closeErr)}
 	}
 	return written, finishResult(w, command, partial, sink, verify)
 }
@@ -823,14 +879,14 @@ func copyResult(w *waiting, command string, jobs *client.JobsClient, id api.Requ
 // leftover partial from an earlier run is removed first, since the link
 // needs a free name. Every outcome but linked, a call error included, leaves
 // the copy to the caller.
-func linkResult(w *waiting, jobs *client.JobsClient, id api.RequestIdentity, partial string) (int64, bool) {
+func linkResult(w *waiting, jobs client.Binding, id api.RequestIdentity, partial string) (int64, bool) {
 	// A leftover may be an earlier link: layout.Unlink keeps the result's
 	// read-only mark on its other names.
 	if err := layout.Unlink(partial); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return 0, false
 	}
 	call, done := w.call()
-	result, err := jobs.LinkResult(call, id, filepath.Clean(partial))
+	result, err := api.NewOperationControlClient(jobs.Transport()).WithContext(call).LinkResult(id, filepath.Clean(partial))
 	done()
 	if err != nil || result.Outcome != api.LinkOutcomeLinked {
 		return 0, false
@@ -856,7 +912,7 @@ func finishResult(w *waiting, command, partial, sink string, verify func(string)
 	if err != nil {
 		//unchecked: best-effort temp-file cleanup on an error path that already returns a definite error
 		layout.Unlink(partial)
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	return nil
 }
@@ -866,9 +922,9 @@ func finishResult(w *waiting, command, partial, sink string, verify func(string)
 func resultRefusal(command, outcome string) error {
 	switch outcome {
 	case api.ResultOutcomeNotReady.String():
-		return &exitError{exitWaiting, fmt.Errorf("%s: not_ready: the work has not produced a result yet", command)}
+		return &oasetup.ExitError{Code: oasetup.ExitWaiting, Err: fmt.Errorf("%s: not_ready: the work has not produced a result yet", command)}
 	case api.ResultOutcomeUnavailable.String():
-		return &exitError{exitUnavailable, fmt.Errorf("%s: unavailable: the result could not be read; repeat this command later", command)}
+		return &oasetup.ExitError{Code: oasetup.ExitUnavailable, Err: fmt.Errorf("%s: unavailable: the result could not be read; repeat this command later", command)}
 	}
 	return refusal(command, outcome, "the runtime refused the result read")
 }
@@ -877,7 +933,7 @@ func resultRefusal(command, outcome string) error {
 // keeps its own parsing, output and exit codes.
 func jobsServiceCommand(sub string, args []string, output, diagnostics io.Writer) error {
 	command := "jobs " + sub
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, jobsServiceUsage)
 		return err
 	}
@@ -1005,7 +1061,7 @@ func printSnapshots(output io.Writer, snapshots []api.OperationSnapshot) error {
 	return table.Flush()
 }
 
-func jobsShow(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity, options serviceOptions, output io.Writer) error {
+func jobsShow(w *waiting, command string, jobs client.Binding, id api.RequestIdentity, options serviceOptions, output io.Writer) error {
 	snapshot, err := observe(w, command, jobs, id)
 	if err != nil {
 		return err
@@ -1019,7 +1075,7 @@ func jobsShow(w *waiting, command string, jobs *client.JobsClient, id api.Reques
 	return printSnapshot(output, snapshot)
 }
 
-func jobsWait(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity, options serviceOptions, output io.Writer) error {
+func jobsWait(w *waiting, command string, jobs client.Binding, id api.RequestIdentity, options serviceOptions, output io.Writer) error {
 	var report func(*api.OperationSnapshot) error
 	if !options.asJSON {
 		report = func(s *api.OperationSnapshot) error {
@@ -1027,7 +1083,7 @@ func jobsWait(w *waiting, command string, jobs *client.JobsClient, id api.Reques
 			return err
 		}
 	}
-	snapshot, err := follow(w, command, jobs, id, report)
+	snapshot, err := follow(w, command, operationsFollower{jobs}, id, report)
 	if err != nil {
 		return err
 	}
@@ -1059,10 +1115,10 @@ func jobsCancelOperation(options serviceOptions, diagnostics io.Writer, operatio
 		return notResolved(command, source, err)
 	}
 	call, done = w.call()
-	result, err := operator.CancelOperation(call, operationID)
+	result, err := operator.WithContext(call).CancelOperation(operationID)
 	done()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	if options.asJSON {
 		if err := writeJSON(output, struct {
@@ -1083,12 +1139,12 @@ func jobsCancelOperation(options serviceOptions, diagnostics io.Writer, operatio
 
 // jobsCancel records intent. Completion may win the race, so the command
 // observes once afterwards and prints what it found (JOB-A6).
-func jobsCancel(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity, options serviceOptions, output io.Writer) error {
+func jobsCancel(w *waiting, command string, jobs client.Binding, id api.RequestIdentity, options serviceOptions, output io.Writer) error {
 	call, done := w.call()
-	result, err := jobs.CancelWork(call, id)
+	result, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(call).CancelWork(id)
 	done()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	switch result.Outcome {
 	case api.CancellationOutcomeRequested, api.CancellationOutcomeAlreadyTerminal:
@@ -1116,7 +1172,7 @@ func jobsCancel(w *waiting, command string, jobs *client.JobsClient, id api.Requ
 	return observeErr
 }
 
-func jobsResult(w *waiting, command string, jobs *client.JobsClient, id api.RequestIdentity, sink string, options serviceOptions, output io.Writer) error {
+func jobsResult(w *waiting, command string, jobs client.Binding, id api.RequestIdentity, sink string, options serviceOptions, output io.Writer) error {
 	snapshot, err := observe(w, command, jobs, id)
 	if err != nil {
 		return err
@@ -1126,7 +1182,7 @@ func jobsResult(w *waiting, command string, jobs *client.JobsClient, id api.Requ
 	case api.WorkStateFailed, api.WorkStateCancelled:
 		return terminalExit(command, snapshot)
 	default:
-		return &exitError{exitWaiting, fmt.Errorf("%s: not complete: openabstractions jobs wait %s", command, snapshot.Receipt.OperationID)}
+		return &oasetup.ExitError{Code: oasetup.ExitWaiting, Err: fmt.Errorf("%s: not complete: openabstractions jobs wait %s", command, snapshot.Receipt.OperationID)}
 	}
 	written, err := copyResult(w, command, jobs, id, sink, nil)
 	if err != nil {

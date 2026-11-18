@@ -87,7 +87,7 @@ func TestOpenCodeIntegrationDownloadsPinnedSource(t *testing.T) {
 	LocalPackageFolder = ""
 	t.Cleanup(func() { LocalPackageFolder = old })
 	body := []byte("MSI fixture")
-	pin := DesktopIntegration{App: OpenCode, Title: "OpenCode", File: "opencode-0.8.0.msi", URL: releaseAssetURL("v0.8.0", "opencode-0.8.0.msi"), SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Bytes: int64(len(body))}
+	pin := DesktopIntegration{App: "opencode", Title: "OpenCode", File: "opencode-0.8.0.msi", URL: releaseAssetURL("v0.8.0", "opencode-0.8.0.msi"), SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Bytes: int64(len(body))}
 	for _, tt := range []struct {
 		name          string
 		data          []byte

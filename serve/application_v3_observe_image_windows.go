@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -12,8 +13,8 @@ import (
 
 // Capture the identity, signer and pin from the same no-write held image.
 // Unchanged file keys alone cannot detect an in-place replacement.
-func openOwnRegistrationImage(ctx context.Context, peer fileid.Peer, program string) (_ *heldApplicationManifest, err error) {
-	held, err := openHeldApplicationImage(ctx, peer, program)
+func openOwnRegistrationImage(ctx context.Context, peer fileid.Peer, program string) (_ *oasetup.HeldApplicationManifest, err error) {
+	held, err := oasetup.OpenHeldApplicationImage(ctx, peer, program)
 	if err != nil {
 		return nil, err
 	}
@@ -22,19 +23,19 @@ func openOwnRegistrationImage(ctx context.Context, peer fileid.Peer, program str
 			err = errors.Join(err, held.Close())
 		}
 	}()
-	held.Code, held.Proof, err = identity.VerifyHeldFile(held.file, nil)
+	held.Code, held.Proof, err = identity.VerifyHeldFile(held.File, nil)
 	if err != nil {
 		return nil, err
 	}
-	if heldSigned(held) {
-		size := int64(uint64(held.stamp.FileSizeHigh)<<32 | uint64(held.stamp.FileSizeLow))
-		held.Bytes, err = readApplicationManifestResource(held.file, size)
+	if oasetup.HeldSigned(held) {
+		size := int64(uint64(held.Stamp.FileSizeHigh)<<32 | uint64(held.Stamp.FileSizeLow))
+		held.Bytes, err = oasetup.ReadApplicationManifestResource(held.File, size)
 		if err != nil {
 			return nil, err
 		}
-		held.Panel, err = readApplicationPanelResource(held.file, size)
+		held.Panel, err = oasetup.ReadApplicationPanelResource(held.File, size)
 	} else {
-		held.ImageSHA256, held.ImageSize, err = applicationHeldPin(ctx, held)
+		held.ImageSHA256, held.ImageSize, err = oasetup.ApplicationHeldPin(ctx, held)
 	}
 	if err != nil {
 		return nil, err

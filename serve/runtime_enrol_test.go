@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,7 +24,7 @@ func (f *answererFixture) enrolmentQuestions(t *testing.T, who rwire.Subject) []
 	}
 	var out []asks.Record
 	for _, e := range entries {
-		if p, act, res, ok := asks.FirstUse(e.Record.Key, e.Record.About, e.Record.Text); ok && e.Record.Pending() && samePrograms(p, who.Program) && act == asks.AnswerAction && res == rights.MetaScopeApps {
+		if p, act, res, ok := asks.FirstUse(e.Record.Key, e.Record.About, e.Record.Text); ok && e.Record.Pending() && oasetup.SamePrograms(p, who.Program) && act == asks.AnswerAction && res == rights.MetaScopeApps {
 			out = append(out, e.Record)
 		}
 	}
@@ -74,7 +75,7 @@ func TestAnAssistantAsksForItsEnrollmentLikeAnyRight(t *testing.T) {
 		t.Fatalf("the Allow %+v %v", edit, err)
 	}
 	read := f.a.rights.policy.ReadRule(f.answerer, asks.AnswerAction, rights.MetaScopeApps)
-	if read.Record == nil || !read.Record.Rule.Permit || !samePrograms(read.Record.SetBy.Program, f.panel.Program) || read.Record.Why != grants.EnrollmentWhy("opencode") {
+	if read.Record == nil || !read.Record.Rule.Permit || !oasetup.SamePrograms(read.Record.SetBy.Program, f.panel.Program) || read.Record.Why != grants.EnrollmentWhy("opencode") {
 		t.Fatalf("the enrollment %+v", read.Record)
 	}
 	if read.Record.Expires != "" {

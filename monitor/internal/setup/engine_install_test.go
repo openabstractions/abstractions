@@ -60,20 +60,17 @@ func TestFixtureEnginePackageInstallsByItsDeclaration(t *testing.T) {
 // The release's engine packages declare their features, folders and install
 // handlers beside their Catalog entries.
 func TestReleaseEngineInstallDeclarations(t *testing.T) {
-	for _, engine := range []string{selectionProviderID, theNoiseProviderID, pyTorchProviderID} {
+	for _, engine := range []string{selectionProviderID, pyTorchProviderID} {
 		spec := product.SetupEngine(engine)
 		declared, ok := product.SetupEngineInstall(spec.Install.Identity)
 		if !ok || declared != spec.Install || declared.Feature == "" {
 			t.Fatalf("%s declares %+v", engine, declared)
 		}
-		if !slices.Contains([]AppID{SelectionEngine, TheNoise, PyTorch}, AppID(declared.Feature)) {
+		if !slices.Contains([]AppID{SelectionEngine, PyTorch}, AppID(declared.Feature)) {
 			t.Fatalf("%s names the unknown feature %q", engine, declared.Feature)
 		}
 		if declared.Root != "" && !strings.Contains(declared.Root, "{version}") {
 			t.Fatalf("%s's install root %q has no version", engine, declared.Root)
 		}
-	}
-	if theNoise := checkedEngineArtifact(); theNoise.InstallIdentity != product.SetupEngine(theNoiseProviderID).Install.Identity {
-		t.Fatalf("TheNoise's pin %q and its declaration differ", theNoise.InstallIdentity)
 	}
 }

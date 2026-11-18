@@ -85,7 +85,7 @@ func leafSpawnMain() int {
 			return leafHeld
 		}
 	}
-	self, err := os.Executable()
+	self, err := testProgramPath()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -144,7 +144,7 @@ func leafProviderMain(runtimeProgram string) int {
 		return 1
 	}
 	defer provider.Close()
-	host, err := inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionLocal, runtimeProgram)
+	host, err := inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionThisComputer, runtimeProgram)
 	if errors.Is(err, identity.ErrNoRuntimeLeaf) {
 		return leafNoRuntimeLeaf
 	}
@@ -177,15 +177,6 @@ func leafDialMain(socket string) int {
 		return leafRefused
 	}
 	return 0
-}
-
-func leafTestProgram(t *testing.T) string {
-	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return identity.CanonicalProgramPath(filepath.Clean(self))
 }
 
 // startLeafProvider starts this test binary as a provider through the
@@ -232,7 +223,7 @@ func dialLeafAs(t *testing.T, program, socket string) (int, string) {
 // there. A second process of the runtime's image and a stranger program dial
 // the same leaf and are refused unanswered.
 func TestProviderLeafAdmitsOnlyItsRuntime(t *testing.T) {
-	program := leafTestProgram(t)
+	program := testProgram(t)
 	leaf, err := newProviderLeaf()
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +285,7 @@ func TestProviderLeafAdmitsOnlyItsRuntime(t *testing.T) {
 // leaf, as a person or an older runtime would: it serves no designated
 // runtime channel and exits.
 func TestProviderWithoutAnInheritedLeafServesNoRuntimeChannel(t *testing.T) {
-	program := leafTestProgram(t)
+	program := testProgram(t)
 	child := startLeafProvider(t, program, "serve", nil)
 	code, err := child.Wait()
 	if err != nil {
@@ -305,14 +296,13 @@ func TestProviderWithoutAnInheritedLeafServesNoRuntimeChannel(t *testing.T) {
 	}
 }
 
-
 // TestAProvidersChildHoldsNoRuntimeLeaf starts a provider through the
 // runtime's provider start with a runtime leaf it never adopts (identity
 // ID-T10). The handed leaf, and the launcher handle on Windows, are
 // non-inheritable from the provider's start, and a child the provider
 // starts holds no leaf.
 func TestAProvidersChildHoldsNoRuntimeLeaf(t *testing.T) {
-	program := leafTestProgram(t)
+	program := testProgram(t)
 	leaf, err := newProviderLeaf()
 	if err != nil {
 		t.Fatal(err)

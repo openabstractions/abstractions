@@ -10,7 +10,7 @@
 //
 // submit-lost sends Submit through the job binding's endpoint and installation
 // trust, wrapped by the shared lost-reply helper (conformance/faults/lostreply/go),
-// then reconciles the retained identity through the facade JobsClient. The
+// then reconciles the retained identity through the generated job calls. The
 // helper is fixture code; everything else is what an application writes.
 //
 // This directory has no go.mod. drive.py copies the file into a module, adds that
@@ -33,13 +33,14 @@ import (
 	client "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-job/go/abstraction/job/recipes"
 	lostreply "github.com/openabstractions/abstractions/conformance/faults/lostreply/go"
 )
 
 var reconciliation = []string{"abstraction.job/reconciliation@1"}
 
 func report(label string, result api.AcceptanceResult) {
-	if result.Outcome == "accepted" && result.Receipt != nil {
+	if result.Outcome == api.AcceptanceOutcomeAccepted && result.Receipt != nil {
 		r := result.Receipt
 		fmt.Println(label, r.OperationID, r.LogicalOwner, r.Identity.HistoryEpoch, r.Identity.Key)
 		return
@@ -47,23 +48,42 @@ func report(label string, result api.AcceptanceResult) {
 	fmt.Println("NOT_ACCEPTED", result.Outcome, result.Reason)
 }
 
-func bind(ctx context.Context) (bootstrap.Selection, *client.JobsClient, error) {
+// answer is the job service's answer: a refusal the generated call ended
+// with is reported as such, and any other error stays an error.
+func answer(out api.AcceptanceResult, err error) (api.AcceptanceResult, error) {
+	var step *recipes.StepError
+	if errors.As(err, &step) {
+		if refused, ok := step.Response.(api.AcceptanceResult); ok && refused.Outcome != api.AcceptanceOutcomeAccepted {
+			return refused, nil
+		}
+	}
+	return out, err
+}
+
+// bind resolves the job binding and reads its history window, whose owner
+// every later call is held to.
+func bind(ctx context.Context) (bootstrap.Selection, client.Binding, api.HistoryWindow, error) {
 	selection, err := bootstrap.SelectInstalled(ctx)
 	if err != nil {
-		return selection, nil, err
+		return selection, client.Binding{}, api.HistoryWindow{}, err
 	}
-	jobs, err := client.NewVerified(selection.Endpoint, selection.Server).ResolveJobOperations(ctx, client.Requirements{Guarantees: reconciliation})
-	return selection, jobs, err
+	jobs, err := client.NewVerified(selection.Endpoint, selection.Server).ResolveService(ctx, client.JobAcceptanceContract, client.Requirements{Guarantees: reconciliation})
+	if err != nil {
+		return selection, jobs, api.HistoryWindow{}, err
+	}
+	window, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).GetHistoryWindow()
+	return selection, jobs, window, err
+}
+
+func reconcile(ctx context.Context, jobs client.Binding, window api.HistoryWindow, identity api.RequestIdentity) (api.AcceptanceResult, error) {
+	out, err := recipes.Reconcile(ctx, jobs.Transport(), recipes.ReconcileInput{Identity: identity, Owner: window.LogicalOwner})
+	return answer(out.Result, err)
 }
 
 func submit(mode string, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	selection, jobs, err := bind(ctx)
-	if err != nil {
-		return err
-	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	selection, jobs, window, err := bind(ctx)
 	if err != nil {
 		return err
 	}
@@ -79,14 +99,15 @@ func submit(mode string, args []string) error {
 	submission := api.Submission{Identity: identity, Kind: "download", Spec: request.Encode(work), RequiredGuarantees: reconciliation}
 	fmt.Println("IDENTITY", identity.Key, identity.HistoryEpoch)
 	if mode == "submit" {
-		result, err := jobs.Submit(ctx, submission)
+		out, err := recipes.Submit(ctx, jobs.Transport(), recipes.SubmitInput{Submission: submission, Guarantees: reconciliation, Owner: window.LogicalOwner})
+		result, err := answer(api.AcceptanceResult{Outcome: api.AcceptanceOutcomeAccepted, Receipt: out.Receipt}, err)
 		if err != nil {
 			return err
 		}
 		report("ACCEPTED", result)
 		return nil
 	}
-	transport := listen.FrameClient{Endpoint: jobs.Binding().Endpoint, Server: &selection.Server, Timeout: 10 * time.Second, MaxFrame: 2 << 20}
+	transport := listen.FrameClient{Endpoint: jobs.Reference().Endpoint, Server: &selection.Server, Timeout: 10 * time.Second, MaxFrame: 2 << 20}
 	fault := lostreply.New(transport, "Submit")
 	if _, err := api.NewRecoverableAcceptanceClient(fault).Submit(submission); err == nil {
 		fmt.Println("DELIVERED reply reached the client")
@@ -95,7 +116,7 @@ func submit(mode string, args []string) error {
 		fired, discarded := fault.Fired()
 		fmt.Println("UNKNOWN go", errors.Is(err, lostreply.ErrLostReply), fired, discarded)
 	}
-	recovered, err := jobs.Reconcile(ctx, identity)
+	recovered, err := reconcile(ctx, jobs, window, identity)
 	if err != nil {
 		return err
 	}
@@ -110,34 +131,34 @@ func result(args []string) (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
 	defer cancel()
-	_, jobs, err := bind(ctx)
+	_, jobs, window, err := bind(ctx)
 	if err != nil {
 		return 0, err
 	}
 	identity := api.RequestIdentity{Key: args[0], HistoryEpoch: args[1]}
-	recovered, err := jobs.Reconcile(ctx, identity)
+	recovered, err := reconcile(ctx, jobs, window, identity)
 	if err != nil {
 		return 0, err
 	}
 	report("RECONCILED", recovered)
-	if recovered.Outcome != "accepted" || recovered.Receipt.OperationID != args[2] {
+	if recovered.Outcome != api.AcceptanceOutcomeAccepted || recovered.Receipt.OperationID != args[2] {
 		return 4, nil
 	}
 	for {
-		observed, err := jobs.ObserveWork(ctx, identity)
+		observed, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ObserveWork(identity)
 		if err != nil {
 			return 0, err
 		}
-		if observed.Outcome != "observed" || observed.Snapshot == nil {
+		if observed.Outcome != api.ObservationOutcomeObserved || observed.Snapshot == nil {
 			return 0, fmt.Errorf("operation unobservable: %s", observed.Outcome)
 		}
 		if observed.Snapshot.Receipt.OperationID != args[2] {
 			return 0, errors.New("operation changed")
 		}
-		if observed.Snapshot.State == "complete" {
+		if observed.Snapshot.State == api.WorkStateComplete {
 			break
 		}
-		if observed.Snapshot.State == "failed" || observed.Snapshot.State == "cancelled" {
+		if observed.Snapshot.State == api.WorkStateFailed || observed.Snapshot.State == api.WorkStateCancelled {
 			fmt.Println("FAILED", observed.Snapshot.State)
 			return 5, nil
 		}
@@ -148,10 +169,11 @@ func result(args []string) (int, error) {
 		}
 	}
 	var body bytes.Buffer
-	written, err := jobs.CopyResult(ctx, identity, &body)
+	copied, err := recipes.CopyResult(ctx, jobs.Transport().WithWait(30*time.Second), recipes.CopyResultInput{Identity: identity, Owner: window.LogicalOwner, Destination: &body, Parallel: 16})
 	if err != nil {
 		return 0, err
 	}
+	written := copied.Written
 	if written != int64(body.Len()) {
 		return 0, errors.New("copy count differs")
 	}

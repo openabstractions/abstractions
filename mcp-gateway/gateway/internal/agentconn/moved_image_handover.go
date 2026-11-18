@@ -18,6 +18,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
+	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
@@ -84,6 +85,11 @@ func routeMovedImageCall(ctx context.Context, request mcp.Request, local func(co
 		if answer, served := stdio.ServeMoved(ctx, params); served {
 			return answer, nil
 		}
+		if retryParkedAdmissions(ctx, stdio) {
+			if answer, served := stdio.ServeMoved(ctx, params); served {
+				return answer, nil
+			}
+		}
 		if parked, _ := stdio.Parked(); parked {
 			return movedImageAnswer(handover.ParkedSentence), nil
 		}
@@ -92,6 +98,40 @@ func routeMovedImageCall(ctx context.Context, request mcp.Request, local func(co
 		return movedImageAnswer(handover.MovingSentence), nil
 	}
 	return movedImageAnswer(nativecli.MovedAgentImageSentence(startImageTitle())), nil
+}
+
+// retryParkedAdmissions asks the presence owner of each parked admission of
+// stdio to admit again now, as a tool call on a parked chat does, and waits
+// by the call's admission wait for the relay to leave its park. It reports
+// whether the relay is no longer parked.
+func retryParkedAdmissions(ctx context.Context, stdio *agentStdio) bool {
+	parked, change := stdio.Parked()
+	if !parked {
+		return false
+	}
+	ctx, until := agentAdmissionUntil(ctx)
+	admitted := false
+	for _, held := range stdio.ParkedAdmissions() {
+		if admission, ok := held.(*agentToolAdmission); ok && admission.AwaitRetry(ctx, until) {
+			admitted = true
+		}
+	}
+	if !admitted {
+		return false
+	}
+	expired, stop := chatpresence.TimerAt(until)
+	defer stop()
+	for parked {
+		select {
+		case <-change:
+		case <-expired:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+		parked, change = stdio.Parked()
+	}
+	return true
 }
 
 // agentSuccessorBeforeStart runs after the candidate is verified and held,
@@ -166,4 +206,3 @@ func successorLauncher(program, folder string, args, env []string) func(context.
 		})
 	}
 }
-

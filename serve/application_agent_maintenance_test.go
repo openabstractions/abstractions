@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"reflect"
 	"strings"
@@ -20,11 +21,11 @@ func TestAgentReleaseUsesExistingHeldResourceReader(t *testing.T) {
 	for i, c := range agentReleaseResourceName {
 		binary.LittleEndian.PutUint16(image[602+i*2:], uint16(c))
 	}
-	got, err := readApplicationNamedResource(bytes.NewReader(image), int64(len(image)), agentReleaseResourceName)
+	got, err := oasetup.ReadApplicationNamedResource(bytes.NewReader(image), int64(len(image)), agentReleaseResourceName)
 	if err != nil || !bytes.Equal(got, raw) {
 		t.Fatal(string(got), err)
 	}
-	if _, err := readApplicationManifestResource(bytes.NewReader(image), int64(len(image))); err != errApplicationManifestMissing {
+	if _, err := oasetup.ReadApplicationManifestResource(bytes.NewReader(image), int64(len(image))); err != oasetup.ErrApplicationManifestMissing {
 		t.Fatal("private resource became an AppModel manifest", err)
 	}
 }
@@ -258,30 +259,6 @@ func TestAgentMaintenanceRequiresRetainedPriorBytesAtFinalCommit(t *testing.T) {
 	got := run.d.commitAgentUpdate(run.ctx, run.f.panel, ready.Intent)
 	if got.Outcome != applications.OutcomeConflict {
 		t.Fatal("Commit lost retained prior bytes", got)
-	}
-}
-
-func TestAgentMaintenanceRepeatedCommitCannotWitnessPluginReady(t *testing.T) {
-	run, request := agentMaintenanceFixture(t)
-	prepared := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if prepared.Phase == nil || *prepared.Phase != applications.AgentUpdatePhaseStaged || prepared.ReadyUnixMs != nil {
-		t.Fatal(prepared)
-	}
-	publishAgentUpdateFixture(t, request)
-	for repeat := 0; repeat < 3; repeat++ {
-		result := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
-		if result.Reason != "updated" || result.Phase == nil || *result.Phase != applications.AgentUpdatePhaseCommitted || result.ReadyUnixMs != nil {
-			t.Fatal("Commit count supplied fictitious plugin proof", result)
-		}
-	}
-	notices, _, err := run.f.a.book.NotificationHistory()
-	if err != nil || len(notices) != 0 {
-		t.Fatal("unproved Ready emitted notification", notices, err)
-	}
-	request.UndoOf = prepared.Intent
-	child := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if child.Outcome == applications.OutcomeApplied || child.Intent != "" || child.Question != "" {
-		t.Fatal("unhandled Undo became an ordinary Update question", child)
 	}
 }
 

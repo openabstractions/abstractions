@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"testing"
 
@@ -33,7 +34,7 @@ func TestRegistryV3DraftRenameAllowanceAtSchemaMaxima(t *testing.T) {
 		return b.Bytes()
 	}
 	priorOf := func(raw []byte) []byte {
-		out, _, err := retainedDraftMembers(raw, append([]retainedDraftMember{{"", "", "hosts", "servers"}}, retainedManifestMembers("/applications/[]/manifest")...), false, nil)
+		out, _, err := oasetup.RetainedDraftMembers(raw, append([]oasetup.RetainedDraftMember{{OldPath: "", Path: "", Old: "hosts", Current: "servers"}}, oasetup.RetainedManifestMembers("/applications/[]/manifest")...), false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -85,7 +86,7 @@ func TestRegistryV3DraftRenameAllowanceAtSchemaMaxima(t *testing.T) {
 		t.Fatal("physical canonical caps", left, len(manifestPrior), len(manifestRaw))
 	}
 	g := &applicationV3Gateway{}
-	held := &heldApplicationManifest{Bytes: bytes.Clone(manifestPrior), Code: identity.Code{Trusted: true}, Proof: identity.ProofBound}
+	held := &oasetup.HeldApplicationManifest{Bytes: bytes.Clone(manifestPrior), Code: identity.Code{Trusted: true}, Proof: identity.ProofBound}
 	if _, err := g.parseRetained(manifestPrior, "fixture-program", held); err != nil {
 		t.Fatal("prior physical maximum held manifest", err)
 	}
@@ -142,7 +143,7 @@ func TestRegistryV3DraftRenameAllowanceAtSchemaMaxima(t *testing.T) {
 		t.Fatal("wrong exact caps", len(prior), len(current))
 	}
 	original := bytes.Clone(prior)
-	projected, _, err := retainedDraftMembers(prior, append([]retainedDraftMember{{"", "", "hosts", "servers"}}, retainedManifestMembers("/applications/[]/manifest")...), true, nil)
+	projected, _, err := oasetup.RetainedDraftMembers(prior, append([]oasetup.RetainedDraftMember{{OldPath: "", Path: "", Old: "hosts", Current: "servers"}}, oasetup.RetainedManifestMembers("/applications/[]/manifest")...), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,7 @@ func TestRegistryV3DraftRenameAllowanceAtSchemaMaxima(t *testing.T) {
 
 func TestApplicationV3RetainedRenamePreservesValuesAndRefusesCollisions(t *testing.T) {
 	raw := []byte(`{"profiles":{"entries":[{"name":"profile","profile":"image"}]},"needs":{"models":[{"profile":"image"}]},"offers":{"input":{"modality":"profile"}}}`)
-	got, prior := applicationV3RetainedManifest(raw)
+	got, prior := oasetup.ApplicationV3RetainedManifest(raw)
 	if !prior || !bytes.Contains(got, []byte(`"name":"profile"`)) || !bytes.Contains(got, []byte(`"input":{"modality":"profile"}`)) {
 		t.Fatalf("retained values changed: %s", got)
 	}
@@ -177,7 +178,7 @@ func TestApplicationV3RetainedRenamePreservesValuesAndRefusesCollisions(t *testi
 		t.Fatalf("canonical custody changed: %s", reverse)
 	}
 	opaque := []byte(` { "profiles" : { "entries" : [{"name":"profile","profile" : "image"}]}, "offers":{"schema": { "modality" : "<>&", "name" : "profile" }} } `)
-	forward, changed := applicationV3RetainedManifest(opaque)
+	forward, changed := oasetup.ApplicationV3RetainedManifest(opaque)
 	if !changed || !bytes.Equal(applicationV3PriorCanonical(forward), opaque) {
 		t.Fatal("opaque JSON or whitespace changed")
 	}
@@ -188,7 +189,7 @@ func TestApplicationV3RetainedRenamePreservesValuesAndRefusesCollisions(t *testi
 		`{"profiles":{"entries":[]},"name":"first","name":"second"}`,
 		`{"needs":{"models":[{"profile":"image","profile":"chat"}]}}`,
 	} {
-		got, prior := applicationV3RetainedManifest([]byte(raw))
+		got, prior := oasetup.ApplicationV3RetainedManifest([]byte(raw))
 		if prior || string(got) != raw {
 			t.Fatalf("collision transformed: %s", got)
 		}
@@ -212,7 +213,7 @@ func TestApplicationV3RetainedManifestPreservesBothPriorCanonicalSpellings(t *te
 		if _, err := registration.DecodeManifest(raw); err == nil {
 			t.Fatal("public codec accepted prior vocabulary")
 		}
-		held := &heldApplicationManifest{Bytes: bytes.Clone(raw), Code: identity.Code{Trusted: true}, Proof: identity.ProofBound}
+		held := &oasetup.HeldApplicationManifest{Bytes: bytes.Clone(raw), Code: identity.Code{Trusted: true}, Proof: identity.ProofBound}
 		if _, err := g.parse(raw, "fixture-program", held); err == nil {
 			t.Fatal("new admission accepted retained-only spelling")
 		}
@@ -257,7 +258,7 @@ func TestApplicationV3OwnedStartReadsRetainedDeclaration(t *testing.T) {
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		held := &heldApplicationManifest{Bytes: bytes.Clone(raw), Code: identity.Code{Trusted: true}, Proof: identity.ProofBound}
+		held := &oasetup.HeldApplicationManifest{Bytes: bytes.Clone(raw), Code: identity.Code{Trusted: true}, Proof: identity.ProofBound}
 		fresh, digest, err := g.heldDeclaration(held, "fixture-program")
 		if err != nil || digest != recorded || fresh.Host.ReadinessDeadlineMs != 30000 || len(fresh.Host.Arguments) != 1 {
 			t.Fatalf("%s: the owned start does not read the kept declaration: %v %s %s", name, err, digest, recorded)
@@ -268,7 +269,7 @@ func TestApplicationV3OwnedStartReadsRetainedDeclaration(t *testing.T) {
 			}
 		}
 	}
-	unsigned := &heldApplicationManifest{Bytes: bytes.Clone(immediate)}
+	unsigned := &oasetup.HeldApplicationManifest{Bytes: bytes.Clone(immediate)}
 	if _, _, err := (&applicationV3Gateway{}).heldDeclaration(unsigned, "fixture-program"); err == nil {
 		t.Fatal("a hold with neither signature nor kept image pin started")
 	}

@@ -136,7 +136,7 @@ type apiDescribeInput struct {
 }
 
 func addAPITools(server *mcp.Server, backend APIReadBackend, bounded func(context.Context, func(context.Context) error) error, read *mcp.ToolAnnotations) {
-	mcp.AddTool(server, &mcp.Tool{Name: ToolAPIDescribe, Description: "Describe OA's public methods. Omit method for a list; name contract and method for its argument and result schemas.", Annotations: read}, func(ctx context.Context, _ *mcp.CallToolRequest, in apiDescribeInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: ToolAPIDescribe, Description: "Describe OpenAbstractions' public methods. Omit method for a list; name contract and method for its argument and result schemas.", Annotations: read}, func(ctx context.Context, _ *mcp.CallToolRequest, in apiDescribeInput) (*mcp.CallToolResult, any, error) {
 		entries := []apiMethod{}
 		for _, entry := range apiMethods() {
 			if in.Contract != "" && in.Contract != entry.Contract || in.Method != "" && in.Method != entry.Method {
@@ -156,7 +156,7 @@ func addAPITools(server *mcp.Server, backend APIReadBackend, bounded func(contex
 		out, err := apiResult(APIReadResult{JSON: raw})
 		return out, nil, err
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: ToolAPIRead, Description: "Call one read-only public OA method as this connection, with contract, method and arguments from oa_api_describe.", Annotations: read, InputSchema: map[string]any{"type": "object", "required": []string{"contract", "method", "arguments"}, "additionalProperties": false, "properties": map[string]any{"contract": map[string]any{"type": "string", "maxLength": 256}, "method": map[string]any{"type": "string", "maxLength": 128}, "arguments": map[string]any{"type": "object"}}}}, func(ctx context.Context, _ *mcp.CallToolRequest, in APIReadInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: ToolAPIRead, Description: "Call one read-only public OpenAbstractions method as this connection, with contract, method and arguments from oa_api_describe.", Annotations: read, InputSchema: map[string]any{"type": "object", "required": []string{"contract", "method", "arguments"}, "additionalProperties": false, "properties": map[string]any{"contract": map[string]any{"type": "string", "maxLength": 256}, "method": map[string]any{"type": "string", "maxLength": 128}, "arguments": map[string]any{"type": "object"}}}}, func(ctx context.Context, _ *mcp.CallToolRequest, in APIReadInput) (*mcp.CallToolResult, any, error) {
 		if strings.TrimSpace(string(in.Arguments)) == "" || len(in.Arguments) > 1<<20 {
 			return nil, nil, errors.New("api: bounded arguments object required")
 		}

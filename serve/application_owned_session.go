@@ -110,6 +110,10 @@ type ownedApplicationSession struct {
 	// Context list changes need no count: contexts are read on every call,
 	// and an Invocation names its context's epoch.
 	catalogue atomic.Uint64
+	// resourcesChanged runs on each notifications/resources/list_changed
+	// the application sends: an agent integration's notice that its chats
+	// changed.
+	resourcesChanged atomic.Pointer[func()]
 	// descriptionAt is the catalogue count the kept description was read at;
 	// descriptionMu guards it with description.
 	descriptionAt            uint64
@@ -329,6 +333,11 @@ func (s *ownedApplicationSession) read() {
 					notifications++
 					if notification.Method == "notifications/tools/list_changed" {
 						s.catalogue.Add(1)
+					}
+					if notification.Method == "notifications/resources/list_changed" {
+						if changed := s.resourcesChanged.Load(); changed != nil {
+							(*changed)()
+						}
 					}
 					if notifications <= 32 && notification.Method != "notifications/subscriptions/acknowledged" {
 						continue

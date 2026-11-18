@@ -48,6 +48,8 @@ type applicationV3ConsentResult struct {
 	byPerson bool
 	// exactHighRisk records dispatch admitted by the person's exact command rule.
 	exactHighRisk bool
+	// asked is true when the person answered a question for this call.
+	asked bool
 }
 
 func applicationV3BodyDigest(body []byte) string {
@@ -213,7 +215,7 @@ func (a *runtimeAsks) applicationV3OneCall(ctx context.Context, r applicationV3C
 	if err := quiet(ctx); err != nil {
 		return refuse("unavailable", "rights")
 	}
-	result := applicationV3ConsentResult{recheck: quiet}
+	result := applicationV3ConsentResult{recheck: quiet, asked: true}
 	if opening {
 		result.question = record.ID
 	}
@@ -303,7 +305,7 @@ func (g *applicationV3Gateway) authorizationFor(ctx context.Context, c applicati
 	if err := current(ctx); err != nil {
 		return applicationV3ConsentResult{outcome: "unavailable", reason: "rights"}
 	}
-	r := applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: k.manifest.Title, program: k.program, revision: k.revision, instance: call.Instance, tool: call.Tool, key: key, bodyDigest: applicationV3BodyDigest(body), method: method, class: v.class, context: v.context, replay: replay, recheck: locked}
+	r := applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: g.targetTitle(ctx, k), program: k.program, revision: k.revision, instance: call.Instance, tool: call.Tool, key: key, bodyDigest: applicationV3BodyDigest(body), method: method, class: v.class, context: v.context, replay: replay, recheck: locked}
 	if person {
 		return g.asks.applicationV3OneCall(ctx, r)
 	}
@@ -434,5 +436,5 @@ func (g *applicationV3Gateway) bundleConsent(ctx context.Context, r applicationV
 	if outcome == "permitted" {
 		outcome = ""
 	}
-	return applicationV3ConsentResult{outcome: outcome, reason: reason, recheck: quiet}
+	return applicationV3ConsentResult{outcome: outcome, reason: reason, recheck: quiet, asked: outcome == ""}
 }

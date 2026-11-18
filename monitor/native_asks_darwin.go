@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/signal"
@@ -22,6 +22,12 @@ import (
 // Only an explicit window request opens the Panel, and the window's requests
 // come back over the same pipes (native_panel_bridge.go): nothing listens.
 func runNativeAsks() error {
+	// A signal ends the process and every Panel click still running; when
+	// the launcher closes the pipes, the process ends once its clicks end.
+	signalled, stopSignalled := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignalled()
+	context.AfterFunc(signalled, endPanelLifetime)
+	defer waitPanelClicks()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	bridge := newNativeAsksBridge(ctx, os.Stdout)
@@ -78,18 +84,12 @@ func runNativeAsks() error {
 	}
 	bridge.onNotification = func(args string) {
 		if err := clicks.handle(ctx, args); err != nil {
-			log.Printf("notification click: %v", err)
+			slog.Warn("notification click failed", "component", "notification click", "cause", err)
 		}
 	}
 	bridge.onNotificationClosed = func(id string) {
-		closeCtx, cancel := context.WithTimeout(ctx, trayAnswerBudget)
-		defer cancel()
-		operator, err := clicks.operator(closeCtx)
-		if err == nil {
-			_, err = operator.DismissContext(closeCtx, id)
-		}
-		if err != nil {
-			log.Printf("notification %s close: %v", id, err)
+		if err := clicks.dismiss(ctx, id); err != nil {
+			slog.Warn("notification {id} close: {cause}", "component", "panel", "id", id, "cause", err)
 		}
 	}
 	go observeNotifications(ctx, newNotificationPresenter(ctx, surface), bridge)
@@ -104,7 +104,7 @@ func runNativeAsks() error {
 		account: probe.Self().Account}
 	observeNativeQuestions(ctx, presenter, bridge, func() {
 		if err := bridge.write(nativeAsksFrame{Kind: "open-panel", Content: "questions"}); err != nil {
-			log.Printf("open Questions: %v", err)
+			slog.Warn("open Questions failed", "component", "open Questions", "cause", err)
 		}
 	})
 	select {
@@ -137,6 +137,9 @@ func observeNativeQuestions(ctx context.Context, presenter *questionPresenter, b
 			}
 			continue
 		}
+		if announcer.forgetRequeued() {
+			cursor = ""
+		}
 		var err error
 		if operator == nil {
 			read, cancel := context.WithTimeout(ctx, trayCallBudget)
@@ -146,7 +149,7 @@ func observeNativeQuestions(ctx context.Context, presenter *questionPresenter, b
 		var observed trayChanges
 		sessionMoved := false
 		if err == nil {
-			wait, cancel := untilSessionChange(ctx, changed)
+			wait, cancel := untilChangeOrWake(ctx, changed, announcer.requeue.Woken())
 			observed, err = observeTray(wait, operator, presenter.permissionOperator, cursor, observeWaitMS(wait), announcer)
 			sessionMoved = wait.Err() != nil
 			cancel()
@@ -161,7 +164,7 @@ func observeNativeQuestions(ctx context.Context, presenter *questionPresenter, b
 			operator = nil
 			if !degraded {
 				degraded = true
-				log.Printf("native question prompts: runtime unavailable; waiting for it: %v", err)
+				slog.Warn("runtime unavailable; waiting for it: {cause}", "component", "native question prompts", "cause", err)
 			}
 			if waitForRuntime(ctx, changed) != nil {
 				return
@@ -170,7 +173,7 @@ func observeNativeQuestions(ctx context.Context, presenter *questionPresenter, b
 		}
 		if degraded {
 			degraded = false
-			log.Print("native question prompts: runtime available")
+			slog.Info("native question prompts: runtime available", "component", "panel")
 		}
 		cursor = observed.next
 		if !presentFresh(ctx, observed.fresh, presenter.present, announcer, openQuestions) {

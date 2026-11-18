@@ -357,7 +357,7 @@ func memoryTestRecord(at, event string, facts map[string]string) logwire.Record 
 // after its yield still names the asker, and memory no lease covers reads as
 // the foreign sentence. A lease with no label reads by its signed
 // FileDescription (R35 item 5), else by its file name with one log line, and
-// a record with no program reads "a program on this computer". Labels and
+// a record with no program reads "a program on this PC". Labels and
 // other events add no line. A second answer reads on from the first one's
 // cursor and keeps the lines it read.
 func TestActivityMemoryLinesFromTheResourceRecords(t *testing.T) {
@@ -392,8 +392,8 @@ func TestActivityMemoryLinesFromTheResourceRecords(t *testing.T) {
 		"OpenAbstractions freed memory in Render_worker for OpenCode.",
 		"OpenAbstractions freed memory in ComfyUI (Wan 2.2) for OpenCode.",
 		"Ollama holds 20 GB that OpenAbstractions doesn't manage. Unload it in Ollama, or close Ollama.",
-		"OpenAbstractions freed memory in a program on this computer for LTX-2.5, which OpenCode asked for.",
-		"A program on this computer holds 20 GB that OpenAbstractions doesn't manage.",
+		"OpenAbstractions freed memory in a program on this PC for LTX-2.5, which OpenCode asked for.",
+		"A program on this PC holds 20 GB that OpenAbstractions doesn't manage.",
 	}
 	for range 2 {
 		r := panelRequest(t, panel, "/activity/memory", nil)

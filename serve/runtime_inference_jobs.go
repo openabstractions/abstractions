@@ -60,11 +60,15 @@ func composeInferenceJobs(base acceptanceprovider.Executor, runtime *runtimeInfe
 // pendingJobQuestions is inference.JobPendingQuestions: which of the
 // first-use questions a refused job admission gathered are still pending
 // about the submitter's own program (INF-W11).
-func (r *runtimeRights) pendingJobQuestions(_ context.Context, s inference.Subject, ids []string) ([]string, error) {
+func (r *runtimeRights) pendingJobQuestions(ctx context.Context, s inference.Subject, ids []string) ([]string, error) {
+	subject := rwire.Subject{Account: s.Account, Program: s.Program}
+	if r != nil && r.pendingQuestionsContext != nil {
+		return r.pendingQuestionsContext(ctx, subject, ids)
+	}
 	if r == nil || r.pendingQuestions == nil {
 		return nil, nil
 	}
-	return r.pendingQuestions(rwire.Subject{Account: s.Account, Program: s.Program}, ids)
+	return r.pendingQuestions(subject, ids)
 }
 
 func (e *runtimeInferenceJobExecutor) Profile() string { return e.base.Profile() }

@@ -24,10 +24,7 @@ import (
 // with nothing asked. The old release's process, moved aside while it runs,
 // keeps its permission. Another maker's build is not carried.
 func TestSignedAgentUpdateCarriesAcrossARuntimeEndBetweenItsWrites(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

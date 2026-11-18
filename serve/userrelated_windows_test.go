@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,13 +17,13 @@ func TestUserInstallFolderRefusesRootReparsePoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, folder := range []string{ordinary, filepath.Join(base, "incoming")} {
-		if _, err := userInstallFolder(folder + `\.`); err != nil {
+		if _, err := oasetup.UserInstallFolder(folder + `\.`); err != nil {
 			t.Fatalf("ordinary or incoming folder refused: %v", err)
 		}
 	}
 	link := filepath.Join(base, "linked")
 	junction(t, link, ordinary)
-	if _, err := userInstallFolder(link + `\.`); err == nil || !strings.Contains(err.Error(), "reparse point; choose a regular local folder in the installer") {
+	if _, err := oasetup.UserInstallFolder(link + `\.`); err == nil || !strings.Contains(err.Error(), "reparse point; choose a regular local folder in the installer") {
 		t.Fatalf("root reparse accepted: %v", err)
 	}
 }
@@ -44,11 +45,11 @@ func TestInstalledCoreFoldersResolveCustomAndNoProduct(t *testing.T) {
 		t.Fatalf("unexpected property %s", property)
 		return "", nil
 	}
-	folders, notes, err := installedCoreFolders(info, func() ([]string, error) { return []string{code}, nil }, func() (string, error) { return canonical, nil })
+	folders, notes, err := oasetup.InstalledCoreFolders(info, func() ([]string, error) { return []string{code}, nil }, func() (string, error) { return canonical, nil })
 	if err != nil || len(notes) != 0 || len(folders) != 2 || folders[0] != canonical || folders[1] != custom {
 		t.Fatalf("folders=%q notes=%q err=%v", folders, notes, err)
 	}
-	folders, _, err = installedCoreFolders(func(string, string) (string, error) { t.Fatal("no-product read registration"); return "", nil }, func() ([]string, error) { return nil, nil }, func() (string, error) { t.Fatal("no-product resolved folder"); return "", nil })
+	folders, _, err = oasetup.InstalledCoreFolders(func(string, string) (string, error) { t.Fatal("no-product read registration"); return "", nil }, func() ([]string, error) { return nil, nil }, func() (string, error) { t.Fatal("no-product resolved folder"); return "", nil })
 	if err != nil || len(folders) != 0 {
 		t.Fatalf("no-product folders=%q err=%v", folders, err)
 	}
@@ -65,7 +66,7 @@ func TestInstalledCoreFoldersRefuseMixedMachineAndUserRegistration(t *testing.T)
 			if property != "VersionString" {
 				t.Fatalf("machine lookup continued after rejecting per-user product: %s", property)
 			}
-			return "", errorUnknownProduct
+			return "", oasetup.ErrorUnknownProduct
 		}
 		if code != codeA {
 			t.Fatalf("unexpected machine product %s", code)
@@ -75,7 +76,7 @@ func TestInstalledCoreFoldersRefuseMixedMachineAndUserRegistration(t *testing.T)
 		}
 		return testFolder, nil
 	}
-	folders, notes, err := installedCoreFolders(info, func() ([]string, error) {
+	folders, notes, err := oasetup.InstalledCoreFolders(info, func() ([]string, error) {
 		return []string{codeA, codeB}, nil
 	}, func() (string, error) {
 		t.Fatal("mixed registration cannot authorize even the canonical folder")
@@ -89,18 +90,18 @@ func TestInstalledCoreFoldersRefuseMixedMachineAndUserRegistration(t *testing.T)
 
 func TestRemovalExclusionUsesOwnFolderWithoutProductRegistration(t *testing.T) {
 	for _, scope := range []string{"user", "machine"} {
-		request := serviceRequest{command: "begin-removal", scope: scope, folder: testFolder + `\.`}
+		request := oasetup.ServiceRequest{Command: "begin-removal", Scope: scope, Folder: testFolder + `\.`}
 		info := func(string, string) (string, error) {
 			t.Fatal("removal queried MSI registration inside its transaction")
-			return "", errorUnknownProduct
+			return "", oasetup.ErrorUnknownProduct
 		}
-		folders, _, notes, err := serviceExclusionFolders(request, info)
+		folders, _, notes, err := oasetup.ServiceExclusionFolders(request, info)
 		if err != nil || len(folders) != 1 || folders[0] != testFolder || len(notes) != 0 {
 			t.Fatalf("%s: folders=%v notes=%v err=%v", scope, folders, notes, err)
 		}
 		for _, invalid := range []string{`relative`, `C:\`, `C:\bad"quote`} {
-			request.folder = invalid
-			if _, _, _, err := serviceExclusionFolders(request, info); err == nil {
+			request.Folder = invalid
+			if _, _, _, err := oasetup.ServiceExclusionFolders(request, info); err == nil {
 				t.Fatalf("%s removal accepted folder %q", scope, invalid)
 			}
 		}
@@ -109,46 +110,46 @@ func TestRemovalExclusionUsesOwnFolderWithoutProductRegistration(t *testing.T) {
 
 func TestUpgradeExclusionStillRefusesUnknownRelatedProduct(t *testing.T) {
 	for _, scope := range []string{"user", "machine"} {
-		request := serviceRequest{command: "begin-upgrade", scope: scope, folder: testFolder, related: codeA}
+		request := oasetup.ServiceRequest{Command: "begin-upgrade", Scope: scope, Folder: testFolder, Related: codeA}
 		calls := 0
 		info := func(code, property string) (string, error) {
 			calls++
 			if code != codeA || property != "VersionString" {
 				t.Fatalf("unexpected registration query %s %s", code, property)
 			}
-			return "", errorUnknownProduct
+			return "", oasetup.ErrorUnknownProduct
 		}
-		folders, _, _, err := serviceExclusionFolders(request, info)
+		folders, _, _, err := oasetup.ServiceExclusionFolders(request, info)
 		if err == nil || !strings.Contains(err.Error(), "is not installed") || len(folders) != 0 || calls != 1 {
 			t.Fatalf("%s: folders=%v calls=%d err=%v", scope, folders, calls, err)
 		}
 	}
 }
 
-func fakeProductInfo(values map[string]map[string]string, failures map[string]error) productInfoFunc {
+func fakeProductInfo(values map[string]map[string]string, failures map[string]error) oasetup.ProductInfoFunc {
 	return func(code, property string) (string, error) {
 		if err, ok := failures[code+"/"+property]; ok {
 			return "", err
 		}
 		product, ok := values[code]
 		if !ok {
-			return "", errorUnknownProduct
+			return "", oasetup.ErrorUnknownProduct
 		}
 		value, ok := product[property]
 		if !ok {
-			return "", errorUnknownProperty
+			return "", oasetup.ErrorUnknownProperty
 		}
 		return value, nil
 	}
 }
 
 func TestRelatedProductCodes(t *testing.T) {
-	codes, err := relatedProductCodes(strings.ToLower(codeA) + ";" + codeB + ";" + codeA)
+	codes, err := oasetup.RelatedProductCodes(strings.ToLower(codeA) + ";" + codeB + ";" + codeA)
 	if err != nil || len(codes) != 2 || codes[0] != codeA || codes[1] != codeB {
 		t.Fatalf("codes=%v err=%v", codes, err)
 	}
 	for _, bad := range []string{"", ";", codeA + ";", "[WIX_UPGRADE_DETECTED]", strings.Trim(codeA, "{}"), codeA + " ;" + codeB, `"` + codeA + `"`} {
-		if _, err := relatedProductCodes(bad); err == nil {
+		if _, err := oasetup.RelatedProductCodes(bad); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
@@ -159,29 +160,29 @@ func TestRelatedProductsReadRegistration(t *testing.T) {
 		codeA: {"VersionString": "0.1.5", "InstallLocation": `D:\Tools\OpenAbstractions\`},
 		codeB: {"VersionString": "0.1.6"},
 	}
-	products, err := relatedProducts(codeA+";"+codeB, fakeProductInfo(values, nil))
+	products, err := oasetup.RelatedProducts(codeA+";"+codeB, fakeProductInfo(values, nil))
 	if err != nil || len(products) != 2 {
 		t.Fatalf("products=%v err=%v", products, err)
 	}
-	if products[0].location != `D:\Tools\OpenAbstractions\` || products[0].version != "0.1.5" || products[1].location != "" {
+	if products[0].Location != `D:\Tools\OpenAbstractions\` || products[0].Version != "0.1.5" || products[1].Location != "" {
 		t.Fatalf("products=%+v", products)
 	}
-	if _, err := relatedProducts("{00000000-0000-0000-0000-000000000001}", fakeProductInfo(values, nil)); err == nil || !strings.Contains(err.Error(), "not installed for this account") {
+	if _, err := oasetup.RelatedProducts("{00000000-0000-0000-0000-000000000001}", fakeProductInfo(values, nil)); err == nil || !strings.Contains(err.Error(), "not installed for this account") {
 		t.Fatalf("unregistered related product accepted: %v", err)
 	}
 	denied := map[string]error{codeA + "/InstallLocation": syscall.Errno(5)}
-	if _, err := relatedProducts(codeA, fakeProductInfo(values, denied)); err == nil || !errors.Is(err, syscall.Errno(5)) {
+	if _, err := oasetup.RelatedProducts(codeA, fakeProductInfo(values, denied)); err == nil || !errors.Is(err, syscall.Errno(5)) {
 		t.Fatalf("registration read failure hidden: %v", err)
 	}
 }
 
 func TestUpgradeFoldersIncludeRecordedLocations(t *testing.T) {
-	related := []relatedProduct{
-		{code: codeA, version: "0.1.5", location: `D:\Tools\OpenAbstractions\`},
-		{code: codeB, version: "0.1.6", location: testFolder + `\`},
-		{code: "{00000000-0000-0000-0000-000000000002}", version: "0.1.4"},
+	related := []oasetup.RelatedProduct{
+		{Code: codeA, Version: "0.1.5", Location: `D:\Tools\OpenAbstractions\`},
+		{Code: codeB, Version: "0.1.6", Location: testFolder + `\`},
+		{Code: "{00000000-0000-0000-0000-000000000002}", Version: "0.1.4"},
 	}
-	folders, notes, err := upgradeFolders(testFolder+`\.`, related)
+	folders, notes, err := oasetup.UpgradeFolders(testFolder+`\.`, related)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,10 +192,10 @@ func TestUpgradeFoldersIncludeRecordedLocations(t *testing.T) {
 	if len(notes) != 1 || !strings.Contains(notes[0], "records no install location") {
 		t.Fatalf("notes=%v", notes)
 	}
-	if _, _, err := upgradeFolders(testFolder, []relatedProduct{{code: codeA, location: `relative\folder`}}); err == nil {
+	if _, _, err := oasetup.UpgradeFolders(testFolder, []oasetup.RelatedProduct{{Code: codeA, Location: `relative\folder`}}); err == nil {
 		t.Fatal("relative recorded location accepted")
 	}
-	if _, _, err := upgradeFolders(testFolder, []relatedProduct{{code: codeA, location: `D:\`}}); err == nil {
+	if _, _, err := oasetup.UpgradeFolders(testFolder, []oasetup.RelatedProduct{{Code: codeA, Location: `D:\`}}); err == nil {
 		t.Fatal("volume root recorded location accepted")
 	}
 }
@@ -202,8 +203,8 @@ func TestUpgradeFoldersIncludeRecordedLocations(t *testing.T) {
 // The binding reaches msi.dll and reports an unregistered product without
 // changing anything.
 func TestMsiProductInfoReportsUnknownProduct(t *testing.T) {
-	_, err := msiProductInfo("{00000000-0000-0000-0000-00000000F00D}", "VersionString")
-	if !errors.Is(err, errorUnknownProduct) {
+	_, err := oasetup.MsiProductInfo("{00000000-0000-0000-0000-00000000F00D}", "VersionString")
+	if !errors.Is(err, oasetup.ErrorUnknownProduct) {
 		t.Fatalf("err=%v, want ERROR_UNKNOWN_PRODUCT", err)
 	}
 }

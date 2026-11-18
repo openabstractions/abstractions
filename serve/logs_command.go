@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"time"
@@ -18,6 +19,7 @@ import (
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	logging "github.com/openabstractions/abstraction-logging/go"
@@ -30,7 +32,7 @@ const logsUsage = `Usage: openabstractions logs [options]
        openabstractions logs follow --requests [options]
        openabstractions logs package [--app NAME] [options]
 
-Read the unified log view: the OA records you may read and this computer's
+Read the unified log view: the OA records you may read and this PC's
 system logs, merged by time, newest first, for the last hour. NAME is a
 registered application name; --app reads that application's records. The
 logging service decides every row under its own permission: application-log
@@ -90,7 +92,7 @@ func logsCommand(args []string, output, diagnostics io.Writer) error {
 	if len(args) > 0 && args[0] == "package" {
 		return logsPackageCommand(args[1:], output, diagnostics)
 	}
-	if len(args) == 0 || containsHelp(args) {
+	if len(args) == 0 || oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, logsUsage)
 		return err
 	}
@@ -159,7 +161,15 @@ func logsCommand(args []string, output, diagnostics io.Writer) error {
 		program, err = appservice.RegisteredApplicationProgram(ctx, applicationsObserver{directory}, app)
 		cancel()
 		if err != nil {
-			return err
+			// A provider's name, such as an engine package's, reads the
+			// records of the program its declaration starts.
+			ctx, cancel = w.call()
+			declared, ok := declaredProviderProgram(ctx, machine, app)
+			cancel()
+			if !ok {
+				return err
+			}
+			program = declared
 		}
 	}
 	selection, err := logsViewSelection(program, sources, level, text, since, until, time.Now())
@@ -186,7 +196,7 @@ func logsCommand(args []string, output, diagnostics io.Writer) error {
 	if !runtimeLogTarget(program) {
 		return read()
 	}
-	permission := func(ctx context.Context) (logsPermission, error) {
+	permission := func(ctx context.Context) (*askswire.PermissionApplicationClient, error) {
 		return machine.ResolveAsksPermission(ctx, client.Requirements{Scope: client.ScopeLocal})
 	}
 	return logsWithConsent(w.ctx, read, permission, program, diagnostics)
@@ -206,17 +216,11 @@ func runtimeLogTarget(program string) bool {
 	return err == nil && identity.SameSubjectProgram(program, self)
 }
 
-// logsPermission is the permission@1 client the command asks through.
-type logsPermission interface {
-	RequestContext(context.Context, askswire.PermissionIntent) (askswire.PermissionObservation, error)
-	ObserveContext(context.Context, string, int64) (askswire.PermissionObservation, error)
-}
-
 // logsWithConsent reads once. When the logging service refuses the read
 // under rights, it asks the person for an application-log@1 rule on program
 // through abstraction.asks/permission@1, says the outcome, and reads once
 // more when the person allows it. A typed block stays a refusal.
-func logsWithConsent(ctx context.Context, read func() error, permission func(context.Context) (logsPermission, error), program string, diagnostics io.Writer) error {
+func logsWithConsent(ctx context.Context, read func() error, permission func(context.Context) (*askswire.PermissionApplicationClient, error), program string, diagnostics io.Writer) error {
 	err := read()
 	if !errors.Is(err, errLogsNotPermitted) {
 		return err
@@ -237,13 +241,14 @@ func logsWithConsent(ctx context.Context, read func() error, permission func(con
 		Selector:   rightswire.ResourceSelector{Kind: rightswire.ResourceSelectorKindOne, Target: wire.EncodeApplicationLogResource(&wire.ApplicationLogResource{Program: identity.NormalizeSubjectProgram(program)})}}
 	intent := askswire.PermissionIntent{RequestKey: "logs-runtime:" + hex.EncodeToString(key[:]), Selection: &selection, Purpose: "Read the OpenAbstractions runtime's log"}
 	fmt.Fprintln(diagnostics, "Asking you to allow this command to read the OpenAbstractions runtime's log.")
-	out, aerr := asks.RequestContext(ctx, intent)
+	noteNoQuestionWindow(diagnostics)
+	out, aerr := asks.WithContext(ctx).Request(intent)
 	// Observe waits in the service; an Allow reads permitted once its rule
 	// stands. The loop ends with the person's answer or the caller's budget,
 	// and pauses between replies a service returns at once.
 	for aerr == nil && (out.Outcome == askswire.PermissionOutcomePending || out.Outcome == askswire.PermissionOutcomeAnswered && out.Answer != nil && out.Answer.Option == "allow") {
 		asked := time.Now()
-		out, aerr = asks.ObserveContext(ctx, intent.RequestKey, 25000)
+		out, aerr = asks.WithContext(ctx).Observe(intent.RequestKey, 25000)
 		if pause := 250*time.Millisecond - time.Since(asked); aerr == nil && pause > 0 {
 			select {
 			case <-ctx.Done():
@@ -379,7 +384,7 @@ func logsRefusal(outcome wire.HistoryPageOutcome, output io.Writer) error {
 	if _, err := fmt.Fprintln(output, message); err != nil {
 		return err
 	}
-	return &exitError{exitRefusedCall, refusal}
+	return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: refusal}
 }
 
 func printLogRecords(records []wire.Record, filter logview.RecordFilter, output io.Writer, asJSON bool) error {
@@ -500,4 +505,28 @@ func readLogs(ctx context.Context, reader logsHistory, observer logsObserver, ta
 			return nil
 		}
 	}
+}
+
+// declaredProviderProgram is the program of the provider declared under
+// name in the runtime's registry, when exactly one declaration has it.
+func declaredProviderProgram(ctx context.Context, machine *client.Machine, name string) (string, bool) {
+	registry, err := machine.ResolveRegistry(ctx, client.Requirements{})
+	if err != nil {
+		return "", false
+	}
+	list, err := registry.WithContext(ctx).Declarations()
+	if err != nil || list.Outcome != fwire.DeclarationListOutcomePage {
+		return "", false
+	}
+	program := ""
+	for _, state := range list.Declarations {
+		if state.Declaration.Name != name {
+			continue
+		}
+		if program != "" || !identity.ValidSubjectProgram(state.Declaration.Program) {
+			return "", false
+		}
+		program = state.Declaration.Program
+	}
+	return program, program != ""
 }

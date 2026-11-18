@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -74,10 +75,7 @@ func registry3LegacyFixture(t *testing.T) (*runtimeProviders, *applicationDirect
 // copy in a folder root alone can change, elsewhere the binary itself.
 func registrableSelf(t *testing.T) string {
 	t.Helper()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	if runtime.GOOS != "linux" {
 		return program
 	}
@@ -103,7 +101,7 @@ func registry3KeptLegacyFixtureImage(t *testing.T, d *applicationDirectory, prog
 		t.Fatal(err)
 	}
 	defer held.Close()
-	pinned, err := registryHeldImageSHA256(ctx, held)
+	pinned, err := oasetup.RegistryHeldImageSHA256(ctx, held)
 	if err != nil || applicationV3HeldKey(held) != source.FileKey {
 		t.Fatal("legacy fixture never proved its original bytes", err)
 	}
@@ -208,7 +206,7 @@ func TestRegistryV3InstalledChangedImageListsReviewUnlessOff(t *testing.T) {
 				wantWhy, wantInternal, wantIntent, wantRevision = registrationDisabledReason, registrationDisabledReason, registration.StateDisabled, off.Revision
 			}
 			v1, _, err := p.list()
-			if err != nil || len(v1) != 1 || v1[0].Why != wantWhy || v1[0].Readiness != wire.DeclarationReadinessDisabled || v1[0].DeclaredBy != declaredByInstallation {
+			if err != nil || len(v1) != 1 || v1[0].Why != wantWhy || v1[0].Readiness != wire.DeclarationReadinessDisabled || v1[0].DeclaredBy != oasetup.DeclaredByInstallation {
 				t.Fatalf("Registry@1: %+v, %v, want disabled/%s", v1, err, wantWhy)
 			}
 			v2, _, err := p.listV2(t.Context())
@@ -312,6 +310,20 @@ func TestRegistryV3LegacyPendingSiblingNeverBorrowsEnabledIntent(t *testing.T) {
 			t.Fatal("refused enable changed old1/2 bytes")
 		}
 	}
+}
+
+// registry3Programs are the programs of every registration in d.
+func registry3Programs(t *testing.T, d *applicationDirectory) []string {
+	t.Helper()
+	rows, _, _, _, _, err := d.programRegistrations(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.Spec.Program)
+	}
+	return out
 }
 
 func registry3LegacyFile(name, program string) providerFile {

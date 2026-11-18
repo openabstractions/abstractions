@@ -64,9 +64,17 @@ const WakeBlockedWakeFailed
 const WakeBlockedWakeUnsupported
 const WakeBlockedAppClosed
 const WakeBlockedHopLimit
+const WakeBlockedWorkNotAllowed
 func WakeBlockedValues() []WakeBlocked
 func (WakeBlocked) IsKnown() bool
 func (WakeBlocked) Known() bool
+type ChatActivity string
+const ChatActivityIdle
+const ChatActivityBusy
+const ChatActivityWaitingForPerson
+func ChatActivityValues() []ChatActivity
+func (ChatActivity) IsKnown() bool
+func (ChatActivity) Known() bool
 type DeliveryObservationOutcome uint32
 const DeliveryObservationOutcomeObserved
 const DeliveryObservationOutcomeUnknown
@@ -321,6 +329,10 @@ type OriginClaim struct
 type RemoteOrigin struct
   PeerKey string
   Claim OriginClaim
+type ServiceEvent struct
+  Service string
+  Subject string
+  State string
 type MessageRef struct
   OwnerPeerKey string
   MessageID string
@@ -364,6 +376,7 @@ type SendResult struct
   ChatTitle string
   LoopReplies int64
   WakeBlocked *WakeBlocked
+  ReceiverActivity *ChatActivity
 type PrepareRequest struct
   Receiver string
   Body string
@@ -429,9 +442,14 @@ type Inbox struct
   Hints []string
   LastExchangedUnixMs int64
   WakeBlocked *WakeBlocked
+  Activity *ChatActivity
 type AgentApplication struct
   Program string
   Title string
+type AgentApplications struct
+  Outcome Outcome
+  AgentApplications []AgentApplication
+  Reason string
 type ProgramChats struct
   Program string
   Chats int32
@@ -484,6 +502,7 @@ type Header struct
   Delivery *Delivery
   Undelivered *UndeliveredReason
   Count *int64
+  Event *ServiceEvent
 type Message struct
   Header Header
   IdempotencyKey string
@@ -625,6 +644,9 @@ type Messages interface
   RequestFullTools(instance, sourceContext string, request FullToolsRequest) (FullToolsResult, error)
   TurnWake(instance, sourceContext, wake string) (TurnWakeResult, error)
   PersonTurn(instance, sourceContext string) (TurnWakeResult, error)
+  TurnActivity(instance, sourceContext string, activity ChatActivity) (TurnWakeResult, error)
+  InterruptTurn(instance, sourceContext, messageID string) (StopResult, error)
+  AgentApplicationsList() (AgentApplications, error)
 type MessagesTransport interface
   FrameExchanger
 type MessagesClient struct
@@ -663,6 +685,9 @@ func (MessagesClient) RequestFullTools(instance, sourceContext string, request F
 func (MessagesClient) TurnWake(instance, sourceContext, wake string) (result TurnWakeResult, err error)
 func (MessagesClient) TurnWakeWithBlocked(instance, sourceContext, wake string, blocked *WakeBlocked) (result TurnWakeResult, err error)
 func (MessagesClient) PersonTurn(instance, sourceContext string) (result TurnWakeResult, err error)
+func (MessagesClient) TurnActivity(instance, sourceContext string, activity ChatActivity) (result TurnWakeResult, err error)
+func (MessagesClient) InterruptTurn(instance, sourceContext, messageID string) (result StopResult, err error)
+func (MessagesClient) AgentApplicationsList() (result AgentApplications, err error)
 func (MessagesDispatcher) DescribeService() (contract string, ready bool, why string)
 func (MessagesDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (MessagesDispatcher) ServiceContract() string
@@ -710,6 +735,10 @@ func DecodeRemoteOriginAt(in []byte, depth, limit int) (*RemoteOrigin, int, erro
 func EncodeRemoteOriginAt(v *RemoteOrigin, depth int) []byte
 func EncodeRemoteOrigin(v *RemoteOrigin) []byte
 func DecodeRemoteOrigin(in []byte) (*RemoteOrigin, error)
+func DecodeServiceEventAt(in []byte, depth, limit int) (*ServiceEvent, int, error)
+func EncodeServiceEventAt(v *ServiceEvent, depth int) []byte
+func EncodeServiceEvent(v *ServiceEvent) []byte
+func DecodeServiceEvent(in []byte) (*ServiceEvent, error)
 func DecodeMessageRefAt(in []byte, depth, limit int) (*MessageRef, int, error)
 func EncodeMessageRefAt(v *MessageRef, depth int) []byte
 func EncodeMessageRef(v *MessageRef) []byte
@@ -778,6 +807,10 @@ func DecodeAgentApplicationAt(in []byte, depth, limit int) (*AgentApplication, i
 func EncodeAgentApplicationAt(v *AgentApplication, depth int) []byte
 func EncodeAgentApplication(v *AgentApplication) []byte
 func DecodeAgentApplication(in []byte) (*AgentApplication, error)
+func DecodeAgentApplicationsAt(in []byte, depth, limit int) (*AgentApplications, int, error)
+func EncodeAgentApplicationsAt(v *AgentApplications, depth int) []byte
+func EncodeAgentApplications(v *AgentApplications) []byte
+func DecodeAgentApplications(in []byte) (*AgentApplications, error)
 func DecodeProgramChatsAt(in []byte, depth, limit int) (*ProgramChats, int, error)
 func EncodeProgramChatsAt(v *ProgramChats, depth int) []byte
 func EncodeProgramChats(v *ProgramChats) []byte

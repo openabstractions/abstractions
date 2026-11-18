@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -619,7 +620,7 @@ func TestRealInputIgnoresProgrammaticAnswers(t *testing.T) {
 			if option, answered := open.outcome(t); answered {
 				t.Fatalf("the guarded prompt answered %q", option)
 			}
-			want := "native question: ignored an answer to a rights.first_use prompt; it came from " + attack.source
+			want := "ignored an answer to a {kind} prompt; it came from {source} component=\"native question\" kind=rights.first_use source=" + strconv.Quote(attack.source)
 			if got := strings.Count(logged.String(), want); got != 1 {
 				t.Fatalf("log %q: want one %q", logged.String(), want)
 			}

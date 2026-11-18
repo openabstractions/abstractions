@@ -1,0 +1,55 @@
+pub mod ffi
+  pub const STATUS_OK: i32
+  pub const STATUS_EMPTY: i32
+  pub const STATUS_BUFFER: i32
+  pub const STATUS_INVALID: i32
+  pub const STATUS_CLOSED: i32
+  pub const STATUS_INTERNAL: i32
+  pub const STATUS_NOT_FOUND: i32
+  pub const STATUS_BUSY: i32
+  pub const EVENT_KIND_REPLY: i32
+  pub const EVENT_KIND_COMMAND: i32
+  pub const EVENT_KIND_REVEAL: i32
+  pub const EVENT_KIND_UNDO: i32
+  pub const EVENT_KIND_UPDATED: i32
+  pub const EVENT_KIND_CONTEXTS: i32
+  pub const EVENT_KIND_TOOLS: i32
+  pub const EVENT_KIND_RELEASE: i32
+  pub const EVENT_KIND_ACTIVATE: i32
+  pub const EVENT_KIND_PROPOSALS: i32
+  pub const EVENT_KIND_READ: i32
+  pub const EVENT_KIND_CONTEXT_RETIRED: i32
+  pub const EVENT_KIND_FAULT: i32
+pub enum AppModelError
+  Fault
+pub type Result<T>
+pub fn text(json: &str, name: &str) -> Option<String>
+pub struct Answer
+  outcome: String
+  reason: String
+  summary: String
+  effects: String
+  detail: String
+pub struct Call
+  handle: u64
+  arguments: String
+  pub fn close(&self) -> Result<()>
+  pub fn by_person(&self) -> Result<bool>
+pub struct Context
+  name: String
+  handle: u64
+pub struct Registry
+  pub fn abi_version() -> u32
+  pub fn new(instance: &str, extensions: &[&str]) -> Result<Registry>
+  pub fn kind(&mut self, name: &str, schema: &str) -> Result<()>
+  pub fn command(
+  pub fn context(&mut self, name: &str, read: impl Fn() -> (String, String) + 'static) -> Result<Context>
+  pub fn context_ref(&self, context: &Context) -> Result<String>
+  pub fn revision(&self, context: &Context) -> Result<String>
+  pub fn invocation(&self, context: &Context, arguments: &str, key: &str) -> Result<String>
+  pub fn close_context(&mut self, context: Context) -> Result<()>
+  pub fn describe(&mut self) -> Result<String>
+  pub fn call(&mut self, command: &str, invocation: &str) -> Result<String>
+  pub fn close(&mut self) -> Result<()>
+  pub fn is_closed(&self) -> bool
+  pub fn dispose(mut self) -> Result<()>

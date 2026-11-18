@@ -157,10 +157,7 @@ func crashRecordOf(t *testing.T, sink *logstore.FileSink, image string, level lo
 
 func selfCrashLog(t *testing.T) (string, *logstore.FileSink, logstore.Sink) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	sink := crashTestStore(t)
 	emitter, err := programLogEmitter(self)
 	if err != nil {
@@ -203,7 +200,7 @@ func TestRuntimeCrashOutputReachesTheNextRunsLog(t *testing.T) {
 			l.close()
 			_, sink, out := selfCrashLog(t)
 			deliverRuntimeCrashReport(out, r, func(err error) { t.Error(err) })
-			self, _ := os.Executable()
+			self := testProgram(t)
 			record, _ := crashRecordOf(t, sink, self, logstore.Level(logwire.CrashLevel))
 			a := record.Attrs
 			var coded interface{ ExitCode() int }
@@ -298,10 +295,7 @@ func TestRuntimeCrashReportKeepsALargeTracebackAndRemovesEarlierCrashFilesUnread
 // inherited handle the variable names, and is written under the provider's
 // program, which the runtime launched, at ERROR+4.
 func TestProviderCrashIsWrittenUnderTheProvider(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	sink := crashTestStore(t)
 	p := &runtimeProviders{dir: filepath.Join(t.TempDir(), "providers")}
 	p.useCrashRecords(providerCrashRecorder(sink, func(err error) { t.Error(err) }))
@@ -345,10 +339,7 @@ func (panickingReporter) Report(wire.Crash) (wire.CrashOutcome, error) { panic("
 // it to the runtime's own log as one ERROR record with the crash attributes;
 // other slog records stay host log lines (LOG-S18).
 func TestRuntimeDispatcherPanicIsAnErrorRecord(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	sink := crashTestStore(t)
 	emitter, err := programLogEmitter(self)
 	if err != nil {

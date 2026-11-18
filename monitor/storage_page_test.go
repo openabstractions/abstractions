@@ -18,7 +18,7 @@ import (
 // (STO-T3). Every group reads on arrival; the Device page no longer holds
 // storage.
 func TestStoragePageStatesEachGroupOnArrival(t *testing.T) {
-	if !strings.Contains(storagePage, `<h1 class="oa-pagehead-title">Storage</h1><p class="oa-caption">Space apps and models use on this device.</p>`) {
+	if !strings.Contains(storagePage, `<h1 class="oa-pagehead-title">Storage</h1><p class="oa-caption">Space apps and models use on this PC.</p>`) {
 		t.Fatal("the page head and its one caption")
 	}
 	for _, id := range []string{"storage-disk", "storage-apps", "storage-models", "storage-section"} {

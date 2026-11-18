@@ -14,7 +14,7 @@ import (
 )
 
 // The setup step's picture engine (Runner.StepPictureEngine) comes from
-// Setup's ranked engines and this computer, with no app's choice: PyTorch on
+// Setup's ranked engines and this PC, with no app's choice: PyTorch on
 // a Strix Halo card when its reviewed package is preparable and the core has
 // its adapter, the Lemonade engine on every other computer and while
 // PyTorch's package is still pending. It reads the registry only.
@@ -157,7 +157,7 @@ func TestStepEngineInstallsThroughTheRunner(t *testing.T) {
 	// A package plan other than the answered one is refused.
 	changed := offer
 	changed.PlanID = "another-plan"
-	changed.Packages = []AppID{SelectionEngine, TheNoise}
+	changed.Packages = []AppID{SelectionEngine, PyTorch}
 	if _, err := r.StepEngine(ctx, changed, read, add); err == nil {
 		t.Fatal("a changed engine plan was accepted")
 	}

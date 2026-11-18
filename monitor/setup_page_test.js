@@ -33,7 +33,7 @@ function server(options = {}) {
     if (path.startsWith('/setup/feature')) return {installed: true, available: true};
     if (path === '/setup/modelhost/coding') return {status: {plan: h.overview().coding_model, assets: []}};
     if (path === '/setup/modelhost/chat') return {available: true, feature: {installed: true}, engine: {staged: true}, pin: {}};
-    if (path === '/setup/plan') return h.planFor(body, ['pytorch-engine', 'thenoise-engine']);
+    if (path === '/setup/plan') return h.planFor(body, ['pytorch-engine', 'example-engine']);
     if (path === '/setup/install' && !body) return {...s.state, install: s.record || {}, model_engine: 'pytorch'};
     if (path === '/setup/install') { s.record = {plan_id: body.plan_id, model_plan_id: body.model_plan_id, picture_model_plan_ids: body.picture_model_plan_ids.filter(id => id !== body.model_plan_id), rules: [{action: 'a', resource: 'r'}]}; s.state = {...s.state, plan: {...s.state.plan, id: body.plan_id, selected: body.selected}}; return {...s.state, install: s.record, model_engine: 'pytorch'}; }
     if (path === '/setup/advance-next') return {...s.state, advanced: ''};
@@ -68,7 +68,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     await p.click();
     for (let i = 0; i < 5; i++) await h.settled();
     const install = p.posts('/setup/install').at(-1).body;
-    assert.deepStrictEqual(install, {selected: ['pytorch', 'thenoise'], coding_model_plan_id: '', picture_model_plan_ids: ['klein-compact', 'klein-full'], plan_id: 'plan-pytorch-thenoise', model_plan_id: 'klein-compact', confirm: true},
+    assert.deepStrictEqual(install, {selected: ['pytorch', 'example'], coding_model_plan_id: '', picture_model_plan_ids: ['klein-compact', 'klein-full'], plan_id: 'plan-pytorch-example', model_plan_id: 'klein-compact', confirm: true},
       'the click approves the summary: its plan and both models');
     const starts = p.posts('/setup/model/start').map(r => r.body.plan_id);
     assert.deepStrictEqual(starts, ['klein-compact', 'klein-full'], 'each ticked model is prepared, the recommended one first');
@@ -191,7 +191,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
       return orig(path, body);
     })(s.handle);
     const p = await h.page(s.handle);
-    await p.tick('thenoise', false);
+    await p.tick('example', false);
     await p.click();
     for (let i = 0; i < 3; i++) await h.settled();
     return {s, p};
@@ -204,7 +204,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
   // Ticks changed while a refused removal waits drop the old click.
   {
     const {s, p} = await busyRemove();
-    await p.tick('thenoise', true);
+    await p.tick('example', true);
     const {actions, ...rest} = s.state;
     s.state = rest;
     await p.runTimers();
@@ -244,13 +244,14 @@ const later = ms => new Date(Date.now() + ms).toISOString();
   // the person's Install on its ordinary summary, with the ticks kept.
   const earlier = (adds) => {
     const s = server();
-    const r18 = {id: 'plan-r18', selected: ['pytorch', 'thenoise'], components: h.catalog.components.filter(c => ['pytorch-engine', 'thenoise-engine'].includes(c.id))};
+    // gone-engine is a row whose package the catalogue no longer lists.
+    const r18 = {id: 'plan-r18', selected: ['pytorch'], components: h.catalog.components.filter(c => c.id === 'pytorch-engine')};
     s.state = {approved: false, current_catalog: false, catalog: h.catalog, plan: r18,
-      components: [h.installedRow('pytorch-engine'), {id: 'thenoise-engine', effect: {phase: 'requested'}}]};
+      components: [{id: 'pytorch-engine', effect: {phase: 'requested'}}, {id: 'gone-engine', effect: {phase: 'requested'}}]};
     s.record = {plan_id: 'plan-r18', model_plan_id: 'klein-compact', picture_model_plan_ids: [], rules: [], interrupted: 'update'};
     s.handle = (orig => (path, body) => {
       if (path === '/setup/recover') { s.state = {...s.state, components: s.state.components.map(c => c.id === body.component_id ? {...c, effect: {phase: 'failed'}} : c)}; return s.state; }
-      if (path === '/setup/plan') return h.planFor(body, ['pytorch-engine'], {components: [...r18.components, ...adds.map(id => ({id}))]});
+      if (path === '/setup/plan') return h.planFor(body, [], {components: [...r18.components, ...adds.map(id => ({id}))]});
       if (path === '/setup/install' && body) { const reply = orig(path, body); s.state = {...s.state, approved: true, current_catalog: true, components: s.state.components.map(c => ({...c, effect: {phase: 'installed'}}))}; return {...reply, ...s.state}; }
       return orig(path, body);
     })(s.handle);
@@ -261,17 +262,16 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     const p = await h.page(s.handle);
     for (let i = 0; i < 5; i++) await h.settled();
     for (const path of ['/setup/install', '/setup/recover', '/setup/model/start']) assert.strictEqual(p.posts(path).length, 0, 'opening the page posts nothing to ' + path);
-    assert.deepStrictEqual(p.summary(), {sentence: 'Finish installing FLUX.2 Klein 4B compact and TheNoise.', facts: '9.37 GB download · needs 12.5 GB · 400 GB free on C: · Downloaded model files are kept.', button: 'Install', disabled: false});
-    assert.strictEqual(p.parts('thenoise').box.checked, true, 'the earlier ticks arrive ticked');
-    assert.strictEqual(p.parts('thenoise').line, 'Stopped');
+    assert.deepStrictEqual(p.summary(), {sentence: 'Finish installing FLUX.2 Klein 4B compact and Diffusers.', facts: '9.47 GB download · needs 12.7 GB · 400 GB free on C: · Downloaded model files are kept.', button: 'Install', disabled: false});
+    assert.strictEqual(p.parts('pytorch').box.checked, true, 'the earlier ticks arrive ticked');
+    assert.strictEqual(p.parts('pytorch').line, 'Stopped');
     assert.strictEqual(p.parts('model:klein-compact').line, 'Stopped');
     await p.click();
     for (let i = 0; i < 5; i++) await h.settled();
-    // Setup keeps TheNoise's earlier files and never recovers its row (a5bf6dda3d).
-    assert.deepStrictEqual(p.posts('/setup/recover').map(r => r.body.component_id), [], 'the earlier TheNoise row is kept, not recovered');
+    assert.deepStrictEqual(p.posts('/setup/recover').map(r => r.body.component_id), ['pytorch-engine'], 'the earlier row is recovered; a row the catalogue does not list is left alone');
     const install = p.posts('/setup/install').map(r => r.body);
     assert.strictEqual(install.length, 1, 'a covered plan installs with the one press');
-    assert.deepStrictEqual([install[0].plan_id, install[0].model_plan_id, install[0].selected], ['plan-pytorch-thenoise', 'klein-compact', ['pytorch', 'thenoise']]);
+    assert.deepStrictEqual([install[0].plan_id, install[0].model_plan_id, install[0].selected], ['plan-pytorch', 'klein-compact', ['pytorch']]);
     assert.strictEqual(p.summary().sentence, 'Changes applied.');
   }
   {
@@ -283,7 +283,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     assert.strictEqual(p.posts('/setup/install').length, 0, 'a plan with a package the earlier approval lacks waits for the person');
     assert.strictEqual(p.summary().button, 'Install');
     assert.match(p.summary().sentence, /^Adds /, p.summary().sentence);
-    assert.strictEqual(p.parts('thenoise').box.checked, true, 'the ticks are kept');
+    assert.strictEqual(p.parts('pytorch').box.checked, true, 'the ticks are kept');
     assert.strictEqual(p.parts('model:klein-compact').box.checked, true, 'the model tick is kept');
     await p.click();
     for (let i = 0; i < 5; i++) await h.settled();
@@ -304,7 +304,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     })(s.handle);
     const p = await h.page(s.handle);
     for (let i = 0; i < 5; i++) await h.settled();
-    assert.strictEqual(p.summary().sentence, 'Finish installing FLUX.2 Klein 4B compact and TheNoise.');
+    assert.strictEqual(p.summary().sentence, 'Finish installing FLUX.2 Klein 4B compact and Diffusers.');
     await p.click();
     for (let i = 0; i < 5; i++) await h.settled();
     assert.strictEqual(p.posts('/setup/install').length, 1, 'one click starts the new pin the banner showed');
@@ -324,7 +324,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     for (let i = 0; i < 5; i++) await h.settled();
     assert.strictEqual(p.posts('/setup/install').length, 0, 'a pin that changed after the banner waits for the person');
     assert.match(p.summary().sentence, /^Adds /, p.summary().sentence);
-    assert.strictEqual(p.parts('thenoise').box.checked, true, 'the ticks are kept');
+    assert.strictEqual(p.parts('pytorch').box.checked, true, 'the ticks are kept');
   }
 
   // A step still waiting continues on its timer; Cancel records the cancel
@@ -624,7 +624,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
   // Install on a stopped install counts only what the saved install approved: a model ticked by
   // the page (Qwen3.6 35B for an OpenCode without one) is not part of it.
   {
-    const s = server({overview: {coding_model: {...h.overview().coding_model, installed: false}, desktop_integration: {app: 'opencode', coding: true, installed: true}}});
+    const s = server({overview: {coding_model: {...h.overview().coding_model, installed: false}, coding_needed_by: ['OpenCode']}});
     s.record = {plan_id: 'plan-owner', model_plan_id: 'klein-compact', picture_model_plan_ids: [], rules: [{action: 'a', resource: 'r'}]};
     s.handle = (orig => (path, body) => path === '/setup/model/advance' ? {engine: 'pytorch', plan: {id: 'klein-compact'}, choice_status: {}, status: {approved: true, assets: [{id: 'main', phase: 'requested', transfer: {state: 'running', done: 1e9, total: 8.27 * GB}}]}} : orig(path, body))(s.handle);
     const p = await h.page(s.handle);
@@ -643,17 +643,17 @@ const later = ms => new Date(Date.now() + ms).toISOString();
     const s = server();
     s.state = h.freshState();
     s.handle = (orig => (path, body) => {
-      if (path === '/setup/overview') return h.overview({desktop_integration: {app: 'opencode', coding: true, installed: true}});
+      if (path === '/setup/overview') return h.overview({coding_needed_by: ['OpenCode']});
       if (path === '/setup/plan') return h.planFor(body, []);
       if (path === '/setup/modelhost/coding') return body ? new Error('reserve: denied') : {status: {plan: h.overview().coding_model, approved: false, assets: []}};
       if (path === '/setup/install' && body) { s.record = {plan_id: body.plan_id, coding_model_plan_id: body.coding_model_plan_id, rules: []}; return {...s.state, approved: true, plan: {id: body.plan_id, selected: body.selected}, install: s.record}; }
       return orig(path, body);
     })(s.handle);
     const p = await h.page(s.handle);
-    await p.tick('thenoise');
+    await p.tick('example');
     await p.click();
     for (let i = 0; i < 5; i++) await h.settled();
-    assert.match(p.summary().sentence, /^Qwen3\.6 35B did not install; TheNoise was not installed either\.$/, p.summary().sentence);
+    assert.match(p.summary().sentence, /^Qwen3\.6 35B did not install; Example was not installed either\.$/, p.summary().sentence);
     assert.strictEqual(p.parts('coding').line, 'The download stopped.');
   }
 
@@ -687,7 +687,7 @@ const later = ms => new Date(Date.now() + ms).toISOString();
   // details only when their values are known.
   {
     const coding={id:'coding-unknown',title:'Coding model',download_bytes:0};
-    const s=server({overview:{desktop_integration:null,coding_model:coding}});
+    const s=server({overview:{coding_needed_by:[],coding_model:coding}});
     const p=await h.page(s.handle);
     assert.strictEqual(p.get('setup-choices').hidden,true);
     assert.deepStrictEqual(p.rowIDs('setup-app-rows'),[]);
@@ -703,10 +703,10 @@ const later = ms => new Date(Date.now() + ms).toISOString();
   // A clearable, turned-off package can be selected for removal. Turn on
   // always uses the observed registration and disappears if it is unavailable.
   {
-    const target = {name:'thenoise-image', revision:'providers-v2:review-off'};
-    const engine = {...h.engines().find(e => e.id === 'thenoise'), adapter:{installed:true},
+    const target = {name:'example-image', revision:'providers-v2:review-off'};
+    const engine = {...h.engines().find(e => e.id === 'example'), adapter:{installed:true},
       readiness_state:'turned_off', readiness_reason:'Turned off', turn_on:target};
-    const s = server({overview:{engines:[...h.engines().filter(e => e.id !== 'thenoise'), engine]}});
+    const s = server({overview:{engines:[...h.engines().filter(e => e.id !== 'example'), engine]}});
     let turnOn, refuse = true;
     s.handle = (orig => (path, body) => {
       if (path === '/registry/providers') {
@@ -718,36 +718,36 @@ const later = ms => new Date(Date.now() + ms).toISOString();
       return orig(path, body);
     })(s.handle);
     const p = await h.page(s.handle);
-    const summary = p.row('thenoise').children[0];
-    const button = summary.children.find(n => n.id === 'setup-turn-on-thenoise');
+    const summary = p.row('example').children[0];
+    const button = summary.children.find(n => n.id === 'setup-turn-on-example');
     assert.strictEqual(button.textContent, 'Turn on');
     assert.strictEqual(button.hidden, false);
     assert.strictEqual(summary.children[0].disabled, false, 'the installed package checkbox can be cleared');
-    await p.tick('thenoise', false);
-    assert.strictEqual(p.parts('thenoise').line, 'Turned off · Will be removed');
+    await p.tick('example', false);
+    assert.strictEqual(p.parts('example').line, 'Turned off · Will be removed');
     assert.strictEqual(button.disabled, true);
-    assert.strictEqual(p.summary().sentence, 'Removes TheNoise.');
-    await p.tick('thenoise', true);
+    assert.strictEqual(p.summary().sentence, 'Removes Example.');
+    await p.tick('example', true);
     await press(button);
-    assert.strictEqual(p.parts('thenoise').line, 'Turned off · This engine needs a registration and your approval before it can be turned on.');
-    assert(h.allText(p.parts('thenoise').body).includes('Error: registration_review'));
+    assert.strictEqual(p.parts('example').line, 'Turned off · This engine needs a registration and your approval before it can be turned on.');
+    assert(h.allText(p.parts('example').body).includes('Error: registration_review'));
     refuse = false;
     await press(button);
     assert.deepStrictEqual(turnOn, {edit:'turn_on', name:target.name, revision:target.revision});
     assert.strictEqual(button.hidden, true);
-    assert.strictEqual(p.parts('thenoise').line, "Turned off · Catalog couldn't confirm a registration to turn on.");
+    assert.strictEqual(p.parts('example').line, "Turned off · Catalog couldn't confirm a registration to turn on.");
 
     delete engine.can_remove;
     await p.context.setupReload();
     assert.strictEqual(summary.children[0].disabled, true, 'remove requires the owning Setup capability');
-    assert(h.facts(p.parts('thenoise').body).includes('Remove: Catalog cannot remove this installation.'));
+    assert(h.facts(p.parts('example').body).includes('Remove: Catalog cannot remove this installation.'));
   }
 
   // The coding row keeps the model's name when known and the recommendation caption.
   for (const [coding_model, title] of [[{}, 'Coding model'], [{title:'Qwen3.6 35B'}, 'Qwen3.6 35B']]) {
     const p = await h.page(server({overview:{coding_model}}).handle);
     assert.strictEqual(p.parts('coding').title, title);
-    assert.strictEqual(p.parts('coding').caption, 'Recommended for this computer');
+    assert.strictEqual(p.parts('coding').caption, 'Recommended for this PC');
   }
 
   // The pinned ZIP recovery stays on the package row. A verifiable package

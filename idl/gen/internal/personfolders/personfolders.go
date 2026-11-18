@@ -1,10 +1,10 @@
 // Package personfolders keeps a test binary away from the person's own
 // per-user folders. Only tests import it.
 //
-// Every Go module of this repository whose tests can reach a per-user folder
-// keeps an identical copy of this file at internal/personfolders; the source
-// is monitor/internal/personfolders/personfolders.go. A module publishes on
-// its own, so it cannot import another module's copy. scripts/user_folders.py
+// Every module that requires abstraction-identity imports it as
+// github.com/openabstractions/abstraction-identity/testisolation/personfolders.
+// A module below abstraction-identity keeps an identical copy at
+// internal/personfolders; this file is the source. scripts/user_folders.py
 // --check refuses a copy that differs from the source and a test package that
 // can reach a per-user folder without a TestMain that calls Main.
 package personfolders
@@ -44,18 +44,25 @@ func under(person string) map[string]string {
 }
 
 // folders are the folders under a stand-in person that a real account has
-// before any program runs, on every platform. A Windows known folder that
-// does not exist does not resolve.
-var folders = []string{
-	filepath.Join("AppData", "Roaming"),
-	filepath.Join("AppData", "Local"),
-	".config", ".cache",
-	filepath.Join(".local", "share"),
-	filepath.Join(".local", "state"),
+// before any program runs, on every platform: the folders under names, and
+// the macOS and known folders. A Windows known folder that does not exist
+// does not resolve.
+func folders() []string {
+	var all []string
+	for _, folder := range under("") {
+		if folder != "" {
+			all = append(all, folder)
+		}
+	}
+	return append(all, homeFolders...)
+}
+
+// homeFolders are the folders a home holds that no variable names.
+var homeFolders = []string{
 	filepath.Join("Library", "Application Support"),
 	filepath.Join("Library", "Caches"),
 	filepath.Join("Library", "Preferences"),
-	"Desktop", "Documents", "Downloads", "Pictures",
+	"Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos",
 }
 
 // Under moves the per-user folders inside person for one test: it creates
@@ -72,9 +79,20 @@ func Under(person string, setenv func(name, value string)) error {
 	return nil
 }
 
+// namesHome reports whether the environment names a home: one of the
+// variables under sets to the person itself is set.
+func namesHome() bool {
+	for name, folder := range under("") {
+		if folder == "" && os.Getenv(name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // makeFolders creates folders under person.
 func makeFolders(person string) error {
-	for _, folder := range folders {
+	for _, folder := range folders() {
 		if err := os.MkdirAll(filepath.Join(person, folder), 0o700); err != nil {
 			return err
 		}
@@ -115,7 +133,7 @@ var made string
 // Enter moves this process's per-user folders into a fresh temporary folder
 // and returns it; Leave removes it. Main calls both. A TestMain that needs
 // the stand-in's folder calls them itself. Enter runs before any test looks
-// a folder up: Windows keeps a process's first known-folder answer.
+// a folder up and settles every known folder in the stand-in.
 //
 // A process that inherited a stand-in (marker) keeps it, and one whose
 // environment names no home at all (neither HOME nor USERPROFILE) keeps the
@@ -123,9 +141,10 @@ var made string
 // reduced environment on purpose, and it may run where it cannot write.
 func Enter() (string, error) {
 	if inherited := os.Getenv(marker); inherited != "" {
+		settleKnownFolders()
 		return inherited, nil
 	}
-	if os.Getenv("HOME") == "" && os.Getenv("USERPROFILE") == "" {
+	if !namesHome() {
 		return "", nil
 	}
 	if err := keepToolchain(); err != nil {
@@ -150,7 +169,20 @@ func Enter() (string, error) {
 		}
 	}
 	made = person
+	settleKnownFolders()
 	return person, nil
+}
+
+// settleKnownFolders looks every known folder under the profile up once,
+// inside the stand-in. Windows keeps a process's first answer for each known
+// folder, and a first lookup inside one test's short-lived profile would
+// otherwise point every later test at a folder that is gone. A failed
+// lookup is reported and the tests run on.
+func settleKnownFolders() {
+	if err := lookUpKnownFolders(); err != nil {
+		//unchecked: a test binary has only stderr to say why a known folder did not resolve
+		fmt.Fprintln(os.Stderr, "personfolders: a known folder did not resolve in the stand-in:", err)
+	}
 }
 
 // resolveTemp names the temporary folder by its resolved spelling in every

@@ -1,58 +1,63 @@
 package setup
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 )
-
-// theNoiseEngineFolder is the folder name TheNoise's provider gives its
-// engine's manifest and file record in its state folder.
-const theNoiseEngineFolder = "thenoise-0.9.1"
 
 // sourcePackageManifest is provider's package manifest as this package's own
 // fixture: testdata/engine-packages/<provider>/oa-engine.json, a copy of the
 // provider's package manifest (scripts/core_fixture_copies_test.py keeps it equal).
 func sourcePackageManifest(provider string) (string, error) {
+	// A build with -trimpath records a module path here; go test runs in the
+	// package folder, which then stands in for it.
 	_, here, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(here), "testdata", "engine-packages", provider, "oa-engine.json"), nil
+	dir := filepath.Dir(here)
+	if !filepath.IsAbs(dir) {
+		var err error
+		if dir, err = os.Getwd(); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(dir, "testdata", "engine-packages", provider, "oa-engine.json"), nil
 }
 
-// TestTheNoiseFolderLimitAndExtensionsComeFromItsPackageManifest runs the
-// short-batch-folder rule and the expected declaration against a package
-// manifest, and refuses a folder longer than its limit with the limit named.
-func TestTheNoiseFolderLimitAndExtensionsComeFromItsPackageManifest(t *testing.T) {
-	dir := t.TempDir()
-	manifest := filepath.Join(dir, "oa-engine.json")
-	source, _ := sourcePackageManifest(theNoiseProviderID)
-	raw, err := os.ReadFile(source)
-	if err != nil {
-		t.Fatal(err)
+// The formats of the installed packages come from the manifests in the
+// packages and engines folders beside the Panel.
+func TestInstalledPackageFormatsReadEveryInstalledManifest(t *testing.T) {
+	tools := t.TempDir()
+	write := func(folder, formats string) {
+		dir := filepath.Join(tools, folder)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		source, _ := sourcePackageManifest("pytorch-image")
+		raw, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["parts"] = []map[string]any{{"role": "weights", "formats": strings.Split(formats, ","), "required": true, "loans": []string{"path"}}}
+		out, _ := json.Marshal(m)
+		if err := os.WriteFile(filepath.Join(dir, "oa-engine.json"), out, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	limit := len(filepath.Clean(dir)) + 7
-	raw = []byte(strings.Replace(string(raw), `"install_folder_max_utf16": 87`, `"install_folder_max_utf16": `+strconv.Itoa(limit), 1))
-	if err := os.WriteFile(manifest, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	write("packages/a", "gguf")
+	write("engines/template", "safetensors,gguf")
 	prior := enginePackageManifestPath
-	enginePackageManifestPath = func(string) (string, error) { return manifest, nil }
+	enginePackageManifestPath = func(provider string) (string, error) {
+		return filepath.Join(tools, "packages", provider, "oa-engine.json"), nil
+	}
 	t.Cleanup(func() { enginePackageManifestPath = prior })
-	if err := shortBatchFolder(filepath.Join(dir, "short")); err != nil {
-		t.Fatalf("a folder within the limit: %v", err)
-	}
-	err = shortBatchFolder(filepath.Join(dir, "longer-than-the-limit"))
-	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(limit)) {
-		t.Fatalf("a longer folder: %v", err)
-	}
-	m, err := enginePackageManifest(theNoiseProviderID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	extensions := manifestExtensions(m)
-	if len(extensions) != 4 || extensions[1].Profile != "image" || extensions[1].Key != "thenoise/steps" {
-		t.Fatalf("declared extensions %+v", extensions)
+	if got := InstalledPackageFormats(); strings.Join(got, ",") != "gguf,safetensors" {
+		t.Fatalf("formats %v", got)
 	}
 }

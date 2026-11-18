@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"runtime"
 	"strings"
@@ -49,12 +50,12 @@ unavailable), 2 misuse, 3 refused (forbidden, invalid, unknown_service).
 
 // statusDescribe prints one endpoint's endpoint@1 Description.
 func statusDescribe(args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, statusDescribeUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "status describe: an endpoint is required", "openabstractions status describe --help")
+		return oasetup.CommandMistake(diagnostics, "status describe: an endpoint is required", "openabstractions status describe --help")
 	}
 	flags := flag.NewFlagSet("status describe", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -80,7 +81,7 @@ func statusDescribe(args []string, output, diagnostics io.Writer) error {
 	if providerEndpoint.MatchString(endpoint) {
 		endpoint, err = providerEndpointPath(endpoint)
 		if err != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("status describe endpoint: %w", err)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("status describe endpoint: %w", err)}
 		}
 	} else if !looksLikeEndpointPath(endpoint) {
 		return flagMistake(diagnostics, "status describe", statusDescribeUsage, notAnEndpoint)
@@ -94,9 +95,9 @@ func statusDescribe(args []string, output, diagnostics io.Writer) error {
 	}
 	if err != nil {
 		if isConnectFailure(err) {
-			return &exitError{exitNotResolved, fmt.Errorf(`status describe: no runtime listens at %s; run "openabstractions status" to list the endpoints that do`, endpoint)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf(`status describe: no runtime listens at %s; run "openabstractions status" to list the endpoints that do`, endpoint)}
 		}
-		return &exitError{exitNotResolved, fmt.Errorf("status describe %s: %w", endpoint, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("status describe %s: %w", endpoint, err)}
 	}
 	if *asJSON {
 		if err := writeJSON(output, description); err != nil {
@@ -134,7 +135,7 @@ func statusDescribe(args []string, output, diagnostics io.Writer) error {
 // refusalCode is the exit of a typed refusal word.
 func refusalCode(command, word string) error {
 	if word == "unavailable" {
-		return &exitError{exitUnavailable, fmt.Errorf("%s: %s", command, word)}
+		return &oasetup.ExitError{Code: oasetup.ExitUnavailable, Err: fmt.Errorf("%s: %s", command, word)}
 	}
-	return &exitError{exitRefusedCall, fmt.Errorf("%s: %s", command, word)}
+	return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: %s", command, word)}
 }

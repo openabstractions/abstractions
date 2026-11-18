@@ -5,6 +5,7 @@ import (
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"log/slog"
 	"sync"
+	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
@@ -60,10 +61,13 @@ func (a *runtimeAsks) followRights(ctx context.Context) (stop func()) {
 	}
 	recheck := s.recheck
 	s.mu.Unlock()
+	a.releaseResponderAllows(time.Now())
+	stopFlights := a.startAllowFlights(ctx)
 	remove := a.rights.policy.OnChange(func() { a.book.Gate().Advance(); a.settleSoon() })
 	// An answered Allow whose rule landed under the answer's own edit is
 	// noted on the pass its answer requests (ASK-O18).
 	a.book.OnAwaitingEnforcement(a.settleSoon)
+	go a.followHostView(ctx)
 	a.settleSoon()
 	return func() {
 		remove()
@@ -71,6 +75,7 @@ func (a *runtimeAsks) followRights(ctx context.Context) (stop func()) {
 		// taking the Book to clear the signal. A signal in between requests
 		// nothing from the stopped recheck.
 		recheck.Stop()
+		stopFlights()
 		a.book.OnAwaitingEnforcement(nil)
 	}
 }
@@ -92,6 +97,7 @@ func (a *runtimeAsks) settleSoon() {
 // cannot be read, that still lacks a grant, or that the pass's context ended,
 // keeps the request pending.
 func (a *runtimeAsks) withdrawSettledPermissions(ctx context.Context) {
+	a.completeRecordedAllows(ctx)
 	a.noteEnforced(ctx)
 	a.withdrawDecidedFirstUse(ctx)
 	decide := a.settler.decide

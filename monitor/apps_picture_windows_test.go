@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 	"net"
 	"net/http"
 	"os"
@@ -81,8 +82,8 @@ func TestAppsPictureServer(t *testing.T) {
 	appPageNative = func(_ *servicePanel, _ context.Context, name string) (setupApplications, error) {
 		return &nativeApplications{application: name, transport: func(context.Context) applications.ApplicationsTransport { return transport }}, nil
 	}
-	list := filepath.Join(t.TempDir(), "apps.json")
-	if err := os.WriteFile(list, []byte(`{"serial":3,"entries":[
+	list := filepath.Join(t.TempDir(), releases.InstalledTableName)
+	if err := os.WriteFile(list, catalogDoc(`{"serial":3,"entries":[
 	 {"application":"oa-goose-integration","title":"Goose","download":"https://openabstractions.org/apps/goose","installer_url":"https://openabstractions.org/apps/goose.exe","size":12582912,"app_download":"https://block.github.io/goose/"},
 	 {"application":"oa-krita-integration","title":"Krita","download":"https://openabstractions.org/apps/krita","installer_url":"https://openabstractions.org/apps/krita.exe","size":9437184,"app_download":"https://krita.org/en/download/"},
 	 {"application":"oa-gemini-integration","title":"Gemini CLI","needs":"Not released yet"},

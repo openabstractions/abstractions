@@ -2,6 +2,8 @@ enum Clock
   Runtime
   Engine
 class DispatchError
+class ListRefusal
+class ListRestart
 enum Power
   Mains
   Battery
@@ -36,6 +38,9 @@ enum SpeedObservationOutcome
   Invalid
 class SpeedsClient
   list(cursor, limit)
+  listPages(limit)
+  listItems(limit)
+  listAll(limit)
   observe(version, waitMs)
   observePages(version, waitMs)
 object SpeedsService {wireName, Client}

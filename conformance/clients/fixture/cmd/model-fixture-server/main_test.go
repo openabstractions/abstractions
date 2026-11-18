@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstractions/conformance/clients/fixture/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain runs the tests with the person's per-user folders inside a

@@ -184,7 +184,18 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 func ParkedServiceMethod(frame []byte) (service, method string, parked bool, err error)
+func ServiceReplyOutcome(frame []byte) (service, method, word string, refused bool)
 type ResponderWait interface
   ListWaiting(cursor string, limit int64) (WaitingPage, error)
   Observe(cursor string, waitMs int64) (WaitingChange, error)
@@ -198,6 +209,9 @@ type ResponderWaitDispatcher struct
 func (ResponderWaitClient) WithContext(ctx context.Context) *ResponderWaitClient
 func (ResponderWaitDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ResponderWaitClient) ListWaiting(cursor string, limit int64) (result WaitingPage, err error)
+func (ResponderWaitClient) ListWaitingPages(limit int64) func(func(WaitingPage, error) bool)
+func (ResponderWaitClient) ListWaitingItems(limit int64) func(func(string, error) bool)
+func (ResponderWaitClient) ListWaitingAll(limit int64) ([]string, error)
 func (ResponderWaitClient) Observe(cursor string, waitMs int64) (result WaitingChange, err error)
 func (ResponderWaitClient) ObservePages(cursor string, waitMs int64) func(func(WaitingChange, error) bool)
 func (ResponderWaitDispatcher) DescribeService() (contract string, ready bool, why string)

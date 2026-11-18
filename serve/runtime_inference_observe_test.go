@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/openabstractions/abstraction-inference/adapters/go/gateway"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -103,7 +101,7 @@ func TestInferenceRouterObserverUsesItsLaunchStopSignal(t *testing.T) {
 // test program is the bound caller.
 type observeFixture struct {
 	o       *inferenceOperator
-	op      *inferenceclient.Operator
+	op      *iwire.OperatorClient
 	rights  *runtimeRights
 	journal *inference.Journal
 	caller  rwire.Subject
@@ -116,10 +114,7 @@ func newObserveFixture(t *testing.T) *observeFixture {
 	if err := identity.CanEver(listen.Program); err != nil || runtime.GOOS == "darwin" {
 		t.Skip("Program proof unavailable")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	r := testRights(t, t.TempDir())
 	if err := r.install(iwire.ResourceActions, nil); err != nil {
 		t.Fatal(err)
@@ -168,7 +163,7 @@ func newObserveFixture(t *testing.T) *observeFixture {
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done; provider.Close(); close(stop); <-followed })
-	return &observeFixture{o: o, op: inferenceclient.NewOperatorWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), rights: r, journal: journal,
+	return &observeFixture{o: o, op: iwire.NewOperatorClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}), rights: r, journal: journal,
 		caller: rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(filepath.Clean(exe))},
 		admin:  inference.Subject{Account: r.owner, Program: r.operators[1]}}
 }
@@ -186,7 +181,7 @@ func (f *observeFixture) observe(t *testing.T, after string, waitMS int64) iwire
 	t.Helper()
 	call, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	got, err := f.op.ObserveOperator(call, after, waitMS)
+	got, err := f.op.WithContext(call).ObserveOperator(after, waitMS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +197,7 @@ func (f *observeFixture) waiting(t *testing.T, after string) <-chan iwire.Operat
 	go func() {
 		call, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
-		got, err := f.op.ObserveOperator(call, after, 30000)
+		got, err := f.op.WithContext(call).ObserveOperator(after, 30000)
 		if err != nil {
 			t.Errorf("long-poll: %v", err)
 		}
@@ -263,27 +258,27 @@ func TestObserveOperatorAnswersOneLongPollPerChange(t *testing.T) {
 		make func()
 	}{
 		{"a key issue", func() {
-			if issued, err := f.op.IssueKey(call, filepath.Join(t.TempDir(), "fixture-app.exe"), ""); err != nil || issued.Outcome != iwire.EditOutcomeApplied {
+			if issued, err := f.op.WithContext(call).IssueKey(filepath.Join(t.TempDir(), "fixture-app.exe"), ""); err != nil || issued.Outcome != iwire.EditOutcomeApplied {
 				t.Errorf("issue: %+v %v", issued, err)
 			}
 		}},
 		{"a gateway setting", func() {
-			state, err := f.op.Gateway(call)
+			state, err := f.op.WithContext(call).Gateway()
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			if change, err := f.op.SetGateway(call, state.Revision, false, "127.0.0.1:8794"); err != nil || change.Outcome != iwire.EditOutcomeApplied {
+			if change, err := f.op.WithContext(call).SetGateway(state.Revision, false, "127.0.0.1:8794"); err != nil || change.Outcome != iwire.EditOutcomeApplied {
 				t.Errorf("set gateway: %+v %v", change, err)
 			}
 		}},
 		{"a standard-port setting", func() {
-			state, err := f.op.Ollama(call)
+			state, err := f.op.WithContext(call).Ollama()
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			if change, err := f.op.SetOllama(call, state.Revision, false, []string{"chrome-extension://" + strings.Repeat("a", 32)}); err != nil || change.Outcome != iwire.EditOutcomeApplied {
+			if change, err := f.op.WithContext(call).SetOllama(state.Revision, false, []string{"chrome-extension://" + strings.Repeat("a", 32)}); err != nil || change.Outcome != iwire.EditOutcomeApplied {
 				t.Errorf("set ollama: %+v %v", change, err)
 			}
 		}},

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -327,7 +328,7 @@ func (m *boxChatHelpers) start(h *boxChatHelper) {
 		return
 	}
 	h.adapterKey = key
-	held, err := openHeldApplicationImage(ctx, fileid.Self, image.Program)
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, image.Program)
 	if err != nil {
 		reply := boxChatReplyOf(messageswire.BoxChatOutcomeUnavailable, "enrolled_image")
 		h.reply = &reply
@@ -340,7 +341,7 @@ func (m *boxChatHelpers) start(h *boxChatHelper) {
 		return
 	}
 	options := supervision.Options{
-		Executable: held.program, Dir: filepath.Dir(held.program), ForceTimeout: 5 * time.Second,
+		Executable: held.Program, Dir: filepath.Dir(held.Program), ForceTimeout: 5 * time.Second,
 		Args: m.app.args,
 		Env: boxChatHelperEnvironment(os.Environ(), []string{
 			m.app.chatEnv + "=" + h.id,

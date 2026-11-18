@@ -29,6 +29,20 @@ const RuntimeVariable = "OA_PLUGTEST_RUNTIME"
 // USERPROFILE or HOME, APPDATA and LOCALAPPDATA must point into it.
 const PersonVariable = "OA_TEST_PERSON"
 
+// OwnNamesVariable, set to "1", keeps the plug's own application and Panel
+// names: a test that registers and starts the plug under its shipped name
+// sets it. Unset, Main serves the plug under ContractName.
+const OwnNamesVariable = "OA_PLUGTEST_OWN_NAMES"
+
+// NameVariable and TitleVariable, when set, replace ContractName and
+// ContractTitle: a journey runs one plug test image under several names, one
+// per stand-in app. A name outside lowercase letters, digits and hyphens is
+// ignored.
+const (
+	NameVariable  = "OA_PLUGTEST_NAME"
+	TitleVariable = "OA_PLUGTEST_TITLE"
+)
+
 // logsVariable names the folder where a plug test binary the runtime started
 // keeps a copy of its standard error and output. The plugs a contract test
 // starts itself keep their own logs and get it empty.
@@ -86,8 +100,8 @@ func (o keptOutput) Write(p []byte) (int, error) {
 //
 // It returns ok false when RuntimeVariable is unset. Otherwise it runs
 // plug.Main against the runtime the variable names, verified by its program
-// path, with its documents as ContractDocuments rewrites them, and returns
-// the exit code. It refuses a relative runtime_program and
+// path, with its documents as ContractDocuments rewrites them unless
+// OwnNamesVariable keeps the plug's own names, and returns the exit code. It refuses a relative runtime_program and
 // a process whose home folders lie outside PersonVariable's fixture home.
 // A missing endpoint means ABSTRACTION_RUNTIME_ENDPOINT.
 func Main(host plug.Host, application, panel []byte) (code int, ok bool) {
@@ -132,15 +146,19 @@ func Main(host plug.Host, application, panel []byte) (code int, ok bool) {
 	plugruntime.Selection = func(context.Context) (bootstrap.Selection, error) {
 		return bootstrap.Selection{Endpoint: endpoint, Server: expected, EndpointFromEnvironment: true}, nil
 	}
+	if os.Getenv(OwnNamesVariable) == "1" {
+		return plug.Main(host, application, panel), true
+	}
 	// A plug whose agent has its own start tools keeps them under the
 	// contract's name.
 	var named struct {
 		Name string `json:"name"`
 	}
+	name, title := standInIdentity(os.Getenv(NameVariable), os.Getenv(TitleVariable))
 	if json.Unmarshal(application, &named) == nil && named.Name != "" {
-		agentconn.ServeAgentAs(ContractName, named.Name)
+		agentconn.ServeAgentAs(name, named.Name)
 	}
-	application, panel, err = ContractDocuments(application, panel)
+	application, panel, err = namedDocuments(application, panel, name, title)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "plugtest:", err)
 		return 2, true

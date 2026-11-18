@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -105,24 +106,6 @@ func TestPyTorchImageSetListedOnlyWhileItsFilesAreHeld(t *testing.T) {
 }
 
 func TestPyTorchSetsRequireShippedImageOrExplicitRecipe(t *testing.T) {
-	tools := installedPerMachine(t)
-	name := oaProgramFiles([]string{"pytorchd"})[0]
-	installed := filepath.Join(tools, name)
-	custom := filepath.Join(t.TempDir(), name)
-	for _, program := range []string{installed, custom} {
-		if err := os.WriteFile(program, []byte("fixture"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p := &runtimeProviders{installation: filepath.Join(tools, installationDeclarationsDir)}
-	file := providerFile{Declaration: providerDeclaration{Name: pytorchName, Program: custom}}
-	if p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], currentImageName, shippedProviderImages) {
-		t.Fatal("a custom image with the same program and provider names claimed installed recipes")
-	}
-	file.Declaration.Program = installed
-	if !p.installedPackageProgram(t.Context(), file, oaProgramFiles([]string{"pytorchd"})[0], currentImageName, shippedProviderImages) {
-		t.Fatal("the exact installed image lost its recipe projection")
-	}
 	models := []string{"image:z-image-turbo", "image:unknown-set"}
 	legacy := pyTorchImageHost(t, models...)
 	typed, err := router.NewNative(legacy.Name, "fixture", listen.ServerExpectation{}, models, []string{router.ProfileImage})
@@ -176,7 +159,7 @@ func TestPyTorchSetNotOfferedResolvesFromPackageData(t *testing.T) {
 // provider under its own name.
 func TestCopiedOfferRecipesGainNothingAndAreRechecked(t *testing.T) {
 	tools := installedPerMachine(t)
-	name := oaProgramFiles([]string{"pytorchd"})[0]
+	name := oasetup.OaProgramFiles([]string{"pytorchd"})[0]
 	if err := os.WriteFile(filepath.Join(tools, name), []byte("installed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +167,7 @@ func TestCopiedOfferRecipesGainNothingAndAreRechecked(t *testing.T) {
 	if err := os.WriteFile(other, []byte("other"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := &runtimeProviders{installation: filepath.Join(tools, installationDeclarationsDir)}
+	p := &runtimeProviders{installation: filepath.Join(tools, oasetup.InstallationDeclarationsDir)}
 	if id, ok := p.offerPackage(t.Context(), providerFile{Declaration: providerDeclaration{Name: "copycat", Program: other}}); ok {
 		t.Fatalf("another program gained package %q's recipes", id)
 	}
@@ -197,7 +180,7 @@ func TestCopiedOfferRecipesGainNothingAndAreRechecked(t *testing.T) {
 	if !carriesOfferRecipe(copied) {
 		t.Fatal("a copied offer recipe skipped the image recheck")
 	}
-	copied.Providers[0].Name = pytorchName
+	copied.Providers[0].Name = pytorchTestName
 	if !carriesOfferRecipe(copied) {
 		t.Fatal("the package's own provider skipped the image recheck")
 	}
@@ -249,7 +232,7 @@ func TestOfferRecipePinHoldsUntilTheRecipeLeaves(t *testing.T) {
 // A signed program takes the offer pin only as the package's own provider;
 // an unsigned program naming a package's engine takes it.
 func TestSignedProgramNamingAPackageEngineUpdatesInPlace(t *testing.T) {
-	held := &heldApplicationManifest{Code: identity.Code{Subject: "Another Maker", Trusted: true}, Proof: identity.ProofSigned}
+	held := &oasetup.HeldApplicationManifest{Code: identity.Code{Subject: "Another Maker", Trusted: true}, Proof: identity.ProofSigned}
 	source := applicationV3Source{FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}
 	if reason := observedProviderChangeReason(held, strings.Repeat("b", 64), source); reason != "" {
 		t.Fatalf("an unpinned signed update read as %q", reason)

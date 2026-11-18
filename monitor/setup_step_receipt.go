@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -128,7 +130,7 @@ func checkSetupQuestionFacts(ctx context.Context, operator presenterOperator, ac
 	return checkSetupQuestionContent(content, record, planned)
 }
 
-func checkSetupQuestionContent(content askclient.QuestionContent, record askclient.RecordMetadata, planned map[string]string) error {
+func checkSetupQuestionContent(content asksapi.QuestionContent, record askclient.RecordMetadata, planned map[string]string) error {
 	if content.Content == nil {
 		return errors.New("setup: retained facts absent")
 	}

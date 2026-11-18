@@ -3,7 +3,7 @@ package setup
 import (
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,7 +44,7 @@ func findModelJournal(dir, planID string) (string, error) {
 		}
 		recorded, err := readJournalPlanID(name)
 		if err != nil {
-			log.Printf("setup: the model journal %s could not be read for its plan: %v", filepath.Base(name), err)
+			slog.Warn("the model journal {base} could not be read for its plan: {cause}", "component", "setup", "base", filepath.Base(name), "cause", err)
 			unread = errModelJournalsUnavailable
 			continue
 		}

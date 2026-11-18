@@ -116,6 +116,8 @@ type changeRequest struct {
 	waiting   int
 	performed sync.Once
 	result    any
+	// used marks an allowed operator gate call as applied: one use per Allow.
+	used bool
 	// set is the set of permits a RequestSetRules request carries; change
 	// then carries the same set under changeKindSet, which never leaves the
 	// runtime. A set request's state reads with change absent.
@@ -146,13 +148,6 @@ type changeQuestion struct {
 	key   string
 	slots map[string]string
 	yes   string
-}
-
-// engineInstallQuestion asks the person to install entry's engine package
-// before it is declared (engine.install, ruling 46.4).
-func engineInstallQuestion(entry engineCatalogEntry) *changeQuestion {
-	return &changeQuestion{key: asks.EngineInstallKey, yes: "install",
-		slots: map[string]string{"engine": slotWords(entry.Name), "publisher": slotWords(entry.Publisher)}}
 }
 
 func (c *changeRequest) state() rwire.ChangeRequestState {
@@ -542,14 +537,16 @@ func changeKey(by rwire.Subject, change rwire.PolicyChange) string {
 // admitWith holds a new request and asks the person, or joins the same pending
 // request from the same program.
 func (c *rightsChanges) admitWith(by rwire.Subject, who requester, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string)) (*changeRequest, rwire.ChangeRequestOutcome) {
-	req, outcome, full := c.admitKeyed(by, who, changeKey(by, change), change, apply, nil, false)
+	req, outcome, full := c.admitKeyed(by, who, changeKey(by, change), change, apply, nil, false, nil)
 	logFull(by, full)
 	return req, outcome
 }
 
-// admitAsking is admitWith asking asked in place of rights.change.
-func (c *rightsChanges) admitAsking(by rwire.Subject, who requester, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string), asked *changeQuestion) (*changeRequest, rwire.ChangeRequestOutcome) {
-	req, outcome, full := c.admitKeyed(by, who, changeKey(by, change), change, apply, asked, false)
+// admitAsking is admitWith asking asked in place of rights.change. A new
+// question is posted only while waiting reports that the caller still waits;
+// nil posts it at once.
+func (c *rightsChanges) admitAsking(by rwire.Subject, who requester, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string), asked *changeQuestion, waiting func() bool) (*changeRequest, rwire.ChangeRequestOutcome) {
+	req, outcome, full := c.admitKeyed(by, who, changeKey(by, change), change, apply, asked, false, waiting)
 	logFull(by, full)
 	return req, outcome
 }
@@ -559,7 +556,7 @@ func (c *rightsChanges) admitAsking(by rwire.Subject, who requester, change rwir
 // hold counts the calls that wait on it, and a joining call counts itself.
 // full, with an unavailable outcome, says which limit on open questions
 // refused the request; nil for any other outcome.
-func (c *rightsChanges) admitKeyed(by rwire.Subject, who requester, key string, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string), asked *changeQuestion, hold bool) (_ *changeRequest, _ rwire.ChangeRequestOutcome, full error) {
+func (c *rightsChanges) admitKeyed(by rwire.Subject, who requester, key string, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string), asked *changeQuestion, hold bool, waiting func() bool) (_ *changeRequest, _ rwire.ChangeRequestOutcome, full error) {
 	// Engine check's runtime asks the person nothing: a change from any
 	// program but its launcher is forbidden (architect ruling 48a.1).
 	if c.r.engineCheck {
@@ -601,7 +598,19 @@ func (c *rightsChanges) admitKeyed(by rwire.Subject, who requester, key string, 
 		}
 	}
 	askerProgram, publisher, seen := c.asker(who)
-	record, outcome, err := c.asks.book.AskApplicationAs(c.asks.scope, askerProgram, "rights-change:"+code, questionKey, slots, seen, publisher)
+	var record asks.Record
+	var outcome string
+	var err error
+	if waiting != nil {
+		record, outcome, err = c.asks.book.WithPermissionGuard(c.ctx, waiting).AskApplicationAs(c.asks.scope, askerProgram, "rights-change:"+code, questionKey, slots, seen, publisher)
+		var stale interface{ StalePermissionCapture() }
+		if errors.As(err, &stale) {
+			slog.Info("permission change not asked: the program that asked no longer waits", "program", by.Program)
+			return nil, rwire.ChangeRequestOutcomeUnavailable, nil
+		}
+	} else {
+		record, outcome, err = c.asks.book.AskApplicationAs(c.asks.scope, askerProgram, "rights-change:"+code, questionKey, slots, seen, publisher)
+	}
 	if err != nil || outcome != "pending" {
 		if err != nil && c.asks.report != nil {
 			c.asks.report(err)
@@ -637,7 +646,7 @@ func logFull(by rwire.Subject, full error) {
 // refused it: words' own limit, or the computer's when words is empty.
 func tooManyOpen(words string) error {
 	if words == "" {
-		return errors.New("Too many questions are open on this computer. Answer them, then try again.")
+		return errors.New("Too many questions are open on this PC. Answer them, then try again.")
 	}
 	first, size := utf8.DecodeRuneInString(words)
 	return errors.New(string(unicode.ToUpper(first)) + words[size:] + " has too many questions open. Answer them, then try again.")
@@ -800,7 +809,10 @@ func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwir
 			if expected == "" {
 				expected = before.Revision
 			}
-			edit := rights.RuleEdit{By: by}
+			// The person's confirmed or elevated edit, like the Panel
+			// window's: a removal or deny of an answer's row reaches the
+			// row's copies.
+			edit := rights.RuleEdit{By: by, Family: true}
 			if change.Kind == rwire.ChangeKindSetRule {
 				permit := rule.Permit
 				edit.Permit = &permit

@@ -245,8 +245,6 @@ func TestReadyIgnoresAnUnservedMembersCompanions(t *testing.T) {
 	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, pending.Intent); got.Reason != "updated" || len(got.Enrollments) != 3 {
 		t.Fatalf("commit: %+v", got)
 	}
-	producer := run.d.agentCompanionProducer.(*agentCompanionFixture)
-	producer.refused, producer.current = "oa-codex-integration", true
 	got := run.d.commitAgentUpdate(run.ctx, run.f.panel, pending.Intent)
 	if got.Phase == nil || *got.Phase != applications.AgentUpdatePhaseReady {
 		t.Fatalf("ready: %+v", got)

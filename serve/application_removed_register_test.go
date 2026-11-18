@@ -28,9 +28,11 @@ type removalRun struct {
 // directory, and records the person's earlier allowance for the program to
 // register itself, so the removal alone refuses it.
 func newRemovalRun(t *testing.T) *removalRun {
+	skipWithoutScreenSession(t)
 	ctx := t.Context()
 	options, _ := isolatedRuntime(t)
 	policy, err := composeRights(options)
+	closeRightsAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,5 +332,39 @@ func TestClearRewritesDamagedRemovals(t *testing.T) {
 	}
 	if all, err := run.d.v3.readRemovals(t.Context()); err != nil || len(all.Removals) != 0 {
 		t.Fatalf("records after Clear: %+v %v", all, err)
+	}
+}
+
+// TestConnectDropsTheEarlierRemovesBlock holds a register_self Block that a
+// person's Remove wrote before removal records existed. The person's Connect
+// of the app removes it, and a Block with another reason stays.
+func TestConnectDropsTheEarlierRemovesBlock(t *testing.T) {
+	run := newRemovalRun(t)
+	if out := run.register("comfyui", "ComfyUI"); out.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatalf("register: %+v", out)
+	}
+	host := joinPressWork(t, &applicationsHost{directory: run.d, integrationCalls: pictureIntegrations{}, v3: run.gateway})
+	connect := func() {
+		t.Helper()
+		request := applications.ChangeRequest{Application: "comfyui", ExpectedRevision: run.d.v3.entries["comfyui"].Revision}
+		host.turnOn(t.Context(), run.panel, request, func() error { return nil })
+	}
+	blocked := func() bool {
+		read := run.policy.policy.ReadRule(run.self, ActionApplicationRegisterSelf, "account")
+		return read.Record != nil && !read.Record.Rule.Permit
+	}
+	if err := run.policy.blockRegisterSelfBecause(run.program, "removed by the person from OpenAbstractions"); err != nil || !blocked() {
+		t.Fatalf("the earlier Block: %v", err)
+	}
+	connect()
+	if blocked() {
+		t.Fatal("the earlier Remove's Block stayed after the person's Connect")
+	}
+	if err := run.policy.blockRegisterSelfBecause(run.program, "blocked on Permissions"); err != nil {
+		t.Fatal(err)
+	}
+	connect()
+	if !blocked() {
+		t.Fatal("Connect removed a Block the person made on Permissions")
 	}
 }

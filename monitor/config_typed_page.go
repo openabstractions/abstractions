@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	config "github.com/openabstractions/abstraction-config/go"
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 )
 
@@ -21,28 +22,11 @@ var typedAdvancedStarts = `<div id="typed-advanced-starts" hidden>` + oaExpander
 // 2026-11-09): the Settings rows and a saved permission's config-key caption
 // read the same words. Any other key reads its catalogue description without
 // a final period.
-var panelSettingLabels = map[string]string{
-	"cache_max_use":               "Cache size limit",
-	"cache_max_retention":         "Keep cache for",
-	"tmp_max_retention":           "Keep temporary data for",
-	"logs_max_use":                "Log size limit",
-	"logs_max_retention":          "Keep logs for",
-	"messages_start_questions":    "Start closed agents for questions",
-	"messages_start_notes":        "Start closed agents for notes",
-	"messages_start_per_hour":     "Start limit for each agent",
-	"messages_start_open_app":     "Open the agent app when it cannot start",
-	"download.archive_folder":     "Download archive",
-	"disabled_download_delegates": "Switched-off download methods",
-	"model_context":               "Context for each local model",
-	"storage_app_budget":          "Limit for each app",
-	"prompt_cache_persist":        "Faster replies",
-	"prompt_cache_max_use":        "Faster replies storage",
-	"storage.local_store_roots":   "Model folders",
-}
+var panelSettingLabels = config.SettingLabels
 
 // Location words come from the published codec; the Panel owns their captions.
 var typedSettingsScript = func() string {
-	captions, _ := json.Marshal(map[string]string{wire.LocationMachine.String(): "For this device", wire.LocationUser.String(): "For you", wire.LocationProcess.String(): "For this run"})
+	captions, _ := json.Marshal(map[string]string{wire.LocationMachine.String(): "For this PC", wire.LocationUser.String(): "For you", wire.LocationProcess.String(): "For this run"})
 	labels, _ := json.Marshal(panelSettingLabels)
 	return "const typedLocationCaptions=" + string(captions) + ";\nconst typedLabels=" + string(labels) + ";\n" + typedSettingsBody
 }()
@@ -120,7 +104,7 @@ async function typedLoad(signal){
   if(signal&&signal.aborted)return false;
   if(catalogue.outcome!=='read'||read.outcome!=='read'||user.outcome!=='read'||!user.snapshot)throw Error('Settings are unavailable.');
   typedDescriptors=catalogue.descriptors||[];typedEntries=read.entries||[];typedUserEntries=user.snapshot.entries||[];typedRevision=user.snapshot.revision;typedWritable=true;typedRender();el('typed-settings-status').textContent='';return true;
- }catch(error){if(!signal||!signal.aborted){typedWritable=false;typedRender();el('typed-settings-status').textContent='Settings could not be read. Check again.'}return false}
+ }catch(error){if(!signal||!signal.aborted){typedWritable=false;typedRender();el('typed-settings-status').textContent='Settings could not be read. Try again.'}return false}
 }
 function typedToken(){return typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)}
 async function typedSave(key,value,status,control,done){
@@ -129,7 +113,7 @@ async function typedSave(key,value,status,control,done){
   if(saved.outcome==='applied'){await typedLoad();el('typed-settings-status').textContent=done||'Saved.'}
   else if(saved.outcome==='conflict'){await typedLoad();el('typed-settings-status').textContent='Settings changed elsewhere. Review the current value.'}
   else{await typedLoad();el('typed-settings-status').textContent=saved.outcome==='not_permitted'?'This setting cannot be changed.':'The setting was not saved: '+saved.outcome+'.'}
- }catch(error){typedWritable=false;typedRender();el('typed-settings-status').textContent='The change could not be confirmed. Check again.'}
+ }catch(error){typedWritable=false;typedRender();el('typed-settings-status').textContent='The change could not be confirmed. Try again.'}
 }
 async function typedFollow(run){while(!run.signal.aborted){let retry=false;try{const page=await call('/settings/typed?action=observe&cursor='+encodeURIComponent(typedCursor),null,run.signal);if(run.signal.aborted)return;if(page.outcome==='gap'){typedCursor='';continue}if(page.outcome==='changed'){if(await typedLoad(run.signal))typedCursor=page.cursor;else retry=true}else if(page.outcome!=='unchanged')throw Error('Settings unavailable')}catch(error){if(run.signal.aborted)return;typedWritable=false;typedRender();oaRuntimeEcho('typed-settings-status',()=>{el('typed-settings-status').textContent='Settings could not be refreshed.'},error&&error.message);retry=true}if(retry)typedCursor='';if(retry)typedCursor='';if(retry)await new Promise(resolve=>{const timer=setTimeout(done,1000);function done(){clearTimeout(timer);run.signal.removeEventListener('abort',done);resolve()}run.signal.addEventListener('abort',done,{once:true})})}}
 function typedStop(){if(typedRun){typedRun.abort();typedRun=null}}

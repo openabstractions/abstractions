@@ -70,7 +70,7 @@ func TestApplicationActivationSharesLaunchAndReusesVerifiedPresence(t *testing.T
 		}
 		return true, nil
 	}
-	d.launch = func(program string, arguments []string) error {
+	d.launch = func(_ context.Context, program string, arguments []string) error {
 		launches.Add(1)
 		// Registration may expand a DOS alias in the temporary directory.
 		// Activation must launch the requested executable with its arguments.
@@ -120,7 +120,11 @@ func TestApplicationActivationCancellationLeavesAttemptAndApplicationOwnedByUser
 	launched := make(chan struct{})
 	var once sync.Once
 	var launches atomic.Int32
-	d.launch = func(string, []string) error { launches.Add(1); once.Do(func() { close(launched) }); return nil }
+	d.launch = func(context.Context, string, []string) error {
+		launches.Add(1)
+		once.Do(func() { close(launched) })
+		return nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	returned := make(chan wire.ApplicationActivationResult, 1)
 	go func() { returned <- d.activate(ctx, caller, "editor") }()
@@ -144,7 +148,7 @@ func TestApplicationActivationRetainsTimeoutAndReplacementUncertainty(t *testing
 		d, operator, app, descriptor := activationFixture(t, 100*time.Millisecond)
 		caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
 		var launches atomic.Int32
-		d.launch = func(string, []string) error { launches.Add(1); return nil }
+		d.launch = func(context.Context, string, []string) error { launches.Add(1); return nil }
 		first := d.activate(context.Background(), caller, "editor")
 		second := d.activate(context.Background(), caller, "editor")
 		if first.Outcome != wire.ApplicationActivationOutcomeNotReady || !first.Started || second != first || launches.Load() != 1 {
@@ -171,7 +175,7 @@ func TestApplicationActivationBoundsAStalledPlatformLaunch(t *testing.T) {
 		d, _, app, _ := activationFixture(t, 100*time.Millisecond)
 		caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
 		release := make(chan struct{})
-		d.launch = func(string, []string) error { <-release; return nil }
+		d.launch = func(context.Context, string, []string) error { <-release; return nil }
 		started := time.Now()
 		first := d.activate(context.Background(), caller, "editor")
 		if first.Outcome != wire.ApplicationActivationOutcomeUnavailable || first.Reason != "launch_timeout" || time.Since(started) > time.Second {
@@ -195,7 +199,7 @@ func TestApplicationActivationBoundsExecutableInspectionInsideRecipeBudget(t *te
 			return nil, errors.New("released")
 		}
 		var launches atomic.Int32
-		d.launch = func(string, []string) error { launches.Add(1); return nil }
+		d.launch = func(context.Context, string, []string) error { launches.Add(1); return nil }
 		started := time.Now()
 		first := d.activate(context.Background(), caller, "editor")
 		if first.Outcome != wire.ApplicationActivationOutcomeUnavailable || first.Reason != "identity_timeout" || time.Since(started) > time.Second {
@@ -212,7 +216,7 @@ func TestApplicationActivationReadinessIsBoundToTheActivatingSession(t *testing.
 	synctest.Test(t, func(t *testing.T) {
 		d, _, app, descriptor := activationFixture(t, 150*time.Millisecond)
 		caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
-		d.launch = func(string, []string) error { return nil }
+		d.launch = func(context.Context, string, []string) error { return nil }
 		result := make(chan wire.ApplicationActivationResult, 1)
 		go func() { result <- d.activateInSession(context.Background(), caller, "session-a", "editor") }()
 		// The attempt has launched and waits for readiness.
@@ -287,7 +291,7 @@ func TestApplicationActivationRemovalLinearizesAfterIssuedLaunchAndRejectsItsRea
 	caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
 	entered, release := make(chan struct{}), make(chan struct{})
 	var launches atomic.Int32
-	d.launch = func(string, []string) error {
+	d.launch = func(context.Context, string, []string) error {
 		launches.Add(1)
 		close(entered)
 		<-release
@@ -321,7 +325,7 @@ func TestApplicationActivationReportsIdentityMissingDisabledAndLaunchFailures(t 
 	d, _, app, descriptor := activationFixture(t, time.Second)
 	caller := rights.Subject{Account: app.Account, Program: filepath.Join(t.TempDir(), "caller")}
 	launched := make(chan struct{})
-	d.launch = func(string, []string) error { close(launched); return nil }
+	d.launch = func(context.Context, string, []string) error { close(launched); return nil }
 	result := make(chan wire.ApplicationActivationResult, 1)
 	go func() { result <- d.activate(context.Background(), caller, "editor") }()
 	<-launched
@@ -361,7 +365,7 @@ func TestApplicationActivationReportsIdentityMissingDisabledAndLaunchFailures(t 
 		t.Fatal(activation)
 	}
 	refused, _, refusedApp, _ := activationFixture(t, time.Second)
-	refused.launch = func(string, []string) error { return errors.New("fixture refusal") }
+	refused.launch = func(context.Context, string, []string) error { return errors.New("fixture refusal") }
 	if activation := refused.activate(context.Background(), rights.Subject{Account: refusedApp.Account, Program: caller.Program}, "editor"); activation.Outcome != wire.ApplicationActivationOutcomeLaunchRefused {
 		t.Fatal(activation)
 	}
@@ -404,7 +408,7 @@ func TestApplicationActivationRetainedMissClearsAfterRetention(t *testing.T) {
 		var announced wire.ApplicationChange
 		// The fresh start announces before its launch returns, so readiness does
 		// not race the 100 ms recipe budget under load.
-		d.launch = func(string, []string) error {
+		d.launch = func(context.Context, string, []string) error {
 			if launches.Add(1) == 2 {
 				announced = d.announceInSession(context.Background(), app, "session-b", wire.ApplicationPresence{Application: "editor", Interfaces: []wire.ApplicationInterface{descriptor.Activation.Readiness}, LeaseMs: 60000})
 			}

@@ -18,8 +18,8 @@ import (
 )
 
 // thinkingServer is a local OpenAI-compatible model server whose one model
-// spends any output limit on reasoning, and answers when asked for
-// reasoning_effort none. It lists the model on Ollama's routes.
+// reasons for up to the output limit and stops by itself without an answer,
+// and answers when asked for reasoning_effort none. It lists the model on Ollama's routes.
 type thinkingServer struct {
 	mu     sync.Mutex
 	asks   []map[string]any
@@ -58,7 +58,7 @@ func newThinkingServer(t *testing.T) *thinkingServer {
 		for range int(limit) {
 			fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hmm \"}}]}\n\n")
 		}
-		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
 		fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":%d}}\n\ndata: [DONE]\n\n", int(limit))
 	}))
 	t.Cleanup(s.server.Close)
@@ -76,9 +76,7 @@ func (s *thinkingServer) taken() []map[string]any {
 // chat@1 and chat@3 ended upstream:reasoning_only: the model spent the
 // limit reasoning. A model server on this machine that answers only with
 // reasoning is asked once more with reasoning_effort none, within the same
-// limit, and the agent gets the answer. The chat@3 path is
-// TestChat3ReasoningOnlyLocalReplyIsAskedAgainWithoutReasoning; this
-// fixture runtime serves chat@1.
+// limit, and the agent gets the answer through the gateway's chat@3 call.
 func TestReasoningOnlyReplyIsAskedAgainWithoutReasoning(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("native Program proof retains its existing Darwin ceiling")
@@ -110,10 +108,10 @@ func TestReasoningOnlyReplyIsAskedAgainWithoutReasoning(t *testing.T) {
 
 	_, plain := call[CompleteOutput](t, session, ToolComplete, ask)
 	if plain.Outcome != "completed" || plain.Text != "Paris" {
-		t.Fatalf("chat@1 %+v", plain)
+		t.Fatalf("answer %+v", plain)
 	}
 	asks := upstream.taken()
 	if len(asks) != 2 || asks[0]["reasoning_effort"] != nil || asks[1]["reasoning_effort"] != "none" || asks[0]["max_tokens"] != float64(10) || asks[1]["max_tokens"] != float64(10) {
-		t.Fatalf("chat@1 upstream asks %v", asks)
+		t.Fatalf("upstream asks %v", asks)
 	}
 }

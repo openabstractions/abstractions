@@ -81,7 +81,8 @@ func (c *runtimeCredentials) listedHostAvailability(ctx context.Context, subject
 		return router.AvailabilityOther
 	}
 	credentialAsk := false
-	if host.Hosted {
+	// A paired PC is reached under its pairing, with no credential.
+	if host.Hosted && !host.Paired {
 		consumer := router.CredentialConsumer
 		if slices.Contains(host.Profiles, router.ProfileChat) {
 			consumer = inference.Contract
@@ -121,7 +122,9 @@ func projectCallerHosts(hosts []router.HostState, check func(router.HostState) r
 // the current native declarations before attesting that it can serve a caller.
 func projectCallerHostBindings(hosts []router.HostState, files []providerFile) []router.HostState {
 	return projectCallerHosts(hosts, func(host router.HostState) router.AvailabilityCause {
-		if !host.Hosted {
+		// A paired runtime has no provider file; its row tells its last
+		// authenticated answer.
+		if !host.Hosted || host.Paired {
 			return ""
 		}
 		if !providerFixedBindingAvailable(host, files) {

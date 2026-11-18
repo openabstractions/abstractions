@@ -210,6 +210,12 @@ struct OfferFile
 struct OfferResources
   std::optional<std::int64_t> base
   std::optional<std::int64_t> peak
+  std::optional<std::int64_t> kv_bytes_per_token
+  std::optional<std::int32_t> conversation_slots
+struct OfferTiming
+  std::string size
+  std::int32_t frames
+  std::int64_t seconds
 struct OfferOption
   std::string name
   std::vector<std::string> values
@@ -226,6 +232,9 @@ struct ModelOffer
   std::vector<std::string> sizes
   std::optional<OfferResources> resources
   std::vector<OfferOption> options
+  std::optional<std::int64_t> max_context
+  std::string base_model
+  std::vector<OfferTiming> timings
 struct ModelOffers
   std::vector<ModelOffer> offers
 struct ScopedModel
@@ -332,14 +341,23 @@ struct AgentHost
   std::string package_family
   std::string bundle_id
   std::vector<std::string> programs
+  std::vector<std::string> other_names
 struct BoxWidening
   std::string kind
   std::string reason
+struct ProgramDownload
+  std::string url
+  std::string sha256
+  std::int64_t size
+  std::string member
 struct BoxDeclaration
   std::vector<BoxWidening> widenings
   std::optional<AgentHost> host
+  std::optional<ProgramDownload> host_download
 struct AgentWake
   bool limits_host_tools
+  bool states_turn_start
+  bool stops_turn
 struct PanelManifest
   std::string name
   std::vector<SettingDeclaration> settings
@@ -482,6 +500,8 @@ inline std::string to_json(const OfferFile& v)
 inline OfferFile from_json<OfferFile>(std::string_view data)
 inline std::string to_json(const OfferResources& v)
 inline OfferResources from_json<OfferResources>(std::string_view data)
+inline std::string to_json(const OfferTiming& v)
+inline OfferTiming from_json<OfferTiming>(std::string_view data)
 inline std::string to_json(const OfferOption& v)
 inline OfferOption from_json<OfferOption>(std::string_view data)
 inline std::string to_json(const ModelOffer& v)
@@ -530,6 +550,8 @@ inline std::string to_json(const AgentHost& v)
 inline AgentHost from_json<AgentHost>(std::string_view data)
 inline std::string to_json(const BoxWidening& v)
 inline BoxWidening from_json<BoxWidening>(std::string_view data)
+inline std::string to_json(const ProgramDownload& v)
+inline ProgramDownload from_json<ProgramDownload>(std::string_view data)
 inline std::string to_json(const BoxDeclaration& v)
 inline BoxDeclaration from_json<BoxDeclaration>(std::string_view data)
 inline std::string to_json(const AgentWake& v)
@@ -594,6 +616,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct EndpointV2
   virtual Description describe()
 template<class Transport>struct EndpointV2Client : EndpointV2
@@ -629,6 +656,9 @@ template<class Transport>struct RegistryV3Client : RegistryV3
   Page observe(const std::string& cursor, const std::int64_t& wait_ms) override
   Change declare_offers(const std::string& provider, const std::vector<ModelOffer>& offers) override
   OffersPage list_offers(const std::string& cursor) override
+  auto list_offers_pages()
+  auto list_offers_items()
+  std::vector<ProviderOffers> list_offers_all()
 struct RegistryV3Service
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -656,6 +686,8 @@ inline std::string encode_offer_file(const OfferFile& v)
 inline OfferFile decode_offer_file(std::string_view in)
 inline std::string encode_offer_resources(const OfferResources& v)
 inline OfferResources decode_offer_resources(std::string_view in)
+inline std::string encode_offer_timing(const OfferTiming& v)
+inline OfferTiming decode_offer_timing(std::string_view in)
 inline std::string encode_offer_option(const OfferOption& v)
 inline OfferOption decode_offer_option(std::string_view in)
 inline std::string encode_model_offer(const ModelOffer& v)
@@ -704,6 +736,8 @@ inline std::string encode_agent_host(const AgentHost& v)
 inline AgentHost decode_agent_host(std::string_view in)
 inline std::string encode_box_widening(const BoxWidening& v)
 inline BoxWidening decode_box_widening(std::string_view in)
+inline std::string encode_program_download(const ProgramDownload& v)
+inline ProgramDownload decode_program_download(std::string_view in)
 inline std::string encode_box_declaration(const BoxDeclaration& v)
 inline BoxDeclaration decode_box_declaration(std::string_view in)
 inline std::string encode_agent_wake(const AgentWake& v)

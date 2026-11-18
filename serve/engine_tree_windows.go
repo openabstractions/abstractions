@@ -56,7 +56,7 @@ func engineTree(program string) (map[int]time.Time, error) {
 			}
 			parentStart, parentIn := tree[r.parent]
 			created, known := started[r.pid]
-			if parentIn && known && !created.Before(parentStart) {
+			if parentIn && known && !identity.CreatedAfter(identity.Process{PID: r.parent, StartTime: parentStart}, identity.Process{PID: r.pid, StartTime: created}) {
 				tree[r.pid] = created
 				grown = true
 			}

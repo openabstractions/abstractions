@@ -8,8 +8,6 @@ import (
 	"sync"
 	"testing"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
-	askwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -293,57 +291,6 @@ func TestSourcePresentBatchStaysAtomic(t *testing.T) {
 	}
 }
 
-// Undo after a split covers only the finished member: the committed record
-// an Undo is prepared from names that member alone, and the Undo brings it
-// back to its earlier image under the replaced source.
-func TestUndoAfterSplitOffersFinishedMembers(t *testing.T) {
-	run, request := agentMaintenanceFixture(t)
-	pins := keepPins(t, run, request)
-	intent, _, _ := interruptedMixed(t, run, request, pins)
-	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, intent); got.Reason != "updated" {
-		t.Fatalf("commit: %+v", got)
-	}
-	run.d.agentCompanionProducer.(*agentCompanionFixture).current = true
-	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, intent); got.Phase == nil || *got.Phase != applications.AgentUpdatePhaseReady {
-		t.Fatalf("ready: %+v", got)
-	}
-	finished := request.Members[0].Application
-	record := run.d.unconfirmed[finished].Agent.Update
-	if record == nil || record.ID != intent || len(record.Members) != 1 || record.Members[0].Application != finished || len(record.Request.Members) != 1 {
-		t.Fatalf("undo record: %+v", record)
-	}
-	if other := run.d.unconfirmed[request.Members[1].Application].Agent; other.Update != nil || other.UpdateReservation != "" {
-		t.Fatalf("released member still in the update: %+v", other)
-	}
-	notices, _, err := run.f.a.book.NotificationHistory()
-	if err != nil || len(notices) != 1 {
-		t.Fatalf("notices %+v (%v)", notices, err)
-	}
-	if acted, err := run.f.a.book.DecideNotification(notices[0].ID, asks.NotificationAct, "undo", run.f.panel.Program, nil); err != nil || acted.Outcome != askwire.NotificationDecisionOutcomeActed {
-		t.Fatal(acted, err)
-	}
-	child := run.d.prepareAgentUpdate(run.ctx, run.f.panel, applications.AgentUpdateRequest{UndoOf: intent})
-	if child.Outcome != applications.OutcomeApplied || child.Reason != "update_ready" || len(child.StagedImages) != 1 || child.StagedImages[0].Application != finished {
-		t.Fatalf("Undo after the split: %+v", child)
-	}
-	program := updatedProgram(request.Members[0])
-	stage := child.StagedImages[0].Program
-	if err := os.Rename(program, stage+".previous"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(stage, program); err != nil {
-		t.Fatal(err)
-	}
-	restored := run.d.commitAgentUpdate(run.ctx, run.f.panel, child.Intent)
-	if restored.Outcome != applications.OutcomeApplied || restored.Phase == nil || *restored.Phase != applications.AgentUpdatePhaseReady || len(restored.Enrollments) != 1 {
-		t.Fatalf("Undo commit: %+v", restored)
-	}
-	if body, err := os.ReadFile(program); err != nil || string(body) != "old "+finished {
-		t.Fatalf("%s runs %q after Undo (%v)", finished, body, err)
-	}
-	checkFinished(t, run, pins, request.Members[0])
-}
-
 // A stop after the split and before the fresh prepare loses nothing: after a
 // restart the fresh update brings both members to the new image.
 func TestStopBeforeFreshPrepareLosesNothing(t *testing.T) {
@@ -356,7 +303,6 @@ func TestStopBeforeFreshPrepareLosesNothing(t *testing.T) {
 	excluded := run.d.agentExcluded
 	run.start(t)
 	agent1478Attach(t, run)
-	run.d.agentCompanionProducer = &agentCompanionFixture{}
 	run.d.agentExcluded = excluded
 	pins.attach(run)
 	run.f.a.keepAgentEnrollments(run.ctx, run.d)
@@ -497,7 +443,6 @@ func TestStopBetweenPinMoveAndSave(t *testing.T) {
 	excluded := run.d.agentExcluded
 	run.start(t)
 	agent1478Attach(t, run)
-	run.d.agentCompanionProducer = &agentCompanionFixture{}
 	run.d.agentExcluded = excluded
 	pins.attach(run)
 	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, pending.Intent); got.Reason != "updated" || len(got.Enrollments) != 2 {

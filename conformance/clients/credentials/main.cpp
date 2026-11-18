@@ -11,9 +11,9 @@ int main(int argc,char**argv){try{
  abstraction::facade::ResolutionClient resolver(argv[1],10000);
  auto holder=abstraction::facade::resolve_credentials_holder(resolver,{},abstraction::facade::Scope::Local);
  auto applier=abstraction::facade::resolve_credentials_applier(resolver,{},abstraction::facade::Scope::Local);
- auto page=holder.list("",64);
+ auto page=holder->list("",64);
  api::Use usage;usage.subject.account=argv[3];usage.subject.program=argv[0];usage.consumer="abstraction.download/http-execution@1";usage.name="hf";usage.target="huggingface.co";
- auto applied=applier.apply(usage);
+ auto applied=applier->apply(usage);
  check(applied.outcome==api::ApplyOutcome::Forbidden&&applied.headers.empty(),std::string("application apply must be forbidden, got ")+std::string(api::wire_name(applied.outcome)));
  if(mode=="denied"){
   check(page.outcome==api::PageOutcome::Forbidden&&page.records.empty(),std::string("list before a holder.read rule = ")+std::string(api::wire_name(page.outcome)));

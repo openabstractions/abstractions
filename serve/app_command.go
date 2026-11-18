@@ -1,11 +1,13 @@
 package main
 
 import (
+	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 )
@@ -68,18 +71,18 @@ type appCheckOutput struct {
 }
 
 func appCommand(args []string, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, appUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "app: a command is required", "openabstractions app --help")
+		return oasetup.CommandMistake(diagnostics, "app: a command is required", "openabstractions app --help")
 	}
 	if args[0] != "check" {
-		return commandMistake(diagnostics, fmt.Sprintf("app: no command called %q", args[0]), "openabstractions app --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("app: no command called %q", args[0]), "openabstractions app --help")
 	}
 	command := "app check"
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, appUsage)
 		return err
 	}
@@ -174,7 +177,7 @@ func finishAppCheck(command string, report appCheckOutput, output io.Writer, asJ
 	}
 	problems := len(report.Defects) + len(report.NotServed) + len(report.NotDeclared)
 	if problems != 0 {
-		return &exitError{exitRefusedCall, fmt.Errorf("%s: %s: %d problems", command, report.Manifest, problems)}
+		return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: %s: %d problems", command, report.Manifest, problems)}
 	}
 	return nil
 }
@@ -216,18 +219,18 @@ func readLocalManifest(path string) ([]byte, error) {
 	}
 	head := make([]byte, 2)
 	if n, _ := f.ReadAt(head, 0); n == 2 && string(head) == "MZ" {
-		raw, err := readApplicationManifestResource(f, info.Size())
+		raw, err := oasetup.ReadApplicationManifestResource(f, info.Size())
 		if err != nil {
 			return nil, fmt.Errorf("manifest %q: %v", path, err)
 		}
 		return raw, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, applicationManifestMaxBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, oasetup.ApplicationManifestMaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("%s", pathProblem("manifest", path, err))
 	}
-	if len(raw) > applicationManifestMaxBytes {
-		return nil, fmt.Errorf("manifest %q is larger than %d bytes", path, applicationManifestMaxBytes)
+	if len(raw) > oasetup.ApplicationManifestMaxBytes {
+		return nil, fmt.Errorf("manifest %q is larger than %d bytes", path, oasetup.ApplicationManifestMaxBytes)
 	}
 	return raw, nil
 }
@@ -243,6 +246,7 @@ func manifestDeclarationDefects(raw []byte) (name string, declared []declaredCom
 	var loose struct {
 		Version string `json:"version"`
 		Name    string `json:"name"`
+		Title   string `json:"title"`
 		Offers  *struct {
 			Version  string                       `json:"version"`
 			Commands []map[string]json.RawMessage `json:"commands"`
@@ -254,6 +258,9 @@ func manifestDeclarationDefects(raw []byte) (name string, declared []declaredCom
 	}
 	if loose.Version != "applications@3" {
 		defects = append(defects, fmt.Sprintf("version %q is not applications@3", loose.Version))
+	}
+	if appservice.ReservedApplicationTitle(loose.Title) {
+		defects = append(defects, fmt.Sprintf("title %q begins with OpenAbstractions, which the runtime refuses for a registered app; only a package is named \"OpenAbstractions for <App>\"", loose.Title))
 	}
 	if loose.Offers == nil {
 		defects = append(defects, "offers missing")
@@ -344,7 +351,7 @@ func appCheckRecords(ctx context.Context, machine *client.Machine) ([]logwire.Re
 		records, err = readApplicationRecords(reader, reader, target)
 		return err
 	}
-	permission := func(ctx context.Context) (logsPermission, error) {
+	permission := func(ctx context.Context) (*askswire.PermissionApplicationClient, error) {
 		return machine.ResolveAsksPermission(ctx, client.Requirements{Scope: client.ScopeLocal})
 	}
 	return records, logsWithConsent(ctx, read, permission, target.Program, io.Discard)

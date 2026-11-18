@@ -223,17 +223,18 @@ struct HostKind {
  6: optional list<SpeechFormat> speech_formats(omit="zero",length="0..16")
  7: optional list<HostProbe> probes(omit="zero",length="0..6")
  8: optional string models_wire(omit="zero",length="0..64",pattern="no_control")
-}(unknown_fields="grant",doc="One kind of local server the router can reach. kind is its stable name and title its display name. wire is the protocol the router asks it for work over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol the router reads its model list, loaded models and context windows through and asks it to load a model through: one of models_wires, or empty for the inference wire's own model list with no loaded state. default_base is the address its vendor documents. paths maps a profile to the request path that profile is served at below the base. speech_formats are the audio formats its speech path produces. probes are where its own records say where it listens, in order; the first that yields an address wins.")
+}(unknown_fields="grant",doc="One kind of local server the router can reach. kind is its stable name and title its display name. wire is the protocol the router asks it for work over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol the router reads its model list, loaded models and context windows through and asks it to load a model through: one of models_wires, or empty for the inference wire's own model list with no loaded state; a server read another way is reached through its package's provider. default_base is the address its vendor documents. paths maps a profile to the request path that profile is served at below the base. speech_formats are the audio formats its speech path produces. probes are where its own records say where it listens, in order; the first that yields an address wins.")
 struct HostKinds {
  1: required list<HostKind> kinds(length="0..16")
-}(unknown_fields="grant",doc="The catalogue document host-kinds.json: the local server kinds the router reaches by data. Core ships one from its installer; engine packages and integrations add kinds through their declarations.")
+}(unknown_fields="grant",doc="The catalogue document host-kinds.json: the local server kinds the router reaches by data. Core ships one from its installer; engine packages and integrations add kinds through their declarations. A kind routes requests to a server and grants nothing.")
 // Protocols a host's model list, loaded models and loads are read through,
-// beside its inference wire. Each names a documented vendor API with the
-// vendor's version where it has one: ollama-api is /api/tags, /api/ps and a
-// load through /api/generate with an empty prompt; lemonade-api-v1 is the
-// /api/v1 health and models calls; lmstudio-rest-v0 is /api/v0/models with
-// loaded state and context windows.
-const list<string> models_wires = ["ollama-api","lemonade-api-v1","lmstudio-rest-v0"]
+// beside its inference wire. Each is a protocol more than one program
+// implements or OpenAbstractions serves to apps itself: ollama-api is
+// /api/tags, /api/ps and a load through /api/generate with an empty prompt.
+// A server whose model list follows one product's own API is reached through
+// the provider of the package that connects that product, which serves
+// models@1. No value is added for one product.
+const list<string> models_wires = ["ollama-api"]
 // caller and user retain diagnostic descriptions including proof decorations;
 // they are not stable identifiers or authorization proof.
 struct Ask {
@@ -265,6 +266,8 @@ const list<string> verdicts = ["resident","would-load","hosted","unservable","no
 // unsupported_wire:<kind>. Registration is the runtime's host management call.
 // oa-remote@1 is another runtime reached over the mutual-TLS remote transport:
 // its router@1 Models and Hosts are read there and chat@1 is delegated there.
+// The values are the wire kinds earlier runtimes knew. A package adds a kind
+// through host kinds, and no value is added here.
 const list<string> wire_kinds = ["openai-compatible","anthropic-messages","deepgram-prerecorded","elevenlabs-stream","stability-v2beta","fal-queue","replicate-predictions","openai-realtime","oa-remote@1"]
 // The consumer contract name the router service gives abstraction.credentials
 // applier@1 when it applies a hosted server's credential to a listing request.
@@ -314,7 +317,8 @@ struct Offer {
  7: optional list<string> unknown(omit="zero")
  8: optional string title(omit="zero",length="0..128")
  9: optional i64 output(omit="zero",range="0..9223372036854775807")
-}(unknown_fields="grant",doc="names are the counted aliases in UTF-8 byte order; the first is the name to ask for. servers are the servers counted, in preference order. context is the smallest bound across the counted aliases, 0 when context_source is unknown or none. context_source says where the smallest bound came from: effective for a server-reported request limit, maximum for a model maximum, default for the profile's catalogue default when no server reported a length, unknown when a counted server fixes its window at load and reported none, none for a profile without a context window. input is context minus the request's reserve, 0 when nothing remains or context is 0. unknown names the aliases whose server reported no usable request limit, as <server>/<name>. title is the family's display name as in Family. output is the smallest output_length across the counted aliases that state one, 0 when none does.")
+ 10: optional ReasoningSupport reasoning(omit="absent")
+}(unknown_fields="grant",doc="names are the counted aliases in UTF-8 byte order; the first is the name to ask for. servers are the servers counted, in preference order. context is the smallest bound across the counted aliases, 0 when context_source is unknown or none. context_source says where the smallest bound came from: effective for a server-reported request limit, maximum for a model maximum, default for the profile's catalogue default when no server reported a length, unknown when a counted server fixes its window at load and reported none, none for a profile without a context window. input is context minus the request's reserve, 0 when nothing remains or context is 0. unknown names the aliases whose server reported no usable request limit, as <server>/<name>. title is the family's display name as in Family. output is the smallest output_length across the counted aliases that state one, 0 when none does. reasoning is the reasoning controls every counted alias takes: the levels all of them have, budget when all take one, and their shared default. Display data; it grants nothing.")
 // Offered carries current model offers. Invalid is unsupported request
 // semantics; unavailable is an uncertain offer or policy decision. Forbidden
 // is a receiving boundary refusal; not_permitted is the subject's policy.
@@ -369,13 +373,13 @@ struct HostsObservation {
 }(unknown_fields="grant",doc="Signal-only invalidation of Hosts (ROUTE-D17). Changed and unchanged carry the next cursor; an empty after answers changed at once with the current cursor. Gap carries the supplied cursor; restart with an empty after. Forbidden, unavailable and invalid carry an empty next. It carries no hosts: the caller reads Hosts again.")
 
 service Router {
- ModalityPage Modalities(1:string cursor(length="0..256"),2:i64 limit)(remote="see", readonly="true", doc="Read the modality catalogue under inventory.read without surveying hosts. limit is 1..64; cursor is at most 256 UTF-8 bytes. Empty cursor starts a listing. Continuations bind caller, runtime instance and catalogue; changed or foreign cursors give gap. Every page uses one current catalogue snapshot. Invalid bounds give invalid; policy refusal gives not_permitted and decision outage gives unavailable, with no partial disclosure.")
+ ModalityPage Modalities(1:string cursor(length="0..256"),2:i64 limit)(list="cursor",list_end="complete",remote="see", readonly="true", doc="Read the modality catalogue under inventory.read without surveying hosts. limit is 1..64; cursor is at most 256 UTF-8 bytes. Empty cursor starts a listing. Continuations bind caller, runtime instance and catalogue; changed or foreign cursors give gap. Every page uses one current catalogue snapshot. Invalid bounds give invalid; policy refusal gives not_permitted and decision outage gives unavailable, with no partial disclosure.")
  ModelsSnapshot Models(1:bool fresh)(remote="see", readonly="true", doc="Read model families and aliases. Fresh requests survey the existing hosts.")
  HostsSnapshot Hosts(1:bool fresh)(remote="see", readonly="true", doc="Read host residency, duplicate families and routing audit. Who holds the card is abstraction.resource/table@1, outside this subset.")
  PickResult Pick(1:PickRequest request)(remote="see", readonly="true", doc="Choose a permitted host without loading any model. Missing allowance permits all hosts; an explicit empty allowance permits none. Attribution comes from the bound caller.")
  OfferSnapshot Offer(1:OfferRequest request)(remote="see", readonly="true", doc="List the families a caller may ask for a profile, one name each and the conservative context, after the request's placement and answer reserve. Gated by abstraction.router/inventory.read.")
  OfferObservation ObserveOffer(1:OfferRequest request, 2:string cursor(length="0..256"), 3:i64 wait_ms)(remote="see", readonly="true", doc="Wait up to wait_ms milliseconds for the request's Offer answer to differ from cursor, then answer it with its cursor. An empty cursor answers at once; fresh surveys the servers before the first reading only. The router's own survey clock and registration changes renew what a wait reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is (ROUTE-A2); rules in ROUTE-D11.")
- HostsObservation ObserveHosts(1:string after(length="0..256",pattern="no_control"), 2:i64 wait_ms(range="0..30000"))(remote="see", readonly="true", observe="after", doc="Wait up to wait_ms milliseconds for anything Hosts would answer differently: the router's survey results and registration and pairing changes, the inputs ObserveOffer follows, and each routing decision, which Hosts answers in its asked audit (ROUTE-D17). It never starts a survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after every read and wake. Runtime restart or a foreign caller cursor gives gap. An earlier router@1 answers unknown_method.")
+ HostsObservation ObserveHosts(1:string after(length="0..256",pattern="no_control"), 2:i64 wait_ms(range="0..30000"))(remote="see", readonly="true", observe="after",observe_gap="gap",observe_on="changed,unchanged", doc="Wait up to wait_ms milliseconds for anything Hosts would answer differently: the router's survey results and registration and pairing changes, the inputs ObserveOffer follows, and each routing decision, which Hosts answers in its asked audit (ROUTE-D17). It never starts a survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after every read and wake. Runtime restart or a foreign caller cursor gives gap. An earlier router@1 answers unknown_method.")
 }(wire_name="abstraction.router/router@1",error_codes="router_error_codes",doc="Read existing model hosts and choose where a caller may ask. Decisions do not enforce access to hosts outside the router.")
 
 // What a person or agent asked of a loaded model, and what happened.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"time"
 )
@@ -50,7 +51,7 @@ func (d *applicationDirectory) rememberNotNow(ctx context.Context, name, program
 // the registration's revision.
 func (d *applicationDirectory) notNowFor(ctx context.Context, name, program string) (notNowEntry, bool) {
 	for held, e := range d.readNotNow(ctx) {
-		if held == name || program != "" && samePrograms(e.Program, program) {
+		if held == name || program != "" && oasetup.SamePrograms(e.Program, program) {
 			return e, true
 		}
 	}
@@ -63,7 +64,7 @@ func (d *applicationDirectory) forgetNotNow(ctx context.Context, name, program s
 	err := d.clearConnectionMarks(ctx, nil, func(held string, r *connectionRecord) bool {
 		// Turn on also clears an unreadable record of its own app, which
 		// reads as Not now.
-		if held != name && (r.NotNow == nil || program == "" || !samePrograms(r.NotNow.Program, program)) {
+		if held != name && (r.NotNow == nil || program == "" || !oasetup.SamePrograms(r.NotNow.Program, program)) {
 			return false
 		}
 		r.NotNow = nil

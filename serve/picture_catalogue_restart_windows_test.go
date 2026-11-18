@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
-	"github.com/openabstractions/abstractions/serve/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 func TestPictureCatalogueRepairRecoversOnRuntimeRestart(t *testing.T) {
@@ -39,7 +40,7 @@ func TestPictureCatalogueRepairRecoversOnRuntimeRestart(t *testing.T) {
 	// The runtime accepts oa-picture only from Setup's operator facet on the
 	// installation's own inventoryd, so the built provider sits there.
 	tools, _ := newInstallationDir(t)
-	program := filepath.Join(tools, oaProgramFiles([]string{"inventoryd"})[0])
+	program := filepath.Join(tools, oasetup.OaProgramFiles([]string{"inventoryd"})[0])
 	if err := os.Rename(buildLocalStoresInventoryd(t), program); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestPictureCatalogueRepairRecoversOnRuntimeRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := inventory.ListStore(ctx, store, "", 64)
+	page, err := inventory.WithContext(ctx).ListStore(store, "", 64)
 	if err != nil || len(page.Stores) != 1 || page.Stores[0].Name != store || !page.Stores[0].Present || len(page.Stores[0].Errors) != 0 {
 		t.Fatalf("restarted runtime did not serve the repaired picture store: %+v %v", page, err)
 	}

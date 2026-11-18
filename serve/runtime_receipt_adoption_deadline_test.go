@@ -33,6 +33,7 @@ func TestFreshAdoptionWaitsOnStartDeadline(t *testing.T) {
 	<-locked
 	time.AfterFunc(markerHeld, func() { close(release) })
 	r, err := composeRightsBeforeLoad(t.Context(), options)
+	closeRightsAtCleanup(t, r)
 	if err != nil {
 		t.Fatal(err)
 	}

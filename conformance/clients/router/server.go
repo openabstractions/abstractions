@@ -5,8 +5,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
+	"github.com/openabstractions/abstraction-facade/go-core/resolverhost"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-rights/go/authorization/gate"
@@ -62,12 +63,12 @@ func main() {
 	if e != nil {
 		panic(e)
 	}
-	catalog, e := resolution.New([]resolution.Candidate{{Ready: true, Reference: wire.ServiceReference{
+	catalog, e := resolverhost.New([]resolverhost.Candidate{{Ready: true, Reference: wire.ServiceReference{
 		Provider: "router-fixture", Capability: "abstraction.router", Contract: "abstraction.router/router@1", Scope: wire.ScopeLocal, Transport: resolution.LocalTransport, Endpoint: *endpoint}}})
 	if e != nil {
 		panic(e)
 	}
-	resolver, e := resolution.Listen(*resolverEndpoint, catalog, func(peer *identity.Peer, _ wire.ServiceReference) bool {
+	resolver, e := resolverhost.Listen(*resolverEndpoint, catalog, func(peer *identity.Peer, _ wire.ServiceReference) bool {
 		subject, e := identity.SubjectOf(peer, identity.Need{User: listen.Program.User})
 		return e == nil && subject.Account == owner.Uid
 	})

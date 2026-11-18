@@ -32,12 +32,27 @@ import (
 func init() {
 	declarationEnv = fixtureDeclarations(nil, nil)
 	// Tests read the catalogue the installer ships.
-	_, self, _, _ := goruntime.Caller(0)
-	installed := filepath.Join(filepath.Dir(self), "..", "installer", "engines", router.HostKindsFile)
+	// A build with -trimpath records a module path here; go test runs in the
+	// package folder, which then stands in for it.
+	// A copy of this binary a test starts in another folder reads the path
+	// the starting test process found, from its environment.
+	installed := os.Getenv(hostKindsTestVariable)
+	fromWorkingFolder := false
+	if installed == "" {
+		_, self, _, _ := goruntime.Caller(0)
+		here := filepath.Dir(self)
+		if !filepath.IsAbs(here) {
+			here, _ = os.Getwd()
+			fromWorkingFolder = true
+		}
+		installed = filepath.Join(here, "..", "installer", "engines", router.HostKindsFile)
+		os.Setenv(hostKindsTestVariable, installed)
+	}
 	hostKindsPath = func() string { return installed }
 	// A copy of this binary a test starts in a sandbox may not read the
-	// catalogue; it runs with no core kinds.
-	if file, err := os.Open(installed); errors.Is(err, fs.ErrPermission) {
+	// catalogue, and a copy the shell starts in its own folder with the
+	// shell's environment finds none there; each runs with no core kinds.
+	if file, err := os.Open(installed); errors.Is(err, fs.ErrPermission) || fromWorkingFolder && errors.Is(err, fs.ErrNotExist) {
 		return
 	} else if err == nil {
 		file.Close()
@@ -46,6 +61,10 @@ func init() {
 		panic(err)
 	}
 }
+
+// hostKindsTestVariable carries the catalogue's path to the copies of this
+// test binary a test starts.
+const hostKindsTestVariable = "OA_TEST_HOST_KINDS"
 
 func fixtureDeclarations(files, env map[string]string) func(func(error)) router.ProbeEnv {
 	return func(report func(error)) router.ProbeEnv {
@@ -191,10 +210,7 @@ func TestProductPromotionRequiresLiveServerAndPreservesSavedDeclarations(t *test
 	declarationEnv = fixtureDeclarations(map[string]string{"/fixture-home/.lmstudio/.internal/http-server-config.json": `{"port":` + port + `}`}, nil)
 	t.Cleanup(func() { declarationEnv = saved })
 	_, installed := newInstallationDir(t)
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	writeBundledDeclaration(t, installed, "managed", program, "managed", nil)
 	p, err := openFixtureRuntimeProviders(t, runtimeFlags{}, t.TempDir(), inferenceHosts{}, func(err error) { t.Error(err) })
 	if err != nil {

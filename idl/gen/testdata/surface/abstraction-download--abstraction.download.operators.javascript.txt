@@ -11,10 +11,16 @@ enum DeletePartialOutcome
 class DispatchError
 class DownloadOperatorClient
   listDownloads(cursor, limit)
+  listDownloadsPages(limit)
+  listDownloadsItems(limit)
+  listDownloadsAll(limit)
   raiseOperation(operationId)
+  readDownloadDetails(heads)
   restartOperation(operationId)
   deletePartial(operationId)
 object DownloadOperatorService {wireName, Client}
+class ListRefusal
+class ListRestart
 class Refusal
 enum RestartOutcome
   Restarted
@@ -38,12 +44,16 @@ enum ServiceErrorCode
   Internal
 function decode(data)
 function decodeDeletePartialResult(data)
+function decodeDownloadDetails(data)
+function decodeDownloadDetailsPage(data)
 function decodeDownloadPage(data)
 function decodeDownloadRow(data)
 function decodeRestartResult(data)
 string downloadOperatorContract
 function encode(v)
 function encodeDeletePartialResult(v)
+function encodeDownloadDetails(v)
+function encodeDownloadDetailsPage(v)
 function encodeDownloadPage(v)
 function encodeDownloadRow(v)
 function encodeRestartResult(v)
@@ -52,6 +62,15 @@ function newDeletePartialResult()
   outcome
   freed
   reason
+function newDownloadDetails()
+  head
+  updatedAt
+  digest
+  partialBytes
+  source
+function newDownloadDetailsPage()
+  outcome
+  details
 function newDownloadPage()
   outcome
   rows
@@ -76,10 +95,6 @@ function newDownloadRow()
   label
   failure
   refusal
-  updatedAt
-  digest
-  partialBytes
-  source
 function newRestartResult()
   outcome
   operation

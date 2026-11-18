@@ -107,6 +107,13 @@ pub enum ChoiceAckOutcome
   pub const ALL: [Self; 7]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum ActionApprovalKind
+  OutsideFolder
+  RepeatedCall
+  Other
+  pub const ALL: [Self; 3]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum ChoiceDecisionOutcome
   Answered
   Dismissed
@@ -154,6 +161,25 @@ pub enum PermissionOutcome
   Permitted
   Denied
   pub const ALL: [Self; 10]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum OwnQuestionState
+  Pending
+  Allowed
+  Refused
+  Never
+  Expired
+  None
+  Changed
+  pub const ALL: [Self; 7]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum OwnQuestionOutcome
+  Page
+  Invalid
+  Forbidden
+  Unavailable
+  pub const ALL: [Self; 4]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum NotificationActivation
@@ -335,6 +361,26 @@ pub struct ChoiceObservation
   answer: ::std::option::Option<ChoiceAnswer>
 pub struct ChoiceAcknowledgement
   outcome: ChoiceAckOutcome
+pub struct ActionApproval
+  kind: ActionApprovalKind
+  tool: ::std::string::String
+  targets: ::std::vec::Vec<::std::string::String>
+  call: ::std::string::String
+  context: ::std::string::String
+  subagent: bool
+pub struct AnswerableActionApproval
+  id: ::std::string::String
+  asker: ::std::string::String
+  context: ::std::string::String
+  pending_until_ms: i64
+  options: ::std::vec::Vec<ChoiceOption>
+  action: ::std::option::Option<ActionApproval>
+  wake: bool
+pub struct AnswerableActionApprovalPage
+  outcome: OperatorPageOutcome
+  approvals: ::std::vec::Vec<AnswerableActionApproval>
+  next: ::std::string::String
+  complete: bool
 pub struct ChoiceRecord
   id: ::std::string::String
   asker: ::std::string::String
@@ -430,6 +476,14 @@ pub struct TypedPermissionDetails
 pub struct PendingQuestion
   observation: PermissionObservation
   pending_until_ms: i64
+pub struct OwnQuestion
+  id: ::std::string::String
+  state: OwnQuestionState
+  pending_until_ms: i64
+pub struct OwnQuestionPage
+  outcome: OwnQuestionOutcome
+  questions: ::std::vec::Vec<OwnQuestion>
+  next: ::std::string::String
 pub struct PermissionDisplaySelection
   operation: ::std::string::String
   target: ::std::string::String
@@ -525,6 +579,10 @@ pub enum CallError<E>
   Refusal(Refusal)
   Dispatch(&'static str)
   Service(ServiceError)
+pub enum ListError<E, P>
+  Restarted
+  Refused(&'static str, Box<P>)
+  Call(E)
 pub trait QuestionApplication
   type Error
   fn ask(&self, question: ApplicationQuestion) -> ::std::result::Result<QuestionObservation, Self::Error>
@@ -552,7 +610,19 @@ pub trait QuestionOperator
 pub struct QuestionOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<OccurrenceChangePage,CallError<T::Error>>> + '_
+  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<OccurrenceChangePage,ListError<CallError<T::Error>,OccurrenceChangePage>>> + '_
+  pub fn list_answer_contents_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_answer_contents_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_answer_contents_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<AnswerContent>, ListError<CallError<T::Error>, AnswerContentPage>>
+  pub fn list_choices_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_choices_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_choices_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<ChoiceRecord>, ListError<CallError<T::Error>, ChoicePage>>
+  pub fn list_questions_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_questions_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_questions_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<RecordMetadata>, ListError<CallError<T::Error>, OperatorPage>>
+  pub fn list_answers_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_answers_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_answers_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<AnswerEntry>, ListError<CallError<T::Error>, AnswerEntryPage>>
 pub trait ChoiceApplication
   type Error
   fn ask(&self, request: ChoiceRequest) -> ::std::result::Result<ChoiceObservation, Self::Error>
@@ -560,6 +630,7 @@ pub trait ChoiceApplication
   fn answer(&self, request_ref: RequestRef, option: ::std::string::String, if_pending: bool) -> ::std::result::Result<ChoiceDecision, Self::Error>
   fn dismiss(&self, request_ref: RequestRef) -> ::std::result::Result<ChoiceDecision, Self::Error>
   fn share_choice(&self, request: ChoiceRequest, assistant_options: ::std::vec::Vec<::std::string::String>) -> ::std::result::Result<ChoiceObservation, Self::Error>
+  fn ask_action_approval(&self, request_ref: RequestRef, pending_until_ms: i64, action: ActionApproval) -> ::std::result::Result<ChoiceObservation, Self::Error>
   fn acknowledge(&self, request_ref: RequestRef, answer: ChoiceAnswer) -> ::std::result::Result<ChoiceAcknowledgement, Self::Error>
 pub struct ChoiceApplicationClient<T>
   pub fn new(transport: T) -> Self
@@ -570,18 +641,31 @@ pub trait QuestionResponder
   fn answer(&self, id: ::std::string::String, option: ::std::string::String) -> ::std::result::Result<ResponderDecision, Self::Error>
   fn list_choices(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<AnswerableChoicePage, Self::Error>
   fn request_answering(&self) -> ::std::result::Result<OAImported3, Self::Error>
+  fn list_action_approvals(&self, context: ::std::string::String, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<AnswerableActionApprovalPage, Self::Error>
+  fn answer_action_approval(&self, context: ::std::string::String, id: ::std::string::String, option: ::std::string::String) -> ::std::result::Result<ChoiceDecision, Self::Error>
   fn answer_choice(&self, id: ::std::string::String, option: ::std::string::String) -> ::std::result::Result<ChoiceDecision, Self::Error>
 pub struct QuestionResponderClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn list_answerable_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_answerable_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_answerable_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<RecordMetadata>, ListError<CallError<T::Error>, OperatorPage>>
+  pub fn list_choices_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_choices_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_choices_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<AnswerableChoice>, ListError<CallError<T::Error>, AnswerableChoicePage>>
+  pub fn list_action_approvals_pages(&self, context: ::std::string::String, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_action_approvals_items(&self, context: ::std::string::String, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_action_approvals_all(&self, context: ::std::string::String, limit: i64) -> ::std::result::Result<::std::vec::Vec<AnswerableActionApproval>, ListError<CallError<T::Error>, AnswerableActionApprovalPage>>
 pub trait PermissionApplication
   type Error
   fn request(&self, request: PermissionIntent) -> ::std::result::Result<PermissionObservation, Self::Error>
   fn observe(&self, request_key: ::std::string::String, wait_ms: i64) -> ::std::result::Result<PermissionObservation, Self::Error>
+  fn observe_own_questions(&self, cursor: ::std::string::String, wait_ms: i64, question: ::std::string::String) -> ::std::result::Result<OwnQuestionPage, Self::Error>
   fn observe_question(&self, id: ::std::string::String, wait_ms: i64) -> ::std::result::Result<PendingQuestion, Self::Error>
 pub struct PermissionApplicationClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_own_questions_pages(&self, cursor: ::std::string::String, wait_ms: i64, question: ::std::string::String) -> impl ::std::iter::Iterator<Item=::std::result::Result<OwnQuestionPage,CallError<T::Error>>> + '_
 pub trait PermissionOperator
   type Error
   fn list_permissions(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<OperatorPage, Self::Error>
@@ -590,6 +674,9 @@ pub trait PermissionOperator
 pub struct PermissionOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn list_permissions_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_permissions_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_permissions_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<RecordMetadata>, ListError<CallError<T::Error>, OperatorPage>>
 pub trait NotificationApplication
   type Error
   fn post(&self, request: NotificationRequest) -> ::std::result::Result<NotificationObservation, Self::Error>
@@ -611,7 +698,13 @@ pub trait NotificationOperator
 pub struct NotificationOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
-  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<NotificationChangePage,CallError<T::Error>>> + '_
+  pub fn observe_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<NotificationChangePage,ListError<CallError<T::Error>,NotificationChangePage>>> + '_
+  pub fn list_notifications_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_notifications_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_notifications_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<NotificationRecord>, ListError<CallError<T::Error>, NotificationPage>>
+  pub fn list_notifiers_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_notifiers_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item
+  pub fn list_notifiers_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<NotifierCount>, ListError<CallError<T::Error>, NotifierPage>>
 pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_question_document(v: &Question) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_question_document(data: &[u8]) -> ::std::result::Result<Question, Refusal>
@@ -665,6 +758,12 @@ pub fn encode_choice_observation_document(v: &ChoiceObservation) -> ::std::resul
 pub fn decode_choice_observation_document(data: &[u8]) -> ::std::result::Result<ChoiceObservation, Refusal>
 pub fn encode_choice_acknowledgement_document(v: &ChoiceAcknowledgement) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_choice_acknowledgement_document(data: &[u8]) -> ::std::result::Result<ChoiceAcknowledgement, Refusal>
+pub fn encode_action_approval_document(v: &ActionApproval) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_action_approval_document(data: &[u8]) -> ::std::result::Result<ActionApproval, Refusal>
+pub fn encode_answerable_action_approval_document(v: &AnswerableActionApproval) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_answerable_action_approval_document(data: &[u8]) -> ::std::result::Result<AnswerableActionApproval, Refusal>
+pub fn encode_answerable_action_approval_page_document(v: &AnswerableActionApprovalPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_answerable_action_approval_page_document(data: &[u8]) -> ::std::result::Result<AnswerableActionApprovalPage, Refusal>
 pub fn encode_choice_record_document(v: &ChoiceRecord) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_choice_record_document(data: &[u8]) -> ::std::result::Result<ChoiceRecord, Refusal>
 pub fn encode_choice_page_document(v: &ChoicePage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -697,6 +796,10 @@ pub fn encode_typed_permission_details_document(v: &TypedPermissionDetails) -> :
 pub fn decode_typed_permission_details_document(data: &[u8]) -> ::std::result::Result<TypedPermissionDetails, Refusal>
 pub fn encode_pending_question_document(v: &PendingQuestion) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_pending_question_document(data: &[u8]) -> ::std::result::Result<PendingQuestion, Refusal>
+pub fn encode_own_question_document(v: &OwnQuestion) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_own_question_document(data: &[u8]) -> ::std::result::Result<OwnQuestion, Refusal>
+pub fn encode_own_question_page_document(v: &OwnQuestionPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_own_question_page_document(data: &[u8]) -> ::std::result::Result<OwnQuestionPage, Refusal>
 pub fn encode_permission_display_selection_document(v: &PermissionDisplaySelection) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_permission_display_selection_document(data: &[u8]) -> ::std::result::Result<PermissionDisplaySelection, Refusal>
 pub fn encode_permission_display_document(v: &PermissionDisplay) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -804,6 +907,15 @@ pub mod internal
   pub fn decode_choice_acknowledgement_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChoiceAcknowledgement, usize), super::Refusal>
   pub fn check_choice_acknowledgement(v: &super::ChoiceAcknowledgement, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_choice_acknowledgement_at(v: &super::ChoiceAcknowledgement, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_action_approval_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ActionApproval, usize), super::Refusal>
+  pub fn check_action_approval(v: &super::ActionApproval, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_action_approval_at(v: &super::ActionApproval, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_answerable_action_approval_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AnswerableActionApproval, usize), super::Refusal>
+  pub fn check_answerable_action_approval(v: &super::AnswerableActionApproval, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_answerable_action_approval_at(v: &super::AnswerableActionApproval, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_answerable_action_approval_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AnswerableActionApprovalPage, usize), super::Refusal>
+  pub fn check_answerable_action_approval_page(v: &super::AnswerableActionApprovalPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_answerable_action_approval_page_at(v: &super::AnswerableActionApprovalPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_choice_record_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChoiceRecord, usize), super::Refusal>
   pub fn check_choice_record(v: &super::ChoiceRecord, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_choice_record_at(v: &super::ChoiceRecord, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -852,6 +964,12 @@ pub mod internal
   pub fn decode_pending_question_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PendingQuestion, usize), super::Refusal>
   pub fn check_pending_question(v: &super::PendingQuestion, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_pending_question_at(v: &super::PendingQuestion, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_own_question_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OwnQuestion, usize), super::Refusal>
+  pub fn check_own_question(v: &super::OwnQuestion, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_own_question_at(v: &super::OwnQuestion, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_own_question_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OwnQuestionPage, usize), super::Refusal>
+  pub fn check_own_question_page(v: &super::OwnQuestionPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_own_question_page_at(v: &super::OwnQuestionPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_permission_display_selection_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PermissionDisplaySelection, usize), super::Refusal>
   pub fn check_permission_display_selection(v: &super::PermissionDisplaySelection, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_permission_display_selection_at(v: &super::PermissionDisplaySelection, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

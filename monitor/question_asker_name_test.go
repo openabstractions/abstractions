@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"strings"
 	"testing"
 
@@ -8,10 +10,10 @@ import (
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 )
 
-func commandOnceFixture(program string) (askclient.RecordMetadata, *askclient.CatalogueContent) {
+func commandOnceFixture(program string) (askclient.RecordMetadata, *asksapi.CatalogueContent) {
 	record := askclient.RecordMetadata{ID: "q-open", Key: asks.ApplicationCommandOnceKey, About: program, Asker: programFileName(program), Options: []string{"once", "refuse"},
 		Text: "Open ComfyUI? " + program + " requests this once. Command open. Request 95bfb139f3d46ef94b4b expires 2026-11-10T12:01:26Z."}
-	retained := &askclient.CatalogueContent{Slots: map[string]string{"program": program, "operation": "Open ComfyUI", "operationmore": "",
+	retained := &asksapi.CatalogueContent{Slots: map[string]string{"program": program, "operation": "Open ComfyUI", "operationmore": "",
 		"command": "open", "code": "95bfb139f3d46ef94b4b", "until": "2026-11-10T12:01:26Z"}}
 	return record, retained
 }

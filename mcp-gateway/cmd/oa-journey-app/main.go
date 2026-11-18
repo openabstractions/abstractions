@@ -129,6 +129,15 @@ func register(c config, exe string, out io.Writer) error {
 		return err
 	}
 	change, err := client.Register(applications.RegisterRequest{Program: identity.CanonicalProgramPath(exe)})
+	// A new name waits for the person's Allow, as any new app's does; the
+	// program registers again until the answer is in or its time is up.
+	for err == nil && change.Reason == "name_pending" && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+			change, err = client.Register(applications.RegisterRequest{Program: identity.CanonicalProgramPath(exe)})
+		}
+	}
 	if err != nil {
 		return err
 	}

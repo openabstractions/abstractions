@@ -9,12 +9,16 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	download "github.com/openabstractions/abstraction-download/go"
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstraction-job/go/abstraction/job/recipes"
 )
 
 // Transfer is the setup application's use of the public download/job API.
@@ -87,7 +91,7 @@ type TransferObservation struct {
 
 type PublicTransfer struct {
 	Machine *client.Machine
-	// LocalOnly keeps coding-model results on this computer for LinkResult.
+	// LocalOnly keeps coding-model results on this PC for LinkResult.
 	LocalOnly     bool
 	qualification *qualificationSources
 }
@@ -116,24 +120,29 @@ func (t PublicTransfer) Reserve(ctx context.Context, p PinnedDownload, key strin
 	if file := localPackage(p); file != "" {
 		return localPackageWork(key, file), nil
 	}
+	return t.reserveWork(ctx, key)
+}
+
+// reserveWork pins both job service bindings and the history epoch for key.
+func (t PublicTransfer) reserveWork(ctx context.Context, key string) (WorkIdentity, error) {
 	machine := t.machine()
 	need := client.Requirements{Guarantees: api.AdmissionGuarantees}
 	if t.LocalOnly {
 		need.Scope = client.ScopeLocal
 	}
-	acceptance, err := machine.ResolveJobAcceptance(ctx, need)
+	acceptance, err := machine.ResolveService(ctx, client.JobAcceptanceContract, need)
 	if err != nil {
 		return WorkIdentity{}, unavailable(err)
 	}
-	window, err := acceptance.GetHistoryWindow(ctx)
+	window, err := api.NewRecoverableAcceptanceClient(acceptance.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		return WorkIdentity{}, unavailable(err)
 	}
-	operations, err := machine.ResolveJobOperations(ctx, need)
+	operations, err := machine.ResolveService(ctx, client.JobOperationsContract, need)
 	if err != nil {
 		return WorkIdentity{}, unavailable(err)
 	}
-	other, err := operations.GetHistoryWindow(ctx)
+	other, err := api.NewRecoverableAcceptanceClient(operations.Transport()).WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		return WorkIdentity{}, unavailable(err)
 	}
@@ -141,8 +150,55 @@ func (t PublicTransfer) Reserve(ctx context.Context, p PinnedDownload, key strin
 		return WorkIdentity{}, errors.New("download acceptance and operations resolve to different histories")
 	}
 	work := WorkIdentity{Key: key, HistoryEpoch: window.HistoryEpoch,
-		Binding: acceptance.Binding(), OperationsBinding: operations.Binding()}
+		Binding: savedJobBinding(acceptance, need.Guarantees, window), OperationsBinding: savedJobBinding(operations, need.Guarantees, other)}
 	return work, nil
+}
+
+// JobBinding is a job service binding the journal saves, in the JSON form
+// every journal has saved since 0.9.0.
+type JobBinding struct {
+	Provider           string   `json:"provider"`
+	Contract           string   `json:"contract"`
+	Endpoint           string   `json:"endpoint"`
+	LogicalOwner       string   `json:"logical_owner"`
+	RequiredGuarantees []string `json:"required_guarantees,omitempty"`
+	ResultRetentionMs  int64    `json:"result_retention_ms,omitempty"`
+}
+
+// savedJobBinding is the journal's record of a job binding resolved with the
+// required guarantees, and of the history window the work's epoch came from.
+func savedJobBinding(b client.Binding, required []string, window api.HistoryWindow) JobBinding {
+	ref := b.Reference()
+	return JobBinding{Provider: ref.Provider, Contract: ref.Contract, Endpoint: ref.Endpoint, LogicalOwner: window.LogicalOwner,
+		RequiredGuarantees: slices.Clone(required), ResultRetentionMs: window.ResultRetentionMs}
+}
+
+// ErrJobOwnerChanged marks saved work whose job service now answers for
+// another logical owner, as after a reinstall that started a new job history.
+// The saved job is neither submitted again nor reconciled there: a
+// reconcile would seal it as not accepted, and the next attempt would
+// download the file a second time while the saved job runs on unseen.
+var ErrJobOwnerChanged = errors.New("downloads are now kept for another installation of OpenAbstractions")
+
+// restore binds the job service saved for work again under the
+// installation's identity, without asking the resolver, and refuses one
+// whose logical owner is no longer the saved one.
+func (t PublicTransfer) restore(ctx context.Context, work WorkIdentity, saved JobBinding) (client.Binding, error) {
+	binding, err := t.machine().RestoreBinding(ctx, saved.Contract, client.ServiceReference{Provider: saved.Provider, Capability: "abstraction.job",
+		Contract: saved.Contract, Guarantees: slices.Clone(saved.RequiredGuarantees), Scope: client.ScopeLocal, Transport: resolution.LocalTransport,
+		Endpoint: saved.Endpoint})
+	if err != nil {
+		return client.Binding{}, err
+	}
+	window, err := api.NewRecoverableAcceptanceClient(binding.Transport()).WithContext(ctx).GetHistoryWindow()
+	if err != nil {
+		return client.Binding{}, err
+	}
+	if window.LogicalOwner != saved.LogicalOwner {
+		return client.Binding{}, fmt.Errorf("%w: download %s was started for %q and downloads are now kept for %q; that download goes on there, and Setup starts no second one",
+			ErrJobOwnerChanged, work.Key, saved.LogicalOwner, window.LogicalOwner)
+	}
+	return binding, nil
 }
 
 // submission is the download job a saved identity names for p.
@@ -173,15 +229,16 @@ func (t PublicTransfer) Submit(ctx context.Context, p PinnedDownload, work WorkI
 	if err != nil {
 		return err
 	}
-	jobs, err := t.machine().RestoreJobs(ctx, work.Binding)
+	jobs, err := t.restore(ctx, work, work.Binding)
 	if err != nil {
 		return unavailable(err)
 	}
-	result, err := jobs.Submit(ctx, submission)
+	acceptance := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx)
+	result, err := acceptance.Submit(submission)
 	if err != nil {
 		// A lost reply is not a failed submission. Reconcile the exact saved
 		// identity; the caller keeps it in the journal if this remains unknown.
-		result, err = jobs.Reconcile(ctx, submission.Identity)
+		result, err = acceptance.Reconcile(submission.Identity)
 	}
 	if err != nil {
 		return unavailable(fmt.Errorf("download acceptance remains uncertain: %w", err))
@@ -228,11 +285,11 @@ func (t PublicTransfer) SubmitGroup(ctx context.Context, label string, pins []Pi
 		}
 		set.Members = append(set.Members, member)
 	}
-	jobs, err := t.machine().RestoreJobs(ctx, works[0].Binding)
+	jobs, err := t.restore(ctx, works[0], works[0].Binding)
 	if err != nil {
 		return unavailable(err)
 	}
-	result, err := jobs.SubmitSet(ctx, set)
+	result, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).SubmitSet(set)
 	if err != nil {
 		return err
 	}
@@ -256,11 +313,11 @@ func (t PublicTransfer) Observe(ctx context.Context, work WorkIdentity) (Transfe
 	if isLocalPackageWork(work) {
 		return observeLocalPackage(work), nil
 	}
-	jobs, err := t.machine().RestoreJobs(ctx, work.OperationsBinding)
+	jobs, err := t.restore(ctx, work, work.OperationsBinding)
 	if err != nil {
 		return TransferObservation{}, err
 	}
-	result, err := jobs.ObserveWork(ctx, api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt})
+	result, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).ObserveWork(api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt})
 	if err != nil {
 		return TransferObservation{}, err
 	}
@@ -270,17 +327,27 @@ func (t PublicTransfer) Observe(ctx context.Context, work WorkIdentity) (Transfe
 	return snapshotObservation(result.Snapshot), nil
 }
 
+// followCallMargin is the time one runtime call takes to come back beyond
+// the wait it declares, on a busy machine. Tests shorten it.
+var followCallMargin = 10 * time.Second
+
 // Follow reads the exact saved request through the public FollowWork, which
 // answers when the job's state or progress changes or the wait ends.
 func (t PublicTransfer) Follow(ctx context.Context, work WorkIdentity, after string, waitMS int64) (TransferObservation, string, error) {
 	if isLocalPackageWork(work) {
 		return observeLocalPackage(work), "", nil
 	}
-	jobs, err := t.machine().RestoreJobs(ctx, work.OperationsBinding)
+	// One follow read ends when the runtime held it for its wait and one
+	// call more. The generated clients fill no limit of their own; a
+	// runtime that took the read and never answers ends it, and Setup's
+	// follow reads again. The caller's earlier deadline ends it first.
+	ctx, done := context.WithTimeout(ctx, time.Duration(max(waitMS, 0))*time.Millisecond+followCallMargin)
+	defer done()
+	jobs, err := t.restore(ctx, work, work.OperationsBinding)
 	if err != nil {
 		return TransferObservation{}, "", err
 	}
-	page, err := jobs.FollowWork(ctx, api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt}, after, waitMS)
+	page, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).FollowWork(api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt}, after, waitMS)
 	if err != nil {
 		return TransferObservation{}, "", err
 	}
@@ -310,11 +377,11 @@ func (t PublicTransfer) Cancel(ctx context.Context, work WorkIdentity) error {
 	if isLocalPackageWork(work) {
 		return nil
 	}
-	jobs, err := t.machine().RestoreJobs(ctx, work.Binding)
+	jobs, err := t.restore(ctx, work, work.Binding)
 	if err != nil {
 		return err
 	}
-	result, err := jobs.CancelWork(ctx, api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt})
+	result, err := api.NewRecoverableAcceptanceClient(jobs.Transport()).WithContext(ctx).CancelWork(api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt})
 	if err != nil {
 		return err
 	}
@@ -338,11 +405,11 @@ func (t PublicTransfer) Link(ctx context.Context, work WorkIdentity, destination
 	if isLocalPackageWork(work) {
 		return 0, errors.New("a local package is copied, never linked")
 	}
-	jobs, err := t.machine().RestoreJobs(ctx, work.OperationsBinding)
+	jobs, err := t.restore(ctx, work, work.OperationsBinding)
 	if err != nil {
 		return 0, err
 	}
-	result, err := jobs.LinkResult(ctx, api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt}, destination)
+	result, err := api.NewOperationControlClient(jobs.Transport()).WithContext(ctx).LinkResult(api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt}, destination)
 	if err != nil {
 		return 0, err
 	}
@@ -353,11 +420,16 @@ func (t PublicTransfer) Copy(ctx context.Context, work WorkIdentity, dst io.Writ
 	if isLocalPackageWork(work) {
 		return copyLocalPackage(ctx, work, dst)
 	}
-	jobs, err := t.machine().RestoreJobs(ctx, work.OperationsBinding)
+	jobs, err := t.restore(ctx, work, work.OperationsBinding)
 	if err != nil {
 		return 0, err
 	}
-	return jobs.CopyResult(ctx, api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt}, dst)
+	// The copy's many reads reuse verified connections to the runtime.
+	transport := jobs.Transport()
+	transport.Sessions = true
+	copied, err := recipes.CopyResult(ctx, transport, recipes.CopyResultInput{Identity: api.RequestIdentity{Key: work.Key, HistoryEpoch: work.HistoryEpoch, Attempt: work.Attempt},
+		Destination: dst, Owner: work.OperationsBinding.LogicalOwner, Parallel: 16})
+	return copied.Written, err
 }
 
 // ErrDownloadsUnavailable marks the download service being unreachable or
@@ -371,7 +443,11 @@ var ErrDownloadsUnavailable = errors.New("downloads are unavailable")
 var ErrNotPublished = errors.New("the release has not published this download yet")
 
 // unavailable marks err, a transport failure or an admission refusal of the
-// download service, ErrDownloadsUnavailable.
+// download service, ErrDownloadsUnavailable. A saved job whose owner changed
+// stays that error: the downloads are available, and the job runs elsewhere.
 func unavailable(err error) error {
+	if errors.Is(err, ErrJobOwnerChanged) {
+		return err
+	}
 	return fmt.Errorf("%w: %w", ErrDownloadsUnavailable, err)
 }

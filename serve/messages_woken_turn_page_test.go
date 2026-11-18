@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -289,5 +290,75 @@ func TestWokenTurnUnshownPageStaysUnread(t *testing.T) {
 	p.end(succeeded)
 	if p.isAcked(p.keys[2]) || !p.offeredAgain() {
 		t.Fatal("a page the model was never shown was read")
+	}
+}
+
+// declareFrom is the turn's TurnWake with "w1" from a process whose launchers
+// read as lineage, for a wake that began at began and launched launched.
+func (p *wokenTurnPage) declareFrom(lineage wokenTurnLineage, began time.Time, launched identity.Process) {
+	p.h.beginWokenTurn("w1", began)
+	p.h.noteWokenTurnLaunch("w1", launched)
+	owner := messageOwnerProcess(p.turn)
+	cursor := p.s.answeredCursor(context.Background(), p.sender.Account, "receiver", p.request.Context, owner)
+	p.h.declareWokenTurnOwner("w1", wokenTurnOwner{actor: messageActor{Account: p.sender.Account, Program: "receiver", Context: p.request.Context}, process: owner, cursor: cursor, lineage: lineage})
+}
+
+func launcherChain(processes ...identity.Process) string {
+	chain := ""
+	for _, process := range processes {
+		chain += messageOwnerProcess(identity.Process{PID: process.PID, StartTime: process.StartTime}) + ";"
+	}
+	return chain
+}
+
+// A helper the woken program started declares the wake, and its page is read.
+func TestWokenTurnDeclaredByTheLaunchedProgramsHelperReadsItsPage(t *testing.T) {
+	p := newWokenTurnPage(t, 2)
+	began := p.turn.StartTime.Add(-time.Second)
+	launched := identity.Process{PID: 70, StartTime: began.Add(time.Millisecond)}
+	shell := identity.Process{PID: 71, StartTime: began.Add(2 * time.Millisecond)}
+	p.declareFrom(wokenTurnLineage{read: true, chain: launcherChain(shell, launched), top: launched}, began, launched)
+	p.end(succeeded)
+	if p.acked() != 2 {
+		t.Fatalf("%d of 2 acknowledged for the launched program's helper", p.acked())
+	}
+}
+
+// A declarer whose launcher has exited, or whose launcher's launcher has
+// exited, still declares the wake: a chain that ends early proves no other
+// origin.
+func TestWokenTurnDeclaredThroughExitedLaunchersReadsItsPage(t *testing.T) {
+	for _, depth := range []int{1, 2} {
+		t.Run(strconv.Itoa(depth)+" exited", func(t *testing.T) {
+			p := newWokenTurnPage(t, 2)
+			began := p.turn.StartTime.Add(-time.Second)
+			launched := identity.Process{PID: 70, StartTime: began.Add(time.Millisecond)}
+			program := identity.Process{PID: 72, StartTime: began.Add(3 * time.Millisecond)}
+			lineage := wokenTurnLineage{read: true, top: p.turn}
+			if depth == 2 {
+				lineage.chain, lineage.top = launcherChain(program), program
+			}
+			p.declareFrom(lineage, began, launched)
+			p.end(succeeded)
+			if p.acked() != 2 {
+				t.Fatalf("%d of 2 acknowledged through %d exited launchers", p.acked(), depth)
+			}
+		})
+	}
+}
+
+// Another program of the account whose complete chain of launchers leads
+// elsewhere declares the wake and reads no page: the messages stay unread
+// and are offered again.
+func TestWokenTurnDeclaredByAForeignProgramReadsNoPage(t *testing.T) {
+	p := newWokenTurnPage(t, 2)
+	began := p.turn.StartTime.Add(-time.Second)
+	launched := identity.Process{PID: 70, StartTime: began.Add(time.Millisecond)}
+	terminal := identity.Process{PID: 80, StartTime: began.Add(-time.Hour)}
+	program := identity.Process{PID: 81, StartTime: began.Add(time.Minute)}
+	p.declareFrom(wokenTurnLineage{read: true, chain: launcherChain(program, terminal), top: terminal, complete: true}, began, launched)
+	p.end(succeeded)
+	if p.acked() != 0 || !p.offeredAgain() {
+		t.Fatalf("%d acknowledged after a foreign program declared the wake", p.acked())
 	}
 }

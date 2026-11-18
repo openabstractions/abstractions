@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +13,6 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-model/go/releasefiles"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -46,7 +46,7 @@ func installedLocalStores(t *testing.T, r *runtimeRights, p *runtimeProviders) (
 	}
 	program := filepath.Join(t.TempDir(), "inventoryd.exe")
 	f.Declaration.Program = program
-	f.DeclaredBy, f.DeclaredAt = declaredByInstallation, time.Now().UnixMilli()
+	f.DeclaredBy, f.DeclaredAt = oasetup.DeclaredByInstallation, time.Now().UnixMilli()
 	_, revision, err := p.read()
 	if err != nil {
 		t.Fatal(err)
@@ -124,99 +124,39 @@ func TestStoreRulesSweepKeepsAPersonsDeny(t *testing.T) {
 	}
 }
 
-// catalogRights is a runtime's rights after installation with the composed
-// storage inventory, and the Panel, the operator program Setup runs in.
-// before runs between registering the actions and writing the installation
-// rules, as a person's earlier edit would.
-func catalogRights(t *testing.T, before func(r *runtimeRights, panel rwire.Subject)) (*runtimeRights, rwire.Subject) {
+// installedRights is a runtime's rights after installation with the
+// composed storage inventory, and the Panel, the operator program Setup runs
+// in.
+func installedRights(t *testing.T) (*runtimeRights, rwire.Subject) {
 	t.Helper()
 	r := testRights(t, t.TempDir())
-	actions := []string{contentReadAction, inventoryReadAction}
-	if err := r.install(actions, nil); err != nil {
-		t.Fatal(err)
-	}
-	panel := rwire.Subject{Account: r.owner, Program: r.operators[1]}
-	if before != nil {
-		before(r, panel)
-	}
+	actions := []string{contentReadAction, inventoryReadAction, storageservice.OperatorReadAction}
 	permit := storageservice.Policy(func(context.Context, *identity.Peer, string) error { return nil })
-	if err := r.install(actions, installationRules(host.Options{StorageInventoryPolicy: permit}, nil)); err != nil {
+	if err := r.install(actions, installationRules(host.Options{StorageInventoryPolicy: permit, StorageOperatorPolicy: permit}, nil)); err != nil {
 		t.Fatal(err)
 	}
-	return r, panel
+	return r, rwire.Subject{Account: r.owner, Program: r.operators[1]}
 }
 
-func catalogDigests() []string {
-	var out []string
-	for _, d := range releasefiles.ModelDigests() {
-		out = append(out, "sha256:"+d)
-	}
-	return out
-}
-
-// The installed layout, starting with no rule, ends with the Panel holding
-// content.read on exactly the model digests Setup's reviewed catalog pins:
-// the composed inventory shows Setup a hashed copy of each, and nothing else
-// a store holds.
-func TestInstallationLetsOperatorsReadExactlyTheCatalogDigests(t *testing.T) {
-	r, panel := catalogRights(t, nil)
-	want := catalogDigests()
-	if len(want) == 0 {
-		t.Fatalf("catalog digests %q", want)
-	}
+// Installation gives operators abstraction.storage/operator.read, which
+// lists every record and reads no bytes, and no content.read on any digest.
+func TestOperatorsReadNoDigest(t *testing.T) {
+	r, panel := installedRights(t)
 	snapshot, err := r.policy.OperatorSnapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var written []string
 	for _, rule := range snapshot.Rules {
-		if rule.Subject == panel && rule.Action == contentReadAction {
-			if !rule.Permit {
-				t.Fatalf("a deny on %s", rule.Resource)
-			}
-			written = append(written, rule.Resource)
+		if rule.Action == contentReadAction && strings.HasPrefix(rule.Resource, "sha256:") {
+			t.Fatalf("installation wrote content.read on a digest: %+v", rule)
 		}
 	}
-	slices.Sort(written)
-	if !slices.Equal(written, want) {
-		t.Fatalf("the Panel reads %q, want exactly %q", written, want)
+	if d := r.decide(context.Background(), panel, storageservice.OperatorReadAction, storageservice.OperatorResource); d.Outcome != rwire.DecisionOutcomePermitted {
+		t.Fatalf("the Panel's operator.read: %s", d.Outcome)
 	}
-	for _, digest := range want {
-		if d := r.decide(context.Background(), panel, contentReadAction, digest); d.Outcome != rwire.DecisionOutcomePermitted {
-			t.Fatalf("content.read on %s: %s", digest, d.Outcome)
-		}
-	}
-}
-
-// A digest the catalog does not pin stays unreadable to the Panel.
-func TestADigestOutsideTheCatalogStaysNotGranted(t *testing.T) {
-	r, panel := catalogRights(t, nil)
-	other := "sha256:" + strings.Repeat("0", 64)
-	if slices.Contains(catalogDigests(), other) {
-		t.Fatal("the probe digest is in the catalog")
-	}
-	if d := r.decide(context.Background(), panel, contentReadAction, other); d.Outcome != rwire.DecisionOutcomeNotGranted {
-		t.Fatalf("content.read on a digest outside the catalog: %s", d.Outcome)
-	}
-}
-
-// A person's deny on a catalog digest survives installation.
-func TestInstallationKeepsAPersonsDenyOnACatalogDigest(t *testing.T) {
-	denied := catalogDigests()[0]
-	r, panel := catalogRights(t, func(r *runtimeRights, panel rwire.Subject) {
-		existing := r.policy.ReadRule(panel, contentReadAction, denied)
-		deny := false
-		edit, err := r.policy.ChangeRule(existing.Revision, panel, contentReadAction, denied,
-			rights.RuleEdit{Permit: &deny, By: panel, Why: "person"}, func() error { return nil })
-		if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
-			t.Fatalf("deny %+v %v", edit, err)
-		}
-	})
-	if read := r.policy.ReadRule(panel, contentReadAction, denied); read.Outcome != rwire.RuleReadOutcomeFound || read.Record.Rule.Permit {
-		t.Fatalf("installation replaced the person's deny: %+v", read)
-	}
-	if d := r.decide(context.Background(), panel, contentReadAction, denied); d.Outcome == rwire.DecisionOutcomePermitted {
-		t.Fatalf("a denied catalog digest is readable")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	if d := r.decide(context.Background(), panel, contentReadAction, digest); d.Outcome == rwire.DecisionOutcomePermitted {
+		t.Fatalf("the Panel reads the bytes of %s", digest)
 	}
 }
 

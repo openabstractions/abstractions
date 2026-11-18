@@ -1,6 +1,8 @@
 package plugtest
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"fmt"
 	"os/exec"
@@ -135,7 +137,7 @@ func (p *testPerson) watch(ctx context.Context) {
 		}
 		cursor = page.Next
 		for _, change := range page.Changes {
-			if change.State != asksclient.OccurrenceStatePending || p.answered[string(change.ID)] {
+			if change.State != asksapi.OccurrenceStatePending || p.answered[string(change.ID)] {
 				continue
 			}
 			p.answered[string(change.ID)] = true
@@ -144,9 +146,9 @@ func (p *testPerson) watch(ctx context.Context) {
 	}
 }
 
-func (p *testPerson) answer(ctx context.Context, op *asksclient.Operator, change asksclient.OccurrenceChange) {
+func (p *testPerson) answer(ctx context.Context, op *asksclient.Operator, change asksapi.OccurrenceChange) {
 	id := string(change.ID)
-	if change.Kind != asksclient.OccurrenceKindQuestion {
+	if change.Kind != asksapi.OccurrenceKindQuestion {
 		p.t.Errorf("TestPerson: the runtime asked a %v %s that no expected question names", change.Kind, id)
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,20 +13,20 @@ import (
 	"time"
 )
 
-func isolationFixture(t *testing.T) (runtimeFlags, resetRoots) {
+func isolationFixture(t *testing.T) (runtimeFlags, oasetup.ResetRoots) {
 	t.Helper()
 	root := t.TempDir()
 	o, err := parseTestRuntime(t, []string{"--isolated", "isolation1572", "--state-dir", filepath.Join(root, "private"), "--without-jobs", "--without-models"}, os.Stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return o, resetRoots{Local: filepath.Join(root, "account-local"), Roaming: filepath.Join(root, "account-roaming")}
+	return o, oasetup.ResetRoots{Local: filepath.Join(root, "account-local"), Roaming: filepath.Join(root, "account-roaming")}
 }
 
 func TestRuntimeSettingsIsolationPrivateNeverTakesAccountLock(t *testing.T) {
 	o, r := isolationFixture(t)
-	account := func() (resetRoots, error) { return r, nil }
-	lock := func(context.Context, resetRoots, bool) (func(), error) {
+	account := func() (oasetup.ResetRoots, error) { return r, nil }
+	lock := func(context.Context, oasetup.ResetRoots, bool) (func(), error) {
 		t.Fatal("private runtime opened account lock")
 		return nil, nil
 	}
@@ -46,14 +47,14 @@ func TestRuntimeSettingsIsolationPrivateNeverTakesAccountLock(t *testing.T) {
 
 func TestRuntimeSettingsIsolationDefaultHoldsResetExclusion(t *testing.T) {
 	_, r := isolationFixture(t)
-	account := func() (resetRoots, error) { return r, nil }
-	release, err := runtimeStateGuard(context.Background(), runtimeFlags{}, account, resetGuard)
+	account := func() (oasetup.ResetRoots, error) { return r, nil }
+	release, err := runtimeStateGuard(context.Background(), runtimeFlags{}, account, oasetup.ResetGuard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if unlock, err := resetGuard(ctx, r, false); !errors.Is(err, context.DeadlineExceeded) {
+	if unlock, err := oasetup.ResetGuard(ctx, r, false); !errors.Is(err, context.DeadlineExceeded) {
 		if unlock != nil {
 			unlock()
 		}
@@ -61,7 +62,7 @@ func TestRuntimeSettingsIsolationDefaultHoldsResetExclusion(t *testing.T) {
 		t.Fatalf("exclusive reset entered shared lifetime: %v", err)
 	}
 	release()
-	unlocked, err := resetGuard(context.Background(), r, false)
+	unlocked, err := oasetup.ResetGuard(context.Background(), r, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func TestRuntimeSettingsIsolationRefusesOverlapEscapedLogsAndPartialSelection(t 
 	} {
 		bad := o
 		change(&bad)
-		release, err := runtimeStateGuard(context.Background(), bad, func() (resetRoots, error) { return r, nil }, func(context.Context, resetRoots, bool) (func(), error) {
+		release, err := runtimeStateGuard(context.Background(), bad, func() (oasetup.ResetRoots, error) { return r, nil }, func(context.Context, oasetup.ResetRoots, bool) (func(), error) {
 			t.Fatal("invalid private selection opened account lock")
 			return nil, nil
 		})
@@ -125,7 +126,7 @@ func TestRuntimeSettingsIsolationExistingOwnedDirectoryUsesLayoutOwner(t *testin
 	if err := os.Mkdir(o.stateDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	release, err := runtimeStateGuard(context.Background(), o, func() (resetRoots, error) { return r, nil }, func(context.Context, resetRoots, bool) (func(), error) {
+	release, err := runtimeStateGuard(context.Background(), o, func() (oasetup.ResetRoots, error) { return r, nil }, func(context.Context, oasetup.ResetRoots, bool) (func(), error) {
 		t.Fatal("private existing directory opened account lock")
 		return nil, nil
 	})
@@ -140,7 +141,7 @@ func TestRuntimeSettingsIsolationFileStateRefusesWithoutAccountLock(t *testing.T
 	if err := os.WriteFile(o.stateDir, []byte("owned fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	release, err := runtimeStateGuard(context.Background(), o, func() (resetRoots, error) { return r, nil }, func(context.Context, resetRoots, bool) (func(), error) {
+	release, err := runtimeStateGuard(context.Background(), o, func() (oasetup.ResetRoots, error) { return r, nil }, func(context.Context, oasetup.ResetRoots, bool) (func(), error) {
 		t.Fatal("file state opened account lock")
 		return nil, nil
 	})
@@ -169,8 +170,8 @@ func TestRuntimeSettingsIsolationPortableDefaultsAreMetadataOnly(t *testing.T) {
 	defaults := filepath.Join(t.TempDir(), "account-default-state")
 	logs := filepath.Join(t.TempDir(), "account-default-log-directory")
 	metadata := func() ([]string, error) { return []string{defaults, logs}, nil }
-	account := func() (resetRoots, error) { return r, nil }
-	noAccountLock := func(context.Context, resetRoots, bool) (func(), error) {
+	account := func() (oasetup.ResetRoots, error) { return r, nil }
+	noAccountLock := func(context.Context, oasetup.ResetRoots, bool) (func(), error) {
 		t.Fatal("private selection acquired account lock")
 		return nil, nil
 	}
@@ -204,7 +205,7 @@ func TestRuntimeSettingsIsolationPortableDefaultsAreMetadataOnly(t *testing.T) {
 		t.Fatal("unresolved metadata created private root")
 	}
 	called := false
-	release, err = runtimeStateGuardWithDefaults(context.Background(), runtimeFlags{}, account, func(context.Context, resetRoots, bool) (func(), error) { called = true; return func() {}, nil }, func() ([]string, error) { t.Fatal("default account scope requested private metadata"); return nil, nil })
+	release, err = runtimeStateGuardWithDefaults(context.Background(), runtimeFlags{}, account, func(context.Context, oasetup.ResetRoots, bool) (func(), error) { called = true; return func() {}, nil }, func() ([]string, error) { t.Fatal("default account scope requested private metadata"); return nil, nil })
 	if err != nil || !called {
 		t.Fatalf("default guard changed: %v", err)
 	}
@@ -232,8 +233,8 @@ func TestRuntimeSettingsIsolationSharedFixtureSelection(t *testing.T) {
 	}
 	writeStateFile(t, filepath.Join(o.stateDir, "inference", inferenceHostsFile), `{"local": []}`)
 	_, roots := isolationFixture(t)
-	release, err := runtimeStateGuard(context.Background(), o, func() (resetRoots, error) { return roots, nil },
-		func(context.Context, resetRoots, bool) (func(), error) {
+	release, err := runtimeStateGuard(context.Background(), o, func() (oasetup.ResetRoots, error) { return roots, nil },
+		func(context.Context, oasetup.ResetRoots, bool) (func(), error) {
 			t.Fatal("fixture selected account lock")
 			return nil, nil
 		})

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	identity "github.com/openabstractions/abstraction-identity"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -52,10 +51,7 @@ func messagesStartProgressFixtureWith(t *testing.T, questionContext, recipe stri
 	if got := run.d.register(run.ctx, run.f.panel, descriptor); got.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(got)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	agent1478Register(t, run, "sender", program)
 	for _, name := range []string{"sender", "receiver"} {
 		agent1478Set(t, run, name, "", true)
@@ -316,7 +312,7 @@ func TestMessagesStartProgressNativePersonFirstUseContinuesAfterRPC(t *testing.T
 	a := h.directory.agentQuestions.a
 	id := ""
 	h.messageRights.firstUse = func(_ context.Context, subject rights.Subject, publisher func() asks.Publisher, action, resource string) string {
-		id = a.admit(subject, publisher, action, resource)
+		id = a.admit(t.Context(), subject, publisher, action, resource)
 		return id
 	}
 	if err := h.progressMessageStartSettled(context.Background(), key, r); err != nil {

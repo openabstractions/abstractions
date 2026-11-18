@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
@@ -91,25 +92,28 @@ func NewQualificationTransfer(machine *client.Machine, mirrors []QualificationMi
 }
 
 // NewInstalledQualificationTransfer admits transport only for the installed
-// Catalog's desktop integration. The Panel verifies the installed runtime
+// Catalog's integration packages. The Panel verifies the installed runtime
 // before using this constructor.
 func NewInstalledQualificationTransfer(machine *client.Machine, mirrors []QualificationMirror, expires time.Time) (PublicTransfer, error) {
 	return installedQualificationTransfer(machine, NewCatalog(), mirrors, expires)
 }
 
 func installedQualificationTransfer(machine *client.Machine, catalog Catalog, mirrors []QualificationMirror, expires time.Time) (PublicTransfer, error) {
-	return qualificationTransfer(machine, Catalog{DesktopIntegration: catalog.DesktopIntegration}, mirrors, expires)
+	return qualificationTransfer(machine, Catalog{IntegrationReleases: catalog.IntegrationReleases}, mirrors, expires)
 }
 
+// qualificationLifetime is the longest a qualification transfer stays valid.
+const qualificationLifetime = 30 * time.Minute
+
 func qualificationTransfer(machine *client.Machine, catalog Catalog, mirrors []QualificationMirror, expires time.Time) (PublicTransfer, error) {
-	if machine == nil || len(mirrors) == 0 || len(mirrors) > 1025 || !expires.After(time.Now()) || expires.After(time.Now().Add(30*time.Minute)) {
+	if machine == nil || len(mirrors) == 0 || len(mirrors) > 1025 || !expires.After(time.Now()) || expires.After(time.Now().Add(qualificationLifetime)) {
 		return PublicTransfer{}, errors.New("qualification needs a verified local runtime, finite mirror set and expiry within thirty minutes")
 	}
 	allowed := map[qualificationPin]bool{}
-	if catalog.DesktopIntegration != nil {
-		pin := catalog.DesktopIntegration.downloadPin()
+	for _, r := range newestIntegrationPackages(catalog.IntegrationReleases) {
+		pin := catalog.integrationPackage(r, r.Title).downloadPin()
 		if err := pin.validate(); err != nil {
-			return PublicTransfer{}, errors.New("compiled desktop integration qualification pin is invalid")
+			return PublicTransfer{}, errors.New("compiled integration package qualification pin is invalid")
 		}
 		allowed[qualificationPin{pin.URL, pin.SHA256, pin.Bytes}] = true
 	}
@@ -176,4 +180,27 @@ func (t PublicTransfer) downloadSources(pin PinnedDownload, scheme string) ([]re
 		return append([]request.Source{{Scheme: "http", Locator: mirror}}, sources...), nil
 	}
 	return sources, nil
+}
+
+// newestIntegrationPackages is the newest release with a package of each
+// integration. Earlier rows stay in the catalog to recognize installed
+// copies; they admit no download.
+func newestIntegrationPackages(rs []IntegrationRelease) []IntegrationRelease {
+	var out []IntegrationRelease
+	index := map[string]int{}
+	for _, r := range rs {
+		if r.File == "" || r.SHA256 == "" {
+			continue
+		}
+		key := strings.ToUpper(r.UpgradeCode)
+		if i, ok := index[key]; ok {
+			if coreVersionBelow(out[i].Version, r.Version) {
+				out[i] = r
+			}
+			continue
+		}
+		index[key] = len(out)
+		out = append(out, r)
+	}
+	return out
 }

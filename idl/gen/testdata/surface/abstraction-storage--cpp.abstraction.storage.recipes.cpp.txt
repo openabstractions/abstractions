@@ -1,0 +1,24 @@
+using Reader = std::function<std::size_t(std::uint8_t* data, std::size_t n)>
+using Writer = std::function<void(const std::uint8_t* data, std::size_t n)>
+struct StepError : std::runtime_error
+  static constexpr std::string_view kNeedsNewer
+  std::string workflow, step, operation, cause
+  std::exception_ptr error
+struct StoreLackingObjectsItem
+  Reader data
+  std::string digest
+  std::string request
+  std::int64_t size
+struct StoreInput
+  Reader data
+  std::string digest
+  std::string request
+  std::int64_t size
+struct StoreOutput
+  ::abstraction::storage::content::BeginOutcome begun
+StoreOutput store(Transport& content_writer, const StoreInput& in)
+struct StoreLackingInput
+  std::vector<StoreLackingObjectsItem> objects
+struct StoreLackingOutput
+  std::vector<std::string> missing
+StoreLackingOutput store_lacking(Transport& content_reader, Transport& content_writer, const StoreLackingInput& in)

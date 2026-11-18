@@ -60,7 +60,7 @@ func refusalSentence(ctx context.Context, reason, model, profile string) string 
 	}
 	word := strings.TrimPrefix(reason, "host:")
 	name := model
-	if offer, ok := setupOfferNamed(model); ok {
+	if offer, ok := setupOfferNamed(ctx, model); ok {
 		name = offer.title
 	}
 	switch {
@@ -68,6 +68,8 @@ func refusalSentence(ctx context.Context, reason, model, profile string) string 
 		return inference.DamagedModelSentence(model)
 	case word == "router:not-here" || word == "router:no-host":
 		return notSetUpSentence(ctx, model, profile)
+	case strings.HasPrefix(word, inference.ProgramMissingPrefix):
+		return programMissingSentence(word, name)
 	case word == "approval:pending":
 		return fmt.Sprintf("%s is set up and waits for the person to allow the model host change in the OpenAbstractions question. It starts once they allow it.", name)
 	case word == "program:changed":
@@ -78,7 +80,7 @@ func refusalSentence(ctx context.Context, reason, model, profile string) string 
 		return fmt.Sprintf("%s runs only on a server this app may not use. The person can allow it in OpenAbstractions.", name)
 	case word == "router:unparseable":
 		return fmt.Sprintf("%q names no model. oa_models_list names the models on this computer.", model)
-	case strings.HasPrefix(word, "engine:unverified"):
+	case strings.HasPrefix(word, "engine:unverified"), word == "program:unverified":
 		return fmt.Sprintf("The engine for %s isn't checked on this computer yet. Check it on the Set up engines page in OpenAbstractions Panel.", name)
 	case strings.HasPrefix(word, integrationUpdateWord):
 		return integrationUpdateSentence(strings.TrimPrefix(word, integrationUpdateWord))
@@ -93,6 +95,9 @@ func refusalSentence(ctx context.Context, reason, model, profile string) string 
 func endedSentence(cause, model string) string {
 	if strings.TrimPrefix(cause, "host:") == inference.DamagedPartWord {
 		return inference.DamagedModelSentence(model)
+	}
+	if cause == "host:replaced" {
+		return "The engine was updated while it was answering. Ask again."
 	}
 	return revokedCredentialSentence(cause)
 }
@@ -124,7 +129,7 @@ func startFailedSentence(reason string) string {
 // sets up gets its title and download, and the setup tool when this
 // connection lists it.
 func notSetUpSentence(ctx context.Context, model, profile string) string {
-	offer, known := setupOfferNamed(model)
+	offer, known := setupOfferNamed(ctx, model)
 	use := profileSetupUse(profile)
 	var sentence string
 	switch {
@@ -145,8 +150,8 @@ func notSetUpSentence(ctx context.Context, model, profile string) string {
 // plainRefusal is refusalSentence after reading what this computer serves,
 // for a router not-here or no-host word. Those words also come back when
 // the model is set up and was asked for through the tool of another
-// profile, or by a spelling the router does not resolve (R34: an agent
-// asked oa_image_generate for ltx-2.5 and was told LTX-2.5 isn't set up).
+// profile, or by a spelling the router does not resolve (an agent asked
+// oa_image_generate for a video model and was told it isn't set up).
 // The "isn't set up" sentence stays for a model nothing here serves. A
 // listing that cannot be read keeps the sentence the word alone gives.
 func (o *OA) plainRefusal(ctx context.Context, reason, model, profile string) string {
@@ -178,7 +183,7 @@ func (o *OA) visionRefusal(ctx context.Context, reason, requested string) string
 	if err != nil {
 		return sentence
 	}
-	snapshot, err := c.ModelsContext(ctx, false)
+	snapshot, err := c.WithContext(ctx).Models(false)
 	if err != nil {
 		return sentence
 	}
@@ -214,7 +219,7 @@ func (o *OA) servedSentence(ctx context.Context, asked, profile, word string) st
 		log.Printf("gateway: refusal for %s: model listing unavailable: %v", asked, err)
 		return ""
 	}
-	snapshot, err := c.ModelsContext(ctx, false)
+	snapshot, err := c.WithContext(ctx).Models(false)
 	if err != nil {
 		log.Printf("gateway: refusal for %s: model listing unavailable: %v", asked, err)
 		return ""
@@ -224,7 +229,7 @@ func (o *OA) servedSentence(ctx context.Context, asked, profile, word string) st
 		return ""
 	}
 	alias, name := m.Aliases[0], m.Name
-	if offer, known := setupOfferNamed(alias); known {
+	if offer, known := setupOfferNamed(ctx, alias); known {
 		name = offer.title
 	}
 	want := routerProfile(profile)
@@ -249,8 +254,8 @@ func (o *OA) servedSentence(ctx context.Context, asked, profile, word string) st
 }
 
 // listedModel is the listed model asked names: by family, alias or display
-// name ignoring case (exact), else the same letters and digits ("ltx 2.5"
-// for ltx-2.5).
+// name ignoring case (exact), else the same letters and digits ("tiny 2.5"
+// for tiny-2.5).
 func listedModel(models []Model, asked string) (Model, bool, bool) {
 	names := func(m Model) []string { return append([]string{m.Family, m.Name}, m.Aliases...) }
 	for _, m := range models {

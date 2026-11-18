@@ -15,7 +15,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
 	rwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -117,7 +117,7 @@ func checkModelsReplyBounds(t *testing.T, routes *router.Router) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	client := routerclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	client := routerclient.NewRouterClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	for _, fresh := range []bool{false, true} {
 		models, err := client.Models(fresh)
 		if err != nil {

@@ -1,10 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"unicode/utf8"
@@ -56,7 +55,7 @@ func (p *servicePanel) accountWork(w http.ResponseWriter, r *http.Request) {
 	}
 	if cancel.Operation != "" {
 		p.logAction(ctx, "cancel.operation", map[string]string{"operation.id": cancel.Operation})
-		result, err := operator.CancelOperation(ctx, cancel.Operation)
+		result, err := operator.WithContext(ctx).CancelOperation(cancel.Operation)
 		if err != nil {
 			panelError(w, err)
 			return
@@ -65,7 +64,7 @@ func (p *servicePanel) accountWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if unit != "" {
-		tree, err := operator.ReadAccountUnit(ctx, unit)
+		tree, err := operator.WithContext(ctx).ReadAccountUnit(unit)
 		if err != nil {
 			panelError(w, err)
 			return
@@ -73,7 +72,7 @@ func (p *servicePanel) accountWork(w http.ResponseWriter, r *http.Request) {
 		panelJSON(w, tree)
 		return
 	}
-	page, err := accountUnits(ctx, operator, r.URL.Query().Get("cursor"))
+	page, err := accountUnits(operator.WithContext(ctx), r.URL.Query().Get("cursor"))
 	if err != nil {
 		panelError(w, err)
 		return
@@ -83,23 +82,23 @@ func (p *servicePanel) accountWork(w http.ResponseWriter, r *http.Request) {
 
 // accountOperator is the operator client's two listings.
 type accountOperator interface {
-	ListAccountUnits(ctx context.Context, cursor string, limit int64) (api.WorkUnitPage, error)
-	ListAccountWork(ctx context.Context, cursor string, limit int64) (api.InventoryPage, error)
+	ListAccountUnits(cursor string, limit int64) (api.WorkUnitPage, error)
+	ListAccountWork(cursor string, limit int64) (api.InventoryPage, error)
 }
 
 // accountUnits reads one page of units. A runtime older than JOB-Y10 answers
 // unknown_method; its jobs then list one per row, each a unit of one, with
 // one log line.
-func accountUnits(ctx context.Context, operator accountOperator, cursor string) (api.WorkUnitPage, error) {
-	page, err := operator.ListAccountUnits(ctx, cursor, 32)
+func accountUnits(operator accountOperator, cursor string) (api.WorkUnitPage, error) {
+	page, err := operator.ListAccountUnits(cursor, 32)
 	var service *api.ServiceError
 	if err == nil || !errors.As(err, &service) || service.Code != api.ServiceErrorCodeUnknownMethod {
 		return page, err
 	}
 	if !accountUnitsFallbackLogged.Swap(true) {
-		log.Printf("panel: the runtime lists no units of work (ListAccountUnits answered unknown_method); Activity lists each job on its own row")
+		slog.Warn("the runtime lists no units of work (ListAccountUnits answered unknown_method); Activity lists each job on its own row", "component", "panel")
 	}
-	jobs, err := operator.ListAccountWork(ctx, cursor, 32)
+	jobs, err := operator.ListAccountWork(cursor, 32)
 	if err != nil {
 		return api.WorkUnitPage{}, err
 	}

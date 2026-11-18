@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"math"
 	"os"
 	"path/filepath"
@@ -170,7 +171,7 @@ func (s *messageStore) wakeForRecord(ctx context.Context, actor messageActor, ke
 	err = s.changeOwner(ctx, func(head *messageStoreOwner) error {
 		if head.Pending != nil {
 			p := *head.Pending
-			if !agentHex(p.Key, 32) || !agentHex(p.Token, 24) || !agentHex(p.Binding, 32) || p.Order == 0 || p.Order != *head.Next {
+			if !oasetup.AgentHex(p.Key, 32) || !oasetup.AgentHex(p.Token, 24) || !oasetup.AgentHex(p.Binding, 32) || p.Order == 0 || p.Order != *head.Next {
 				return errors.New("messages: invalid pending wake order")
 			}
 			if err := s.publishWakeOrder(ctx, p.Binding, p); err != nil {
@@ -263,7 +264,7 @@ func readMessageNoticeWake(raw []byte) (messageNoticeWake, error) {
 	if raw == nil {
 		return n, nil
 	}
-	if err := messageStoredJSON(raw, &n); err != nil || n.Order != 0 && !agentHex(n.Binding, 32) || len(n.Chain) > messageWakeHopLimit+1 {
+	if err := messageStoredJSON(raw, &n); err != nil || n.Order != 0 && !oasetup.AgentHex(n.Binding, 32) || len(n.Chain) > messageWakeHopLimit+1 {
 		return messageNoticeWake{}, errors.New("messages: invalid notice wake")
 	}
 	return n, nil
@@ -327,7 +328,7 @@ func (s *messageStore) wakeForNotice(ctx context.Context, actor messageActor, re
 		err = s.changeOwner(ctx, func(head *messageStoreOwner) error {
 			if head.Pending != nil {
 				p := *head.Pending
-				if !agentHex(p.Key, 32) || !agentHex(p.Token, 24) || !agentHex(p.Binding, 32) || p.Order == 0 || p.Order != *head.Next {
+				if !oasetup.AgentHex(p.Key, 32) || !oasetup.AgentHex(p.Token, 24) || !oasetup.AgentHex(p.Binding, 32) || p.Order == 0 || p.Order != *head.Next {
 					return errors.New("messages: invalid pending wake order")
 				}
 				if err := s.publishWakeOrder(ctx, p.Binding, p); err != nil {

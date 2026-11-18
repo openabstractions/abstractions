@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/supervision"
@@ -13,8 +15,9 @@ import (
 
 const providerLaunchEvent = "providers.saved_image.start"
 
-// Diagnostic evidence for the shipped PyTorch review journey. The launch uses
-// its normal authority, and log availability never determines its outcome.
+// Diagnostic evidence of an unsigned provider program starting from the image
+// its Keep saved. The launch uses its normal authority, and log availability
+// never determines its outcome.
 type providerLaunchWitness struct {
 	Registration string                   `json:"registration"`
 	Revision     string                   `json:"revision"`
@@ -35,7 +38,7 @@ func providerLaunchFiletime() string { return processFiletime(time.Now()) }
 
 func (s *providerSupervisor) observeSavedProviderStart(proof heldProviderImage) bool {
 	source := proof.saved.source
-	return s.file.Declaration.Name == "pytorch-image" && source.Proof == identity.ProofUnsigned &&
+	return source.Proof == identity.ProofUnsigned &&
 		!source.MachineCore && source.ImageSHA256 != ""
 }
 
@@ -59,13 +62,13 @@ func (s *providerSupervisor) beginHeldProviderStart(proof heldProviderImage) *pr
 // The provider and registration locks are released here. The exact image
 // remains held until this readback ends and the caller closes its handle.
 func (w *providerLaunchWitness) observeChild(ctx context.Context, proof heldProviderImage, child providerChild) bool {
-	held, heldOK := proof.image.(*heldApplicationManifest)
+	held, heldOK := proof.image.(*oasetup.HeldApplicationManifest)
 	started, childOK := child.(*supervision.Process)
 	if !heldOK || !childOK || started.PID() <= 0 || started.StartTime().IsZero() {
 		return false
 	}
 	name, err := registryHeldImageToolsRelative(ctx, held)
-	if err != nil || name != "pytorchd.exe" || applicationV3HeldKey(held) != proof.saved.source.FileKey {
+	if err != nil || !identity.SamePathName(filepath.Base(name), filepath.Base(proof.saved.source.Program)) || applicationV3HeldKey(held) != proof.saved.source.FileKey {
 		return false
 	}
 	inside, err := started.Contains(started.PID(), started.StartTime())

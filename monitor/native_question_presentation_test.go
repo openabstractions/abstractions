@@ -1,11 +1,14 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"encoding/json"
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,7 +31,7 @@ func setupRouteWordingFixtures(t *testing.T) []setupRouteWordingFixture {
 	if err := json.Unmarshal(raw, &fixtures); err != nil {
 		t.Fatal(err)
 	}
-	if len(fixtures) != 6 {
+	if len(fixtures) != 5 {
 		t.Fatalf("wording cases=%d", len(fixtures))
 	}
 	return fixtures
@@ -38,7 +41,7 @@ func setupRouteWordingView(t *testing.T, f setupRouteWordingFixture) trayQuestio
 	slots := maps.Clone(f.Facts)
 	slots["occurrence"] = strings.Repeat("a", 48)
 	record := askclient.RecordMetadata{ID: "setup-occurrence", Key: asks.SetupModelsKey, About: slots["occurrence"], Text: f.Instruction, Options: []string{"setup", "not_now"}}
-	return trayQuestionViewForContent(record, trayPublisher{}, nil, "", &askclient.CatalogueContent{Slots: slots})
+	return trayQuestionViewForContent(record, trayPublisher{}, nil, "", &asksapi.CatalogueContent{Slots: slots})
 }
 func catalogueNativeQuestionFixture(t *testing.T, question asks.Question) trayQuestionPresentation {
 	t.Helper()
@@ -72,7 +75,7 @@ func programReviewNativeView(t *testing.T, targets ...asks.ProgramReviewTarget) 
 		t.Fatal(err)
 	}
 	record := askclient.RecordMetadata{ID: "group", Key: asks.ProgramReviewKey, About: slots["occurrence"], Text: instruction, Options: asks.ProgramReviewOptions(slots)}
-	return trayQuestionViewForContent(record, trayPublisher{}, nil, "", &askclient.CatalogueContent{Slots: slots})
+	return trayQuestionViewForContent(record, trayPublisher{}, nil, "", &asksapi.CatalogueContent{Slots: slots})
 }
 
 func TestProgramReviewNamedToolsKeepNativeRoute(t *testing.T) {
@@ -203,5 +206,36 @@ func TestQuestionPresentationRejectsMissingAndContradictoryFamily(t *testing.T) 
 		if _, err := bridge.Ask(testOccurrence(view)); err == nil {
 			t.Fatal("bridge accepted invalid family")
 		}
+	}
+}
+
+// A program the person never allowed, whose file has not changed, gets the
+// first question: Allow <title> to provide models, with Allow and Not now.
+// The same program after its file changed keeps the review's words.
+func TestProgramReviewFirstQuestionSaysAllow(t *testing.T) {
+	// The icon is read only from an absolute local path on this system.
+	program := filepath.Join(t.TempDir(), "lemonaded.exe")
+	target := asks.ProgramReviewTarget{Program: program, Revision: "one", FileKey: "first-file",
+		Image: strings.Repeat("a", 64), Spec: strings.Repeat("b", 64), Cause: asks.ProgramReviewFirst, Supported: true, Title: "Lemonade"}
+	view := programReviewNativeView(t, target)
+	if view.Instruction != "Allow Lemonade to provide models?" || len(view.Choices) != 2 ||
+		view.Choices[0] != (trayQuestionChoice{Option: "keep", Label: "Allow"}) || view.Choices[1] != (trayQuestionChoice{Option: "not_now", Label: "Not now"}) {
+		t.Fatalf("first question: %q %+v", view.Instruction, view.Choices)
+	}
+	if card := view.Permission; card == nil || card.Requester != "Lemonade" || card.RequesterProgram != program ||
+		card.Publisher != "Publisher not verified." || view.Title != "Lemonade" || view.Level != promptLevelYellow {
+		t.Fatalf("first question sender: %+v level %v", view.Permission, view.Level)
+	}
+	target.Publisher = "Advanced Micro Devices, Inc."
+	signed := programReviewNativeView(t, target)
+	if card := signed.Permission; card.Requester != "Lemonade" || card.Publisher != "" || signed.Level != promptLevelBlue ||
+		!strings.HasPrefix(signed.Details, "Publisher: Advanced Micro Devices, Inc. (verified)") {
+		t.Fatalf("signed first question sender: %+v %q level %v", card, signed.Details, signed.Level)
+	}
+	target.Publisher = ""
+	target.Cause = "approval:pending"
+	changed := programReviewNativeView(t, target)
+	if !strings.HasPrefix(changed.Instruction, "Keep allowing Lemonade (lemonaded.exe)") || changed.Choices[0].Label != "Use it" {
+		t.Fatalf("changed review: %q %+v", changed.Instruction, changed.Choices)
 	}
 }

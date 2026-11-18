@@ -39,10 +39,7 @@ func TestBoxOpenStartsTheKeptAppAndGivesItTheFoldersThePersonAllows(t *testing.T
 	}
 	program := copyTestBinaryTo(t, bin, "opencode")
 	keepBoxedOpenCodeFixture(t, options, applications, program)
-	runtimeProgram, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtimeProgram := testProgram(t)
 	root := filepath.Join(options.stateDir, "boxes")
 	b, err := box.Locate(root, "opencode", ws)
 	if err != nil {
@@ -222,10 +219,7 @@ func TestBoxOpenRefusesLaunchFilesTheBoxCouldWrite(t *testing.T) {
 	}
 	program := copyTestBinaryTo(t, bin, "opencode")
 	keepBoxedOpenCodeFixture(t, options, applications, program)
-	runtimeProgram, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtimeProgram := testProgram(t)
 	root := filepath.Join(options.stateDir, "boxes")
 	b, err := box.Locate(root, "opencode", ws)
 	if err != nil {

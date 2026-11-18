@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"runtime"
@@ -84,7 +85,7 @@ func registrationLegacySource(source string) registration.Source {
 // returned hold excludes writes and deletes until the caller closes it after
 // the registration CAS; the pinned FileKey, signature reading and digest all
 // describe that held image. It returns a nil hold when no pin applies.
-func pinFirstUnsignedRegistrationImage(ctx context.Context, image applicationV3Source) (*heldApplicationManifest, applicationV3Source, error) {
+func pinFirstUnsignedRegistrationImage(ctx context.Context, image applicationV3Source) (*oasetup.HeldApplicationManifest, applicationV3Source, error) {
 	if runtime.GOOS != "windows" || image.Proof != identity.ProofUnsigned || image.ImageSHA256 != "" {
 		return nil, image, nil
 	}
@@ -96,7 +97,7 @@ func pinFirstUnsignedRegistrationImage(ctx context.Context, image applicationV3S
 		_ = held.Close()
 		return nil, image, errors.New("identity:changed")
 	}
-	digest, err := registryHeldImageSHA256(ctx, held)
+	digest, err := oasetup.RegistryHeldImageSHA256(ctx, held)
 	if err != nil {
 		_ = held.Close()
 		return nil, image, err
@@ -110,7 +111,21 @@ func pinFirstUnsignedRegistrationImage(ctx context.Context, image applicationV3S
 // observation of an unverified initial legacy image; an accepted prior image's
 // contradictory evidence becomes changed and never broadens eligibility.
 func observeRegistrationImage(ctx context.Context, program string, prior *applicationV3Source) (registration.Verification, string, *applicationV3Source) {
-	key, code, proof, verifyErr := observeRegistryLegacyImage(ctx, program)
+	verification, reason, source, _ := observeRegistrationImageStanding(ctx, program, prior)
+	return verification, reason, source
+}
+
+// observeRegistrationImageStanding is observeRegistrationImage that also
+// reports ours (observeRegistryImageStanding) for the image it observed.
+func observeRegistrationImageStanding(ctx context.Context, program string, prior *applicationV3Source) (registration.Verification, string, *applicationV3Source, bool) {
+	key, code, proof, ours, verifyErr := observeRegistryImageStanding(ctx, program)
+	verification, reason, source := registrationImageVerdict(ctx, program, prior, key, code, proof, verifyErr)
+	return verification, reason, source, ours && source != nil
+}
+
+// registrationImageVerdict is observeRegistrationImage's reading of one
+// observation.
+func registrationImageVerdict(ctx context.Context, program string, prior *applicationV3Source, key string, code identity.Code, proof identity.Proof, verifyErr error) (registration.Verification, string, *applicationV3Source) {
 	if verifyErr != nil {
 		if errors.Is(verifyErr, os.ErrNotExist) {
 			return registration.VerificationMissing, "identity:missing", nil
@@ -135,7 +150,7 @@ func observeRegistrationImage(ctx context.Context, program string, prior *applic
 			return registration.VerificationChanged, "identity:unpinned", source
 		}
 	}
-	if prior != nil && prior.Code.Trusted && (proof != identity.ProofBound || !code.Trusted || prior.Code.Subject != code.Subject || prior.Code.Issuer != code.Issuer || prior.Code.TeamID != code.TeamID) {
+	if prior != nil && prior.Code.Trusted && !newlyReadDevPublisher(prior.Code, code, proof) && (proof != identity.ProofBound || !code.Trusted || prior.Code.Subject != code.Subject || prior.Code.Issuer != code.Issuer || prior.Code.TeamID != code.TeamID) {
 		return registration.VerificationChanged, "identity:changed", source
 	}
 	if prior != nil && prior.ImageSHA256 != "" {
@@ -164,7 +179,14 @@ func observeRegistrationImage(ctx context.Context, program string, prior *applic
 	return registration.VerificationUnverified, "identity:unverified", source
 }
 
-func holdChangedProviderObservation(ctx context.Context, prior *applicationV3Source) (*heldApplicationManifest, string) {
+// newlyReadDevPublisher reports a trusted record that names no publisher and
+// a reading of the same file that names its listed development publisher.
+func newlyReadDevPublisher(prior, code identity.Code, proof identity.Proof) bool {
+	return prior.Trusted && prior.Subject == "" && prior.Issuer == "" && prior.TeamID == "" && prior.DevKeyID == "" &&
+		proof == identity.ProofBound && code.Trusted && code.DevKeyID != ""
+}
+
+func holdChangedProviderObservation(ctx context.Context, prior *applicationV3Source) (*oasetup.HeldApplicationManifest, string) {
 	if runtime.GOOS != "windows" || prior == nil {
 		return nil, ""
 	}
@@ -179,17 +201,33 @@ func holdChangedProviderObservation(ctx context.Context, prior *applicationV3Sou
 	return nil, ""
 }
 
+// sameShippedPublisher reports two verdicts of one product: on macOS the
+// same Apple-anchored team and signing identifier, elsewhere the same
+// publisher subject and issuer.
 func sameShippedPublisher(a, b identity.Code) bool {
+	if a.TeamAnchored || b.TeamAnchored {
+		return sameAppleTeam(a, b) && a.Product != "" && a.Product == b.Product
+	}
 	return a.Trusted && b.Trusted && !a.Catalog && !b.Catalog && a.Subject != "" && a.Issuer != "" && a.CommonName != "" &&
 		a.Subject == b.Subject && a.Issuer == b.Issuer && a.TeamID == b.TeamID &&
 		a.Organization == b.Organization && a.CommonName == b.CommonName && a.Country == b.Country &&
 		a.SerialNumber == b.SerialNumber && a.Jurisdiction == b.Jurisdiction
 }
 
-// samePriorPublisher is sameShippedPublisher for a recorded prior image. A
-// record written before 0.9.0 carries no subject attributes past Subject,
-// Issuer and TeamID; that prior matches by the comparison its release made.
+// sameAppleTeam reports two trusted Apple-anchored verdicts of one team.
+func sameAppleTeam(a, b identity.Code) bool {
+	return a.Trusted && b.Trusted && a.TeamAnchored && b.TeamAnchored && a.TeamID != "" && a.TeamID == b.TeamID
+}
+
+// samePriorPublisher reports the same maker of a recorded prior image and
+// a new one: on macOS the same Apple-anchored team, whatever the signing
+// identifier, elsewhere sameShippedPublisher. A record written before 0.9.0
+// carries no subject attributes past Subject, Issuer and TeamID; that prior
+// matches by the comparison its release made.
 func samePriorPublisher(prior, code identity.Code) bool {
+	if prior.TeamAnchored || code.TeamAnchored {
+		return sameAppleTeam(prior, code)
+	}
 	if prior.CommonName == "" && prior.Organization == "" {
 		return prior.Trusted && code.Trusted && !prior.Catalog && !code.Catalog && prior.Subject != "" && prior.Issuer != "" &&
 			prior.Subject == code.Subject && prior.Issuer == code.Issuer && prior.TeamID == code.TeamID
@@ -217,6 +255,9 @@ func (p *runtimeProviders) adoptProgramRegistrations(ctx context.Context) error 
 	// Records naming OA tools of a removed installation folder are repaired
 	// first, so adoption reads them at the running installation's tools.
 	p.repairMovedInstall(ctx)
+	// A package that declares a name of a removed program takes over its
+	// registration before adoption reads the package.
+	p.takePackageNamesOver(ctx)
 	if p.registrationDirectory == nil {
 		return nil
 	}
@@ -232,6 +273,7 @@ func (p *runtimeProviders) adoptProgramRegistrations(ctx context.Context) error 
 		return nil
 	}
 	d.v3.describe = p.describeProgramRegistrations
+	d.v3.hostStanding = p.shippedProvider
 	d.programConfigManaged = p.managedProviderConfigProof
 	d.programsChanged = func() {
 		p.requestProgramReview()
@@ -246,7 +288,33 @@ func (p *runtimeProviders) adoptProgramRegistrations(ctx context.Context) error 
 	}
 	d.localEngineHostsChanged = func() { p.notify("registry migrated") }
 	d.unlock()
-	return p.discoverProviderRegistrations(ctx, d, false)
+	if err := p.discoverProviderRegistrations(ctx, d, false); err != nil {
+		return err
+	}
+	// Words of an earlier line move to the package facet that serves them,
+	// once both registrations exist.
+	p.movePackageWords(ctx)
+	return nil
+}
+
+// declarationFacetDigest is one declaration's registration spec and the
+// digest adoption records for each of its facets.
+func declarationFacetDigest(file providerFile) (registration.RegistrationSpec, string, error) {
+	_, individual, err := legacyRegistrationSpec(file)
+	if err != nil {
+		return registration.RegistrationSpec{}, "", err
+	}
+	//unchecked: a spec past the @3 encoded bound encodes as nil; oldBytes still carries the whole legacy file
+	encoded, _ := registrationEncoded(registration.EncodeRegistrationSpec, &individual)
+	oldBytes, err := registrationJSON(struct {
+		File     providerFile
+		Source   string
+		Disabled bool
+	}{file, file.Source, file.Disabled})
+	if err != nil {
+		return registration.RegistrationSpec{}, "", err
+	}
+	return individual, applicationV3Hash(append(append(encoded, oldBytes...), []byte(file.Source)...)), nil
 }
 
 // registrationUnavailable is a discovery edit the registration owner could
@@ -276,13 +344,16 @@ func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d 
 	grouped := map[string]incoming{}
 	for _, file := range files {
 		unregistered := file.Source == declarationSourceInstallation && slicesIndexProvider(canonical, file.Declaration.Name) < 0
-		newEngine := unregistered && p.awaitsApproval(file)
+		newEngine := unregistered && (p.awaitsApproval(file) || p.imageDecidesStanding(file))
 		// A person's off list holds an undiscovered engine outside the
 		// index. Turn on can then remove just that holder. An installation
 		// pass takes only the installation's declarations the Registry
 		// lacks: an engine that waits for the Keep, and one with product
 		// standing that registers at once (shipped engine discovery ruling).
-		if newEngine && file.Disabled || installationOnly && (!unregistered || file.Disabled) {
+		// It also reads a registered engine package again: a replaced
+		// program or declaration is a new generation, an unchanged one is
+		// kept.
+		if newEngine && file.Disabled || installationOnly && (!unregistered && file.PackageRoot == "" || file.Disabled) {
 			continue
 		}
 		key, spec, err := legacyRegistrationSpec(file)
@@ -335,19 +406,10 @@ func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d 
 		incomingDigests := map[registration.FacetReference]string{}
 		incomingFiles := map[registration.FacetReference]providerFile{}
 		for _, file := range group.files {
-			//unchecked: the grouping loop above admitted this file through legacyRegistrationSpec
-			_, individual, _ := legacyRegistrationSpec(file)
-			//unchecked: a spec past the @3 encoded bound encodes as nil; oldBytes still carries the whole legacy file
-			encoded, _ := registrationEncoded(registration.EncodeRegistrationSpec, &individual)
-			oldBytes, err := registrationJSON(struct {
-				File     providerFile
-				Source   string
-				Disabled bool
-			}{file, file.Source, file.Disabled})
+			individual, digest, err := declarationFacetDigest(file)
 			if err != nil {
 				return err
 			}
-			digest := applicationV3Hash(append(append(encoded, oldBytes...), []byte(file.Source)...))
 			for _, facet := range registrationReferences(individual) {
 				incomingSources[facet] = registrationLegacySource(file.Source)
 				incomingDigests[facet] = digest
@@ -372,13 +434,20 @@ func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d 
 			candidate.Accepted = registrationTime(time.UnixMilli(stamp))
 		}
 		var image *applicationV3Source
-		var changedHold *heldApplicationManifest
+		var changedHold *oasetup.HeldApplicationManifest
 		var changedReason string
 		var imageRecheck, imageClose func() error
 		shippedRebind := false
 		coreRebind := false
 		shippedCause := "identity:unavailable"
 		var shippedAdmission shippedImageAdmission
+		// imageOurs is the observed image's own standing: bound, trusted
+		// and signed by the running OpenAbstractions' signer. A package
+		// root outside the protected engines folder stands only with it.
+		imageOurs := false
+		awaits := func(f providerFile) bool {
+			return p.awaitsApproval(f) || p.imageDecidesStanding(f) && !imageOurs
+		}
 		prior, observedRevision, err := d.programImage(ctx, key)
 		if err != nil {
 			return err
@@ -395,7 +464,7 @@ func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d 
 				candidate.VerificationReason = "identity:missing"
 			}
 		case group.spec.Program != "":
-			candidate.Verification, candidate.VerificationReason, image = observeRegistrationImage(ctx, group.spec.Program, prior)
+			candidate.Verification, candidate.VerificationReason, image, imageOurs = observeRegistrationImageStanding(ctx, group.spec.Program, prior)
 			if candidate.Verification == registration.VerificationChanged {
 				changedReason = candidate.VerificationReason
 				if runtime.GOOS == "windows" {
@@ -410,7 +479,7 @@ func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d 
 				var shipped *applicationV3Source
 				var recheck, close func() error
 				if observe == nil {
-					verification, shipped, recheck, close, shippedAdmission = observeShippedRegistrationImageCause(ctx, group.spec.Program, prior, p.installedWithStanding(group.spec.Program))
+					verification, shipped, recheck, close, shippedAdmission = observeShippedRegistrationImageCause(ctx, group.spec.Program, prior, p.engineImageStanding(group.spec.Program))
 					shippedCause = shippedAdmission.cause
 				} else {
 					verification, shipped, recheck, close = observe(ctx, group.spec.Program, prior)
@@ -424,13 +493,14 @@ func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d 
 					imageRecheck, imageClose, shippedRebind = recheck, close, true
 				}
 			}
-			// Only a first image with product standing is pinned here: the
-			// installation's own declaration of OA's shipped program, which
-			// registers without the Keep. Every other first image keeps its
-			// pin for the person's Keep or review.
+			// The installation pass pins a first image that has product
+			// standing, and one that waits for the person's Keep: the pin
+			// records which image waits. Any other program takes no pin
+			// here and goes to its review.
 			if prior == nil && image != nil && candidate.Verification != registration.VerificationChanged &&
 				!slices.ContainsFunc(group.files, func(f providerFile) bool {
-					return f.Source != declarationSourceInstallation || !p.shippedProvider(f)
+					return f.Source != declarationSourceInstallation ||
+						!awaits(f) && (!p.shippedProvider(f) || p.imageDecidesStanding(f) && !imageOurs)
 				}) {
 				held, pinned, err := pinFirstUnsignedRegistrationImage(ctx, *image)
 				if err != nil {
@@ -600,14 +670,20 @@ func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d 
 					continue
 				}
 				file := incomingFiles[facet]
-				newEngine := p.awaitsApproval(file) && (!exists || !registrationHasFacet(old.Spec, facet))
+				newEngine := awaits(file) && (!exists || !registrationHasFacet(old.Spec, facet))
 				if newEngine && (file.Disabled || off[facet.Name] || deferEngine) {
 					if !exists {
 						candidate.Spec = registrationWithoutFacet(candidate.Spec, facet)
 					}
 					continue
 				}
-				candidate.Spec = registrationReplaceFacet(candidate.Spec, group.spec, facet)
+				incoming := group.spec
+				if file.PackageRoot != "" && exists && registrationHasFacet(old.Spec, facet) {
+					// A package update keeps the person's words after the
+					// package's new line.
+					incoming = withPersonArguments(incoming, old.Spec, facet, previousPackageLine(keptFiles, facet.Name))
+				}
+				candidate.Spec = registrationReplaceFacet(candidate.Spec, incoming, facet)
 				sources[facet] = incomingSources[facet]
 				digests[facet] = incomingDigests[facet]
 				changed = true
@@ -744,7 +820,7 @@ func (p *runtimeProviders) observeRetainedShippedPrograms(ctx context.Context, d
 		if verification != registration.VerificationChanged {
 			continue
 		}
-		var changedHold *heldApplicationManifest
+		var changedHold *oasetup.HeldApplicationManifest
 		changedReason := reason
 		if runtime.GOOS == "windows" {
 			changedHold, changedReason = holdChangedProviderObservation(ctx, prior)
@@ -761,7 +837,7 @@ func (p *runtimeProviders) observeRetainedShippedPrograms(ctx context.Context, d
 			verification, image, recheck, close = p.observeShippedImage(ctx, row.Spec.Program, prior)
 			admission.ordinary = image != nil
 		} else {
-			verification, image, recheck, close, admission = observeShippedRegistrationImageCause(ctx, row.Spec.Program, prior, p.installedWithStanding(row.Spec.Program))
+			verification, image, recheck, close, admission = observeShippedRegistrationImageCause(ctx, row.Spec.Program, prior, p.engineImageStanding(row.Spec.Program))
 			cause = admission.cause
 		}
 		if image == nil {

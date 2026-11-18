@@ -60,11 +60,15 @@ func TestPermissionObservationCurrentPermittedOverridesHistoricalNever(t *testin
 	}
 }
 
-// questionObserver answers ObserveQuestion with err.
-type questionObserver struct{ err error }
+// failingExchange is a transport whose every exchange fails with err.
+type failingExchange struct{ err error }
 
-func (q questionObserver) ObserveQuestionContext(context.Context, string, int64) (askswire.PendingQuestion, error) {
-	return askswire.PendingQuestion{}, q.err
+func (f failingExchange) ExchangeFrame([]byte) ([]byte, error) { return nil, f.err }
+
+// permissionOver serves a permission@1 handler to the generated client, under
+// each call's context.
+func permissionOver(handler func(context.Context) askswire.PermissionApplication) *askswire.PermissionApplicationClient {
+	return askswire.NewPermissionApplicationClient(&askswire.PermissionApplicationDispatcher{HandlerFor: handler})
 }
 
 // asksFailureBackend refuses oa_models_list pending question q1 and waits
@@ -90,12 +94,14 @@ func TestPermissionWaitFailureKeepsItsCause(t *testing.T) {
 	broken := errors.New("observe answered a malformed frame")
 	for _, test := range []struct {
 		name    string
-		resolve func(context.Context) (permissionQuestionObserver, error)
+		resolve func(context.Context) (*askswire.PermissionApplicationClient, error)
 		want    []string
 	}{
-		{"service unreachable", func(context.Context) (permissionQuestionObserver, error) { return nil, unreachable },
+		{"service unreachable", func(context.Context) (*askswire.PermissionApplicationClient, error) { return nil, unreachable },
 			[]string{"the Asks service could not be reached", unreachable.Error()}},
-		{"observe failed", func(context.Context) (permissionQuestionObserver, error) { return questionObserver{err: broken}, nil },
+		{"observe failed", func(context.Context) (*askswire.PermissionApplicationClient, error) {
+			return askswire.NewPermissionApplicationClient(failingExchange{broken}), nil
+		},
 			[]string{"following permission question q1 failed", broken.Error()}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,7 @@ func TestLaunchOutsideCallerJobLogsShellDelegation(t *testing.T) {
 // A desktop shell that refuses the launch, at once or only after holding
 // the call past the caller's wait, leaves the runtime to the in-job start.
 func TestLaunchOutsideCallerJobFallsBackWhenShellRefuses(t *testing.T) {
-	refused := fmt.Errorf("%w: ShellWindows: HRESULT 0x80070005", errNoShell)
+	refused := fmt.Errorf("%w: ShellWindows: HRESULT 0x80070005", oasetup.ErrNoShell)
 	held := make(chan struct{})
 	t.Cleanup(func() { close(held) })
 	for _, c := range []struct {
@@ -78,7 +79,7 @@ func TestLaunchOutsideCallerJobFallsBackWhenShellRefuses(t *testing.T) {
 		}
 		inJob := false
 		start := func(_ string, _ []string, flags uint32) error {
-			if flags&createBreakawayFromJob != 0 {
+			if flags&oasetup.CreateBreakawayFromJob != 0 {
 				return windows.ERROR_ACCESS_DENIED
 			}
 			inJob = true
@@ -118,7 +119,7 @@ func TestShellWaitEndsWhenTheRuntimeIsReady(t *testing.T) {
 					return false, nil
 				}
 			}
-			ctx := withReadyProbe(t.Context(), probe)
+			ctx := oasetup.WithReadyProbe(t.Context(), probe)
 			starts := 0
 			var err error
 			var log bytes.Buffer

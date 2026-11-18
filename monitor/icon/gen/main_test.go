@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"github.com/openabstractions/abstractions/monitor/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"os"
 	"path/filepath"
 	"strings"

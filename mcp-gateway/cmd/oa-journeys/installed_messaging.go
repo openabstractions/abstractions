@@ -102,7 +102,7 @@ func (a *answerer) pollMessagingConsent(ctx context.Context) {
 		page, err := operator.ListQuestionsContext(ctx, "", 16)
 		if err == nil {
 			for _, r := range page.Records {
-				if r.Key != asks.AgentEnrollmentKey || r.Option != "" || !slices.Contains(r.Options, "keep") {
+				if r.Key != asks.AgentEnrollmentKey && r.Key != asks.ConnectKey || r.Option != "" || !slices.Contains(r.Options, "keep") {
 					continue
 				}
 				q := a.note("questions", r.ID, r.Key, r.About, r.Text)

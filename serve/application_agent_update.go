@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 
 	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -66,10 +68,10 @@ type agentUpdateCapture struct {
 }
 
 func (u *applicationAgentUpdate) valid() bool {
-	if u.Request.ReviewOf != "" && (!agentHex(u.Request.ReviewOf, 24) || u.Request.UndoOf != "" || u.Maintenance) {
+	if u.Request.ReviewOf != "" && (!oasetup.AgentHex(u.Request.ReviewOf, 24) || u.Request.UndoOf != "" || u.Maintenance) {
 		return false
 	}
-	if !agentHex(u.ID, 24) || len(u.Question) > 1024 || len(u.Members) < 1 || len(u.Members) > 8 || u.Request.UndoOf == "" && len(u.Request.Members) != len(u.Members) || u.Request.UndoOf != "" && len(u.Request.Members) != 0 {
+	if !oasetup.AgentHex(u.ID, 24) || len(u.Question) > 1024 || len(u.Members) < 1 || len(u.Members) > 8 || u.Request.UndoOf == "" && len(u.Request.Members) != len(u.Members) || u.Request.UndoOf != "" && len(u.Request.Members) != 0 {
 		return false
 	}
 	if u.SourceRelease != nil && (!u.SourceRelease.provenFor(u.Source) || u.SourceRelease.Origin == agentReleaseOriginKept) || u.Maintenance && (u.Question != "" || u.SourceRelease == nil) {
@@ -82,7 +84,7 @@ func (u *applicationAgentUpdate) valid() bool {
 		return false
 	}
 	for _, m := range u.Members {
-		if !providerName.MatchString(m.Application) || !agentHex(m.Revision, 24) || !agentHex(m.Binding, 32) || m.Old.Key == "" || m.Staged.Key == "" || !agentHex(m.Old.Hash, 32) || !agentHex(m.Staged.Hash, 32) || m.Title == "" || utf8.RuneCountInString(m.Title) > 64 {
+		if !providerName.MatchString(m.Application) || !oasetup.AgentHex(m.Revision, 24) || !oasetup.AgentHex(m.Binding, 32) || m.Old.Key == "" || m.Staged.Key == "" || !oasetup.AgentHex(m.Old.Hash, 32) || !oasetup.AgentHex(m.Staged.Hash, 32) || m.Title == "" || utf8.RuneCountInString(m.Title) > 64 {
 			return false
 		}
 		if m.Release != nil && !m.Release.provenFor(m.Staged) {
@@ -94,7 +96,7 @@ func (u *applicationAgentUpdate) valid() bool {
 		if len(m.CompanionsBefore) > 0 && !companionDeclarationBounded(m.CompanionsBefore) || len(m.CompanionsAfter) > 0 && !companionDeclarationBounded(m.CompanionsAfter) {
 			return false
 		}
-		if m.CommittedRevision != "" && !agentHex(m.CommittedRevision, 24) {
+		if m.CommittedRevision != "" && !oasetup.AgentHex(m.CommittedRevision, 24) {
 			return false
 		}
 		if len(m.CompanionBackup) > 0 && (len(m.CompanionBackup) > 256<<10 || !json.Valid(m.CompanionBackup)) {
@@ -104,12 +106,13 @@ func (u *applicationAgentUpdate) valid() bool {
 			return false
 		}
 		if u.Maintenance {
-			// A Keep that recorded no companions updates its image alone.
-			if len(m.CompanionsBefore) > 0 && len(m.CompanionsAfter) == 0 || len(m.CompanionsBefore) == 0 && (m.Maintenance == nil || m.Maintenance.CompanionDigest != "") {
+			// A member recorded with companions by an earlier release names
+			// both declarations; any other member updates its image alone.
+			if len(m.CompanionsBefore) > 0 && len(m.CompanionsAfter) == 0 || len(m.CompanionsBefore) == 0 && m.Maintenance == nil {
 				return false
 			}
 			if u.Request.UndoOf != "" {
-				if !agentHex(u.Request.UndoOf, 24) || u.UndoAction == nil || u.UndoAction.Action != "undo" || u.UndoAction.DecidedMs <= 0 || u.UndoAction.DecidedBy == "" || !m.Release.provenFor(m.Staged) {
+				if !oasetup.AgentHex(u.Request.UndoOf, 24) || u.UndoAction == nil || u.UndoAction.Action != "undo" || u.UndoAction.DecidedMs <= 0 || u.UndoAction.DecidedBy == "" || !m.Release.provenFor(m.Staged) {
 					return false
 				}
 			} else {
@@ -120,7 +123,7 @@ func (u *applicationAgentUpdate) valid() bool {
 			}
 		}
 	}
-	return u.Source.Key != "" && agentHex(u.Source.Hash, 32)
+	return u.Source.Key != "" && oasetup.AgentHex(u.Source.Hash, 32)
 }
 
 // normalizeAgentCompanions reads a JSON null companion declaration as none.
@@ -454,7 +457,7 @@ func (d *applicationDirectory) prepareAgentUpdate(ctx context.Context, s rights.
 	// A child Undo requires its authenticated native action and exact retained
 	// prior-byte source owner. An unhandled designation never enters a normal
 	// fresh Update question or borrows the installed source's authority.
-	if request.ReviewOf != "" && (!agentHex(request.ReviewOf, 24) || request.UndoOf != "") {
+	if request.ReviewOf != "" && (!oasetup.AgentHex(request.ReviewOf, 24) || request.UndoOf != "") {
 		return agentUpdateResult(applications.OutcomeConflict, "review_reference")
 	}
 	if request.UndoOf != "" {
@@ -616,20 +619,8 @@ func (d *applicationDirectory) prepareAgentUpdate(ctx context.Context, s rights.
 		if err != nil {
 			return agentUpdateResult(applications.OutcomeUnavailable, "state")
 		}
-		var companionsBefore, companionsAfter json.RawMessage
 		if maintenance != nil && maintenance.CompanionDigest != "" {
-			before, readErr := d.readAgentCompanions(ctx, oldPin.Program, oldPin.Key)
-			if readErr != nil || companionDeclarationDigest(before) != maintenance.CompanionDigest {
-				return agentUpdateResult(applications.OutcomeConflict, "registration")
-			}
-			companionsBefore = before
-			// A successor declaration that cannot be derived answers
-			// unavailable; the update stays as the person last saw it.
-			after, deriveErr := d.successorAgentCompanions(ctx, before, oldPin.Program, stage.Key)
-			if deriveErr != nil {
-				return agentUpdateResult(applications.OutcomeUnavailable, "registration")
-			}
-			companionsAfter = after
+			slog.Info("agent update: the recorded companion declaration is ignored", "application", member.Application)
 		}
 		if d.agentMaintenance {
 			if oldNative.Proof != identity.ProofInvalid {
@@ -646,7 +637,7 @@ func (d *applicationDirectory) prepareAgentUpdate(ctx context.Context, s rights.
 				eligible = false
 			}
 			u.Maintenance = u.Maintenance && eligible
-			if maintenance == nil || maintenance.CompanionDigest != "" && (len(companionsBefore) == 0 || len(companionsAfter) == 0) {
+			if maintenance == nil {
 				u.Maintenance = false
 			}
 		}
@@ -657,13 +648,7 @@ func (d *applicationDirectory) prepareAgentUpdate(ctx context.Context, s rights.
 		if utf8.RuneCountInString(title) > 64 {
 			title = string([]rune(title)[:63]) + "…"
 		}
-		captured := agentUpdateCapture{Application: member.Application, Revision: member.ExpectedRevision, Binding: binding, Title: title, Old: oldPin, Staged: stage, Publisher: native.Publisher, Release: cloneAgentRelease(native.Release), Maintenance: maintenance, Backup: stage.Program + ".previous", CompanionsBefore: companionsBefore, CompanionsAfter: companionsAfter}
-		if len(companionsBefore) > 0 {
-			captured.CompanionBackup, err = d.captureAgentCompanionBackup(ctx, companionsBefore, u.ID, func() error { return d.agentCaptureAuthority(ctx, captured) })
-			if err != nil {
-				u.Maintenance = false
-			}
-		}
+		captured := agentUpdateCapture{Application: member.Application, Revision: member.ExpectedRevision, Binding: binding, Title: title, Old: oldPin, Staged: stage, Publisher: native.Publisher, Release: cloneAgentRelease(native.Release), Maintenance: maintenance, Backup: stage.Program + ".previous"}
 		u.Members = append(u.Members, captured)
 	}
 	for _, prior := range priors {
@@ -1091,7 +1076,7 @@ func (d *applicationDirectory) commitAgentUpdateRecord(ctx context.Context, s ri
 		parsed, _ := applications.ParseOutcome(out.String())
 		return agentUpdateResult(parsed, "")
 	}
-	if !agentHex(id, 24) || d.agentQuestions == nil {
+	if !oasetup.AgentHex(id, 24) || d.agentQuestions == nil {
 		return agentUpdateResult(applications.OutcomeInvalid, "intent")
 	}
 	if !d.lock(ctx) {
@@ -1305,8 +1290,11 @@ func (d *applicationDirectory) commitAgentUpdateRecord(ctx context.Context, s ri
 			m.Agent.UpdateHistory = append([]*applicationAgentUpdate(nil), marks[c.Application].Agent.UpdateHistory...)
 			// MovedKey records the image the application ran before this
 			// commit.
-			m.Agent.MovedKey = c.Old.Key
-			if applicationAgentBytesChecked {
+			m.Agent.MovedKey, m.Agent.MovedHash = c.Old.Key, c.Old.Hash
+			if old := marks[c.Application].Agent; old != nil {
+				m.Agent.MovedSigner = old.Signer
+			}
+			if agentImageHashKept(marks[c.Application].Agent.ImageHash) || !c.Publisher.Trusted {
 				m.Agent.ImageHash = c.Staged.Hash
 			}
 			m.Agent.Companions = append(json.RawMessage(nil), c.CompanionsAfter...)
@@ -1400,7 +1388,7 @@ func agentPersonAnswer(m selfMark, r asks.Record) bool {
 	if m.Agent.UpdateProof != "" {
 		return r.Key == asks.AgentUpdateKey && r.Option == "update" && r.About == m.Agent.UpdateProof
 	}
-	return r.Key == asks.AgentEnrollmentKey && r.Option == "keep"
+	return asks.ConnectYes(r)
 }
 
 // agentUpdatePersonAnswer returns the person's answer to u's question and

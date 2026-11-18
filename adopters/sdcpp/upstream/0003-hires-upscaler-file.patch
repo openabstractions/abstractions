@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 3/4] server : add --hires-upscaler-file to name one upscaler
+ model file
+
+--hires-upscaler-file <name>=<absolute path> names the one hires upscaler
+the server offers. With it set, no upscaler folder is listed, a request's
+upscaler name resolves to that file and to no other, and a start that also
+names --hires-upscalers-dir is refused.
+
+common gains register_model_file(label, name, path), which makes a label's
+resolver answer only registered names.
+---
+ examples/common/common.cpp  | 21 +++++++++++++++++++++
+ examples/common/common.h    |  4 ++++
+ examples/server/main.cpp    | 10 ++++++++++
+ examples/server/runtime.cpp | 24 +++++++++++++++++++++++-
+ examples/server/runtime.h   |  5 +++++
+ 5 files changed, 63 insertions(+), 1 deletion(-)
+
+diff --git a/examples/common/common.cpp b/examples/common/common.cpp
+index aa18f499faecded91845d43056d62a4706e171e5..25847e41e326619aef053d8c8e97368e7563444e 100644
+--- a/examples/common/common.cpp
++++ b/examples/common/common.cpp
+@@ -1842,11 +1842,32 @@ static bool parse_lora_json_field(const json& parent,
+     return true;
+ }
+ 
++static std::map<std::string, std::map<std::string, std::string>>& registered_model_files() {
++    static std::map<std::string, std::map<std::string, std::string>> files;
++    return files;
++}
++
++void register_model_file(const std::string& label, const std::string& name, const std::string& path) {
++    registered_model_files()[label][name] = path;
++}
++
+ static bool resolve_model_file_from_dir(const std::string& model_name,
+                                         const std::string& model_dir,
+                                         const std::vector<std::string>& valid_ext,
+                                         const char* label,
+                                         std::string& resolved_path) {
++    // OA: a registered file is the only one its label resolves to; no
++    // folder is read.
++    auto registered = registered_model_files().find(label);
++    if (registered != registered_model_files().end()) {
++        auto file = registered->second.find(model_name);
++        if (file == registered->second.end()) {
++            LOG_ERROR("%s %s is not registered", label, model_name.c_str());
++            return false;
++        }
++        resolved_path = file->second;
++        return true;
++    }
+     if (model_dir.empty()) {
+         LOG_ERROR("%s directory is empty", label);
+         return false;
+diff --git a/examples/common/common.h b/examples/common/common.h
+index 83185d37f4920a96a5ba6327c414ac2c07211d72..80b8ef4d463b2860ebc98b7ca22889101b32ee7c 100644
+--- a/examples/common/common.h
++++ b/examples/common/common.h
+@@ -108,6 +108,10 @@ struct ArgOptions {
+ };
+ 
+ bool parse_options(int argc, const char** argv, const std::vector<ArgOptions>& options_list);
++
++// OA: names one model file under name, so a request's name resolves to that
++// file and to no other; label is the resolver's ("hires upscaler").
++void register_model_file(const std::string& label, const std::string& name, const std::string& path);
+ bool decode_base64_image(const std::string& encoded_input,
+                          int target_channels,
+                          int expected_width,
+diff --git a/examples/server/main.cpp b/examples/server/main.cpp
+index dce35c118608e0233642daab4cb56f580f0741d2..77e0c367376a9f465fbcfa733d1fe608de9b4bd8 100644
+--- a/examples/server/main.cpp
++++ b/examples/server/main.cpp
+@@ -79,6 +79,16 @@ int main(int argc, const char** argv) {
+     log_verbose = svr_params.verbose;
+     log_color   = svr_params.color;
+ 
++    // OA: --hires-upscaler-file names the one upscaler file; with a folder
++    // too the start is refused, so no folder is ever listed beside it.
++    if (!svr_params.hires_upscaler_path.empty()) {
++        if (!ctx_params.hires_upscalers_dir.empty()) {
++            LOG_ERROR("error: --hires-upscaler-file and --hires-upscalers-dir exclude each other");
++            return 1;
++        }
++        register_model_file("hires upscaler", svr_params.hires_upscaler_name, svr_params.hires_upscaler_path);
++    }
++
+     LOG_DEBUG("version: %s", version_string().c_str());
+     LOG_DEBUG("%s", sd_get_system_info());
+     LOG_DEBUG("%s", svr_params.to_string().c_str());
+diff --git a/examples/server/runtime.cpp b/examples/server/runtime.cpp
+index 1fb41c7163283c5e12307bb99802afd098c4a361..cbca5d20400dd6c01eef9d8086df04b20ff1e4cc 100644
+--- a/examples/server/runtime.cpp
++++ b/examples/server/runtime.cpp
+@@ -192,6 +192,7 @@ ArgOptions SDSvrParams::get_options() {
+     options.string_options = {
+         {"-l", "--listen-ip", "server listen ip (default: 127.0.0.1)", 0, &listen_ip},
+         {"", "--serve-html-path", "path to HTML file to serve at root (optional)", 0, &serve_html_path},
++        {"", "--hires-upscaler-file", "one hires upscaler model file, <name>=<absolute path>; no upscaler folder is listed", 0, &hires_upscaler_file},
+     };
+ 
+     options.int_options = {
+@@ -230,6 +231,18 @@ bool SDSvrParams::validate() {
+         LOG_ERROR("error: serve_html_path file does not exist: %s", serve_html_path.c_str());
+         return false;
+     }
++    if (!hires_upscaler_file.empty()) {
++        const size_t eq = hires_upscaler_file.find('=');
++        hires_upscaler_name = eq == std::string::npos ? "" : hires_upscaler_file.substr(0, eq);
++        hires_upscaler_path = eq == std::string::npos ? "" : hires_upscaler_file.substr(eq + 1);
++        const fs::path path = fs::u8path(hires_upscaler_path);
++        if (hires_upscaler_name.empty() || hires_upscaler_name.find_first_of("/\\") != std::string::npos ||
++            is_supported_model_ext(fs::u8path(hires_upscaler_name)) ||
++            !path.is_absolute() || !fs::is_regular_file(path) || !is_supported_model_ext(path)) {
++            LOG_ERROR("error: --hires-upscaler-file is <name>=<absolute path of a model file>: %s", hires_upscaler_file.c_str());
++            return false;
++        }
++    }
+     return true;
+ }
+ 
+@@ -296,7 +309,16 @@ void refresh_upscaler_cache(ServerRuntime& rt) {
+     std::vector<UpscalerEntry> new_cache;
+ 
+     fs::path upscaler_dir = rt.ctx_params->hires_upscalers_dir;
+-    if (fs::exists(upscaler_dir) && fs::is_directory(upscaler_dir)) {
++    if (!rt.svr_params->hires_upscaler_path.empty()) {
++        // OA: the registered file alone; no folder is listed.
++        const fs::path p = fs::u8path(rt.svr_params->hires_upscaler_path);
++        UpscalerEntry upscaler_entry;
++        upscaler_entry.name       = rt.svr_params->hires_upscaler_name;
++        upscaler_entry.fullpath   = p.lexically_normal().u8string();
++        upscaler_entry.model_name = "ESRGAN_4x";
++        upscaler_entry.path       = p.filename().u8string();
++        new_cache.push_back(std::move(upscaler_entry));
++    } else if (fs::exists(upscaler_dir) && fs::is_directory(upscaler_dir)) {
+         for (auto& entry : fs::directory_iterator(upscaler_dir)) {
+             if (!entry.is_regular_file()) {
+                 continue;
+diff --git a/examples/server/runtime.h b/examples/server/runtime.h
+index 5c5f2d480465aa66dfd5765bebc622fb1ef586a5..1bca5d29aa2a9c4ccbc7cb8a989c56dc457a9b30 100644
+--- a/examples/server/runtime.h
++++ b/examples/server/runtime.h
+@@ -21,6 +21,11 @@ struct SDSvrParams {
+     std::string listen_ip = "127.0.0.1";
+     int listen_port       = 1234;
+     std::string serve_html_path;
++    // OA: --hires-upscaler-file <name>=<path>, the one upscaler file named
++    // by name; set, no upscaler folder is listed.
++    std::string hires_upscaler_file;
++    std::string hires_upscaler_name;
++    std::string hires_upscaler_path;
+     bool normal_exit = false;
+     bool verbose     = false;
+     bool color       = false;

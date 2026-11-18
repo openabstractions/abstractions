@@ -16,7 +16,7 @@ import (
 
 	inference "github.com/openabstractions/abstraction-inference/go"
 	"github.com/openabstractions/abstraction-inference/go/abstraction/inference/speeds"
-	rclient "github.com/openabstractions/abstraction-router/go/client"
+	rclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -27,19 +27,29 @@ type libraryInventory struct {
 	page  content.InventoryPage
 	err   error
 	block bool
+	ctx   context.Context
 }
 
-func (f *libraryInventory) Find(context.Context, string) (content.InventoryPage, error) {
+// at is the inventory's reads under ctx.
+func (f *libraryInventory) at(ctx context.Context) stepInventory {
+	bound := *f
+	bound.ctx = ctx
+	return &bound
+}
+
+func (f *libraryInventory) Find(string) (content.InventoryPage, error) {
 	return content.InventoryPage{}, errors.New("not used")
 }
-func (f *libraryInventory) List(ctx context.Context, _ string, _ int64) (content.InventoryPage, error) {
-	if f.block {
-		<-ctx.Done()
-		return content.InventoryPage{}, ctx.Err()
-	}
-	return f.page, f.err
+func (f *libraryInventory) ListPages(int64) func(func(content.InventoryPage, error) bool) {
+	return fakeInventoryPages(func(string) (content.InventoryPage, error) {
+		if f.block {
+			<-f.ctx.Done()
+			return content.InventoryPage{}, f.ctx.Err()
+		}
+		return f.page, f.err
+	})
 }
-func (f *libraryInventory) Holders(context.Context, string) (content.InventoryPage, error) {
+func (f *libraryInventory) Holders(string) (content.InventoryPage, error) {
 	return content.InventoryPage{}, errors.New("not used")
 }
 
@@ -56,7 +66,7 @@ func useLibrary(t *testing.T, catalog rclient.ModelsSnapshot, catalogErr error, 
 			{Resource: "memory", Holders: []cardHolder{{Program: inference.ResourceHost("modelhost"), Amount: 40_000_000_000, Evidence: cardEvidenceVerified}}},
 		}, nil
 	}
-	stepResolveInventory = func(context.Context) (stepInventory, error) { return inventory, nil }
+	stepResolveInventory = func(context.Context) (stepInventoryAt, error) { return inventory.at, nil }
 	libraryInventoryWait = 200 * time.Millisecond
 	readHosted, readPrograms, readResidents := libraryReadHosted, libraryReadPrograms, libraryReadResidents
 	libraryReadResidents = func(context.Context) ([]rclient.HostState, error) { return nil, errors.New("no router hosts in this test") }
@@ -157,8 +167,8 @@ func libraryKeys(models []libraryModel) []string {
 	return keys
 }
 
-// Found: one row per model on this computer, joined by family; a model
-// only a hosted API serves is not on this computer, and a part (a
+// Found: one row per model on this PC, joined by family; a model
+// only a hosted API serves is not on this PC, and a part (a
 // projector) is no row of its own.
 func TestModelsLibraryJoinsFilesWithWhatRunsThem(t *testing.T) {
 	catalog, inventory := libraryFixture()
@@ -302,7 +312,7 @@ func TestModelsLibrarySaysWhatLoadedEachRunningModel(t *testing.T) {
 	}
 }
 
-// Empty: both owners answered and nothing is on this computer.
+// Empty: both owners answered and nothing is on this PC.
 func TestModelsLibraryEmptyIsAnAnswer(t *testing.T) {
 	useLibrary(t, rclient.ModelsSnapshot{}, nil, &libraryInventory{page: content.InventoryPage{Outcome: content.InventoryOutcomePage, Complete: true}})
 	view := readLibrary(t)
@@ -363,12 +373,11 @@ func TestModelsRemoveFromOARecordsTheStepsModelFirst(t *testing.T) {
 	stores := content.InventoryPage{Outcome: content.InventoryOutcomePage, Stores: []content.Store{
 		{Name: "lm-studio", Locator: t.TempDir()},
 	}}
-	resolve, trust := stepResolveInventory, stepTrustFile
-	stepResolveInventory = func(context.Context) (stepInventory, error) {
-		return &inventoryFake{found: current, listed: stores}, nil
+	resolve := stepResolveInventory
+	stepResolveInventory = func(context.Context) (stepInventoryAt, error) {
+		return inventoryAt(&inventoryFake{found: current, listed: stores}), nil
 	}
-	stepTrustFile = func(string) error { return nil }
-	t.Cleanup(func() { stepResolveInventory, stepTrustFile = resolve, trust })
+	t.Cleanup(func() { stepResolveInventory = resolve })
 	var commands [][]string
 	p.modelHostOA = func(_ context.Context, args ...string) ([]byte, error) {
 		commands = append(commands, args)
@@ -483,7 +492,7 @@ func TestModelHostCommandsNameTheServedRuntime(t *testing.T) {
 	if _, err := p.listModelHostProvider(context.Background(), setup.ModelHostChatRoot{}, `C:\fixture\inventoryd.exe`); err == nil {
 		t.Fatal("an empty provider list matched a declaration")
 	}
-	if _, err := p.modelHostOpenAbstractions(context.Background(), modelHostHostArgs("oa-chat-1", "object-coder", `C:\fixture\engine\llama-server.exe`, `C:\fixture\modelhostd.exe`, []string{"--ctx-size", "32768"}, "")...); err != nil {
+	if _, err := p.modelHostOpenAbstractions(context.Background(), modelHostHostArgs("oa-chat-1", "object-coder", []string{"--ctx-size", "32768"}, "")...); err != nil {
 		t.Fatal(err)
 	}
 	tail := []string{"--endpoint", "oa-fixture-runtime", "--runtime-program", `C:\fixture\openabstractions.exe`}
@@ -549,4 +558,29 @@ func TestModelsRemoveFromOAUnhostsAndKeepsTheFile(t *testing.T) {
 	if got := panelRequest(t, h, "/setup/modelhost/unhost", modelHostUnhostRequest{Store: "oa-chat-1", ID: "object-qwen", Confirm: true}); got.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a kept model answered %d %s", got.Code, got.Body.String())
 	}
+}
+
+// An engine package removed while its model file stays: the router lists
+// the model host's alias not servable (program:missing:modelhost). The
+// Models page keeps the model with its file and place, not ready, with no
+// engine and no use.
+func TestModelsLibraryKeepsAModelWhoseEngineWasRemoved(t *testing.T) {
+	catalog, inventory := libraryFixture()
+	catalog.Models[0].Names[0].Servable, catalog.Models[0].Names[0].Resident = false, false
+	useLibrary(t, catalog, nil, inventory)
+	view := readLibrary(t)
+	for _, m := range view.Models {
+		if m.Key != "qwen3" {
+			continue
+		}
+		if m.Ready || m.Running || len(m.Engines) != 0 || len(m.Uses) != 0 || m.Size != 5_000_000_000 ||
+			!reflect.DeepEqual(m.Places, []libraryPlace{{Name: "OpenAbstractions › models", Path: `C:\Users\p\AppData\Local\Programs\OpenAbstractions\models`}}) {
+			t.Fatalf("the waiting model %+v", m)
+		}
+		if len(view.Running) != 0 {
+			t.Fatalf("running %+v", view.Running)
+		}
+		return
+	}
+	t.Fatalf("the model whose engine was removed left the list: %v", libraryKeys(view.Models))
 }

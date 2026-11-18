@@ -7,8 +7,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -26,8 +28,8 @@ const (
 func integrationUpdateSources(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
-		updateClaudeHelper:   privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"),
-		updateOpenCodeHelper: privateInput(t, "..", "adopters", "opencode", "integration", "cmd", "oa-opencode-integration"),
+		updateClaudeHelper:   privateInput(t, "..", "adopters", "claude", "manifest"),
+		updateOpenCodeHelper: privateInput(t, "..", "adopters", "opencode", "integration", "manifest"),
 	}
 }
 
@@ -300,5 +302,56 @@ func integrationUpdateKeepsTheConnect(t *testing.T, basis string) {
 	program := filepath.Join(root, updateClaudeHelper, updateClaudeHelper+".exe")
 	if _, ok, _ := run.d.enrollmentPlaceFor(run.ctx, updateClaudeHelper, run.d.owner, program); ok {
 		t.Fatal("the person's Remove left Claude's stored place")
+	}
+}
+
+// A helper of an enrolled app holds a chat while the app's package places a
+// new image. The image registers itself through applications@3, and Rights
+// does not accept it as the same app: the person is asked, and the chat
+// keeps waiting for the running helper until the answer, however long it
+// takes, so nothing starts in the chat and nobody else is asked meanwhile.
+func TestIntegrationUpdateNotAcceptedWaitsForThePerson(t *testing.T) {
+	lines := captureMovedHelperLog(t)
+	var once sync.Once
+	run, root := discoverAgentHelpers(t, func(run *unsignedRun, helper string) {
+		once.Do(func() { agent1478Attach(t, run.selfRegisteredRun) })
+	})
+	helper, chat := updateOpenCodeHelper, "chat-update"
+	endpoint := serveAgentHelpers(t, run)
+	program := placeAgentHelper(t, root, helper, "")
+	running := startAgentHelper(t, endpoint, program)
+	if got := running.registerSelf(t); got.Outcome != applications.OutcomeApplied {
+		t.Fatalf("the helper did not register its file: %+v", got)
+	}
+	agent1478Set(t, run.selfRegisteredRun, helper, "", true)
+	answer(t, run.f, agent1478Question(t, run.selfRegisteredRun, helper).ID, "keep")
+	agent1478Wait(t, run.selfRegisteredRun, helper, "enrolled")
+	run.d.connectRules = run.f.a.rights
+	openChatAnnounces(run.d)
+	running.holdChat(t, helper, chat)
+	run.d.mu.Lock()
+	run.d.mu.Unlock()
+	// The package moves the running file aside and places the new one; the
+	// enrollment pass then finds a file its enrollment may still follow, and
+	// the chat waits for the running helper.
+	replaceAgentHelper(t, root, helper, " updated")
+	if err := run.d.awaitNativeInboxEnrollment(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !chatReconnects(t, run.d, helper, chat) {
+		t.Fatal("the chat of the running helper does not wait for the follow of the new file")
+	}
+	if got := startAgentHelper(t, endpoint, program).registerSelf(t); got.Outcome != applications.OutcomeApplied {
+		t.Fatalf("the new image did not register: %+v", got)
+	}
+	if !strings.Contains(lines.String(), "its Connect waits for the person") {
+		t.Fatalf("the registration did not wait for the person: %s", lines.String())
+	}
+	run.d.mu.Lock()
+	later := run.d.now().Add(10 * reconnectBound)
+	run.d.now = func() time.Time { return later }
+	run.d.mu.Unlock()
+	if !chatReconnects(t, run.d, helper, chat) {
+		t.Fatal("the chat stopped waiting for the running helper while the person was asked")
 	}
 }

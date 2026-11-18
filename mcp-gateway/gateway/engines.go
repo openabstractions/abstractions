@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"strings"
 	"sync/atomic"
 )
@@ -22,10 +23,10 @@ type EngineFacts interface {
 	PictureEngineMissing(engine string) bool
 	// PictureSetupModel is the picture model Setup offers: its name, its
 	// title and the engine that runs it.
-	PictureSetupModel() (name, title, engine string, ok bool)
+	PictureSetupModel(ctx context.Context) (name, title, engine string, ok bool)
 	// PictureSetupNeeds is that model's download and the bytes a launch
 	// of it leases.
-	PictureSetupNeeds() (download, lease int64)
+	PictureSetupNeeds(ctx context.Context) (download, lease int64)
 	// VideoSetupModel is the video model Setup offers on this computer: its
 	// name and title. ok is false where no reviewed video engine runs here.
 	VideoSetupModel() (name, title string, ok bool)
@@ -39,10 +40,10 @@ type noEngineFacts struct{}
 func (noEngineFacts) EngineTitle(string) (string, bool)          { return "", false }
 func (noEngineFacts) EngineInstallerTitle(string) (string, bool) { return "", false }
 func (noEngineFacts) PictureEngineMissing(string) bool           { return false }
-func (noEngineFacts) PictureSetupModel() (string, string, string, bool) {
+func (noEngineFacts) PictureSetupModel(context.Context) (string, string, string, bool) {
 	return "", "", "", false
 }
-func (noEngineFacts) PictureSetupNeeds() (int64, int64) { return 0, 0 }
+func (noEngineFacts) PictureSetupNeeds(context.Context) (int64, int64) { return 0, 0 }
 func (noEngineFacts) VideoSetupModel() (string, string, bool) {
 	return "", "", false
 }
@@ -72,8 +73,8 @@ func engineFacts() EngineFacts {
 
 // pictureSetupEngine finds the engine of Setup's picture offer by the
 // model's name or title. Other models belong to their existing routes.
-func pictureSetupEngine(model string) (title, engine string, ok bool) {
-	name, title, engine, ok := engineFacts().PictureSetupModel()
+func pictureSetupEngine(ctx context.Context, model string) (title, engine string, ok bool) {
+	name, title, engine, ok := engineFacts().PictureSetupModel(ctx)
 	if ok && (strings.EqualFold(model, name) || strings.EqualFold(model, title)) {
 		return title, engine, true
 	}

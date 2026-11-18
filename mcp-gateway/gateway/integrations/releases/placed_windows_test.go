@@ -93,7 +93,7 @@ func TestPlacedCopyOfEveryReleaseNeedsTheUpdate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			entry, _ := integrations.Named("opencode")
 			folder := placedFolder(t)
-			path := filepath.Join(folder, entry.HelperImages["windows"])
+			path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 			source, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -109,7 +109,7 @@ func TestPlacedCopyOfEveryReleaseNeedsTheUpdate(t *testing.T) {
 			}
 			none := func(string) (string, string, bool, error) { return "", "", false, nil }
 			installed := InstalledOrPlaced(t.Context(), table, none, PlacedEnrolled(enrolledAt(path)))
-			got := Pendings(table, "0.9.1", installed)
+			got := Pendings(table, "0.9.1", installed, nil)
 			if len(got) != 1 || got[0].Target != 1 || got[0].Installed != PlacedRelease || got[0].Title != "OpenAbstractions for OpenCode" {
 				t.Fatalf("the placed copy from %s: %+v", source, got)
 			}
@@ -132,7 +132,7 @@ func TestPlacedCopyCountsOnlyWhileItsEnrollmentNamesIt(t *testing.T) {
 		}
 	})
 	t.Run("enrollment", func(t *testing.T) {
-		path := filepath.Join(placedFolder(t), entry.HelperImages["windows"])
+		path := filepath.Join(placedFolder(t), integrations.HelperImage(entry, "windows"))
 		copyFile(t, self, path)
 		cases := map[string]EnrolledFunc{
 			"another program": enrolledAt(path + ".other"),
@@ -158,7 +158,7 @@ func TestPlacedCopyCountsOnlyWhileItsEnrollmentNamesIt(t *testing.T) {
 		folder := placedFolder(t)
 		target := filepath.Join(folder, "elsewhere.exe")
 		copyFile(t, self, target)
-		path := filepath.Join(folder, entry.HelperImages["windows"])
+		path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 		if err := os.Symlink(target, path); err != nil {
 			t.Fatalf("make the link (Developer Mode): %v", err)
 		}
@@ -173,7 +173,7 @@ func TestPlacedCopyCountsOnlyWhileItsEnrollmentNamesIt(t *testing.T) {
 		if err := os.MkdirAll(folder, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(folder, entry.HelperImages["windows"])
+		path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 		copyFile(t, self, path)
 		if privatedir.CheckDir(folder) == nil {
 			t.Fatal("an ordinary temp folder reads as private")
@@ -194,7 +194,7 @@ func TestRetirePlacedMovesTheCopyAside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(folder, entry.HelperImages["windows"])
+	path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 	copyFile(t, self, path)
 	unreadable := func(context.Context, string) (string, bool, error) { return "", false, os.ErrPermission }
 	for name, enrolled := range map[string]EnrolledFunc{"names it": enrolledAt(path), "unreadable": unreadable, "no reader": nil} {
@@ -205,7 +205,7 @@ func TestRetirePlacedMovesTheCopyAside(t *testing.T) {
 			t.Fatalf("%s: the copy moved: %v", name, err)
 		}
 	}
-	installed := enrolledAt(`C:\Program Files\OpenAbstractions\integrations\` + entry.HelperImages["windows"])
+	installed := enrolledAt(`C:\Program Files\OpenAbstractions\integrations\` + integrations.HelperImage(entry, "windows"))
 	if err := RetirePlaced(t.Context(), "opencode", installed); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestPackagedCopyNoLongerCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(folder, entry.HelperImages["windows"])
+	path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 	copyFile(t, self, path)
 	if err := MarkPlacedPackaged(t.Context(), "opencode"); err != nil {
 		t.Fatal(err)
@@ -255,7 +255,7 @@ func TestPlacedCopiesAreWindowsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(folder, entry.HelperImages["windows"])
+	path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 	copyFile(t, self, path)
 	saved := placedPlatform
 	t.Cleanup(func() { placedPlatform = saved })
@@ -277,7 +277,7 @@ func TestPackageNoteCountsOnlyForItsCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(folder, entry.HelperImages["windows"])
+	path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 	copyFile(t, self, path)
 	note := path + packagedSuffix
 	if err := os.WriteFile(note, []byte("an earlier copy"), 0o600); err != nil {
@@ -311,7 +311,7 @@ func TestPackageNoteCountsOnlyForItsCopy(t *testing.T) {
 func TestRunningCopyStays(t *testing.T) {
 	entry, _ := integrations.Named("opencode")
 	folder := placedFolder(t)
-	path := filepath.Join(folder, entry.HelperImages["windows"])
+	path := filepath.Join(folder, integrations.HelperImage(entry, "windows"))
 	copyFile(t, filepath.Join(os.Getenv("SystemRoot"), "System32", "ping.exe"), path)
 	child := exec.Command(path, "-n", "600", "127.0.0.1")
 	if err := child.Start(); err != nil {
@@ -323,7 +323,7 @@ func TestRunningCopyStays(t *testing.T) {
 		_ = child.Process.Kill()
 		<-ended
 	})
-	installed := enrolledAt(`C:\Program Files\OpenAbstractions\integrations\` + entry.HelperImages["windows"])
+	installed := enrolledAt(`C:\Program Files\OpenAbstractions\integrations\` + integrations.HelperImage(entry, "windows"))
 	if err := RetirePlaced(t.Context(), "opencode", installed); !errors.Is(err, ErrPlacedInUse) {
 		t.Fatalf("a running copy: %v", err)
 	}

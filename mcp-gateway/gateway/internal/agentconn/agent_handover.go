@@ -13,7 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
 )
 
@@ -153,9 +153,13 @@ func newAgentStdioBinding(in io.Reader, out io.Writer, report func(string), laun
 		Report:       report,
 		Launch:       launch,
 		ImageMoved:   moved,
-		Names:        integrations.Names{},
+		Names:        relayAgentNames{},
 		BindingTools: binding,
 		PrivateStart: private,
+		// A host without chat lifecycle tools binds its chat from each
+		// call's metadata. The successor receives the chat this helper's
+		// receiving bound through a call that reads no message.
+		Thread: &handover.ThreadBinding{StartTool: gateway.ToolMessagesInboxesList},
 		HostCall: func(message handover.RPC) bool {
 			return s.answerReplayedInitialize(message)
 		},

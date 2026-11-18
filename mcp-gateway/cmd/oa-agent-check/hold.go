@@ -52,7 +52,8 @@ const orderShare = 3600
 // folder, carried out in order: "send" sends one message to the receiver
 // (to the chat whose context the order file holds, if it holds one),
 // "read" reads the inbox, "call" opens the inbox as one tool call, "list",
-// "wait" and "reply" use those tools, and "end" closes the chat. An optional
+// "wait" and "reply" use those tools, "picture" makes one picture, "watch" holds
+// oa_messages_watch until the chat's messages change, and "end" closes the chat. An optional
 // sixth argument names a JSON file {"chat": {...}, "first": n}: the person
 // reopens that same chat, and orders continue at number n.
 func runHold(ctx context.Context, args []string) int {
@@ -117,6 +118,9 @@ func runHold(ctx context.Context, args []string) int {
 		}
 		step := holdStep{N: n, Verb: verb, At: time.Now().UTC().Format(time.RFC3339Nano)}
 		began := time.Now()
+		if verb == "watch" {
+			write("watching " + strconv.Itoa(n))
+		}
 		switch verb {
 		case "send":
 			step.Sent = &agentResult{Agent: facts.Slug, Helper: helper, Receiver: receiver}
@@ -161,6 +165,14 @@ func runHold(ctx context.Context, args []string) int {
 		case "call":
 			text, _, err := s.call(ctx, "oa_messages_inbox_open", map[string]any{})
 			step.Text, step.Error = text, errString(err)
+		case "watch":
+			text, err := heldWatch(ctx, s.call)
+			step.Text, step.Error = text, errString(err)
+		case "picture":
+			// One picture through the installed picture model; the order file holds the prompt.
+			prompt, _ := os.ReadFile(filepath.Join(orders, strconv.Itoa(n)+".picture"))
+			text, _, err := s.call(ctx, "oa_image_generate", map[string]any{"prompt": firstNonEmpty(strings.TrimSpace(string(prompt)), "a red circle on white")})
+			step.Text, step.Error = text, errString(err)
 		default:
 			step.Error = "unknown order " + verb
 		}
@@ -175,7 +187,7 @@ func runHold(ctx context.Context, args []string) int {
 
 // nextOrder is the verb of order n, or "" while it has not been written.
 func nextOrder(folder string, n int) string {
-	for _, verb := range []string{"send", "read", "call", "access", "list", "wait", "reply", "end"} {
+	for _, verb := range []string{"send", "read", "call", "access", "list", "wait", "reply", "picture", "watch", "end"} {
 		if _, err := os.Stat(filepath.Join(folder, strconv.Itoa(n)+"."+verb)); err == nil {
 			return verb
 		}
@@ -186,6 +198,9 @@ func nextOrder(folder string, n int) string {
 // messageBodies lists every "body" string in a read answer.
 // holdWaitMS is the limit of one "wait" order.
 const holdWaitMS = 60000
+
+// holdWatchMS is the limit of one held "watch" order: the longest wait oa_messages_watch takes.
+const holdWatchMS = 86_400_000
 
 func messageBodies(out map[string]any, text string) []string {
 	var bodies []string
@@ -211,4 +226,17 @@ func messageBodies(out map[string]any, text string) []string {
 		bodies = append(bodies, text)
 	}
 	return bodies
+}
+
+// heldWatch holds oa_messages_watch as a real chat holds it: a long watch
+// with no revision answers the long watch's current revision at once, and a
+// second long watch with that revision waits until the chat's messages change.
+func heldWatch(ctx context.Context, call func(context.Context, string, map[string]any) (string, map[string]any, error)) (string, error) {
+	_, first, err := call(ctx, "oa_messages_watch", map[string]any{"wait_ms": holdWatchMS})
+	if err != nil {
+		return "", err
+	}
+	revision, _ := first["revision"].(string)
+	text, _, err := call(ctx, "oa_messages_watch", map[string]any{"revision": revision, "wait_ms": holdWatchMS})
+	return text, err
 }

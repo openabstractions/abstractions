@@ -17,6 +17,7 @@ import (
 )
 
 type messageAccessProbe struct {
+	askswire.PermissionApplication
 	calls  int
 	intent askswire.PermissionIntent
 }
@@ -31,6 +32,9 @@ func (p *messageAccessProbe) Observe(string, int64) (askswire.PermissionObservat
 }
 func (p *messageAccessProbe) ObserveQuestion(string, int64) (askswire.PendingQuestion, error) {
 	return askswire.PendingQuestion{}, errors.New("unexpected question observation")
+}
+func (p *messageAccessProbe) ObserveOwnQuestions(string, int64, string) (askswire.OwnQuestionPage, error) {
+	return askswire.OwnQuestionPage{}, errors.New("unexpected own-question observation")
 }
 
 func TestMessagesRequestAccessUsesGeneratedCallerBoundPermission(t *testing.T) {
@@ -699,4 +703,16 @@ func (p *messagesProbe) InboxOpenChat(i, c, s string, claim wire.ChatBinding) (w
 
 func (p *messagesProbe) InboxesForPerson(string) (wire.InboxPage, error) {
 	return wire.InboxPage{Outcome: wire.OutcomeForbidden}, nil
+}
+
+func (p *messagesProbe) AgentApplicationsList() (wire.AgentApplications, error) {
+	return wire.AgentApplications{Outcome: wire.OutcomeUnavailable, AgentApplications: []wire.AgentApplication{}}, nil
+}
+
+func (*messagesProbe) TurnActivity(string, string, wire.ChatActivity) (wire.TurnWakeResult, error) {
+	return wire.TurnWakeResult{Outcome: wire.OutcomePage}, nil
+}
+
+func (*messagesProbe) InterruptTurn(string, string, string) (wire.StopResult, error) {
+	return wire.StopResult{Outcome: wire.OutcomeUnknown}, nil
 }

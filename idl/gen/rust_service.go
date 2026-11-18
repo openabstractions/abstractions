@@ -156,21 +156,58 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 `, "@SERVICE_ENCODE_DEPTH@", "0", 1))
+		rsListTypes(b, s)
 		if s.SharedRustTransport && hasReplies(s) {
 			b.WriteString(`
-fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+/// identity's ipc_client_max_frame: no client binding sends a larger request in
+/// one frame, and a request in parts never carries timeout_ms.
+const SERVICE_CLIENT_MAX_FRAME: usize = 2097152;
+
+fn service_exchange_timed<T: FrameTransport>(transport: &T, request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    // One encoded request is the frame that is sent; its arguments go once it is.
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    drop(request);
+    // The closed, depth-zero envelope writes timeout_ms last, in place of the
+    // closing LF and }. A small request shows those bytes up to the value.
+    let probe = |timeout_ms: ::std::option::Option<i64>| {
+        let request = OAServiceFrame { version: 1, service: "a.b/c@1".into(), method: "M".into(), arguments: b"{}".to_vec(), timeout_ms };
+        service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame)
+    };
+    let plain = probe(None).map_err(CallError::Refusal)?;
+    let timed = probe(Some(0)).map_err(CallError::Refusal)?;
+    let malformed = || CallError::Refusal(Refusal { word: "malformed", offset: frame.len() });
+    let cut = plain.len().checked_sub(2).ok_or_else(malformed)?;
+    if !plain.ends_with(b"\n}") || !frame.ends_with(b"\n}") || !timed.starts_with(&plain[..cut]) || !timed.ends_with(b"\"timeout_ms\": 0\n}") {
+        return Err(malformed());
+    }
+    let (insert, tail) = (&timed[cut..timed.len() - 3], &timed[timed.len() - 2..]);
+    // A transport that reads timeout_ms gets the timed form only for a request
+    // that fits one frame.
+    if frame.len() + insert.len() + 10 > SERVICE_CLIENT_MAX_FRAME {
+        return transport.exchange_frame(&frame).map_err(CallError::Transport);
+    }
+    let mut head = ::std::vec::Vec::with_capacity(frame.len() - 2 + insert.len());
+    head.extend_from_slice(&frame[..frame.len() - 2]);
+    head.extend_from_slice(insert);
+    transport.exchange_frame_timed(&frame, &head, tail).map_err(CallError::Transport)
+}
+`)
+			if goHasCallWait(s) {
+				b.WriteString(`
+// A call whose receiver may hold the reply for wait_ms, the wait it declares:
+// a transport with a per-call time limit widens it by wait_ms.
+fn service_exchange_waiting<T: FrameTransport>(transport: &T, mut request: OAServiceFrame, wait_ms: u64) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
     let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
     request.timeout_ms = Some(0);
     let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
-    // split after the arguments, which can contain opaque JSON.
     let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
         CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
     })?;
     let value = prefix.len() + b"\"timeout_ms\": ".len();
-    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+    transport.exchange_frame_waiting(&frame, &timed[..value], &timed[value + 1..], wait_ms).map_err(CallError::Transport)
 }
 `)
+			}
 		}
 	}
 	for _, svc := range s.Services {
@@ -254,6 +291,7 @@ fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServi
 			b.WriteString("}\n")
 		}
 		rsObserve(b, s, svc)
+		rsList(b, s, svc)
 		rsCrashHook(b, s, svc)
 	}
 }
@@ -290,13 +328,21 @@ func rsServiceSend(b *strings.Builder, s *Definition, svc Service, m Method) {
 		return
 	}
 	if s.SharedRustTransport {
-		b.WriteString("        let reply = service_exchange_timed(&self.transport, request)?;\n")
+		if f := callWaitField(m); f != nil {
+			fmt.Fprintf(b, "        let reply = service_exchange_waiting(&self.transport, request, u64::try_from(args.%s).unwrap_or(0))?;\n", f.Ident("rust"))
+		} else {
+			b.WriteString("        let reply = service_exchange_timed(&self.transport, request)?;\n")
+		}
 	} else {
 		b.WriteString("        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;\n")
 	}
 	b.WriteString("        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;\n        if reply.version != 1 {\n            return Err(CallError::Dispatch(\"unknown_version\"));\n        }\n")
 	fmt.Fprintf(b, "        if reply.service != %q || reply.method != %q {\n            return Err(CallError::Dispatch(\"mismatched_response\"));\n        }\n", svc.WireName, m.Name)
-	b.WriteString("        if !reply.ok {\n            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;\n            if error.code.is_empty() {\n                return Err(CallError::Dispatch(\"invalid_error\"));\n            }\n            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));\n        }\n")
+	b.WriteString("        if !reply.ok {\n            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;\n            if error.code.is_empty() {\n                return Err(CallError::Dispatch(\"invalid_error\"));\n            }\n")
+	if older, ok := olderMethod(svc, m); ok {
+		fmt.Fprintf(b, "            if error.code == \"unknown_method\" {\n                // An earlier receiver answers before it acts; it serves %s once.\n                return self.%s(%s);\n            }\n", older.Name, rustIdent(older.Name), olderArgs(m, older, func(f Field) string { return "args." + f.Ident("rust") }))
+	}
+	b.WriteString("            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));\n        }\n")
 	if m.Result.Type == "void" {
 		fmt.Fprintf(b, "        service_decode(&reply.payload, decode_%s).map_err(CallError::Refusal)?;\n        Ok(())\n", rsFn(resultName(svc, m)))
 		return

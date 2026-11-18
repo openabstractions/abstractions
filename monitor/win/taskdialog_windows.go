@@ -339,7 +339,12 @@ type QuestionPrompt struct {
 	Commit     func(option string) <-chan string `json:"-"`
 	ResultWait time.Duration                     `json:"-"`
 	ResultHold time.Duration                     `json:"-"`
-	parent     uintptr
+	// Answered, when set, turns the open window into the answered state
+	// when a view arrives after the window is displayed. AnsweredHold is
+	// its time; zero uses eight seconds. ShowQuestion then returns "".
+	Answered     <-chan AnsweredPrompt `json:"-"`
+	AnsweredHold time.Duration         `json:"-"`
+	parent       uintptr
 	// chime is this prompt's one alert sound, shared by both renderers so a
 	// Windows 11 layout that falls back to TaskDialog plays it once.
 	chime *questionChime
@@ -577,8 +582,10 @@ func showTaskDialogQuestion(prompt QuestionPrompt) (option string, err error) {
 	questionPrompt.Store(&prompt)
 	questionDefault.Store(defaultButton)
 	questionResult.Store(nil)
+	questionAnswered.Store(nil)
 	defer questionPrompt.Store(nil)
 	defer questionResult.Store(nil)
+	defer questionAnswered.Store(nil)
 	config := taskDialogConfig{
 		Size:                 uint32(taskDialogConfigSize),
 		Parent:               syscall.Handle(prompt.parent),
@@ -599,6 +606,7 @@ func showTaskDialogQuestion(prompt QuestionPrompt) (option string, err error) {
 		CallbackData:         questionDialogRef,
 		Width:                questionPresentationWidth(prompt),
 	}
+	answeredCallback.Store(config.Callback)
 	pendingTaskDialogChime.Store(prompt.chime)
 	pendingTaskDialogLevel.Store(&prompt.Level)
 	hresult := config.call(taskDialogIndirect.Addr(), &selected)
@@ -609,6 +617,11 @@ func showTaskDialogQuestion(prompt QuestionPrompt) (option string, err error) {
 	runtime.KeepAlive(prompt)
 	if hresult != 0 {
 		return "", fmt.Errorf("show Windows permission question: HRESULT %#x", hresult)
+	}
+	// The answered state ends as a close: it answers nothing.
+	if a := questionAnswered.Load(); a != nil {
+		runtime.KeepAlive(a)
+		return "", nil
 	}
 	// A committed answer closes the window through Cancel; the person's
 	// choice is the answer.
@@ -649,9 +662,16 @@ func taskDialogNotify(hwnd, msg, wparam, _ uintptr, ref uintptr) uintptr {
 			}
 			pendingTaskDialogChime.Swap(nil).ring()
 		}
+	case tdnNavigated:
+		if question {
+			taskDialogAnsweredNavigated(hwnd)
+		}
 	case tdnTimer:
 		if r := questionResult.Load(); question && r != nil {
 			taskDialogResultStep(hwnd, r)
+			return 0
+		}
+		if question && (questionAnswered.Load() != nil || questionArmed.Load()) && taskDialogAnsweredStep(hwnd, questionPrompt.Load()) {
 			return 0
 		}
 		// wparam is the time since the dialog was created, in milliseconds.
@@ -661,6 +681,29 @@ func taskDialogNotify(hwnd, msg, wparam, _ uintptr, ref uintptr) uintptr {
 			setQuestionButtons(hwnd, true)
 		}
 	case tdnButtonClicked:
+		if a := questionAnswered.Load(); question && a != nil {
+			if r := questionResult.Load(); r != nil {
+				if r.closing || r.closable() && (wparam == idcCancel || wparam == idcClose) {
+					r.closing = true
+					return 0
+				}
+				return sFalse
+			}
+			if wparam == answeredUndoID {
+				if prompt := questionPrompt.Load(); prompt != nil {
+					if r := answeredUndo(*prompt, &a.view, realInputTargetOn(hwnd, findTaskDialogButton(hwnd, "Undo"), false, "Undo")); r != nil {
+						questionResult.Store(r)
+						sendMessage.Call(hwnd, tdmEnableButton, answeredUndoID, 0)
+						sendMessage.Call(hwnd, tdmEnableButton, answeredCloseID, 0)
+					}
+				}
+				return sFalse
+			}
+			if wparam == answeredCloseID || wparam == idcCancel || wparam == idcClose {
+				return 0
+			}
+			return sFalse
+		}
 		if r := questionResult.Load(); question && r != nil {
 			// The answer is committing or its result shows. Only the
 			// window's own close, or Escape and the close box once the

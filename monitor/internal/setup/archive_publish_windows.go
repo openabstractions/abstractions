@@ -3,7 +3,7 @@ package setup
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -31,7 +31,7 @@ func publishWindowsArchiveDirectory(ctx context.Context, stage, destination, ori
 			return
 		}
 		if committed {
-			log.Printf("setup archive: release published stage custody: %v", closeErr)
+			slog.Warn("release published stage custody: {cause}", "component", "setup archive", "cause", closeErr)
 			return
 		}
 		err = errors.Join(err, closeErr)
@@ -118,7 +118,7 @@ func openArchiveStage(parent fileid.Handle, name, original string) (*os.File, er
 // os.Root confines removal to that directory, including nested entries.
 func cleanArchiveStage(stage, original string) {
 	if err := removeOwnedArchiveStage(stage, original); err != nil {
-		log.Printf("setup archive: retained stage after cleanup could not be confirmed: %v", err)
+		slog.Warn("retained stage after cleanup could not be confirmed: {cause}", "component", "setup archive", "cause", err)
 	}
 }
 
@@ -160,4 +160,28 @@ func removeOwnedArchiveStage(stage, original string) error {
 	remove := byte(1)
 	var status windows.IO_STATUS_BLOCK
 	return windows.NtSetInformationFile(windows.Handle(owned.Fd()), &status, &remove, 1, windows.FileDispositionInformation)
+}
+
+// renameReplacementNoReplace renames the held file to name in the held parent
+// directory and fails when name exists.
+func renameReplacementNoReplace(file *os.File, parent fileid.Handle, name string) error {
+	if err := fileid.SafeName(name); err != nil {
+		return err
+	}
+	wide, err := windows.UTF16FromString(name)
+	if err != nil {
+		return err
+	}
+	info := struct {
+		Flags  uint32
+		Root   windows.Handle
+		Length uint32
+		Name   [windows.MAX_LONG_PATH]uint16
+	}{Root: windows.Handle(parent.File().Fd()), Length: uint32((len(wide) - 1) * 2)}
+	if len(wide) > len(info.Name) {
+		return errors.New("helper replacement name exceeds bound")
+	}
+	copy(info.Name[:], wide)
+	var status windows.IO_STATUS_BLOCK
+	return windows.NtSetInformationFile(windows.Handle(file.Fd()), &status, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), windows.FileRenameInformation)
 }

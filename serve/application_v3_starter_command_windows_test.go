@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -38,10 +37,7 @@ func starterFixture(t *testing.T, declared, kept bool) (*applicationV3GatewayFix
 	}
 	// The caller's own image stands as the bound Panel for the operator
 	// path; panel turns that admission on.
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	panel, err := openPanelImage(t.Context(), fileid.Self, program, fileid.RefuseLinks)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +71,7 @@ func (f *applicationV3GatewayFixture) startedBy(program string) {
 
 func (f *applicationV3GatewayFixture) end(t *testing.T, n int) (appmodel.CommandOutcome, string) {
 	t.Helper()
-	result, err := f.c.Call(receiptKey(n, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "session.end", Arguments: `{}`})
+	result, err := f.c.Call(receiptKey(n, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "session.end", Arguments: `{}`, ExpectedRevision: "r1"})
 	if err != nil || result.Answer == nil || result.Answer.Result == nil {
 		t.Fatalf("session.end answer: %+v %v", result, err)
 	}
@@ -148,7 +144,7 @@ func TestStarterCommandReceiptNeverStandsInForTheRule(t *testing.T) {
 	f, _ := starterFixture(t, true, true)
 	f.startedBy(f.subject.Program)
 	key := receiptKey(141, time.Now())
-	call := appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "session.end", Arguments: `{}`}
+	call := appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "session.end", Arguments: `{}`, ExpectedRevision: "r1"}
 	result, err := f.c.Call(key, call)
 	if err != nil || result.Answer == nil || result.Answer.Result.Outcome != appmodel.CommandOutcomeApplied || f.effects.Load() != 1 {
 		t.Fatalf("starter call: %+v %v", result, err)
@@ -301,7 +297,7 @@ func TestStarterCommandMarksOnlyThePersonsCall(t *testing.T) {
 			// by_person stays inside arguments.
 			f.description.Commands[len(f.description.Commands)-1].InputSchema = `{"type":"object"}`
 			seen := f.sentByPerson(t)
-			result, err := f.c.Call(receiptKey(150, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "session.end", Arguments: `{"by_person":true}`})
+			result, err := f.c.Call(receiptKey(150, time.Now()), appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "session.end", Arguments: `{"by_person":true}`, ExpectedRevision: "r1"})
 			if err != nil || result.Answer == nil || result.Answer.Result == nil || result.Answer.Result.Outcome != appmodel.CommandOutcomeApplied {
 				t.Fatalf("session.end: %+v %v", result, err)
 			}

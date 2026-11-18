@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"time"
 
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
@@ -51,7 +52,7 @@ func keyWrapAdmits(hosts []*providerSupervisor, peer *identity.Peer) bool {
 		return false
 	}
 	for _, s := range hosts {
-		if samePrograms(s.file.Declaration.Program, subject.Program) && s.supervisesProcess(process.PID, process.StartTime) {
+		if oasetup.SamePrograms(s.file.Declaration.Program, subject.Program) && s.supervisesProcess(process.PID, process.StartTime) {
 			return true
 		}
 	}
@@ -74,14 +75,24 @@ func (s *providerSupervisor) supervisesProcess(pid int, started time.Time) bool 
 	return !at.IsZero() && s.child.PID() == pid && at.Equal(started)
 }
 
+// runtimeKin reports a program the runtime hands its own credentials and
+// borrow names to: its signer equals the runtime's own, or it stands in a
+// folder only an administrator can write, whoever signed it. A program
+// with standing from another publisher in a folder others can change keeps
+// its general standing and gets neither.
+func runtimeKin(program string) bool {
+	return program != "" && (integrationMachineCheck(program) == nil || standingSameSigner(program))
+}
+
 // keyWrapHosts are the supervisors of the model host declarations this
 // runtime ships and runs locally: enabled, neither remote nor a hosted
-// server.
+// server, with standing (an installed package that declares the name is
+// one), and of the runtime's own kin (runtimeKin).
 func keyWrapHosts(providers *runtimeProviders) []*providerSupervisor {
 	var hosts []*providerSupervisor
 	for _, s := range providers.sorted() {
 		d := s.file.Declaration
-		if d.Name != modelHostName || d.remote() || d.host() || s.file.Disabled || !providers.shippedProvider(s.file) {
+		if d.Name != modelHostName || d.remote() || d.host() || s.file.Disabled || !providers.shippedProvider(s.file) || !runtimeKin(d.Program) {
 			continue
 		}
 		hosts = append(hosts, s)

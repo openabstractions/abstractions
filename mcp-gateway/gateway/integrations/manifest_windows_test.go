@@ -11,7 +11,7 @@ import (
 // host's system (agentconn's agent_mcp.go), so a Windows helper name in
 // another case is read on Windows alone.
 func TestAWindowsHelperNameInAnotherCaseKeepsItsLabel(t *testing.T) {
-	claude, _ := Manifest("claude")
+	claude := testManifest("claude")
 	read := func(path string) ([]byte, error) {
 		if filepath.Base(path) == "oa-claude-integration.panel-manifest.json" {
 			return claude, nil

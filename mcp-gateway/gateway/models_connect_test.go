@@ -15,6 +15,7 @@ import (
 )
 
 type connectPermissionFixture struct {
+	askswire.PermissionApplication
 	observation  askswire.PermissionObservation
 	calls        int
 	intent       askswire.PermissionIntent
@@ -23,6 +24,8 @@ type connectPermissionFixture struct {
 	observedKeys []string
 	observedIDs  []string
 	question     func(context.Context, string, int64) (askswire.PendingQuestion, error)
+	// requested runs once the request is recorded.
+	requested func()
 }
 
 type modelsConnectSchemaFixture struct {
@@ -78,12 +81,36 @@ func TestModelsConnectClosedProviderOnlySchemaRefusesPurposeBeforeBackend(t *tes
 	}
 }
 
-func (p *connectPermissionFixture) RequestContext(_ context.Context, in askswire.PermissionIntent) (askswire.PermissionObservation, error) {
+// connectPermissionCall is the fixture under one call's context.
+type connectPermissionCall struct {
+	*connectPermissionFixture
+	ctx context.Context
+}
+
+// client serves the fixture through the generated permission@1 client.
+func (p *connectPermissionFixture) client() *askswire.PermissionApplicationClient {
+	return permissionOver(func(ctx context.Context) askswire.PermissionApplication { return connectPermissionCall{p, ctx} })
+}
+
+func (c connectPermissionCall) Request(in askswire.PermissionIntent) (askswire.PermissionObservation, error) {
+	return c.request(in)
+}
+func (c connectPermissionCall) Observe(key string, wait int64) (askswire.PermissionObservation, error) {
+	return c.observe(c.ctx, key, wait)
+}
+func (c connectPermissionCall) ObserveQuestion(id string, wait int64) (askswire.PendingQuestion, error) {
+	return c.observeQuestion(c.ctx, id, wait)
+}
+
+func (p *connectPermissionFixture) request(in askswire.PermissionIntent) (askswire.PermissionObservation, error) {
 	p.calls++
 	p.intent = in
+	if p.requested != nil {
+		p.requested()
+	}
 	return p.observation, p.requestErr
 }
-func (p *connectPermissionFixture) ObserveContext(ctx context.Context, key string, _ int64) (askswire.PermissionObservation, error) {
+func (p *connectPermissionFixture) observe(ctx context.Context, key string, _ int64) (askswire.PermissionObservation, error) {
 	p.observedKeys = append(p.observedKeys, key)
 	if p.observeErr != nil {
 		return askswire.PermissionObservation{}, p.observeErr
@@ -92,7 +119,7 @@ func (p *connectPermissionFixture) ObserveContext(ctx context.Context, key strin
 	return p.observation, ctx.Err()
 }
 
-func (p *connectPermissionFixture) ObserveQuestionContext(ctx context.Context, id string, wait int64) (askswire.PendingQuestion, error) {
+func (p *connectPermissionFixture) observeQuestion(ctx context.Context, id string, wait int64) (askswire.PendingQuestion, error) {
 	p.observedIDs = append(p.observedIDs, id)
 	if p.question != nil {
 		return p.question(ctx, id, wait)
@@ -118,7 +145,7 @@ func TestModelsConnectWaitsForFreshQuestionPermitWithinSameCall(t *testing.T) {
 	reads := 0
 	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 	defer cancel()
-	out, err := connectModels(ctx, ModelsConnectInput{Provider: "deepseek"}, func(context.Context) (modelsConnectPermission, error) { return p, nil }, func(context.Context) (routerwire.HostsSnapshot, error) {
+	out, err := connectModels(ctx, ModelsConnectInput{Provider: "deepseek"}, func(context.Context) (*askswire.PermissionApplicationClient, error) { return p.client(), nil }, func(context.Context) (routerwire.HostsSnapshot, error) {
 		reads++
 		return routerwire.HostsSnapshot{Hosts: []routerwire.HostState{{Host: binding.Name, Base: binding.Base,
 			Wire: binding.Kind, Credential: binding.Credential, Hosted: true, Servable: true}}}, nil
@@ -168,10 +195,11 @@ func TestModelsConnectQuestionWaitNeverManufacturesPermission(t *testing.T) {
 				}
 				return askswire.PendingQuestion{Observation: out}, nil
 			}
+			// The caller gives up once its request is recorded.
 			if kind == "cancelled" {
-				cancel()
+				p.requested = cancel
 			}
-			out, err := connectModels(ctx, ModelsConnectInput{Provider: "deepseek"}, func(context.Context) (modelsConnectPermission, error) { return p, nil }, func(context.Context) (routerwire.HostsSnapshot, error) {
+			out, err := connectModels(ctx, ModelsConnectInput{Provider: "deepseek"}, func(context.Context) (*askswire.PermissionApplicationClient, error) { return p.client(), nil }, func(context.Context) (routerwire.HostsSnapshot, error) {
 				t.Fatal("question supplied no current authority to read setup")
 				return routerwire.HostsSnapshot{}, nil
 			})
@@ -225,7 +253,7 @@ func TestModelsConnectRequiresOwnFreshSetupAfterPermission(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 			defer cancel()
-			out, err := connectModels(ctx, ModelsConnectInput{Provider: "deepseek"}, func(context.Context) (modelsConnectPermission, error) { return p, nil }, func(context.Context) (routerwire.HostsSnapshot, error) {
+			out, err := connectModels(ctx, ModelsConnectInput{Provider: "deepseek"}, func(context.Context) (*askswire.PermissionApplicationClient, error) { return p.client(), nil }, func(context.Context) (routerwire.HostsSnapshot, error) {
 				reads++
 				return routerwire.HostsSnapshot{Hosts: hosts}, nil
 			})
@@ -264,7 +292,7 @@ func TestModelsConnectRequiresOwnFreshSetupAfterPermission(t *testing.T) {
 
 func TestModelsConnectUnsupportedProviderHasNoNativeEffects(t *testing.T) {
 	for _, in := range []ModelsConnectInput{{Provider: "custom"}} {
-		out, err := connectModels(t.Context(), in, func(context.Context) (modelsConnectPermission, error) {
+		out, err := connectModels(t.Context(), in, func(context.Context) (*askswire.PermissionApplicationClient, error) {
 			t.Fatal("unsupported input requested a native question")
 			return nil, nil
 		}, func(context.Context) (routerwire.HostsSnapshot, error) {

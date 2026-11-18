@@ -16,7 +16,7 @@ var messagesEffectBudget = 35 * time.Second
 // messagesEffectContext lets an admitted Send or Reply run to the runtime's
 // answer. A presence renewal that misses its budget suspends this connection's
 // admission and cancels its calls; cancelling a dispatched effect only turns
-// its outcome into reply_lost (owner, R20c 2026-11-10: "Claude: Reply lost").
+// its outcome into reply_lost ("Reply lost").
 // The runtime rechecks the sender's inbox and authority for the request, so
 // the effect gains nothing from the local suspension. The host's own
 // cancellation and deadline end it as before, within this budget. A call

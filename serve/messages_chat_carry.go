@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"log"
 	"os"
@@ -180,7 +181,7 @@ func (s *messageStore) readChatReceipt(ctx context.Context, recordKey string) (m
 	if err := messageStoredJSON(raw, &kept); err != nil {
 		return kept, err
 	}
-	if kept.Profile != messageChatEnrollmentProfile || kept.Owner != s.ownerNonce || kept.Key != recordKey || !agentHex(kept.EnrollmentIdentity, 24) {
+	if kept.Profile != messageChatEnrollmentProfile || kept.Owner != s.ownerNonce || kept.Key != recordKey || !oasetup.AgentHex(kept.EnrollmentIdentity, 24) {
 		return kept, errMessageChatEnrollmentUnproven
 	}
 	return kept, nil
@@ -278,7 +279,7 @@ func (s *messageStore) createIfAbsent(ctx context.Context, path string, limit in
 // prove. It returns the files it passed over; only a folder that cannot be
 // listed is an error.
 func (s *messageStore) carryChatsByKeep(ctx context.Context, account, to, keptIdentity string, registered func(string) bool) ([]string, error) {
-	if !agentHex(keptIdentity, 24) {
+	if !oasetup.AgentHex(keptIdentity, 24) {
 		return nil, nil
 	}
 	rows, skipped, err := s.carryRows(ctx, account)

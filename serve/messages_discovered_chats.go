@@ -52,8 +52,11 @@ type messageDiscovery struct {
 
 type messageDiscoverySnapshot struct {
 	at, tried time.Time
-	sessions  []applicationAttachSession
-	done      chan struct{}
+	// noticed is set when the agent's integration said its chats changed
+	// since the last refresh began; the next read forces a refresh.
+	noticed  bool
+	sessions []applicationAttachSession
+	done     chan struct{}
 }
 
 func newMessageDiscovery(lifetime context.Context, fetch func(context.Context, string) ([]applicationAttachSession, error), now func() time.Time) *messageDiscovery {
@@ -82,7 +85,7 @@ func (m *messageDiscovery) start(application string, force bool) <-chan struct{}
 		return nil
 	}
 	done := make(chan struct{})
-	snap.done, snap.tried = done, m.now()
+	snap.done, snap.tried, snap.noticed = done, m.now(), false
 	go m.refresh(application, snap, done)
 	return done
 }
@@ -119,6 +122,7 @@ func messageDiscoveryAwait(ctx context.Context, pending []<-chan struct{}) bool 
 // usable snapshot yet. An agent with a usable snapshot answers from it while
 // its refresh runs.
 func (m *messageDiscovery) awaited(application string, force bool) <-chan struct{} {
+	force = force || m.noticed(application)
 	done := m.start(application, force)
 	if force || done == nil {
 		return done
@@ -129,6 +133,26 @@ func (m *messageDiscovery) awaited(application string, force bool) <-chan struct
 		return nil
 	}
 	return done
+}
+
+// changed records the agent integration's notice that its chats changed:
+// the agent's next read forces a refresh, within the forced refresh's gap.
+func (m *messageDiscovery) changed(application string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	snap := m.apps[application]
+	if snap == nil {
+		snap = &messageDiscoverySnapshot{}
+		m.apps[application] = snap
+	}
+	snap.noticed = true
+}
+
+func (m *messageDiscovery) noticed(application string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	snap := m.apps[application]
+	return snap != nil && snap.noticed
 }
 
 // sessions answers one agent's snapshot, refreshing it as start allows.
@@ -256,7 +280,7 @@ func validChatID(chat string) bool {
 }
 
 // discoveredChatRecord states a discovered conversation as the retained
-// binding a bind would write. A Claude session gets launch facts only when
+// binding a bind would write. A host session gets launch facts only when
 // its records state its origin and its folder's identity was read; without
 // them it never starts.
 func discoveredChatRecord(s applicationAttachSession) messageChatBindingRecord {

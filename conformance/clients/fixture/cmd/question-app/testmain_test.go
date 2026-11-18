@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/openabstractions/abstractions/conformance/clients/fixture/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain keeps every test's per-user folders in a temporary stand-in.

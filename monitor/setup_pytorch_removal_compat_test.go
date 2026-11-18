@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
@@ -205,12 +206,17 @@ func TestSetupKeepsPreview2TheNoiseInterruptedRemoval(t *testing.T) {
 			if err := json.Unmarshal(out.Body.Bytes(), &status); err != nil || status.Ready || status.StepID != "" {
 				t.Fatalf("settling published readiness or scheduled work: %+v, %v", status, err)
 			}
+			// The engine is no longer offered: its record settles as any
+			// package's, and every other field stays as it was.
 			after, err := j.Load(t.Context())
-			effect.Phase, effect.Removing = setup.Failed, false
-			effect.Reason = "thenoise:removal-settled"
-			effect.Revision++
+			settled := after.Effects[component]
+			if err != nil || settled.Removing || settled.Phase != setup.Installed && settled.Phase != setup.Failed ||
+				!strings.HasPrefix(settled.Reason, "The interrupted removal was stopped") {
+				t.Fatalf("the earlier engine's removal did not settle: %+v, %v", settled, err)
+			}
+			effect = settled
 			before.Effects[component] = effect
-			if err != nil || !reflect.DeepEqual(after, before) {
+			if !reflect.DeepEqual(after, before) {
 				t.Fatalf("settlement changed fields outside the interrupted effect: %+v, %v", after, err)
 			}
 			original, err := os.ReadFile(origin)

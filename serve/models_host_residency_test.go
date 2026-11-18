@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -134,7 +135,7 @@ func TestModelHostPlanDeclaresResidencyBesideModelhostd(t *testing.T) {
 	residency := pinned.Declaration
 	want := []string{"serve", "--endpoint", "residency", "--state", filepath.Join(f.tools, "state", "residency"), "--hold", "memory",
 		"--hold", "card:0", "--borrower-program", f.host}
-	if !samePrograms(residency.Program, residencyd) || residency.Endpoint != residencyEndpoint ||
+	if !oasetup.SamePrograms(residency.Program, residencyd) || residency.Endpoint != residencyEndpoint ||
 		!slices.Equal(residency.Contracts, []string{storageLoan}) || !slices.Equal(residency.Arguments, want) ||
 		!slices.Equal(residency.Resources, []string{"card:0"}) ||
 		residency.Activation != wire.ActivationOnDemand {
@@ -191,9 +192,9 @@ func TestModelsUnhostWithdrawsResidencyWithTheLastEngineProvider(t *testing.T) {
 		Transport: wire.DeclarationTransportNative, Contracts: []string{"abstraction.inference/chat@1"}, Resources: []string{"card:0"},
 		Models: []string{model[0].Name}, Activation: wire.ActivationOnDemand, Role: wire.DeclarationRoleProvider}
 	python := filepath.Join(f.tools, "python.exe")
-	pytorch := wire.Declaration{Name: pytorchName, Program: f.pytorch,
+	pytorch := wire.Declaration{Name: pytorchTestName, Program: f.pytorch,
 		Arguments: []string{"serve", "--endpoint", "{endpoint}", "--resource", "card:0", "--python", python, "--image-model", "set"},
-		Endpoint:  pytorchName, Transport: wire.DeclarationTransportNative, Contracts: []string{"abstraction.inference/image@1"},
+		Endpoint:  pytorchTestName, Transport: wire.DeclarationTransportNative, Contracts: []string{"abstraction.inference/image@1", contentReaderContract},
 		Resources: []string{"card:0", "profile:image"}, Models: []string{"image:set"}, Activation: wire.ActivationOnDemand,
 		Role: wire.DeclarationRoleProvider}
 
@@ -208,8 +209,9 @@ func TestModelsUnhostWithdrawsResidencyWithTheLastEngineProvider(t *testing.T) {
 }
 
 // Residency lends to the model host and to every registered native provider
-// whose declaration serves content-reader@1 or carries a name the runtime's
-// borrow rule covers; another provider is no borrower, whatever its program.
+// whose declaration serves content-reader@1, as the Diffusers Image
+// package's pytorch does; another provider is no borrower, whatever its
+// program or name.
 func TestResidencyBorrowersFromRegistrations(t *testing.T) {
 	f := newResidencyPlanFixture(t)
 	f.write(residencyProgram)
@@ -219,7 +221,7 @@ func TestResidencyBorrowersFromRegistrations(t *testing.T) {
 			Contracts: contracts, Activation: wire.ActivationOnDemand, Role: wire.DeclarationRoleProvider}
 	}
 	list := listed("r1", native("reader-image", reader, "abstraction.inference/image@1", contentReaderContract),
-		native("other-image", other, "abstraction.inference/image@1"), native(pytorchName, f.pytorch, "abstraction.inference/video@1"))
+		native("other-image", other, "abstraction.inference/image@1"), native(pytorchTestName, f.pytorch, "abstraction.inference/video@1", contentReaderContract))
 	if got, want := residencyBorrowers(list, f.host), []string{f.host, reader, f.pytorch}; !slices.Equal(got, want) {
 		t.Fatalf("borrowers %q, want %q", got, want)
 	}
@@ -278,3 +280,7 @@ func TestDroppedWordsLogNamesFlagsAlone(t *testing.T) {
 		t.Fatalf("flags %q, want %q", got, want)
 	}
 }
+
+// pytorchTestName is the declaration name 0.9.0's models host wrote for
+// pytorchd.
+const pytorchTestName = "pytorch"

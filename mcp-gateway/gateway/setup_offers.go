@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
-	model "github.com/openabstractions/abstraction-model/go/client"
+	model "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 // setupOffer is one reviewed model OpenAbstractions Setup sets up for a use:
@@ -32,23 +32,23 @@ type PresetTime struct {
 // chat models: the host's video offer (EngineFacts.VideoSetupModel) and its
 // picture offer (EngineFacts.PictureSetupModel), whose download and lease
 // come from the host's catalog offer.
-func setupOffers() []setupOffer {
+func setupOffers(ctx context.Context) []setupOffer {
 	var offers []setupOffer
 	if name, title, ok := engineFacts().VideoSetupModel(); ok {
 		download, need, presets := engineFacts().VideoSetupNeeds()
 		offers = append(offers, setupOffer{name: name, title: title, profile: "video", use: "video", download: download, need: need, presets: presets})
 	}
-	name, title, _, ok := engineFacts().PictureSetupModel()
+	name, title, _, ok := engineFacts().PictureSetupModel(ctx)
 	if !ok {
 		return offers
 	}
-	download, need := engineFacts().PictureSetupNeeds()
+	download, need := engineFacts().PictureSetupNeeds(ctx)
 	return append(offers, setupOffer{name: name, title: title, profile: "image", use: "image", download: download, need: need})
 }
 
 // setupOfferNamed is the offer a model name asks for, by name or title.
-func setupOfferNamed(name string) (setupOffer, bool) {
-	for _, offer := range setupOffers() {
+func setupOfferNamed(ctx context.Context, name string) (setupOffer, bool) {
+	for _, offer := range setupOffers(ctx) {
 		if strings.EqualFold(offer.name, name) || strings.EqualFold(offer.title, name) {
 			return offer, true
 		}
@@ -83,7 +83,7 @@ func (o *OA) setupNeeded(ctx context.Context, listed []Model) []Model {
 	pool := int64(-1)
 	var out []Model
 	if catalog, err := o.machine.ResolveModelCatalog(ctx, facade.Requirements{Scope: facade.ScopeLocal}); err == nil {
-		if fit, err := catalog.FitContext(ctx, model.CatalogUseCode); err == nil && fit.Outcome == model.FitOutcomeFitted {
+		if fit, err := catalog.WithContext(ctx).Fit(model.CatalogUseCode); err == nil && fit.Outcome == model.FitOutcomeFitted {
 			pool = fit.PoolBytes
 			for _, e := range fit.Entries {
 				if e.Availability != model.AvailabilityDownload || e.Machine != "" || e.Fit == model.FitNo || known(e.Family, e.Title) {
@@ -94,7 +94,7 @@ func (o *OA) setupNeeded(ctx context.Context, listed []Model) []Model {
 			}
 		}
 	}
-	for _, offer := range setupOffers() {
+	for _, offer := range setupOffers(ctx) {
 		if known(offer.name, offer.title) || pool >= 0 && pool < offer.need {
 			continue
 		}

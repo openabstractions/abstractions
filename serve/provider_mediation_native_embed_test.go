@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"math"
-	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -50,10 +49,7 @@ func newNativeEmbedTestProvider(t *testing.T, name string, embed func(iwire.Embe
 	if err := identity.CanEver(listen.Program); err != nil || runtime.GOOS == "darwin" {
 		t.Skip("Program proof unavailable")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	principal, err := currentPrincipal()
 	if err != nil {
 		t.Fatal(err)

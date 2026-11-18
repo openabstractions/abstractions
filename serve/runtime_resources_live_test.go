@@ -136,10 +136,7 @@ func TestLiveResourceTableSeesTheHolderOfTheCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	call, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	machine := fixtureMachine(t, options.endpoint)
@@ -160,23 +157,26 @@ func TestLiveResourceTableSeesTheHolderOfTheCard(t *testing.T) {
 		t.Fatalf("permit table.read: %+v %v", edit, err)
 	}
 
-	table, err := machine.ResolveResourceTable(call, client.Requirements{Scope: client.ScopeLocal})
+	binding, err := machine.ResolveService(call, client.ResourceTableContract, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := table.ResourcesContext(call)
-	if err != nil {
-		t.Fatal(err)
+	table := rwire.NewTableClient(binding.Transport()).WithContext(call)
+	listed, err := table.Resources()
+	if err != nil || listed.Outcome != rwire.ResourceCallOutcomeOk {
+		t.Fatal(listed.Outcome, err)
 	}
+	list := listed.List
 	t.Logf("resources: %v (observed %s)", list.Resources, list.Observed)
 
 	var state rwire.ResourceState
 	verified := 0
 	eventually(t, 2*time.Minute, "a verified holder of card:0", func() bool {
-		state, err = table.HoldersContext(call, instrument.Card0, true)
-		if err != nil {
-			t.Fatalf("holders: %v", err)
+		reply, err := table.Holders(instrument.Card0, true)
+		if err != nil || reply.Outcome != rwire.ResourceCallOutcomeOk {
+			t.Fatalf("holders: %s %v", reply.Outcome, err)
 		}
+		state = *reply.State
 		verified = 0
 		for _, row := range state.Holders {
 			if row.Evidence == rwire.EvidenceVerified {
@@ -215,7 +215,7 @@ func TestLiveResourceTableSeesTheHolderOfTheCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hosts, err := routerClient.HostsContext(call, true)
+	hosts, err := routerClient.WithContext(call).Hosts(true)
 	if err != nil {
 		t.Fatalf("router hosts: %v", err)
 	}

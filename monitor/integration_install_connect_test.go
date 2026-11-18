@@ -28,9 +28,6 @@ func TestPrepareIntegrationTakesAnyCatalogueHelper(t *testing.T) {
 // installer placed; nothing in it names an app. A user-writable manifest, a
 // manifest declaring another program, and an absent host register nothing.
 func TestInstalledHostComesFromTheIntegrationDeclaration(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("not run: an installed integration's host is held on Windows only; ticket HELPERS-IN-ADMIN-FOLDER-MAC-LINUX")
-	}
 	root := t.TempDir()
 	local := filepath.Join(root, "Local")
 	integrations := filepath.Join(root, "integrations", "oa-drafts-integration")
@@ -49,7 +46,7 @@ func TestInstalledHostComesFromTheIntegrationDeclaration(t *testing.T) {
 	write(host, "MZ")
 	declare := func(program string) {
 		write(filepath.Join(integrations, "oa-drafts-integration.panel-manifest.json"), `{"name":"drafts","panel":{"sections":[{"id":"assistant","title":"Assistant","kind":"agent"}]},`+
-			`"agent_host":{"program":"`+program+`","signer":"authenticode-dn-sha256:3274e033ec485fa437c2dd32dece1ff2e0239de186821285781ddc0f748ba7c8"}}`)
+			`"agent_host":{"program":"`+program+`","signer":"`+draftsHostSigner()+`"}}`)
 	}
 	write(filepath.Join(local, "Programs", "OpenAbstractions", "apps", "drafts", "openabstractions-application.json"),
 		`{"name":"drafts","program":`+quoteJSON(host)+`,"title":"Drafts","start_guidance":"Open Drafts as usual."}`)
@@ -100,4 +97,14 @@ func TestInstalledHostComesFromTheIntegrationDeclaration(t *testing.T) {
 func quoteJSON(s string) string {
 	out, _ := json.Marshal(s)
 	return string(out)
+}
+
+// draftsHostSigner is a signer of the Drafts fixture's host in a form this
+// system checks: the Mac drops a host whose authenticode signer only Windows
+// checks.
+func draftsHostSigner() string {
+	if runtime.GOOS == "darwin" {
+		return "publisher:ABCDE12345/com.example.drafts"
+	}
+	return "authenticode-dn-sha256:3274e033ec485fa437c2dd32dece1ff2e0239de186821285781ddc0f748ba7c8"
 }

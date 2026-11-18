@@ -78,16 +78,26 @@ function fixture(pathname,value) {
  }
  return value;
 }
+// The folder of the engine catalogue's Go module: the private checkout's
+// copy, else the one Go resolves for the Panel's module.
+function modelhostModule() {
+ const local=path.join(__dirname,'../openabstractions-flat/abstraction-provider-modelhost/go');
+ if(fs.existsSync(path.join(local,'reviewed','engine_catalog.json')))return local;
+ return require('child_process').execFileSync('go',['list','-m','-f','{{.Dir}}','github.com/openabstractions/abstraction-provider-modelhost/go'],{cwd:__dirname,encoding:'utf8'}).trim();
+}
 // Read the product presentation facts for the Node-only page fixtures.
 function readProductTitles() {
- const owner=fs.readFileSync(path.join(__dirname,'../mcp-gateway/product/engines.go'),'utf8');
- const ids=Object.fromEntries([...owner.matchAll(/^\s*(\w+)\s*=\s*("[^"]*")$/gm)].map(([,id,value])=>[id,JSON.parse(value)]));
- const rows=owner.match(/var enginePresentation = map\[string\]struct\{ title, caption string \}\{([\s\S]*?)^}/m)[1].trim().split(/\r?\n/);
- const titles=Object.create(null);
- for(const row of rows){
-  const [,id,title]=row.match(/^\s*(\w+):\s*\{(?:title:\s*)?("[^"]*")(?:,\s*"[^"]*")?\},\s*$/);
-  if(!Object.hasOwn(ids,id))throw Error('unknown provider title key: '+id);
-  titles[ids[id]]=JSON.parse(title);
+ const titles=Object.create(null),prefix='OpenAbstractions for ';
+ // The chat engine's title is the engine catalogue's default chat package's.
+ const catalogue=JSON.parse(fs.readFileSync(path.join(modelhostModule(),'reviewed','engine_catalog.json'),'utf8'));
+ const chat=(catalogue.packages||[]).find(p=>(p.default_for||[]).includes('chat'));
+ if(chat)titles.modelhost=chat.title.startsWith(prefix)?chat.title.slice(prefix.length):chat.title;
+ // Each catalog engine's title is its installer's, keyed by the provider its manifest names.
+ const manifests=JSON.parse(fs.readFileSync(path.join(__dirname,'../mcp-gateway/product/engine_packages_catalog.json'),'utf8'));
+ const installers=fs.readFileSync(path.join(__dirname,'../mcp-gateway/product/engine_installers_generated.go'),'utf8');
+ for(const [,id,title] of installers.matchAll(/"([^"]+)":\s*\{Title:\s*"([^"]+)"/g)){
+  const name=manifests[id]&&manifests[id].name;
+  if(name)titles[name]=title;
  }
  const engines=Object.assign(Object.create(null),titles),resources=Object.create(null);
  for(const [id,title] of Object.entries(titles)){

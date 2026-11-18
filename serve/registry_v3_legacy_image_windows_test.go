@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,10 +23,7 @@ import (
 
 func TestRegistryPinnedPreservesSharedMachineImageProof(t *testing.T) {
 	ctx := t.Context()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	dir, err := os.MkdirTemp(filepath.Dir(self), "legacy-inventory-")
 	if err != nil {
 		t.Fatal(err)
@@ -61,8 +59,8 @@ func TestRegistryPinnedPreservesSharedMachineImageProof(t *testing.T) {
 	t.Cleanup(func() { shippedProviderImages, observeMachineCoreImage = oldRoster, oldObserver })
 	relative := filepath.ToSlash(filepath.Join(filepath.Base(dir), filepath.Base(program)))
 	shippedProviderImages = shippedTestRecord(map[string]string{relative: approved.ImageSHA256})
-	observeMachineCoreImage = func(ctx context.Context, runtime, image *heldApplicationManifest) error {
-		if !identity.SameSubjectProgram(runtime.program, self) || !identity.SameSubjectProgram(image.program, program) {
+	observeMachineCoreImage = func(ctx context.Context, runtime, image *oasetup.HeldApplicationManifest) error {
+		if !identity.SameSubjectProgram(runtime.Program, self) || !identity.SameSubjectProgram(image.Program, program) {
 			return errors.New("unexpected fixture proof subjects")
 		}
 		return errors.Join(runtime.Recheck(ctx), image.Recheck(ctx))

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,8 +41,8 @@ func newPlacedCopyRun(t *testing.T, places placedCopyPlaces) *placedCopyRun {
 	t.Helper()
 	install, account, host := t.TempDir(), t.TempDir(), t.TempDir()
 	identity.IdentityTestDeveloperMachine(t, true, install, func(string) error { return nil })
-	savedVersion, savedRuntime, savedRoot := packageVersion, runtimeImageName, integrationAccountRoot
-	packageVersion = func(*os.File) (identity.FileVersion, bool, error) {
+	savedVersion, savedRuntime, savedRoot := oasetup.PackageVersion, oasetup.RuntimeImageName, oasetup.IntegrationAccountRoot
+	oasetup.PackageVersion = func(*os.File) (identity.FileVersion, bool, error) {
 		return identity.FileVersion{0, 9, 1, 0}, true, nil
 	}
 	runtimeImage := filepath.Join(install, "OpenAbstractions", "oa.exe")
@@ -51,10 +52,10 @@ func newPlacedCopyRun(t *testing.T, places placedCopyPlaces) *placedCopyRun {
 	if err := os.WriteFile(runtimeImage, manifestPE([]byte(`{"runtime":"`+t.Name()+`"}`), false), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runtimeImageName = func() (string, error) { return runtimeImage, nil }
-	integrationAccountRoot = func() string { return filepath.Join(account, "integrations") }
+	oasetup.RuntimeImageName = func() (string, error) { return runtimeImage, nil }
+	oasetup.IntegrationAccountRoot = func() string { return filepath.Join(account, "integrations") }
 	t.Cleanup(func() {
-		packageVersion, runtimeImageName, integrationAccountRoot = savedVersion, savedRuntime, savedRoot
+		oasetup.PackageVersion, oasetup.RuntimeImageName, oasetup.IntegrationAccountRoot = savedVersion, savedRuntime, savedRoot
 	})
 
 	sr := newSelfRegisteredRun(t)

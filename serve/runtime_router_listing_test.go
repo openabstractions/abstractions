@@ -22,7 +22,7 @@ import (
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
@@ -101,7 +101,7 @@ func TestProviderCallerHostListingNeverAsksOrReadsSavedSecret(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 	for range 2 {
-		view, err := routerclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).Hosts(true)
+		view, err := routerclient.NewRouterClient(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).Hosts(true)
 		if err != nil || len(view.Hosts) != 1 || view.Hosts[0].Servable || view.Hosts[0].AvailabilityCause == nil || string(*view.Hosts[0].AvailabilityCause) != "rights" {
 			t.Fatal(view, err)
 		}

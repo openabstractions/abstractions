@@ -27,7 +27,7 @@ func TestListingLogsNoLinePerHiddenApp(t *testing.T) {
 	if listed != 0 {
 		t.Fatalf("a caller without read rights listed %d connections", listed)
 	}
-	if strings.Contains(logged, "refused for") {
+	if strings.Contains(logged, "applications: refused") {
 		t.Fatalf("the listing logged its filter:\n%s", logged)
 	}
 	d := registration1459Directory(t, t.TempDir())
@@ -39,19 +39,19 @@ func TestListingLogsNoLinePerHiddenApp(t *testing.T) {
 			t.Fatalf("a caller without read rights listed %+v (%v)", views, out)
 		}
 	})
-	if strings.Contains(v3, "refused for") {
+	if strings.Contains(v3, "applications: refused") {
 		t.Fatalf("the registration listing logged its filter:\n%s", v3)
 	}
 	one := captureStandardLog(t, func() {
 		d.applicationV3Snapshot(run.ctx, reader, "native")
 	})
-	if strings.Count(one, "refused for") != 1 {
+	if strings.Count(one, "applications: refused") != 1 {
 		t.Fatalf("a refused read of one app logged:\n%s", one)
 	}
 	refused := captureStandardLog(t, func() {
 		run.d.authorized(run.ctx, run.f.cli, ActionApplicationRead, "app:"+request.Members[0].Application)
 	})
-	if strings.Count(refused, "refused for") != 1 {
+	if strings.Count(refused, "applications: refused") != 1 {
 		t.Fatalf("a refused call logged:\n%s", refused)
 	}
 }

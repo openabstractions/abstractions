@@ -294,6 +294,21 @@ func TestMessagesWakeAckNewestRevealsOlderWithoutNewIdentity(t *testing.T) {
 		t.Fatal(body)
 	}
 	_ = f.store.bodyPage(f.run.ctx, f.self.Account, f.selfProgram, "target", "test-owner", body.Cursor, permitted)
+	// A body page read through the receiver's Wait starts the reader's wake
+	// offers over; this test reads through the store and does that step.
+	binding, _, _ := strings.Cut(prior.Wake, "-")
+	var observers []string
+	f.store.wakeOffers.mu.Lock()
+	for id := range f.store.wakeOffers.rows {
+		if process, ok := strings.CutPrefix(id, binding+"\x00"); ok {
+			observers = append(observers, process)
+		}
+	}
+	f.store.wakeOffers.mu.Unlock()
+	if len(observers) != 1 {
+		t.Fatal("the reader's offers are not one process's", observers)
+	}
+	f.store.wakeOffers.read(binding, observers[0])
 	older := f.reader.headersWait("target", latest.Revision, 0)
 	if older.Wake != prior.Wake || older.Wake >= latest.Wake {
 		t.Fatal("ACK of newest minted a fresh wake for old work", prior, latest, older)

@@ -41,7 +41,13 @@ pub mod wake_blocked
   pub const WAKE_UNSUPPORTED: &str
   pub const APP_CLOSED: &str
   pub const HOP_LIMIT: &str
-  pub const ALL: [&str; 7]
+  pub const WORK_NOT_ALLOWED: &str
+  pub const ALL: [&str; 8]
+pub mod chat_activity
+  pub const IDLE: &str
+  pub const BUSY: &str
+  pub const WAITING_FOR_PERSON: &str
+  pub const ALL: [&str; 3]
 pub enum DeliveryObservationOutcome
   Observed
   Unknown
@@ -197,6 +203,10 @@ pub struct OriginClaim
 pub struct RemoteOrigin
   peer_key: ::std::string::String
   claim: OriginClaim
+pub struct ServiceEvent
+  service: ::std::string::String
+  subject: ::std::string::String
+  state: ::std::string::String
 pub struct MessageRef
   owner_peer_key: ::std::string::String
   message_id: ::std::string::String
@@ -240,6 +250,7 @@ pub struct SendResult
   chat_title: ::std::string::String
   loop_replies: i64
   wake_blocked: ::std::option::Option<::std::string::String>
+  receiver_activity: ::std::option::Option<::std::string::String>
 pub struct PrepareRequest
   receiver: ::std::string::String
   body: ::std::string::String
@@ -305,9 +316,14 @@ pub struct Inbox
   hints: ::std::vec::Vec<::std::string::String>
   last_exchanged_unix_ms: i64
   wake_blocked: ::std::option::Option<::std::string::String>
+  activity: ::std::option::Option<::std::string::String>
 pub struct AgentApplication
   program: ::std::string::String
   title: ::std::string::String
+pub struct AgentApplications
+  outcome: Outcome
+  agent_applications: ::std::vec::Vec<AgentApplication>
+  reason: ::std::string::String
 pub struct ProgramChats
   program: ::std::string::String
   chats: i32
@@ -360,6 +376,7 @@ pub struct Header
   delivery: ::std::option::Option<Delivery>
   undelivered: ::std::option::Option<::std::string::String>
   count: ::std::option::Option<i64>
+  event: ::std::option::Option<ServiceEvent>
 pub struct Message
   header: Header
   idempotency_key: ::std::string::String
@@ -484,6 +501,9 @@ pub trait Messages
   fn turn_wake(&self, instance: ::std::string::String, source_context: ::std::string::String, wake: ::std::string::String) -> ::std::result::Result<TurnWakeResult, Self::Error>
   fn turn_wake_with_blocked(&self, instance: ::std::string::String, source_context: ::std::string::String, wake: ::std::string::String, _: ::std::option::Option<::std::string::String>) -> ::std::result::Result<TurnWakeResult, Self::Error>
   fn person_turn(&self, instance: ::std::string::String, source_context: ::std::string::String) -> ::std::result::Result<TurnWakeResult, Self::Error>
+  fn turn_activity(&self, instance: ::std::string::String, source_context: ::std::string::String, activity: ::std::string::String) -> ::std::result::Result<TurnWakeResult, Self::Error>
+  fn interrupt_turn(&self, instance: ::std::string::String, source_context: ::std::string::String, message_id: ::std::string::String) -> ::std::result::Result<StopResult, Self::Error>
+  fn agent_applications_list(&self) -> ::std::result::Result<AgentApplications, Self::Error>
 pub struct MessagesClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
@@ -504,6 +524,8 @@ pub fn encode_origin_claim_document(v: &OriginClaim) -> ::std::result::Result<::
 pub fn decode_origin_claim_document(data: &[u8]) -> ::std::result::Result<OriginClaim, Refusal>
 pub fn encode_remote_origin_document(v: &RemoteOrigin) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_remote_origin_document(data: &[u8]) -> ::std::result::Result<RemoteOrigin, Refusal>
+pub fn encode_service_event_document(v: &ServiceEvent) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_service_event_document(data: &[u8]) -> ::std::result::Result<ServiceEvent, Refusal>
 pub fn encode_message_ref_document(v: &MessageRef) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_message_ref_document(data: &[u8]) -> ::std::result::Result<MessageRef, Refusal>
 pub fn encode_inbox_query_document(v: &InboxQuery) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -538,6 +560,8 @@ pub fn encode_inbox_document(v: &Inbox) -> ::std::result::Result<::std::vec::Vec
 pub fn decode_inbox_document(data: &[u8]) -> ::std::result::Result<Inbox, Refusal>
 pub fn encode_agent_application_document(v: &AgentApplication) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_agent_application_document(data: &[u8]) -> ::std::result::Result<AgentApplication, Refusal>
+pub fn encode_agent_applications_document(v: &AgentApplications) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_agent_applications_document(data: &[u8]) -> ::std::result::Result<AgentApplications, Refusal>
 pub fn encode_program_chats_document(v: &ProgramChats) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_program_chats_document(data: &[u8]) -> ::std::result::Result<ProgramChats, Refusal>
 pub fn encode_loop_stop_document(v: &LoopStop) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -586,6 +610,9 @@ pub mod internal
   pub fn decode_remote_origin_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RemoteOrigin, usize), super::Refusal>
   pub fn check_remote_origin(v: &super::RemoteOrigin, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_remote_origin_at(v: &super::RemoteOrigin, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_service_event_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ServiceEvent, usize), super::Refusal>
+  pub fn check_service_event(v: &super::ServiceEvent, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_service_event_at(v: &super::ServiceEvent, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_message_ref_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::MessageRef, usize), super::Refusal>
   pub fn check_message_ref(v: &super::MessageRef, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_message_ref_at(v: &super::MessageRef, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -637,6 +664,9 @@ pub mod internal
   pub fn decode_agent_application_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AgentApplication, usize), super::Refusal>
   pub fn check_agent_application(v: &super::AgentApplication, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_agent_application_at(v: &super::AgentApplication, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_agent_applications_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AgentApplications, usize), super::Refusal>
+  pub fn check_agent_applications(v: &super::AgentApplications, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_agent_applications_at(v: &super::AgentApplications, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_program_chats_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ProgramChats, usize), super::Refusal>
   pub fn check_program_chats(v: &super::ProgramChats, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_program_chats_at(v: &super::ProgramChats, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

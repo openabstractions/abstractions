@@ -35,6 +35,7 @@ func newOperatorAllowFixture(t *testing.T, actions []string) *operatorAllowFixtu
 func (f *operatorAllowFixture) reload(t *testing.T, actions []string) {
 	t.Helper()
 	p, err := rights.LoadDecisionPolicy(f.path, actions)
+	closePolicyAtCleanup(t, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func (f *operatorAllowFixture) reload(t *testing.T, actions []string) {
 
 func (f *operatorAllowFixture) question(t *testing.T, action, resource string) asks.Record {
 	t.Helper()
-	f.a.admit(f.target, nil, action, resource)
+	f.a.admit(t.Context(), f.target, nil, action, resource)
 	records, _, err := f.a.book.ApplicationHistory()
 	if err != nil || len(records) != 1 {
 		t.Fatalf("question: %+v %v", records, err)
@@ -117,60 +118,34 @@ func TestOperatorAllowReportsAfterBookPin(t *testing.T) {
 	}
 }
 
+// A save that cannot be evaluated keeps the Allow: an operator Apply whose
+// admission fails writes and releases nothing, and a completion whose rights
+// state is closed waits. The next start saves the kept Allow.
 func TestOperatorAllowReleasesOnlyWithCurrentOperatorAndReadableReceipts(t *testing.T) {
 	const action = "abstraction.model/lookup"
-	for _, name := range []string{"released", "operator no longer admitted", "receipt unavailable"} {
-		t.Run(name, func(t *testing.T) {
-			actions := []string{action}
-			f := newOperatorAllowFixture(t, actions)
-			q := f.question(t, action, "hf")
-			if _, _, err := f.a.book.AnswerApplication(q.ID, "allow"); err != nil {
-				t.Fatal(err)
-			}
-			policy := f.a.rights.policy
-			failed := errors.New("fixture operator refused the save")
-			authorizations := 0
-			edit, err := f.a.applyOperatorAllow(t.Context(), f.panel, f.revision(t), q.ID, func() error {
-				authorizations++
-				switch authorizations {
-				case 1:
-					return failed
-				case 2:
-					if name == "receipt unavailable" {
-						// The save has already reported. Close only this
-						// fixture owner before the release reads receipts.
-						policy.Close()
-					}
-				case 3:
-					if name == "operator no longer admitted" {
-						return errors.New("fixture operator admission ended")
-					}
-				}
-				return nil
-			})
-			if edit.Outcome != rwire.PolicyEditOutcomeUnavailable || !errors.Is(err, failed) || authorizations != 3 {
-				t.Fatal(edit, err, authorizations)
-			}
-			if name == "receipt unavailable" {
-				if saved, err := policy.AppliedPermissionEffect(q.ID); err == nil || saved {
-					t.Fatal("the fixture receipt remained available", saved, err)
-				}
-			}
-			f.reload(t, actions)
-			record, found, err := f.a.book.ApplicationRecord(q.ID)
-			if err != nil || found != (name != "released") || found && record.Option != "allow" {
-				t.Fatal("first-use Allow retention", found, record.Option, err)
-			}
-			if saved, err := f.a.rights.policy.AppliedFirstUseAllow(q.ID); err != nil || saved {
-				t.Fatal("refusal wrote a legacy receipt", saved, err)
-			}
-			if saved, err := f.a.rights.policy.AppliedPermissionEffect(q.ID); err != nil || saved {
-				t.Fatal("refusal wrote a typed receipt", saved, err)
-			}
-			if got := f.a.rights.policy.Decide(f.target, action, "hf"); got.Outcome != rwire.DecisionOutcomeNotGranted {
-				t.Fatal("refused edit supplied permission", got)
-			}
-		})
+	actions := []string{action}
+	f := newOperatorAllowFixture(t, actions)
+	q := f.question(t, action, "hf")
+	if _, _, err := f.a.book.AnswerApplication(q.ID, "allow"); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("fixture operator refused the save")
+	if edit, err := f.a.applyOperatorAllow(t.Context(), f.panel, f.revision(t), q.ID, func() error { return failed }); edit.Outcome == rwire.PolicyEditOutcomeApplied || !errors.Is(err, failed) {
+		t.Fatal(edit, err)
+	}
+	f.a.rights.policy.Close()
+	if flight := waitAllowFlight(t, f.a, q.ID); flight.outcome != allowWaiting {
+		t.Fatalf("closed rights: %+v", flight)
+	}
+	f.reload(t, actions)
+	if record, found, err := f.a.book.ApplicationRecord(q.ID); err != nil || !found || record.Option != "allow" {
+		t.Fatal("the Allow was not kept", found, err)
+	}
+	if got := f.a.rights.policy.Decide(f.target, action, "hf"); got.Outcome != rwire.DecisionOutcomeNotGranted {
+		t.Fatal("a failed save supplied permission", got)
+	}
+	if edit, err := f.a.applyOperatorAllow(t.Context(), f.panel, f.revision(t), q.ID, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("the kept Allow did not save: %+v %v", edit, err)
 	}
 }
 
@@ -217,24 +192,27 @@ func TestOperatorAllowReasksAfterImmediateRevokeAndRestart(t *testing.T) {
 	}
 }
 
-func TestOperatorAllowFailedWriteRetainsRetryableOccurrence(t *testing.T) {
+func TestOperatorAllowStaleCallerRevisionStillCompletes(t *testing.T) {
 	actions := []string{"abstraction.model/lookup", contentWriteAction, contentReadAction}
 	f := newOperatorAllowFixture(t, actions)
 	q := f.question(t, "abstraction.model/lookup", "hf")
 	if _, _, err := f.a.book.AnswerApplication(q.ID, "allow"); err != nil {
 		t.Fatal(err)
 	}
-	failed, err := f.a.applyOperatorAllow(context.Background(), f.panel, "stale", q.ID, func() error { return nil })
-	if err != nil || failed.Outcome != rwire.PolicyEditOutcomeConflict {
-		t.Fatalf("failed write: %+v %v", failed, err)
+	// The runtime saves at a fresh revision; the caller's stale one names
+	// no save of its own.
+	if edit, err := f.a.applyOperatorAllow(context.Background(), f.panel, "stale", q.ID, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("stale caller: %+v %v", edit, err)
 	}
 	f.reload(t, actions)
-	current := f.question(t, "abstraction.model/lookup", "hf")
-	if current.ID != q.ID || current.Option != "allow" {
-		t.Fatalf("never-landed Allow lost Retry: %+v", current)
+	if current, found, err := f.a.book.ApplicationRecord(q.ID); err != nil || !found || current.Option != "allow" {
+		t.Fatalf("saved Allow after restart: %+v %v", current, err)
 	}
-	if edit, err := f.a.applyOperatorAllow(context.Background(), f.panel, f.revision(t), q.ID, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatalf("explicit Retry: %+v %v", edit, err)
+	// Rights answers a completed first-use id with conflict and writes
+	// nothing.
+	before := f.revision(t)
+	if edit, err := f.a.applyOperatorAllow(context.Background(), f.panel, before, q.ID, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeConflict || f.revision(t) != before {
+		t.Fatalf("replay of a saved Allow: %+v %v", edit, err)
 	}
 }
 

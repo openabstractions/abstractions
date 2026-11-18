@@ -250,6 +250,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type Speeds interface
   List(cursor string, limit int64) (SpeedList, error)
   Observe(version string, waitMs int64) (SpeedObservation, error)
@@ -263,6 +273,9 @@ type SpeedsDispatcher struct
 func (SpeedsClient) WithContext(ctx context.Context) *SpeedsClient
 func (SpeedsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SpeedsClient) List(cursor string, limit int64) (result SpeedList, err error)
+func (SpeedsClient) ListPages(limit int64) func(func(SpeedList, error) bool)
+func (SpeedsClient) ListItems(limit int64) func(func(Speed, error) bool)
+func (SpeedsClient) ListAll(limit int64) ([]Speed, error)
 func (SpeedsClient) Observe(version string, waitMs int64) (result SpeedObservation, err error)
 func (SpeedsClient) ObservePages(version string, waitMs int64) func(func(SpeedObservation, error) bool)
 func (SpeedsDispatcher) DescribeService() (contract string, ready bool, why string)

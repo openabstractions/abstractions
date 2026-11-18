@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
@@ -33,10 +32,7 @@ func TestVerifiedEngineDescentThroughLiveParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	checkDescent := func(account, program string) error {
 		check, release, err := pinEngineDescent(ctx, peer, account, program)
 		if err != nil {
@@ -91,10 +87,7 @@ func TestEngineDescentPinsRecheckAnExitedListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	var guard func() error
 	var release func()
 	if !t.Run("capture before exit", func(t *testing.T) {

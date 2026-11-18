@@ -87,7 +87,9 @@ type applicationV3Receipts struct {
 	dir, owner string
 	now        func() time.Time
 	mu         sync.Mutex
-	live       map[string]applicationV3ReceiptToken
+	// extra names the unknown files already logged.
+	extra sync.Map
+	live  map[string]applicationV3ReceiptToken
 	// unanswered names the settled receipts whose reply holds no answer of the
 	// application: the runtime built it. A receipt replays only within its
 	// runtime generation (the binding names it), so this record lasts as
@@ -294,6 +296,16 @@ func (s *applicationV3Receipts) validate(i *applicationV3ReceiptIndex, fresh boo
 	}
 	for _, d := range entries {
 		if d.Name() != "index.json" && d.Name() != "index.json.lock" && d.Name() != "results" {
+			if removeStageLeftover("applications@3 receipts", s.dir, d.Name()) {
+				continue
+			}
+			// An extra plain file is no receipt: it is left out, named once.
+			if d.Type().IsRegular() {
+				if _, seen := s.extra.LoadOrStore(d.Name(), true); !seen {
+					complain(fmt.Sprintf("applications@3 receipts: left out the unknown file %s", d.Name()))
+				}
+				continue
+			}
 			return errApplicationV3ReceiptCorrupt
 		}
 		// Go reports a junction as irregular, never as a symbolic link.
@@ -605,6 +617,26 @@ func (s *applicationV3Receipts) settle(ctx context.Context, t applicationV3Recei
 		s.unanswered[t.id] = true
 	}
 	return nil
+}
+
+// release removes a pending receipt whose call applied nothing, so a call
+// with the same key is admitted again as a new call.
+func (s *applicationV3Receipts) release(ctx context.Context, t applicationV3ReceiptToken) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	live, ok := s.live[t.id]
+	if !ok || live != t || t.owner != s.owner {
+		return errApplicationV3ReceiptUnknown
+	}
+	defer delete(s.live, t.id)
+	return s.change(ctx, func(i *applicationV3ReceiptIndex) error {
+		e, ok := i.Entries[t.id]
+		if !ok || e.Owner != s.owner || e.Body != t.body || e.Phase != "pending" {
+			return errApplicationV3ReceiptUnknown
+		}
+		delete(i.Entries, t.id)
+		return nil
+	})
 }
 
 // gc fences expired history in one durable edit, then removes only deterministic

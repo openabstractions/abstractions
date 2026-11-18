@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -16,18 +16,18 @@ import (
 // retainedAgentImageCopies names every moved-aside copy that a retained
 // update or Undo needs. ok is false when a record could not be read.
 func retainedAgentImageCopies(find func(setup.AgentParty) (applications.AgentUpdateResult, error)) (keep []string, ok bool) {
-	for _, helper := range agentHelperParties {
+	for _, helper := range knownAgentHelperParties() {
 		party := helper.party
 		found, err := find(party)
 		if err != nil {
-			log.Printf("agent connection update: moved helper copies stay: the %s update record could not be read (%v)", party, err)
+			slog.Warn("moved helper copies stay: the {app} update record could not be read ({cause})", "component", "agent connection update", "app", party, "cause", err)
 			return nil, false
 		}
 		if found.Outcome == applications.OutcomeUnknown && found.Intent == "" {
 			continue
 		}
 		if found.Outcome != applications.OutcomeApplied {
-			log.Printf("agent connection update: moved helper copies stay: the %s update record could not be read (%s)", party, found.Reason)
+			slog.Warn("moved helper copies stay: the {app} update record could not be read ({reason})", "component", "agent connection update", "app", party, "reason", found.Reason)
 			return nil, false
 		}
 		for _, image := range found.StagedImages {
@@ -58,7 +58,7 @@ func pruneMovedAgentImagesWith(ctx context.Context, find func(setup.AgentParty) 
 		return false
 	}
 	if removed, kept := prune(ctx, named); removed+kept > 0 {
-		log.Printf("agent connection update: removed %d moved helper copies; %d in use or kept for an Undo stay", removed, kept)
+		slog.Info("removed {removed} moved helper copies; {kept} in use or kept for an Undo stay", "component", "agent connection update", "removed", removed, "kept", kept)
 	}
 }
 

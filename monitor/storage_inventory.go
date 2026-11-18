@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -32,7 +32,7 @@ func (p *servicePanel) storageLogs(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	usage, err := storageReadLogUsage(ctx)
 	if err != nil || usage.Outcome != logwire.HistoryUsageOutcomeAvailable {
-		log.Print("panel: storage log usage unavailable")
+		slog.Info("panel: storage log usage unavailable", "component", "panel")
 	}
 	if err != nil {
 		panelError(w, err)
@@ -42,12 +42,15 @@ func (p *servicePanel) storageLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 type storageInventory interface {
-	List(context.Context, string, int64) (content.InventoryPage, error)
-	Unheld(context.Context, string, int64) (content.InventoryPage, error)
+	ListPages(limit int64) func(func(content.InventoryPage, error) bool)
 }
 
 var storageResolveInventory = func(ctx context.Context) (storageInventory, error) {
-	return panelMachine().ResolveStorageInventory(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	operator, err := panelStorageOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return operator.WithContext(ctx), nil
 }
 
 // storageHoldClass implements STO-T8 for the holds the service actually reports.
@@ -144,8 +147,8 @@ func (p *servicePanel) storageInventory(w http.ResponseWriter, r *http.Request) 
 }
 
 // readStorageInventory counts each reported object once per store. Shared
-// manifest entries use their strongest hold, and inventories remain filtered
-// by the receiving service's existing content-read decisions.
+// manifest entries use their strongest hold. It lists the records
+// personListsRecord admits.
 func readStorageInventory(ctx context.Context, inventory storageInventory) (storageInventoryView, error) {
 	objects := map[string]storageCountedObject{}
 	add := func(store, digest, locator, class, name string, bytes int64, verified bool, holds []content.Hold) error {
@@ -189,17 +192,35 @@ func readStorageInventory(ctx context.Context, inventory storageInventory) (stor
 		objects[key] = storageCountedObject{store: store, name: name, digest: digest, class: class, bytes: bytes, listedBy: listedBy}
 		return nil
 	}
-	continuation := ""
+	offered := personOfferedDigests(ctx)
 	seen := map[string]bool{}
-	for {
-		page, err := inventory.List(ctx, continuation, 256)
+	if err := ctx.Err(); err != nil {
+		return storageInventoryView{}, err
+	}
+	for page, err := range inventory.ListPages(256) {
+		var restart *content.ListRestart
+		if errors.As(err, &restart) {
+			objects, seen = map[string]storageCountedObject{}, map[string]bool{}
+			continue
+		}
+		if outcome, refused := inventoryRefusal(err); refused {
+			return storageInventoryView{}, fmt.Errorf("storage inventory %s", outcome)
+		}
 		if err != nil {
 			return storageInventoryView{}, err
 		}
-		if page.Outcome != content.InventoryOutcomePage {
-			return storageInventoryView{}, fmt.Errorf("storage inventory %s", page.Outcome)
-		}
 		for _, item := range page.Manifests {
+			var files []personFile
+			for _, entry := range item.Manifest.Entries {
+				digest := entry.Digest
+				if entry.Evidence != content.EvidenceHashed {
+					digest = ""
+				}
+				files = append(files, personFile{digest, entry.Locator, item.Manifest.Descriptor["format"]})
+			}
+			if !personListsRecord(item.Manifest.Store, files, offered) {
+				continue
+			}
 			class := storageHoldClass(item.Holds)
 			name := ""
 			if len(item.Manifest.Names) > 0 {
@@ -215,6 +236,9 @@ func readStorageInventory(ctx context.Context, inventory storageInventory) (stor
 			}
 		}
 		for _, item := range page.Objects {
+			if !personListsRecord(item.Store, []personFile{{digest: storageHashedDigest(item.Object), locator: item.Object.Locator}}, offered) {
+				continue
+			}
 			if err := add(item.Store, item.Object.Digest, item.Object.Locator, storageHoldClass(item.Holds), "", item.Object.Size, !item.Object.Partial && item.Object.Evidence == content.EvidenceHashed, item.Holds); err != nil {
 				return storageInventoryView{}, err
 			}
@@ -226,7 +250,6 @@ func readStorageInventory(ctx context.Context, inventory storageInventory) (stor
 			return storageInventoryView{}, errors.New("storage inventory did not advance")
 		}
 		seen[page.Continuation] = true
-		continuation = page.Continuation
 	}
 	view := storageInventoryView{Classes: []storageContentBytes{{Class: "data"}, {Class: "tmp"}, {Class: "cache"}}}
 	type contentMatch struct {
@@ -300,4 +323,13 @@ func readStorageInventory(ctx context.Context, inventory storageInventory) (stor
 
 	}
 	return view, nil
+}
+
+// storageHashedDigest is object's digest when its store hashed the whole
+// file, else "".
+func storageHashedDigest(object content.Object) string {
+	if object.Partial || object.Evidence != content.EvidenceHashed {
+		return ""
+	}
+	return object.Digest
 }

@@ -73,6 +73,10 @@ func equalLogSetting[T comparable](a, b *T) bool {
 
 // followRuntimeLogSettings uses Config's local invalidation signal only to
 // decide when to ask. Every value is read from the authenticated typed service.
+// runtimeLogSettingsApplied runs after the follower gives the sink a new
+// retention policy.
+var runtimeLogSettingsApplied = func() {}
+
 func followRuntimeLogSettings(ctx context.Context, options runtimeFlags, sink *logstore.FileSink,
 	invalidated func() <-chan struct{}, onRightsChange func(func()) func(), report func(error)) func() {
 	done := make(chan struct{})
@@ -121,6 +125,7 @@ func followRuntimeLogSettings(ctx context.Context, options runtimeFlags, sink *l
 					!equalLogSetting(applied.MaxRetention, policy.MaxRetention)) {
 					if err = sink.SetResolvedRetention(policy); err == nil {
 						applied, havePolicy = policy, true
+						runtimeLogSettingsApplied()
 					}
 				}
 			}

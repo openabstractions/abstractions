@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"path/filepath"
 
@@ -12,8 +13,8 @@ import (
 )
 
 type panelAdopterImages struct {
-	runtime   *runningImageHold
-	declaring *heldApplicationManifest
+	runtime   *oasetup.RunningImageHold
+	declaring *oasetup.HeldApplicationManifest
 }
 
 func (p panelAdopterImages) Recheck(ctx context.Context) error {
@@ -26,9 +27,9 @@ func (p panelAdopterImages) Close() error {
 
 func holdPanelAdopterImages(ctx context.Context, file applicationV3ManifestFile) (_ activationImageHold, err error) {
 	if file.Source.FileKey == "" || file.Source.signed() && file.Source.Code.Catalog {
-		return nil, errors.Join(errImageUntrusted, errors.New("applications: kept image lacks an embedded signature"))
+		return nil, errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: kept image lacks an embedded signature"))
 	}
-	runtime, authority, err := holdRuntimeAuthority(ctx)
+	runtime, authority, err := oasetup.HoldRuntimeAuthority(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -44,17 +45,17 @@ func holdPanelAdopterImages(ctx context.Context, file applicationV3ManifestFile)
 	return panelAdopterImages{runtime: runtime, declaring: declaring}, nil
 }
 
-func holdPanelAdopterDeclaration(ctx context.Context, file applicationV3ManifestFile, authority runtimeAuthority) (*heldApplicationManifest, error) {
-	declaring, err := openSignedApplicationManifest(ctx, fileid.Self, file.Source.Program)
+func holdPanelAdopterDeclaration(ctx context.Context, file applicationV3ManifestFile, authority oasetup.RuntimeAuthority) (*oasetup.HeldApplicationManifest, error) {
+	declaring, err := oasetup.OpenSignedApplicationManifest(ctx, fileid.Self, file.Source.Program)
 	if err != nil {
 		return nil, err
 	}
-	if err := authority.trusts(ctx, declaring); err != nil {
+	if err := authority.Trusts(ctx, declaring); err != nil {
 		log.Printf("applications: the declaration of %s is not trusted: %v", file.Source.Program, err)
 		return nil, errors.Join(err, declaring.Close())
 	}
 	if !matchesPanelAdopterDeclaration(declaring, file) {
-		return nil, errors.Join(errors.Join(errImageUntrusted, errors.New("applications: declaring image differs from the kept OA declaration")), declaring.Close())
+		return nil, errors.Join(errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: declaring image differs from the kept OA declaration")), declaring.Close())
 	}
 	return declaring, nil
 }
@@ -62,9 +63,9 @@ func holdPanelAdopterDeclaration(ctx context.Context, file applicationV3Manifest
 // matchesPanelAdopterDeclaration reports whether the held declaring image
 // is the kept one: the same file, bytes and Panel manifest, signed exactly
 // when the kept image was, never through a catalog.
-func matchesPanelAdopterDeclaration(declaring *heldApplicationManifest, file applicationV3ManifestFile) bool {
+func matchesPanelAdopterDeclaration(declaring *oasetup.HeldApplicationManifest, file applicationV3ManifestFile) bool {
 	return declaring.Signed == file.Source.signed() && !declaring.Code.Catalog && !file.Source.Code.Catalog &&
-		declaring.key == file.Source.FileKey &&
+		declaring.Key == file.Source.FileKey &&
 		bytes.Equal(declaring.Bytes, file.Raw) && bytes.Equal(declaring.Panel, file.Panel)
 }
 
@@ -78,7 +79,7 @@ func (d *applicationDirectory) holdCatalogueBinding(ctx context.Context, name st
 	snapshot := d.panelAdopterSnapshotLocked(ctx, name)
 	d.mu.RUnlock()
 
-	runtime, authority, err := holdRuntimeAuthority(ctx)
+	runtime, authority, err := oasetup.HoldRuntimeAuthority(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -87,14 +88,14 @@ func (d *applicationDirectory) holdCatalogueBinding(ctx context.Context, name st
 			err = errors.Join(err, runtime.Close())
 		}
 	}()
-	if !authority.trustsDeclarations() {
+	if !authority.TrustsDeclarations() {
 		return nil, errors.New("applications: this runtime trusts no declaration, so " + name + " binds no host")
 	}
 	if snapshot == nil || snapshot.file.Source.FileKey != image.Key ||
 		!identity.SameSubjectProgram(snapshot.file.Source.Program, image.Program) {
 		return nil, errors.New("applications: no kept declaration for the enrolled helper")
 	}
-	panel, err := parseApplicationPanel(snapshot.file.Panel, name, snapshot.file.Raw)
+	panel, err := oasetup.ParseApplicationPanel(snapshot.file.Panel, name, snapshot.file.Raw)
 	if err != nil || panel == nil || !pathAgentHost(panel.AgentHost) || !panelHasAgentSection(panel) {
 		return nil, errors.Join(err, errors.New("applications: the enrolled helper declares no host"))
 	}
@@ -146,22 +147,26 @@ func holdDeclarationJoinHost(ctx context.Context, program, signer string) (activ
 	return holdDeclaredVendor(ctx, program, signer)
 }
 
-func holdDeclaredVendor(ctx context.Context, program, publisherPin string) (*heldApplicationManifest, applicationV3Source, error) {
+// errDeclaredHostSigner is holdDeclaredVendor's refusal of a program that
+// does not carry the declared signer.
+var errDeclaredHostSigner = errors.New("applications: declared host publisher mismatch")
+
+func holdDeclaredVendor(ctx context.Context, program, publisherPin string) (*oasetup.HeldApplicationManifest, applicationV3Source, error) {
 	if !validCataloguePublisherKey(publisherPin) {
 		return nil, applicationV3Source{}, errors.New("applications: invalid declared host publisher")
 	}
-	vendor, err := openHeldApplicationImage(ctx, fileid.Self, program)
+	vendor, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		return nil, applicationV3Source{}, err
 	}
 	// The P-06 key is read from the held host image on each use and compared
 	// with the trusted declaration's agent_host.signer; a key written into a
 	// kept record never stands in for it.
-	code, nativeProof, publisher, err := identity.VerifyHeldFilePublisher(vendor.file, nil)
-	source := applicationV3Source{Program: identity.NormalizeSubjectProgram(vendor.program), FileKey: vendor.key, Code: code, Proof: nativeProof}
-	if err != nil || publisher != publisherPin || !source.valid() || !source.signed() || code.Catalog ||
+	code, nativeProof, publisher, err := identity.VerifyHeldFilePublisher(vendor.File, nil)
+	source := applicationV3Source{Program: identity.NormalizeSubjectProgram(vendor.Program), FileKey: vendor.Key, Code: code, Proof: nativeProof}
+	if err != nil || !declaredHostCarriesSigner(publisherPin, publisher, heldPublisherAddress(vendor.Program, code, nativeProof)) || !source.valid() || !source.signed() || code.Catalog ||
 		!identity.SameSubjectProgram(source.Program, program) {
-		return nil, applicationV3Source{}, errors.Join(err, errors.New("applications: declared host publisher mismatch"), vendor.Close())
+		return nil, applicationV3Source{}, errors.Join(err, errDeclaredHostSigner, vendor.Close())
 	}
 	if err := vendor.Recheck(ctx); err != nil {
 		return nil, applicationV3Source{}, errors.Join(err, vendor.Close())

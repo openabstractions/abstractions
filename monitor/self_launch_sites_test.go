@@ -31,6 +31,7 @@ var selfProgramSites = map[string]string{
 	"loadPanelNativeModel":             "loads the app-model library beside the Panel; launches none",
 	"main":                             "validates review examples against this Panel's program; launches none",
 	"earlierPresenterProcesses":        "finds the earlier question programs of this account that run the same image, to wait for them; launches none",
+	"enginePackageCopyFolders":         "looks for a pinned engine archive beside this Panel; launches none",
 	"guardLoopbackPage":                "checks whether this Panel is the installed one to guard its developer page; launches none",
 }
 

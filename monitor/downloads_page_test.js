@@ -171,7 +171,7 @@ const visible = r => Object.entries(r.buttons).filter(([, b]) => !b.hidden).map(
  // A stopped download that kept bytes says how much, and offers Try again
  // and a Delete partial file that names its size.
  const kept = context.dlShow(row('op-9', { ApplicationTitle: 'OpenCode', Label: 'Qwen4 35B Heretic', State: 'cancelled', PartialBytes: 21.4 * GB, Progress: { Done: 21.4 * GB, Total: 36 * GB } }));
- assert.match(kept.caption.textContent, /^OpenCode · Cancelled( \w+ \d+)? · 21\.4 GB kept on this computer$/);
+ assert.match(kept.caption.textContent, /^OpenCode · Cancelled( \w+ \d+)? · 21\.4 GB kept on this PC$/);
  assert.deepStrictEqual(visible(kept), ['Try again', 'Delete partial file (21.4 GB)']);
  assert.strictEqual(context.dlHidden(kept.download, new Set(['op-9']), Date.now() + 1), false, 'Remove from list and Clear finished never hide kept bytes');
  const stopped = allRows()[4];

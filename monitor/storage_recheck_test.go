@@ -25,7 +25,7 @@ func TestStorageCandidatesNameTheNextCheck(t *testing.T) {
 		{"checking", []storageRemovalRow{{Name: "a", Kind: "file"}, {Name: "b", Kind: "model", Ready: true, Target: "t"}}, (storageservice.PanelRemovalGrace + 1e9).Milliseconds()},
 		{"ready", []storageRemovalRow{{Name: "b", Kind: "model", Ready: true, Target: "t"}, {Name: "c", Kind: "file", NeedsAdministrator: true}}, storageservice.PanelRemovalRecheck(false).Milliseconds()},
 	} {
-		storageRows = func(context.Context, string) ([]storageRemovalRow, string) { return c.rows, "" }
+		storageRows = func(context.Context, string) ([]storageRemovalRow, string, error) { return c.rows, "", nil }
 		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/storage/candidates?k=test-key", nil)
 		r.Header.Set("X-Panel-Key", "test-key")
 		w := httptest.NewRecorder()

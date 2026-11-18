@@ -304,10 +304,7 @@ func TestAgentAdmissionBookChangeDuringFullAdmissionLeavesNoMemo(t *testing.T) {
 // A helper with a warm verdict whose image Setup moves aside is refused on
 // its next call, and its open inbox retires without waiting for a backstop.
 func TestAgentAdmissionReuseRefusesMovedImage(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	program := filepath.Join(t.TempDir(), "native-agent.exe")
 	copyAgentImage(t, exe, program)
 	r := agentAdmissionMemoFixture(t, program, time.Hour)

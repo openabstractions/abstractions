@@ -1,0 +1,293 @@
+using Raw = std::string
+class Refusal : public std::runtime_error
+  const char* word
+  std::size_t offset
+enum class MachineScopeKind {None, OneHostInference}
+inline constexpr std::string_view wire_name(MachineScopeKind value)
+inline std::optional<MachineScopeKind> parse_machine_scope_kind(std::string_view name)
+inline constexpr bool operator==(MachineScopeKind value, std::string_view name)
+inline constexpr bool operator!=(MachineScopeKind value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, MachineScopeKind value)
+inline constexpr bool operator!=(std::string_view name, MachineScopeKind value)
+inline const std::vector<std::string> kMachineScopeKindNames
+enum class MachinePhase {Offering, Connecting, Checking, AwaitingPerson, ConsentSent, Reconciling, Paired, Refused, Cancelled, Expired, Uncertain}
+inline constexpr std::string_view wire_name(MachinePhase value)
+inline std::optional<MachinePhase> parse_machine_phase(std::string_view name)
+inline constexpr bool operator==(MachinePhase value, std::string_view name)
+inline constexpr bool operator!=(MachinePhase value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, MachinePhase value)
+inline constexpr bool operator!=(std::string_view name, MachinePhase value)
+inline const std::vector<std::string> kMachinePhaseNames
+enum class MachineStartOutcome {Started, Existing, Forbidden, Unavailable, Invalid, Conflict, Exhausted, Expired}
+inline constexpr std::string_view wire_name(MachineStartOutcome value)
+inline std::optional<MachineStartOutcome> parse_machine_start_outcome(std::string_view name)
+inline constexpr bool operator==(MachineStartOutcome value, std::string_view name)
+inline constexpr bool operator!=(MachineStartOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, MachineStartOutcome value)
+inline constexpr bool operator!=(std::string_view name, MachineStartOutcome value)
+inline const std::vector<std::string> kMachineStartOutcomeNames
+enum class MachineObserveOutcome {Changed, Unchanged, Gap, Unknown, Forbidden, Unavailable, Invalid, Exhausted, Failed}
+inline constexpr std::string_view wire_name(MachineObserveOutcome value)
+inline std::optional<MachineObserveOutcome> parse_machine_observe_outcome(std::string_view name)
+inline constexpr bool operator==(MachineObserveOutcome value, std::string_view name)
+inline constexpr bool operator!=(MachineObserveOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, MachineObserveOutcome value)
+inline constexpr bool operator!=(std::string_view name, MachineObserveOutcome value)
+inline const std::vector<std::string> kMachineObserveOutcomeNames
+enum class MachineCancelOutcome {Updated, Unknown, Forbidden, Unavailable, Invalid}
+inline constexpr std::string_view wire_name(MachineCancelOutcome value)
+inline std::optional<MachineCancelOutcome> parse_machine_cancel_outcome(std::string_view name)
+inline constexpr bool operator==(MachineCancelOutcome value, std::string_view name)
+inline constexpr bool operator!=(MachineCancelOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, MachineCancelOutcome value)
+inline constexpr bool operator!=(std::string_view name, MachineCancelOutcome value)
+inline const std::vector<std::string> kMachineCancelOutcomeNames
+enum class MachineListOutcome {Page, Gap, Forbidden, Unavailable, Invalid}
+inline constexpr std::string_view wire_name(MachineListOutcome value)
+inline std::optional<MachineListOutcome> parse_machine_list_outcome(std::string_view name)
+inline constexpr bool operator==(MachineListOutcome value, std::string_view name)
+inline constexpr bool operator!=(MachineListOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, MachineListOutcome value)
+inline constexpr bool operator!=(std::string_view name, MachineListOutcome value)
+inline const std::vector<std::string> kMachineListOutcomeNames
+enum class MachineRemoveOutcome {Removed, CleanupPending, Conflict, NotFound, Forbidden, Unavailable, Invalid}
+inline constexpr std::string_view wire_name(MachineRemoveOutcome value)
+inline std::optional<MachineRemoveOutcome> parse_machine_remove_outcome(std::string_view name)
+inline constexpr bool operator==(MachineRemoveOutcome value, std::string_view name)
+inline constexpr bool operator!=(MachineRemoveOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, MachineRemoveOutcome value)
+inline constexpr bool operator!=(std::string_view name, MachineRemoveOutcome value)
+inline const std::vector<std::string> kMachineRemoveOutcomeNames
+inline const std::vector<std::string> kServiceErrorCodeNames
+inline constexpr std::string_view kServiceErrorCodeHandlerError
+inline constexpr std::string_view kServiceErrorCodeInvalidResult
+inline constexpr std::string_view kServiceErrorCodeUnknownVersion
+inline constexpr std::string_view kServiceErrorCodeUnknownService
+inline constexpr std::string_view kServiceErrorCodeUnknownMethod
+inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
+enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
+inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
+inline std::optional<EndpointServiceReadiness> parse_endpoint_service_readiness(std::string_view name)
+inline constexpr bool operator==(EndpointServiceReadiness value, std::string_view name)
+inline constexpr bool operator!=(EndpointServiceReadiness value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointServiceReadiness value)
+inline constexpr bool operator!=(std::string_view name, EndpointServiceReadiness value)
+inline const std::vector<std::string> kEndpointServiceReadinessNames
+inline const std::vector<std::string> kEndpointRefusalSourceNames
+inline constexpr std::string_view kEndpointRefusalSourceRights
+inline constexpr std::string_view kEndpointRefusalSourceCredentials
+inline constexpr std::string_view kEndpointRefusalSourceLicense
+inline constexpr std::string_view kEndpointRefusalSourceTerms
+inline constexpr std::string_view kEndpointRefusalSourceIdentity
+inline constexpr std::string_view kEndpointRefusalSourceOs
+enum class EndpointRefusalDecision {Denied, NotGranted, PersonOnly}
+inline constexpr std::string_view wire_name(EndpointRefusalDecision value)
+inline std::optional<EndpointRefusalDecision> parse_endpoint_refusal_decision(std::string_view name)
+inline constexpr bool operator==(EndpointRefusalDecision value, std::string_view name)
+inline constexpr bool operator!=(EndpointRefusalDecision value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointRefusalDecision value)
+inline constexpr bool operator!=(std::string_view name, EndpointRefusalDecision value)
+inline const std::vector<std::string> kEndpointRefusalDecisionNames
+enum class EndpointRefusalAsk {Available, None}
+inline constexpr std::string_view wire_name(EndpointRefusalAsk value)
+inline std::optional<EndpointRefusalAsk> parse_endpoint_refusal_ask(std::string_view name)
+inline constexpr bool operator==(EndpointRefusalAsk value, std::string_view name)
+inline constexpr bool operator!=(EndpointRefusalAsk value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointRefusalAsk value)
+inline constexpr bool operator!=(std::string_view name, EndpointRefusalAsk value)
+inline const std::vector<std::string> kEndpointRefusalAskNames
+enum class EndpointProducerCheckState {Current, Repaired, Stale, Refused, Unverified}
+inline constexpr std::string_view wire_name(EndpointProducerCheckState value)
+inline std::optional<EndpointProducerCheckState> parse_endpoint_producer_check_state(std::string_view name)
+inline constexpr bool operator==(EndpointProducerCheckState value, std::string_view name)
+inline constexpr bool operator!=(EndpointProducerCheckState value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointProducerCheckState value)
+inline constexpr bool operator!=(std::string_view name, EndpointProducerCheckState value)
+inline const std::vector<std::string> kEndpointProducerCheckStateNames
+enum class EndpointDescriptionOutcome {Described, Forbidden, Unavailable, Invalid, Unsupported}
+inline constexpr std::string_view wire_name(EndpointDescriptionOutcome value)
+inline std::optional<EndpointDescriptionOutcome> parse_endpoint_description_outcome(std::string_view name)
+inline constexpr bool operator==(EndpointDescriptionOutcome value, std::string_view name)
+inline constexpr bool operator!=(EndpointDescriptionOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointDescriptionOutcome value)
+inline constexpr bool operator!=(std::string_view name, EndpointDescriptionOutcome value)
+inline const std::vector<std::string> kEndpointDescriptionOutcomeNames
+struct MachinePreparation
+  MachineScopeKind request
+  MachineScopeKind offer
+  std::string offer_host
+  std::string normal_service_address
+  std::string binding_name
+struct MachineRequestIdentity
+  std::string epoch
+  std::int64_t expires_ms
+  std::string nonce
+struct MachineDirection
+  MachineScopeKind kind
+  std::string host
+  std::string service_address
+struct MachineAgreement
+  std::string peer_key
+  std::string check
+  std::string transcript
+  std::string semantics
+  MachineDirection given
+  MachineDirection received
+struct MachineOperation
+  std::string id
+  MachinePhase phase
+  std::int64_t expires_ms
+  std::string reason
+  std::optional<MachineAgreement> agreement
+  std::string question_id
+  std::string revision
+struct MachineStart
+  MachineStartOutcome outcome
+  std::optional<MachineOperation> operation
+  std::string code
+struct MachineObservation
+  MachineObserveOutcome outcome
+  std::string cursor
+  std::optional<MachineOperation> operation
+struct MachineCancellation
+  MachineCancelOutcome outcome
+  std::optional<MachineOperation> operation
+struct MachineRecord
+  std::string peer_key
+  std::string state
+  std::string service_address
+  std::int64_t last_call_unix_ms
+  std::string binding_name
+struct MachinePage
+  MachineListOutcome outcome
+  std::string epoch
+  std::int64_t request_expires_ms
+  std::string revision
+  std::string next_cursor
+  std::vector<MachineRecord> machines
+  std::string local_service_address
+struct MachineRemoval
+  MachineRemoveOutcome outcome
+  std::string revision
+struct EndpointRefusalDetail
+  std::string source
+  EndpointRefusalDecision decision
+  EndpointRefusalAsk ask
+  std::string action
+  std::string question
+  std::string credential
+  std::int64_t retry_after_ms
+struct EndpointProducerCheck
+  std::string kind
+  std::string copy
+  EndpointProducerCheckState state
+  std::string reason
+  std::string checked
+struct EndpointServiceState
+  std::string service
+  EndpointServiceReadiness readiness
+  std::string reason
+  std::vector<std::string> guarantees
+  std::map<std::string, std::string> capabilities
+  std::string definition_hash
+struct EndpointDescription
+  EndpointDescriptionOutcome outcome
+  std::string program
+  std::string version
+  std::vector<EndpointServiceState> services
+  std::optional<EndpointRefusalDetail> refusal
+  std::string reason
+  std::vector<EndpointProducerCheck> checks
+struct EndpointDescriptionResult
+  EndpointDescription value
+inline std::string encode(const MachineStart& v)
+inline MachineStart decode(std::string_view data)
+T from_json(std::string_view data)
+inline std::string to_json(const MachinePreparation& v)
+inline MachinePreparation from_json<MachinePreparation>(std::string_view data)
+inline std::string to_json(const MachineRequestIdentity& v)
+inline MachineRequestIdentity from_json<MachineRequestIdentity>(std::string_view data)
+inline std::string to_json(const MachineDirection& v)
+inline MachineDirection from_json<MachineDirection>(std::string_view data)
+inline std::string to_json(const MachineAgreement& v)
+inline MachineAgreement from_json<MachineAgreement>(std::string_view data)
+inline std::string to_json(const MachineOperation& v)
+inline MachineOperation from_json<MachineOperation>(std::string_view data)
+inline std::string to_json(const MachineStart& v)
+inline MachineStart from_json<MachineStart>(std::string_view data)
+inline std::string to_json(const MachineObservation& v)
+inline MachineObservation from_json<MachineObservation>(std::string_view data)
+inline std::string to_json(const MachineCancellation& v)
+inline MachineCancellation from_json<MachineCancellation>(std::string_view data)
+inline std::string to_json(const MachineRecord& v)
+inline MachineRecord from_json<MachineRecord>(std::string_view data)
+inline std::string to_json(const MachinePage& v)
+inline MachinePage from_json<MachinePage>(std::string_view data)
+inline std::string to_json(const MachineRemoval& v)
+inline MachineRemoval from_json<MachineRemoval>(std::string_view data)
+inline std::string to_json(const EndpointRefusalDetail& v)
+inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
+inline std::string to_json(const EndpointProducerCheck& v)
+inline EndpointProducerCheck from_json<EndpointProducerCheck>(std::string_view data)
+inline std::string to_json(const EndpointServiceState& v)
+inline EndpointServiceState from_json<EndpointServiceState>(std::string_view data)
+inline std::string to_json(const EndpointDescription& v)
+inline EndpointDescription from_json<EndpointDescription>(std::string_view data)
+inline std::string to_json(const EndpointDescriptionResult& v)
+inline EndpointDescriptionResult from_json<EndpointDescriptionResult>(std::string_view data)
+struct FrameWriter
+  virtual void write_frame(std::string_view frame)
+struct DispatchError : std::runtime_error
+struct FrameExchanger
+  virtual std::string exchange_frame(std::string_view frame)
+struct ServiceError : std::runtime_error
+  std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
+inline constexpr std::string_view kEndpointContract
+inline constexpr std::string_view kEndpointV2Contract
+struct DescribedService
+  std::string contract
+  bool ready
+  std::string why
+std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
+std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
+struct MachineControl
+  virtual MachineStart start_offer(const MachineRequestIdentity& request, const std::string& invitation_address, const MachinePreparation& preparation)
+  virtual MachineStart enter(const MachineRequestIdentity& request, const std::string& code, const MachinePreparation& preparation)
+  virtual MachineObservation observe(const std::string& operation_id, const std::string& after, const std::int64_t& wait_ms)
+  virtual MachineCancellation cancel(const std::string& operation_id)
+  virtual MachinePage list(const std::string& cursor, const std::int64_t& limit)
+  virtual MachineRemoval remove(const std::string& expected_revision, const std::string& peer_key)
+template<class Transport>struct MachineControlClient : MachineControl
+  Transport& transport_
+  MachineStart start_offer(const MachineRequestIdentity& request, const std::string& invitation_address, const MachinePreparation& preparation) override
+  MachineStart enter(const MachineRequestIdentity& request, const std::string& code, const MachinePreparation& preparation) override
+  MachineObservation observe(const std::string& operation_id, const std::string& after, const std::int64_t& wait_ms) override
+  MachineCancellation cancel(const std::string& operation_id) override
+  MachinePage list(const std::string& cursor, const std::int64_t& limit) override
+  MachineRemoval remove(const std::string& expected_revision, const std::string& peer_key) override
+  auto list_pages(const std::int64_t& limit)
+  auto list_items(const std::int64_t& limit)
+  std::vector<MachineRecord> list_all(const std::int64_t& limit)
+struct MachineControlService
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct MachineControlDispatcher : FrameWriter, FrameExchanger
+  MachineControl& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)

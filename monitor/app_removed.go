@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -61,9 +61,7 @@ func (n *nativeApplications) RemovalsForPerson(ctx context.Context, cursor strin
 
 // ConnectRemoval is the person's Connect of a removed app on operator@1.
 func (n *nativeApplications) ConnectRemoval(ctx context.Context, name, revision string) (applications.ConnectResult, error) {
-	// Connect starts the app's helper; it waits as the page's Open does.
-	ctx, cancel := context.WithTimeout(ctx, appOpenBudget)
-	defer cancel()
+	// Connect starts the app's helper and runs on the click's context.
 	return applications.NewApplicationsOperatorClient(n.transport(ctx)).Connect(applications.ChangeRequest{Application: name, ExpectedRevision: revision})
 }
 
@@ -100,7 +98,7 @@ func (p *servicePanel) appsRemoved(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		for _, r := range page.Removals {
-			title := r.Title
+			title := shownAppTitle(r.Application, r.Title, r.Program)
 			if title == "" {
 				title = r.Application
 			}
@@ -112,7 +110,7 @@ func (p *servicePanel) appsRemoved(w http.ResponseWriter, r *http.Request) {
 		cursor = page.Cursor
 	}
 	if err != nil {
-		log.Printf("panel: removed apps unread: %v", err)
+		slog.Warn("removed apps unread: {cause}", "component", "panel", "cause", err)
 		view.Entries = []removedApp{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -178,6 +176,6 @@ func (p *servicePanel) appsRemovedConnectAs(w http.ResponseWriter, r *http.Reque
 	case applications.ConnectOutcomeConflict:
 		http.Error(w, "the removed apps changed since this page was shown; reload and try again", http.StatusConflict)
 	default:
-		panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: "Not connected. Try again."})
+		panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: "Couldn't connect. Try again."})
 	}
 }

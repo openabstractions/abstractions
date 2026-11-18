@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -16,9 +17,9 @@ var errMessageDeliveryTransferred = errors.New("messages: delivery report custod
 
 func acceptedMessageRouteValid(route *messageAcceptedRoute, key, token string) bool {
 	if route != nil && route.Forward != nil {
-		return route.Key == key && route.Token == token && agentHex(token, 24) && validMessageForward(route.Forward, key) && route.Digest == route.Forward.Digest && route.ID == messageForwardID(route.Actor, route.Forward.Reference, route.Forward.Generation) && route.Pair == messagePairKey(route.Actor, route.Receiver) && route.Receiver == "remote:"+route.Forward.Reference.OwnerPeerKey && route.Actor.Account != "" && route.Actor.Remote == nil && applicationContextName.MatchString(route.Actor.Context) && applicationContextName.MatchString(route.Actor.returnContext()) && route.AcceptedAt > 0 && route.ExpiresUnixMs > 0
+		return route.Key == key && route.Token == token && oasetup.AgentHex(token, 24) && validMessageForward(route.Forward, key) && route.Digest == route.Forward.Digest && route.ID == messageForwardID(route.Actor, route.Forward.Reference, route.Forward.Generation) && route.Pair == messagePairKey(route.Actor, route.Receiver) && route.Receiver == "remote:"+route.Forward.Reference.OwnerPeerKey && route.Actor.Account != "" && route.Actor.Remote == nil && applicationContextName.MatchString(route.Actor.Context) && applicationContextName.MatchString(route.Actor.returnContext()) && route.AcceptedAt > 0 && route.ExpiresUnixMs > 0
 	}
-	if route == nil || route.Key != key || route.Token != token || !agentHex(key, 32) || !agentHex(token, 24) || !agentHex(route.Digest, 32) || route.Pair != messagePairKey(route.Actor, route.Receiver) || route.ID == "" || len(route.ID) > 128 || route.ContextID == "" || len(route.ContextID) > 128 || route.AcceptedAt <= 0 || route.ExpiresUnixMs <= route.AcceptedAt || !applicationContextName.MatchString(route.Actor.Context) || !applicationContextName.MatchString(route.Context) || !providerName.MatchString(route.Actor.Application) {
+	if route == nil || route.Key != key || route.Token != token || !oasetup.AgentHex(key, 32) || !oasetup.AgentHex(token, 24) || !oasetup.AgentHex(route.Digest, 32) || route.Pair != messagePairKey(route.Actor, route.Receiver) || route.ID == "" || len(route.ID) > 128 || route.ContextID == "" || len(route.ContextID) > 128 || route.AcceptedAt <= 0 || route.ExpiresUnixMs <= route.AcceptedAt || !applicationContextName.MatchString(route.Actor.Context) || !applicationContextName.MatchString(route.Context) || !providerName.MatchString(route.Actor.Application) {
 		return false
 	}
 	_, ok := messageApplicationResource(route.To)

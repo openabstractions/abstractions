@@ -547,10 +547,10 @@ func addAppModelTools(s *mcp.Server, backend AppModelBackend, bounded func(conte
 }
 
 // appModelCallDescription tells an agent the simple call shape (FAC-M32) and
-// asks it to keep the staleness guard: a kept agent's edit needs its own
-// expected_revision (FAC-M32), and an omitted mode is apply.
+// asks it to keep the staleness guard: every change a kept agent applies
+// names its own expected_revision, and an omitted mode is apply.
 const appModelCallDescription = "Call an open instance's command per oa_applications_commands_list. " +
-	"For edits pass expected_revision from app_read, and mode propose if unsure; wait_ms bounds the wait."
+	"For any change pass expected_revision from app_read, and mode propose if unsure; wait_ms bounds the wait."
 
 // appModelOpenDescription tells an agent that it opens apps itself and talks
 // to the person in its own chat.

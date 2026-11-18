@@ -7,7 +7,7 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	modelclient "github.com/openabstractions/abstraction-model/go/client"
+	modelclient "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 func TestCentralRuntimeModelLookup(t *testing.T) {
@@ -29,7 +29,7 @@ func TestCentralRuntimeModelLookup(t *testing.T) {
 	}
 	// An ungranted registry is refused before lookup. Grant only this fixture's
 	// invented registry to exercise wiring without an external lookup.
-	r, err := lookup.ResolveContext(ctx, modelclient.Ref{Registry: "unconfigured-test-registry", Repo: "weights"})
+	r, err := lookup.WithContext(ctx).Resolve(modelclient.Ref{Registry: "unconfigured-test-registry", Repo: "weights"})
 	if err != nil || r.Outcome.String() != "forbidden" || r.Request != nil {
 		t.Fatalf("ungranted lookup %+v %v", r, err)
 	}
@@ -37,7 +37,7 @@ func TestCentralRuntimeModelLookup(t *testing.T) {
 		"--action", host.ModelLookupAction, "--resource", "unconfigured-test-registry"); err != nil || grant.Outcome != "applied" {
 		t.Fatalf("fixture lookup grant %+v %v", grant, err)
 	}
-	r, err = lookup.ResolveContext(ctx, modelclient.Ref{Registry: "unconfigured-test-registry", Repo: "weights"})
+	r, err = lookup.WithContext(ctx).Resolve(modelclient.Ref{Registry: "unconfigured-test-registry", Repo: "weights"})
 	if err != nil || r.Outcome.String() != "unavailable" || r.Request != nil {
 		t.Fatalf("lookup %+v %v", r, err)
 	}

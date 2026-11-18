@@ -24,7 +24,7 @@ func TestPanelPageErrorsAreLogged(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	found := 0
 	for _, line := range lines {
-		if strings.Contains(line, "page=/work") && strings.Contains(line, "call=/activity") && strings.Contains(line, "cause=record field missing: At") {
+		if strings.Contains(line, "page=/work") && strings.Contains(line, "call=/activity") && strings.Contains(line, `cause="record field missing: At"`) {
 			found++
 		}
 	}
@@ -36,7 +36,7 @@ func TestPanelPageErrorsAreLogged(t *testing.T) {
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("invalid download action: %d", bad.Code)
 	}
-	if got := strings.TrimSpace(buf.String()); !strings.Contains(got, "page=/downloads/rows") || !strings.Contains(got, "call=POST /downloads/rows") || !strings.Contains(got, "cause=") {
+	if got := strings.TrimSpace(buf.String()); !strings.Contains(got, "page=/downloads/rows") || !strings.Contains(got, "method=POST") || !strings.Contains(got, "cause=") {
 		t.Fatalf("failed Panel call log: %q", got)
 	}
 }

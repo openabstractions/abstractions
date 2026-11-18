@@ -188,6 +188,10 @@ const LEVEL_DEBUG
 const LEVEL_ERROR
 const LEVEL_INFO
 const LEVEL_WARN
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 const MAX_MESSAGE_BYTES
 const NATIVE_RECHECK_INTERVAL_MS
 const PACKAGE_CHUNK_BYTES

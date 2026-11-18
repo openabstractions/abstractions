@@ -6,8 +6,8 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,10 +71,7 @@ func ownedLinuxBinding() (ownedApplicationBinding, error) {
 // copyHelper copies the test binary to dir/helper with mode.
 func copyHelper(t *testing.T, dir string, mode os.FileMode) string {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -98,14 +95,14 @@ func copyHelper(t *testing.T, dir string, mode os.FileMode) string {
 }
 
 // holdPinned holds program as the registration does and marks it pinned.
-func holdPinned(ctx context.Context, program string) (ownedApplicationImage, error) {
-	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
+func holdPinned(ctx context.Context, program string) (oasetup.OwnedApplicationImage, error) {
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
-		return ownedApplicationImage{}, err
+		return oasetup.OwnedApplicationImage{}, err
 	}
 	held.Pinned = true
-	image := held.ownedImage()
-	image.env = helperEnviron(os.Getenv("OA_SERVE_OWNED_NOTE"))
+	image := held.OwnedImage()
+	image.Env = helperEnviron(os.Getenv("OA_SERVE_OWNED_NOTE"))
 	return image, nil
 }
 
@@ -122,13 +119,13 @@ func helperEnviron(note string) []string {
 }
 
 func startOwnedLinuxHelper(ctx context.Context, program, note string) (*ownedApplicationSession, string, error) {
-	image, err := openHeldApplicationImage(ctx, fileid.Self, program)
+	image, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		return nil, "", err
 	}
 	image.Pinned = true
-	owned := image.ownedImage()
-	owned.env = helperEnviron(note)
+	owned := image.OwnedImage()
+	owned.Env = helperEnviron(note)
 	binding, err := ownedLinuxBinding()
 	if err != nil {
 		return nil, "", err
@@ -246,10 +243,7 @@ func TestLinuxOwnedLaunchRefusesChangedImage(t *testing.T) {
 func TestLinuxOwnedLaunchEndsWithRuntime(t *testing.T) {
 	dir := t.TempDir()
 	program := copyHelper(t, dir, 0o700)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	cmd := exec.Command(self, "-test.run=^TestLinuxOwnedHelper$")
 	cmd.Env = append(os.Environ(), ownedLinuxRole+"=runtime", "OA_SERVE_OWNED_PROGRAM="+program, "OA_SERVE_OWNED_NOTE="+filepath.Join(dir, "note"))
 	cmd.Stderr = os.Stderr
@@ -299,11 +293,12 @@ func TestLinuxOwnedLaunchRefusesWithoutConnectionBinding(t *testing.T) {
 	missing := fmt.Errorf("%w: SO_PEERPIDFD is unavailable on this kernel", identity.ErrNoBinding)
 	connectionBindingSupported = func() error { return missing }
 	t.Cleanup(func() { connectionBindingSupported = identity.ConnectionBindingSupported })
-	var logs strings.Builder
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	note := filepath.Join(dir, "note")
-	s, _, err := startOwnedLinuxHelper(testContext(t), copyHelper(t, dir, 0o700), note)
+	var s *ownedApplicationSession
+	// The refusal is a record of the runtime's log store, the log a person can open.
+	logs := runtimeLogFiles(t, func() {
+		s, _, err = startOwnedLinuxHelper(testContext(t), copyHelper(t, dir, 0o700), note)
+	})
 	if err == nil {
 		_ = s.Close()
 		t.Fatal("the helper started on a kernel that cannot bind its announcement")
@@ -311,7 +306,7 @@ func TestLinuxOwnedLaunchRefusesWithoutConnectionBinding(t *testing.T) {
 	if _, statErr := os.Stat(note); statErr == nil {
 		t.Fatal("the helper ran")
 	}
-	if n := strings.Count(logs.String(), "SO_PEERPIDFD is unavailable"); n != 1 {
-		t.Fatalf("%d lines name the cause, want one: %s", n, logs.String())
+	if n := strings.Count(logs, "SO_PEERPIDFD is unavailable"); n != 1 {
+		t.Fatalf("%d lines name the cause, want one: %s", n, logs)
 	}
 }

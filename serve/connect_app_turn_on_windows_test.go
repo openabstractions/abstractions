@@ -4,6 +4,7 @@ package main
 
 import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func TestTurnOffThenTurnOnConnectsAgain(t *testing.T) {
 	gateway := &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}
 	host := joinPressWork(t, &applicationsHost{directory: run.d, v3: gateway})
 	allow := func() error { return nil }
-	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
+	run.d.operator = func(program string) bool { return oasetup.SamePrograms(program, run.f.panel.Program) }
 	removed := run.d.removeForPerson(run.ctx, run.f.panel, applications.ChangeRequest{Application: "comfyui", ExpectedRevision: entry.Revision}, allow)
 	if removed.Outcome != applications.OutcomeApplied {
 		t.Fatalf("turn off: %+v", removed)
@@ -80,7 +81,7 @@ func TestTurnOffThenTurnOnKeepsEarlierPermissions(t *testing.T) {
 	gateway := &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}
 	host := joinPressWork(t, &applicationsHost{directory: run.d, v3: gateway})
 	allow := func() error { return nil }
-	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
+	run.d.operator = func(program string) bool { return oasetup.SamePrograms(program, run.f.panel.Program) }
 	removed := run.d.removeForPerson(run.ctx, run.f.panel, applications.ChangeRequest{Application: "comfyui", ExpectedRevision: entry.Revision}, allow)
 	if removed.Outcome != applications.OutcomeApplied {
 		t.Fatalf("turn off: %+v", removed)
@@ -113,7 +114,7 @@ func TestTurnOnAfterNotNowThenRegistrationStaysOn(t *testing.T) {
 	gateway := &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}
 	host := joinPressWork(t, &applicationsHost{directory: run.d, v3: gateway})
 	allow := func() error { return nil }
-	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
+	run.d.operator = func(program string) bool { return oasetup.SamePrograms(program, run.f.panel.Program) }
 	on := host.turnOn(run.ctx, run.f.panel, applications.ChangeRequest{Application: "comfyui", ExpectedRevision: entry.Revision}, allow)
 	if on.Outcome != applications.ConnectOutcomeApplied && on.Outcome != applications.ConnectOutcomeUnchanged {
 		t.Fatalf("turn on: %+v", on)

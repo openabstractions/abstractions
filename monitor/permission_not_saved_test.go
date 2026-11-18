@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync/atomic"
 	"fmt"
 	"strings"
 	"testing"
@@ -85,8 +86,10 @@ func TestMessageAllowSavedClosesSilently(t *testing.T) {
 // completion record names the failure's class without its text.
 func TestPermissionCompletionRecordNamesErrorClass(t *testing.T) {
 	record, operator := messagePermissionPresenterFixture(t)
-	rules := &fakePermissionRules{err: context.DeadlineExceeded}
-	result := nativeTypedPresenter(unlockedSession(), &fakeSurface{option: "allow"}, operator, rules).present(t.Context(), record)
+	// The save fails with no outcome and the presenter stops before it tries
+	// again: the Allow stays recorded with its effect unconfirmed.
+	ctx, session, rules := stopAfterFailedSave(t, &fakePermissionRules{err: context.DeadlineExceeded})
+	result := nativeTypedPresenter(session, &fakeSurface{option: "allow"}, operator, rules).present(ctx, record)
 	if result.TypedAnswered == nil || result.TypedAnswered.NotSaved {
 		t.Fatal("an answered question read as released", result)
 	}
@@ -139,4 +142,36 @@ func TestUnsavedAnswerNoticeNamesWhatTheQuestionsPageOffers(t *testing.T) {
 			t.Errorf("%s %s %s: %+v, want %q", c.action, c.option, c.outcome, report.Notice, c.want)
 		}
 	}
+}
+
+// stoppingSession is an unlocked session whose next change read after a
+// failed save stops the presenter, as a presenter that ends before it tries
+// the save again.
+type stoppingSession struct {
+	*fakeSession
+	armed atomic.Bool
+	stop  context.CancelFunc
+}
+
+func (s *stoppingSession) Changed() <-chan struct{} {
+	if s.armed.Load() {
+		s.stop()
+	}
+	return nil
+}
+
+// newStoppingSession is a stopping session and the context it stops.
+func newStoppingSession(t *testing.T) (context.Context, *stoppingSession) {
+	ctx, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	return ctx, &stoppingSession{fakeSession: unlockedSession(), stop: stop}
+}
+
+func (s *stoppingSession) arm() { s.armed.Store(true) }
+
+// stopAfterFailedSave arms a stopping session on rules' first save.
+func stopAfterFailedSave(t *testing.T, rules *fakePermissionRules) (context.Context, *stoppingSession, *fakePermissionRules) {
+	ctx, session := newStoppingSession(t)
+	rules.onApply = session.arm
+	return ctx, session, rules
 }

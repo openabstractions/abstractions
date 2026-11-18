@@ -12,8 +12,9 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	modelwire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // setupManifestDirectory is an applications@3 OpenCode whose kept,
@@ -52,7 +53,11 @@ func TestRequestSetupVideo(t *testing.T) {
 		return modelwire.FitResult{Outcome: modelwire.FitOutcomeFitted, PoolBytes: pool}
 	}
 	served, selected := false, false
-	check := videoSetupCheck(modelhost.LTX25, true,
+	ltx, ok := product.FirstOfferOf(router.ProfileVideo)
+	if !ok || ltx.Model != "ltx-2.5" {
+		t.Fatalf("the video package's first video offer is %q", ltx.Model)
+	}
+	check := videoSetupCheck(ltx, true,
 		func(_ context.Context, model string) bool { return served && model == "ltx-2.5" },
 		func(_ context.Context, account string) iwire.SelectionReadV2 {
 			if !selected || account != setupTestAccount {
@@ -66,7 +71,7 @@ func TestRequestSetupVideo(t *testing.T) {
 	q = &setupRequests{lastRead: time.Now()}
 	q.bind(setupChecks(runtimeSetupCheck(fit, nil), check))
 	if got := q.request(ctx, d, subject, "video"); got.Outcome != applications.SetupOutcomeCannotRun ||
-		got.Reason != "This computer has 32 GB free for models; LTX-2.5 needs 53 GB." || q.pending != nil {
+		got.Reason != "This PC has 32 GB free for models; LTX-2.5 needs 53 GB." || q.pending != nil {
 		t.Fatal("small pool", got)
 	}
 	served = true
@@ -74,25 +79,26 @@ func TestRequestSetupVideo(t *testing.T) {
 		t.Fatal("a ready but unselected video stops for the chooser, even when Fit's pool is low", result, reason)
 	}
 	pool, selected = 96<<30, true
-	if got := q.request(ctx, d, subject, "video"); got.Outcome != applications.SetupOutcomeAlreadySetUp || q.pending != nil {
+	if got := q.request(ctx, d, subject, "video"); got.Outcome != applications.SetupOutcomeAlreadySetUp || got.Reason != "LTX-2.5 makes video with sound on this PC." || q.pending != nil {
 		t.Fatal("served", got)
 	}
 	served = false
 	if got := q.request(ctx, d, subject, "video"); got.Outcome != applications.SetupOutcomeAsked || q.pending == nil || q.pending.Use != "video" || q.pending.Application != "OpenCode" {
 		t.Fatal("asked", got, q.pending)
 	}
-	if outcome, reason, ok := videoSetupCheck(modelhost.LTX25, false, nil, nil, fit)(ctx, subject, "video"); !ok || outcome != applications.SetupOutcomeCannotRun || reason != "LTX-2.5 has no reviewed engine for this computer yet." {
+	if outcome, reason, ok := videoSetupCheck(ltx, false, nil, nil, fit)(ctx, subject, "video"); !ok || outcome != applications.SetupOutcomeCannotRun || reason != "LTX-2.5 has no reviewed engine for this PC yet." {
 		t.Fatal("no engine", outcome, reason, ok)
 	}
 }
 
-// The runtime admits a video question only for a reviewed set stated by its
-// own title, use policy and memory need.
+// The runtime admits a video question only for a video offer stated by its
+// own title, use policy, memory need and download size.
 func TestSetupVideoFactCheck(t *testing.T) {
-	set := modelhost.LTX25
-	fact := asks.SetupVideoFact{Model: set.Name, Title: "LTX-2.5", License: "LTX-2 Community License Agreement",
+	const peak = 53 << 30
+	size := product.OfferSize(sdcppOffer(t, "ltx-2.5"))
+	fact := asks.SetupVideoFact{Model: "ltx-2.5", Title: "LTX-2.5", License: "LTX-2 Community License Agreement",
 		Sources:       []asks.SetupVideoSource{{Repository: "Lightricks/LTX-2.5", Revision: "5e6e71018ee1756ed329b697a7b4aedc934dfce9"}},
-		DownloadBytes: set.Size(), PeakBytes: set.Size() + 1, MemoryBytes: set.PeakBytes, Presets: []asks.SetupVideoPreset{}}
+		DownloadBytes: size, PeakBytes: size + 1, MemoryBytes: peak, Presets: []asks.SetupVideoPreset{}}
 	if err := setupVideoFactCheck(fact); err != nil {
 		t.Fatal(err)
 	}

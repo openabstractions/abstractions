@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,7 +11,6 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // installedShippedDeclarations places the installer's own declarations in a
@@ -24,7 +24,7 @@ func installedShippedDeclarations(t *testing.T, names ...string) string {
 	// declarations and files must still use the native component spelling.
 	if runtime.GOOS != "windows" {
 		for _, name := range names {
-			path := filepath.Join(tools, installationDeclarationsDir, name+".json")
+			path := filepath.Join(tools, oasetup.InstallationDeclarationsDir, name+".json")
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -80,7 +80,7 @@ func TestRegistryStandingsAreProductOnlyForAShippedProgramUnderItsOwnName(t *tes
 	}
 	files := []providerFile{
 		pictureProviderFile(lemonade, "localai", "flux2-klein-4b"),
-		pictureProviderFile(outside, product.TheNoise, "flux2-klein-4b"),
+		pictureProviderFile(outside, "example-image", "flux2-klein-4b"),
 		newHostFile(iwire.HostEntry{Name: "ollama", Kind: "ollama", Base: "http://127.0.0.1:45679"}, declaredByOperator),
 	}
 	for _, f := range files {
@@ -98,9 +98,9 @@ func TestRegistryStandingsAreProductOnlyForAShippedProgramUnderItsOwnName(t *tes
 		t.Fatal(err)
 	}
 	want := map[string]wire.ProductStanding{
-		product.Lemonade: wire.ProductStandingProduct,
+		"lemonade-image": wire.ProductStandingProduct,
 		"localai":        wire.ProductStandingThirdParty,
-		product.TheNoise: wire.ProductStandingThirdParty,
+		"example-image":  wire.ProductStandingThirdParty,
 		"ollama":         wire.ProductStandingThirdParty,
 	}
 	if len(standings) != len(want) {
@@ -122,9 +122,9 @@ func TestRegistryStandingsAreProductOnlyForAShippedProgramUnderItsOwnName(t *tes
 func TestShippedProgramWithChangedArgumentsReadsThirdParty(t *testing.T) {
 	tools := installedShippedDeclarations(t, "lemonade-image", "local-stores")
 	signedByRuntimeSigner(t)
-	p := &runtimeProviders{installation: filepath.Join(tools, installationDeclarationsDir)}
+	p := &runtimeProviders{installation: filepath.Join(tools, oasetup.InstallationDeclarationsDir)}
 	installed := p.installedDeclarations(nil)
-	at := slices.IndexFunc(installed, func(f providerFile) bool { return f.Declaration.Name == product.Lemonade })
+	at := slices.IndexFunc(installed, func(f providerFile) bool { return f.Declaration.Name == "lemonade-image" })
 	if at < 0 {
 		t.Fatalf("no installed lemonade-image among %d declarations", len(installed))
 	}

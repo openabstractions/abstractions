@@ -27,40 +27,51 @@ func activityStacked(table string, folded ...string) string {
 	return table
 }
 
-var workPage = oaPageHead("work", "Activity", "What ran, how fast, and who allowed it.") +
+// activitySection is a group of rows without a heading.
+func activitySection(id string, rows ...string) string {
+	return `<section id="` + id + `" class="oa-group">` + strings.Join(rows, "") + `</section>`
+}
+
+// activityFold is one row of the Activity list that opens what it names
+// beneath it, in a card of its own without a heading.
+func activityFold(id, summary, caption string, rows ...string) string {
+	return activitySection(id, oaExpanderCaption(summary, caption, strings.Join(rows, "")))
+}
+
+var workPage = oaPageHead("work", "Activity", "") +
 	// One filter bar for both lists below: the period and the app.
 	runtimeGroup(`<div id="activity-filter" class="oa-group">`+oaRow("Show", "", `<span id="range" role="group" aria-label="Range"></span><select id="app-filter" aria-label="App"><option value="">All apps</option></select>`, "range-status")+`</div>`) +
-	runtimeGroup(oaGroup("timeline", "What happened", "",
+	runtimeGroup(`<div id="paid" class="oa-group" hidden><div class="oa-row"><div class="oa-row-text"><span class="oa-row-label">Paid online</span><span class="oa-row-caption" id="paid-line"></span></div></div></div>`) +
+	runtimeGroup(activitySection("timeline",
 		`<div data-ready-owner="page" hidden></div>`,
 		oaStatus("timeline-status"),
 		`<p class="oa-empty" id="timeline-empty" hidden></p>`,
-		activityStacked(oaTable("timeline-table", "Time", "App", "What happened", "Outcome"), "Outcome"),
+		activityStacked(oaTable("timeline-table", "Time", "App", "Activity", "Outcome"), "Outcome"),
 		`<div class="oa-toolbar"><button id="timeline-more" type="button" data-status="timeline-status" hidden>Show more</button></div>`)) +
-	runtimeGroup(oaGroup("model-requests", "Model requests", "",
-		`<p class="oa-caption" id="requests-caption">Models on this computer are free.</p>`,
-		oaRow("Filter requests", "", `<select id="request-machine" aria-label="Computer"><option value="">All computers</option></select><select id="request-model" aria-label="Model"><option value="">All models</option></select><select id="request-outcome" aria-label="Outcome"><option value="">All results</option></select>`, "request-filter-status"),
-		libraryReadingStatus("request-status", "Reading model requests…"), `<p class="oa-empty" id="request-empty" hidden></p>`,
-		activityStacked(oaTable("request-table", "Time", "Request", "How fast", "Outcome"), "How fast", "Outcome"),
-		`<p class="oa-status" id="request-damaged" role="status" hidden></p>`,
-		`<button id="request-more" type="button" data-status="request-status" hidden>Show more requests</button>`,
-		`<div id="request-tech" hidden>`+oaTechnicalDetails(`<pre id="request-details"></pre>`)+`</div>`)) +
-	runtimeGroup(`<div id="week-group" hidden>`+oaGroup("week-by-app", "This week by app", "", `<div id="week-rows"></div>`)+`</div>`) +
-	oaGroup("activity-more", "More", "", `<a class="oa-row oa-row-nav" id="more-answers" href="/rights#app-questions"><span class="oa-row-text"><span class="oa-row-label">Past answers</span><span class="oa-row-caption">What you allowed and turned down, and when</span></span><span class="oa-row-chevron" aria-hidden="true"></span></a>`,
+	runtimeGroup(activitySection("model-requests", oaExpander("Model requests",
+		`<p class="oa-caption" id="requests-caption">Models on this PC are free.</p>`+
+		oaRow("Filter requests", "", `<select id="request-machine" aria-label="Computer"><option value="">All PCs</option></select><select id="request-model" aria-label="Model"><option value="">All models</option></select><select id="request-outcome" aria-label="Outcome"><option value="">All results</option></select>`, "request-filter-status")+
+		libraryReadingStatus("request-status", "Reading model requests…")+`<p class="oa-empty" id="request-empty" hidden></p>`+
+		activityStacked(oaTable("request-table", "Time", "Request", "Cost", "Outcome"), "Cost", "Outcome")+
+		`<p class="oa-status" id="request-damaged" role="status" hidden></p>`+
+		`<button id="request-more" type="button" data-status="request-status" hidden>Show more requests</button>`+
+		`<div id="request-tech" hidden>`+oaTechnicalDetails(`<pre id="request-details"></pre>`)+`</div>`))) +
+	activitySection("activity-more", `<a class="oa-row oa-row-nav" id="more-answers" href="/rights#app-questions"><span class="oa-row-text"><span class="oa-row-label">Past answers</span><span class="oa-row-caption">What you allowed and turned down, and when</span></span><span class="oa-row-chevron" aria-hidden="true"></span></a>`,
 		`<a class="oa-row oa-row-nav" id="more-downloads" href="/downloads"><span class="oa-row-text"><span class="oa-row-label">Downloads</span><span class="oa-row-caption">Files your apps and OpenAbstractions download</span></span><span class="oa-row-chevron" aria-hidden="true"></span></a>`) +
 	messageActivitySection +
 	agentExitActivitySection +
-	runtimeGroup(oaGroup("account-work", "Downloads and background work", "",
+	runtimeGroup(activityFold("account-work", "Downloads and background work", "What runs for your apps now",
 		oaStatus("account-status"),
 		`<p class="oa-empty" id="account-empty" hidden>No downloads or background work right now.</p><div id="account"></div>`,
 		`<div class="oa-toolbar"><button id="account-more" type="button" data-status="account-status" hidden>Show more</button></div>`)) +
-	oaGroup("notifications", "Notifications", "Apps that notified you this week, and the switch that stops each one.",
+	activityFold("notifications", "Notifications", "Apps that notified you this week, and the switch that stops each one",
 		oaStatus("notifications-status"),
 		`<p class="oa-empty" id="notifiers-empty" hidden>No app has notified you this week.</p><div id="notifiers"></div>`,
 		// A shown notification keeps its actions here, so one the person
 		// missed stays answerable (actionable-notifications design §4.9).
 		`<div id="notifications-open"></div>`,
 		oaTable("notifications-table", "Time", "App", "Notification", "State")) +
-	runtimeGroup(oaGroup("work", "Started from this Panel", "",
+	runtimeGroup(activityFold("work", "Started from this Panel", "Work you started on these pages",
 		oaStatus("inventory-status"),
 		`<p class="oa-empty" id="records-empty" hidden>This Panel has started no work.</p><div id="records"></div>`,
 		`<div class="oa-toolbar"><button id="next" type="button" data-status="inventory-status" hidden>Show more</button></div>`)) +
@@ -98,14 +109,20 @@ function appOf(program){const app=registered.find(a=>sameFile(a.program,program)
 // <app> to send tasks to <other app>'s chats?" allowed reads "<app> may send
 // tasks to <other app>'s chats".
 function timelineStatement(what,outcome){const m=/^Allow (.+?) to (.+)\?$/.exec(String(what||''));if(!m)return what;const no=/^(Turned down|Declined|Blocked|Denied|Not allowed)/i.test(String(outcome||''));return m[1]+(no?' may not ':' may ')+m[2]}
+// requestGroups folds the requests since a time into one line per day, app,
+// model and place: "<App> used <model>", with the count, the place and the
+// cost under it.
+function requestGroups(since,chosen){const groups=new Map();for(const r of auditEntries){if(!requestReadable(r)||r.Entry.UnixMs<since)continue;const e=r.Entry;if(chosen&&!sameFile(chosen.program,e.Program))continue;const app=registered.find(a=>sameFile(a.program,e.Program)),name=app?activityAppName(app):e.Route==='remote'?'Remote app':'Unregistered app',day=new Date(e.UnixMs).toDateString(),k=day+'\n'+name+'\n'+(e.Model||'')+'\n'+(r.Placement||'');if(!groups.has(k))groups.set(k,{name,model:e.Model?oaModelName(e.Model):'a model',place:r.Placement,rows:[]});groups.get(k).rows.push(r)}
+ return [...groups.values()].map(g=>{const at=Math.max(...g.rows.map(r=>r.Entry.UnixMs)),first=Math.min(...g.rows.map(r=>r.Entry.UnixMs)),n=g.rows.length,place=g.place==='hosted'?'online':g.place==='local'?'on this PC':g.place==='remote'?'on a paired PC':'',cost=g.place==='hosted'?paidLine(paidSum(g.rows)):'Free',caption=[requestNumber(n)+(n===1?' request':' requests')+(n>1?' since '+new Date(first).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'')+(place?' '+place:''),cost].filter(Boolean).join(' · ');return {at,app:g.name,what:g.name+' used '+g.model,caption,outcome:''}})}
 function timelineItems(){const since=rangeSince(rangeKey),chosen=registered.find(a=>a.program===appFilter);const items=[];
- // Model calls are listed once, under Model requests.
+ // Model requests show as one line per day, app, model and place.
+ items.push(...requestGroups(since,chosen));
  for(const e of answers.concat(starts,setupGrants,appRequestLines,elevatedLines,memoryLines,storageLines)){if(!e.at||e.at<since)continue;if(chosen&&!sameFile(chosen.program,e.program)&&!sameFile(chosen.program,e.also))continue;items.push({at:e.at,app:e.app||appOf(e.program),what:timelineStatement(e.what,e.outcome),outcome:e.outcome,undo:e.undo,restore:e.restore})}
  return items.sort((x,y)=>y.at-x.at)}
 // timelineKeys keys each row by what it shows, so a live reread keeps the
 // rows that stay (oaKeyedRows); equal rows are told apart by their order.
-function timelineKeys(items){const seen=new Map();return items.map(i=>{const k=i.at+'\n'+i.app+'\n'+i.what+'\n'+i.outcome,n=seen.get(k)||0;seen.set(k,n+1);return k+'\n'+n})}
-function timelineRow(){const tr=document.createElement('tr');for(let i=0;i<4;i++)tr.append(document.createElement('td'));const what=document.createElement('div'),narrow=document.createElement('div');narrow.className='oa-row-caption oa-narrow-only';tr.children[2].append(what,narrow);tr.children[3].className='oa-wide-only';tr.parts={what,narrow};return tr}
+function timelineKeys(items){const seen=new Map();return items.map(i=>{const k=i.at+'\n'+i.app+'\n'+i.what+'\n'+i.outcome+'\n'+(i.caption||''),n=seen.get(k)||0;seen.set(k,n+1);return k+'\n'+n})}
+function timelineRow(){const tr=document.createElement('tr');for(let i=0;i<4;i++)tr.append(document.createElement('td'));const what=document.createElement('div'),narrow=document.createElement('div');narrow.className='oa-row-caption oa-narrow-only';const cap=document.createElement('div');cap.className='oa-row-caption';tr.children[2].append(what,cap,narrow);tr.children[3].className='oa-wide-only';tr.parts={what,narrow,cap};return tr}
 // timelineLast writes a row's last cell, its outcome in words (said); a
 // Setup permission's row also carries Undo (CONV-U1), which removes exactly
 // that rule.
@@ -114,7 +131,7 @@ async function restoreStorage(occurrence,button){button.disabled=true;try{const 
 async function undoSetupGrant(undo){try{const r=await call(undo.line?'/activity/rights-changes':'/activity/setup-grants',undo);answersAt=0;await timeline();oaSetStatus('timeline-status','ok',r.message)}catch(e){oaShowError('timeline-status',e)}}
 function renderTimeline(){const items=timelineItems(),shown=items.slice(0,timelineShown),keys=timelineKeys(shown);
  renderRequests();
- oaKeyedRows(el('timeline-table').querySelector('tbody'),shown,(item,i)=>keys[i],timelineRow,(tr,item)=>{const values=[activityCap(oaLocalTime(new Date(item.at).toISOString())),item.app,item.what,item.outcome];values.slice(0,2).forEach((v,i)=>{if(tr.children[i].textContent!==v)tr.children[i].textContent=v});if(tr.parts.what.textContent!==values[2])tr.parts.what.textContent=values[2];tr.parts.narrow.textContent=values[3]||'';timelineLast(tr.children[3],item,values[3])});
+ oaKeyedRows(el('timeline-table').querySelector('tbody'),shown,(item,i)=>keys[i],timelineRow,(tr,item)=>{const values=[activityCap(oaLocalTime(new Date(item.at).toISOString())),item.app,item.what,item.outcome];values.slice(0,2).forEach((v,i)=>{if(tr.children[i].textContent!==v)tr.children[i].textContent=v});if(tr.parts.what.textContent!==values[2])tr.parts.what.textContent=values[2];tr.parts.cap.textContent=item.caption||'';tr.parts.cap.hidden=!item.caption;tr.parts.narrow.textContent=values[3]||'';timelineLast(tr.children[3],item,values[3])});
  const chosen=registered.find(a=>a.program===appFilter);const empty=el('timeline-empty');empty.hidden=items.length>0;empty.textContent='Nothing happened'+(chosen?' with '+activityAppName(chosen):'')+' '+rangeSentence[rangeKey]+'.';
  el('timeline-table').parentNode.hidden=!items.length;el('timeline-more').hidden=items.length<=timelineShown;return items.length}
 function renderRange(){const out=el('range');out.replaceChildren();for(const[k,label]of timelineRanges){const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-pressed',String(k===rangeKey));b.onclick=()=>{rangeKey=k;timelineShown=timelinePage;renderRange();const n=renderTimeline();show('range-status','Showing '+rangeSentence[k]+': '+n+(n===1?' event.':' events.'))};out.append(b)}}
@@ -134,7 +151,7 @@ let requestShown=timelinePage,requestHistoryAvailable=false;
 function requestName(value,fallback){const name=String(value||'');return !name||/[\\/]|[0-9a-f]{16,}|^computer-[0-9a-f]{8}$|^sha256:|^S-1-|^abstraction\.|\.(exe|app|dll)$/i.test(name)?fallback:name.replace(/[_-]+/g,' ')}
 // requestServer names a model server by its upstream project (oaEngineName).
 function requestServer(value,fallback){return requestName(value,'')?oaEngineName(value):fallback}
-function requestMachine(r){const e=r.Entry;if(r.Placement==='local')return {key:'local',label:'This computer'};if(r.Placement==='hosted')return {key:'hosted',label:'Hosted'};if(r.Placement==='remote')return {key:e.Domain||'remote',label:requestName(e.Domain,'Paired computer')};return {key:'unreported',label:'Not recorded'}}
+function requestMachine(r){const e=r.Entry;if(r.Placement==='local')return {key:'local',label:'This PC'};if(r.Placement==='hosted')return {key:'hosted',label:'Hosted'};if(r.Placement==='remote')return {key:e.Domain||'remote',label:requestName(e.Domain,'Paired PC')};return {key:'unreported',label:'Not recorded'}}
 // requestReadable is a journal record with the time, app and outcome a row
 // needs; any other record is left out and counted for the damaged line.
 function requestReadable(r){const e=r&&r.Entry;return !!(e&&Number(e.UnixMs)>0&&typeof e.Program==='string')}
@@ -150,7 +167,7 @@ if(typeof MutationObserver==='function'&&document.body&&typeof document.body.nod
 function activityCap(text){text=String(text||'');return text.charAt(0).toUpperCase()+text.slice(1)}
 // activityModelTitles reads the model library once, so requests name each
 // model by its title.
-const activityModelTitlesRead=call('/inference/library').then(v=>{for(const m of (v&&v.models)||[]){const title=m.title;if(!title)continue;for(const n of [m.key,m.name].concat(m.names||[]))if(n)oaModelTitles[n]=title}try{renderRequests();renderWeek()}catch(e){console.warn('Activity could not redraw requests with model titles')}}).catch(()=>console.warn('Activity could not read the model titles'));
+const activityModelTitlesRead=call('/inference/library').then(v=>{for(const m of (v&&v.models)||[]){const title=m.title;if(!title)continue;for(const n of [m.key,m.name].concat(m.names||[]))if(n)oaModelTitles[n]=title}try{renderTimeline()}catch(e){console.warn('Activity could not redraw requests with model titles')}}).catch(()=>console.warn('Activity could not read the model titles'));
 function requestWhat(r){const e=r.Entry,app=registered.find(a=>sameFile(a.program,e.Program)),who=app?activityAppName(app):e.Route==='remote'?'Remote app':'Unregistered app',model=e.Model?oaModelName(e.Model):'',online=r.Placement==='hosted'?', online':'';const did=Number(e.Images)>0?requestNumber(e.Images)+(Number(e.Images)===1?' picture':' pictures'):Number(e.TokensIn)>0||Number(e.TokensOut)>0?'Read about '+requestWords(e.TokensIn)+' words'+(Number(e.TokensOut)>0?', wrote about '+requestWords(e.TokensOut):''):Number(e.AudioSeconds)>0?requestNumber(e.AudioSeconds)+' seconds of audio':'';const tokens=Number(e.TokensIn)>0||Number(e.TokensOut)>0?'Read '+requestNumber(e.TokensIn)+' tokens, wrote '+requestNumber(e.TokensOut):'';return {head:who+(model?' · '+model+online:''),did,tokens}}
 // requestWords is a token count as the words a person reads: about three
 // words for four tokens. Every line that uses it says "about".
@@ -160,20 +177,27 @@ function requestWords(tokens){return requestNumber(Number(tokens)*0.75)}
 function requestSpeed(e){const ms=Number(e.WallMs)||0;if(ms<=0)return 'Not measured';if(Number(e.Images)>0){const each=ms/1000/Number(e.Images);return (each<10?each.toFixed(1).replace(/\.0$/,''):Math.round(each))+' seconds each'}if(Number(e.TokensOut)>0)return 'About '+requestWords(Number(e.TokensOut)*1000/ms)+' words a second';return (ms<10000?(ms/1000).toFixed(1).replace(/\.0$/,''):Math.round(ms/1000))+' seconds'}
 let requestBadLogged=0;
 function requestDamagedLine(){const bad=auditEntries.filter(r=>!requestReadable(r)).length,line=el('request-damaged');line.hidden=!bad;line.textContent=bad===1?'One record could not be read and is left out.':bad+' records could not be read and are left out.';if(bad&&bad!==requestBadLogged)console.warn('Activity left out '+bad+' model request records it could not read');requestBadLogged=bad}
+// requestPaid is the price of one request: Free on this PC or a paired
+// one, the host's reported price for an online model, or null when an online
+// model reported none.
+function requestPaid(r){if(r.Placement!=='hosted')return {free:true};if(r.CostBasis==='subscription')return {plan:true};const c=r.Cost;if(!c||!c.Currency||!(Number(c.Micros)>=0))return null;return {micros:Number(c.Micros),unit:c.Currency}}
+function paidText(micros,unit){const v=micros/1e6;if(/^[A-Z]{3}$/.test(unit)){try{return new Intl.NumberFormat(undefined,{style:'currency',currency:unit,maximumFractionDigits:v<1?4:2}).format(v)}catch(e){}}return v.toLocaleString(undefined,{maximumFractionDigits:4})+' '+unit}
+function requestCost(r){const p=requestPaid(r);return !p?'No price':p.free?'Free':p.plan?'Subscription, not counted':paidText(p.micros,p.unit)}
+// paidSum adds the priced online requests by unit and names the online
+// models that reported no price.
+function paidSum(rows){const units=new Map(),unpriced=new Set();for(const r of rows){const p=requestPaid(r);if(!p){unpriced.add(r.Entry.Model?oaModelName(r.Entry.Model):'Model not recorded');continue}if(p.free||p.plan)continue;units.set(p.unit,(units.get(p.unit)||0)+p.micros)}const text=[...units].map(([u,m])=>paidText(m,u)).join(' + ');return {text,unpriced:[...unpriced]}}
+function paidLine(s){const parts=[s.text||(s.unpriced.length?'':paidText(0,'USD'))];if(s.unpriced.length)parts.push('No price: '+s.unpriced.join(', '));return parts.filter(Boolean).join(' · ')}
+function renderPaid(){const day=new Date();day.setHours(0,0,0,0);const week=Date.now()-7*86400e3,ok=auditEntries.filter(requestReadable),line=el('paid-line'),card=el('paid');if(!line||!card)return;card.hidden=!ok.some(r=>r.Placement==='hosted');if(card.hidden)return;
+ const today=paidSum(ok.filter(r=>r.Entry.UnixMs>=day.getTime())),seven=paidSum(ok.filter(r=>r.Entry.UnixMs>=week)),none=paidText(0,'USD');
+ line.textContent='Today '+(today.text||none)+' · This week '+(seven.text||none)+(seven.unpriced.length?' · No price: '+seven.unpriced.join(', '):'')}
 // renderToday writes today's count of model requests into the list's caption.
-function renderToday(){const d=new Date();d.setHours(0,0,0,0);const n=auditEntries.filter(r=>requestReadable(r)&&r.Entry.UnixMs>=d.getTime()).length,cap=el('requests-caption');if(cap)cap.textContent=requestNumber(n)+(n===1?' request':' requests')+' today. Models on this computer are free.'}
-// renderWeek groups the last 7 days' requests by app, then by model.
-const weekRows=new Map();
-function renderWeek(){const since=Date.now()-7*86400e3,apps=new Map();for(const r of auditEntries){if(!requestReadable(r)||r.Entry.UnixMs<since)continue;const e=r.Entry,app=registered.find(a=>sameFile(a.program,e.Program)),name=app?activityAppName(app):e.Route==='remote'?'Remote app':'Unregistered app',model=e.Model?oaModelName(e.Model)+(r.Placement==='hosted'?', online':''):'Model not recorded';if(!apps.has(name))apps.set(name,new Map());const m=apps.get(name);m.set(model,(m.get(model)||0)+1)}
- const list=[...apps].map(([name,models])=>({name,models:[...models].sort((a,b)=>b[1]-a[1]),total:[...models.values()].reduce((a,b)=>a+b,0)})).sort((a,b)=>b.total-a.total);
- el('week-group').hidden=!list.length;
- oaKeyedRows(el('week-rows'),list,a=>a.name,()=>{const d=document.createElement('details');d.className='oa-expander';const s=document.createElement('summary'),t=document.createElement('span'),l=document.createElement('span'),c=document.createElement('span'),ch=document.createElement('span'),body=document.createElement('div');t.className='oa-row-text';l.className='oa-row-label';c.className='oa-row-caption';ch.className='oa-row-chevron';ch.setAttribute('aria-hidden','true');body.className='oa-expander-body';t.append(l,c);s.append(t,ch);d.append(s,body);d.parts={l,c,body};return d},(d,a)=>{d.parts.l.textContent=a.name;d.parts.c.textContent=requestNumber(a.total)+(a.total===1?' request':' requests');d.parts.body.replaceChildren(...a.models.map(([model,n])=>{const row=document.createElement('div'),t=document.createElement('div'),l=document.createElement('span'),c=document.createElement('span');row.className='oa-row';t.className='oa-row-text';l.className='oa-row-label';c.className='oa-row-caption';l.textContent=model;c.textContent=requestNumber(n)+(n===1?' request':' requests');t.append(l,c);row.append(t);return row}))})}
+function renderToday(){const d=new Date();d.setHours(0,0,0,0);const n=auditEntries.filter(r=>requestReadable(r)&&r.Entry.UnixMs>=d.getTime()).length,cap=el('requests-caption');if(cap)cap.textContent=requestNumber(n)+(n===1?' request':' requests')+' today. Models on this PC are free.'}
 function requestRows(){const since=rangeSince(rangeKey),chosen=registered.find(a=>a.program===appFilter);return auditEntries.filter(r=>requestReadable(r)&&r.Entry.UnixMs>=since&&(!chosen||sameFile(chosen.program,r.Entry.Program))).slice().sort((a,b)=>b.Entry.UnixMs-a.Entry.UnixMs)}
 function requestOptions(id,all,rows,key,label){const select=el(id),prior=select.value,options=new Map();for(const row of rows)options.set(key(row),label(row));select.replaceChildren();const first=document.createElement('option');first.value='';first.textContent=all;select.append(first);for(const [value,text]of options){const option=document.createElement('option');option.value=value;option.textContent=text;select.append(option)}select.value=options.has(prior)?prior:''}
-function renderRequests(){const rows=requestRows();requestOptions('request-machine','All computers',rows,r=>requestMachine(r).key,r=>requestMachine(r).label);requestOptions('request-model','All models',rows,r=>r.Entry.Model||'unreported',r=>r.Entry.Model?oaModelName(r.Entry.Model):'Not recorded');requestOptions('request-outcome','All results',rows,r=>r.Entry.Outcome||'unknown',r=>callResult[r.Entry.Outcome]||'Other outcome');
+function renderRequests(){const rows=requestRows();requestOptions('request-machine','All PCs',rows,r=>requestMachine(r).key,r=>requestMachine(r).label);requestOptions('request-model','All models',rows,r=>r.Entry.Model||'unreported',r=>r.Entry.Model?oaModelName(r.Entry.Model):'Not recorded');requestOptions('request-outcome','All results',rows,r=>r.Entry.Outcome||'unknown',r=>callResult[r.Entry.Outcome]||'Other outcome');
  const filtered=rows.filter(r=>(!el('request-machine').value||requestMachine(r).key===el('request-machine').value)&&(!el('request-model').value||(r.Entry.Model||'unreported')===el('request-model').value)&&(!el('request-outcome').value||(r.Entry.Outcome||'unknown')===el('request-outcome').value)),shown=filtered.slice(0,requestShown);
- oaKeyedRows(el('request-table').querySelector('tbody'),shown,r=>String(r.Entry.Sequence)+'\n'+r.Entry.UnixMs+'\n'+r.Entry.Operation,()=>{const row=document.createElement('tr');for(let i=0;i<4;i++)row.append(document.createElement('td'));const head=document.createElement('div'),did=document.createElement('div'),narrow=document.createElement('div');did.className='oa-row-caption';narrow.className='oa-row-caption oa-narrow-only';row.children[1].append(head,did,narrow);row.parts={head,did,narrow};return row},(row,r)=>{const e=r.Entry,what=requestWhat(r);row.children[0].textContent=activityCap(oaLocalTime(new Date(e.UnixMs).toISOString()));row.parts.head.textContent=what.head;row.parts.did.textContent=what.did;row.parts.did.title=what.tokens||'';row.parts.did.hidden=!what.did;row.children[2].textContent=requestSpeed(e);row.children[3].textContent=callResult[e.Outcome]||'Other outcome';row.parts.narrow.textContent=row.children[2].textContent+' · '+row.children[3].textContent;row.children[2].className='oa-wide-only';row.children[3].className='oa-wide-only'});
- el('request-table').parentNode.hidden=!shown.length;el('request-empty').hidden=shown.length>0;el('request-empty').textContent=requestHistoryAvailable?'No model requests match these filters.':'Model requests are unavailable right now.';el('request-more').hidden=filtered.length<=requestShown;el('request-tech').hidden=!shown.length;el('request-details').textContent=shown.length?JSON.stringify(shown,null,2):'';requestDamagedLine();renderToday();renderWeek()
+ oaKeyedRows(el('request-table').querySelector('tbody'),shown,r=>String(r.Entry.Sequence)+'\n'+r.Entry.UnixMs+'\n'+r.Entry.Operation,()=>{const row=document.createElement('tr');for(let i=0;i<4;i++)row.append(document.createElement('td'));const head=document.createElement('div'),did=document.createElement('div'),narrow=document.createElement('div');did.className='oa-row-caption';narrow.className='oa-row-caption oa-narrow-only';row.children[1].append(head,did,narrow);row.parts={head,did,narrow};return row},(row,r)=>{const e=r.Entry,what=requestWhat(r);row.children[0].textContent=activityCap(oaLocalTime(new Date(e.UnixMs).toISOString()));row.parts.head.textContent=what.head;row.parts.did.textContent=what.did;row.parts.did.title=what.tokens||'';row.parts.did.hidden=!what.did;row.parts.did.textContent=[what.did,requestSpeed(e)].filter(Boolean).join(' · ');row.parts.did.hidden=false;row.children[2].textContent=requestCost(r);row.children[3].textContent=callResult[e.Outcome]||'Other outcome';row.parts.narrow.textContent=row.children[2].textContent+' · '+row.children[3].textContent;row.children[2].className='oa-wide-only';row.children[3].className='oa-wide-only'});
+ el('request-table').parentNode.hidden=!shown.length;el('request-empty').hidden=shown.length>0;el('request-empty').textContent=requestHistoryAvailable?'No model requests match these filters.':'Model requests are unavailable right now.';el('request-more').hidden=filtered.length<=requestShown;el('request-tech').hidden=!shown.length;el('request-details').textContent=shown.length?JSON.stringify(shown,null,2):'';requestDamagedLine();renderToday();renderPaid()
 }
 for(const id of ['request-machine','request-model','request-outcome'])el(id).onchange=()=>{requestShown=timelinePage;renderRequests()};
 el('request-more').onclick=()=>{requestShown+=timelinePage;renderRequests()};

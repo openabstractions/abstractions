@@ -28,7 +28,7 @@ func TestActivityMessageStopsWokenTurn(t *testing.T) {
 }
 
 // VISION 2026-10-31: a woken turn's Activity row offers revoking its exact
-// start permit, also a paired computer's; malformed rows offer nothing, and
+// start permit, also a paired PC's; malformed rows offer nothing, and
 // the Panel only revokes a paired subject's rule, never sets one.
 func TestActivityMessageStartRowRevokesItsDirection(t *testing.T) {
 	native := filepath.Join(t.TempDir(), "sender.exe")

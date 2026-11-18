@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	model "github.com/openabstractions/abstraction-model/go/client"
+	model "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 // Review 25: the step reads Fit through the one pick rule. A paired
 // runtime serving the entry ranked first is no pick and no need; the pick
-// is the first entry this computer fits.
+// is the first entry this PC fits.
 func TestSetupStepPickSkipsAPairedEntryRankedFirst(t *testing.T) {
 	fit, err := stepFitOf(model.FitResult{Outcome: model.FitOutcomeFitted, PoolBytes: 30e9, Entries: []model.FitEntry{
 		{Title: "Paired", Family: "big", Fit: model.FitNo, Availability: model.AvailabilityServed, Machine: "studio", NeedBytes: 1},

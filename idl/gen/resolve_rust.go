@@ -59,6 +59,21 @@ func rustResolveItems(rs []resolved, names *sdkNames, wireAlias string, core boo
 	return c.String(), sg.String(), im.String(), nil
 }
 
+// rustRestoreBinding is the Machine's one restore call: restore_service in
+// the crate's core checks and authenticates the saved reference.
+const rustRestoreBinding = `    /// Binds a reference saved for contract again without asking the
+    /// resolver, as Binding::reference returned it before a restart. A
+    /// reference that names another service is refused; the reference is
+    /// authenticated as resolution authenticates a resolved one.
+    pub fn restore_binding(
+        &self,
+        contract: &str,
+        saved: wire::ServiceReference,
+    ) -> Result<Binding<C>, Error<TransportError<C>>> {
+        self.restore_service(contract, saved)
+    }
+`
+
 // rustResolveTrait is a crate root's <Capability>Machine trait over rs.
 func rustResolveTrait(rs []resolved, names *sdkNames, wireAlias string) (string, error) {
 	if err := checkResolveNames("rust", rs, "resolve_service"); err != nil {
@@ -96,6 +111,7 @@ func genRustResolve(opt resolveOptions, rs []resolved, names *sdkNames) (string,
 		b.WriteString("//! Typed resolution of the facade's own services: one resolve call per\n//! service, named from its wire name.\nuse super::*;\n\n")
 		b.WriteString(consts)
 		b.WriteString("\nimpl<C: Connector> Machine<C> {\n")
+		b.WriteString(rustRestoreBinding)
 		b.WriteString(impls)
 		b.WriteString("}\n")
 		return opt.rustCrate + "/src/resolve.rs", b.String(), nil

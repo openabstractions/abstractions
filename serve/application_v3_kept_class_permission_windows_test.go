@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,11 +38,29 @@ import (
 // application's canvas.edit take the same exact Allow, and ComfyUI's name
 // with the same command and no request takes the edit class's grant.
 
-// lockedSaveCallerBudget is the answering caller's own deadline in the
-// locked-save case. The save must return on it without an edit; the lock
-// is never released, so any finite budget proves it, and one second leaves
-// a wide margin over the few milliseconds preparation takes.
-const lockedSaveCallerBudget = time.Second
+// lockedSaveCaller is the answering caller of the locked-save case: its
+// deadline passes once the fixture holds the Book lock the save's second pin
+// waits for, however long preparation took before it.
+type lockedSaveCaller struct {
+	context.Context
+	deadline time.Time
+	passed   chan struct{}
+	once     sync.Once
+}
+
+func (c *lockedSaveCaller) Deadline() (time.Time, bool) { return c.deadline, true }
+func (c *lockedSaveCaller) Done() <-chan struct{}       { return c.passed }
+func (c *lockedSaveCaller) Err() error {
+	select {
+	case <-c.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// pass ends the caller's wait as its deadline would.
+func (c *lockedSaveCaller) pass() { c.once.Do(func() { close(c.passed) }) }
 
 func TestNativeKeptClassAllowAndRevocation(t *testing.T) {
 	for _, tc := range []struct {
@@ -83,6 +102,9 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 		t.Fatal(err)
 	}
 	a.rights.policy.Definitions = catalog
+	// The runtime's Book records where the rights audit stands at each answer
+	// (newRuntimeAsks); an earlier Undo is then never read as a later decision.
+	a.book.SetAuditSeq(func() (uint64, string, error) { return a.rights.policy.AuditMark(context.Background()) })
 	d.mu.Lock()
 	lease := d.instances[f.instance]
 	d.mu.Unlock()
@@ -107,12 +129,17 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 	if err := os.MkdirAll(filepath.Dir(hostProgram), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(hostProgram, []byte("official fixture image"), 0o600); err != nil {
+	// A kept host is always a signed program; its Allow pins no image.
+	signed, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "explorer.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostProgram, signed, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	agent1478Register(t, run, catalogueHostParty, hostProgram)
-	open := func(ctx context.Context, peer fileid.Peer, path string) (*heldApplicationManifest, error) {
-		h, err := openHeldApplicationImage(ctx, peer, path)
+	open := func(ctx context.Context, peer fileid.Peer, path string) (*oasetup.HeldApplicationManifest, error) {
+		h, err := oasetup.OpenHeldApplicationImage(ctx, peer, path)
 		if err == nil {
 			h.Code, h.Proof = identity.Code{Subject: "Fixture Host Vendor", Trusted: true}, identity.ProofBound
 		}
@@ -129,9 +156,9 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 	}
 	host := catalogueHostRecord{Reference: ref, Source: catalogueHostSource, Image: source}
 	var captureAllowHold atomic.Bool
-	var allowHostHold atomic.Pointer[heldApplicationManifest]
+	var allowHostHold atomic.Pointer[oasetup.HeldApplicationManifest]
 	type checkKeptPreparation struct{}
-	d.catalogueHostHold = func(ctx context.Context, host catalogueHostRecord) (*heldApplicationManifest, error) {
+	d.catalogueHostHold = func(ctx context.Context, host catalogueHostRecord) (*oasetup.HeldApplicationManifest, error) {
 		held, err := fixtureKeptHostImage(ctx, hostProgram, host, open)
 		if err != nil {
 			return nil, err
@@ -177,16 +204,22 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 		f.s.binding.application, f.s.binding.manifestRevision = name, revision
 		f.s.bindMu.Unlock()
 		lease.application = name
+		// The fixture's presence lasts the test: its announced lease would
+		// lapse in a test that runs past it under load.
+		lease.deadline = testWaitDeadline(t)
 		d.mu.Lock()
 		d.instances[f.instance] = lease
 		d.mu.Unlock()
 	}
 	bind(kept.Revision)
 	f.g.load = f.g.loadDeclaration
+	// drift moves the app's revision ahead of its command count, as an
+	// edit the person makes in the app itself does.
+	var drift atomic.Int32
 	f.mu.Lock()
 	f.answer = func(name string, _ json.RawMessage) []byte {
 		if name == "app_contexts" {
-			revision := "r" + strconv.Itoa(int(f.effects.Load())+1)
+			revision := "r" + strconv.Itoa(int(f.effects.Load()+drift.Load())+1)
 			raw, _ := appmodel.ToJSON(&appmodel.ContextPage{Outcome: appmodel.ReadingOutcomePage, Contexts: []appmodel.ContextEntry{{Context: appmodel.ContextRef{Instance: f.instance, Context: "view", Epoch: "e1"}, Revision: revision}}})
 			return raw
 		}
@@ -205,8 +238,13 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 	caller := f.client(time.Until(testWaitDeadline(t)))
 	call := appmodel.GatewayCall{Application: name, Instance: f.instance, Tool: command,
 		Arguments: `{"ops":[{"op":"set_mode","node":"7","mode":"mute"}]}`, ExpectedRevision: "r1"}
+	// started is the call the last start sent, at the revision it read.
+	var started appmodel.GatewayCall
 	start := func(n int) (string, <-chan applications.CallResult) {
 		done, key := make(chan applications.CallResult, 1), receiptKey(n, time.Now())
+		call := call
+		call.ExpectedRevision = "r" + strconv.Itoa(int(f.effects.Load()+drift.Load())+1)
+		started = call
 		go func() {
 			result, err := caller.Call(key, call)
 			if err != nil {
@@ -271,6 +309,19 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 	if f.effects.Load() != 1 {
 		t.Fatal("Allow once replay dispatched again")
 	}
+	// The app changes while the person decides: the allowed edit reads
+	// stale and nothing reaches the app.
+	_, drifting := start(908)
+	driftQuestion := question(drifting)
+	drift.Store(1)
+	if _, err := grants.AnswerPermissionQuestion(ctx, questions, policy, d.owner, driftQuestion.ID, "once"); err != nil {
+		t.Fatal(err)
+	}
+	if result := <-drifting; result.Answer == nil || result.Answer.Result == nil ||
+		result.Answer.Result.Outcome != appmodel.CommandOutcomeStale || result.Answer.Result.Reason != "revision" || f.effects.Load() != 1 {
+		t.Fatalf("an edit allowed at a changed app: %+v, %d effects", result, f.effects.Load())
+	}
+	drift.Store(0)
 	key, pending := start(904)
 	request := question(pending)
 	if request.TypedPermission == nil || request.TypedPermission.Effect.Subject.Program != host.Image.Program {
@@ -334,13 +385,14 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 		// Preparation still completes. Only the second Book pin meets the
 		// lock, and the answering caller's deadline makes it return without
 		// an edit. The save sets no deadline of its own.
-		caller, cancelCaller := context.WithTimeout(ctx, lockedSaveCallerBudget)
-		defer cancelCaller()
+		caller := &lockedSaveCaller{Context: ctx, deadline: testWaitDeadline(t), passed: make(chan struct{})}
+		defer caller.pass()
 		locked := false
 		requireNotAttempted(caller, context.DeadlineExceeded, func(ctx context.Context) error {
 			var err error
 			unlockBook, err = cas.LockContext(ctx, permission.bookPath, false)
 			locked = err == nil
+			caller.pass()
 			return err
 		})
 		if !locked {
@@ -369,7 +421,7 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 		reports.Add(1)
 		// The waiting command may independently hold this image. Read the
 		// specific handle prepared by the operator's Allow.
-		if held := allowHostHold.Load(); held == nil || held.file != nil {
+		if held := allowHostHold.Load(); held == nil || held.File != nil {
 			return errors.New("kept Allow report did not see its prepared hold released")
 		}
 		check, cancel := context.WithCancel(ctx)
@@ -412,7 +464,7 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 		t.Fatal("graph Allow trusted the cached requester image verdict")
 	}
 	requireApplied(<-pending)
-	replay, err := caller.Call(key, call)
+	replay, err := caller.Call(key, started)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +595,7 @@ func graphEditTestOperators(t *testing.T, a *runtimeAsks) (*askclient.Permission
 
 // fixtureHostImage holds a fixture host image and names it as a kept host
 // record does.
-func fixtureHostImage(ctx context.Context, program string, open func(context.Context, fileid.Peer, string) (*heldApplicationManifest, error)) (*heldApplicationManifest, applicationV3Source, error) {
+func fixtureHostImage(ctx context.Context, program string, open func(context.Context, fileid.Peer, string) (*oasetup.HeldApplicationManifest, error)) (*oasetup.HeldApplicationManifest, applicationV3Source, error) {
 	held, err := open(ctx, fileid.Self, program)
 	if err != nil {
 		return nil, applicationV3Source{}, err
@@ -552,7 +604,7 @@ func fixtureHostImage(ctx context.Context, program string, open func(context.Con
 }
 
 // fixtureKeptHostImage reopens the kept fixture host image unchanged.
-func fixtureKeptHostImage(ctx context.Context, program string, record catalogueHostRecord, open func(context.Context, fileid.Peer, string) (*heldApplicationManifest, error)) (*heldApplicationManifest, error) {
+func fixtureKeptHostImage(ctx context.Context, program string, record catalogueHostRecord, open func(context.Context, fileid.Peer, string) (*oasetup.HeldApplicationManifest, error)) (*oasetup.HeldApplicationManifest, error) {
 	held, image, err := fixtureHostImage(ctx, program, open)
 	if err != nil {
 		return nil, err

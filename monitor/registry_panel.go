@@ -20,7 +20,7 @@ import (
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
-	rclient "github.com/openabstractions/abstraction-router/go/client"
+	rclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	watchcursor "github.com/openabstractions/abstraction-watch/go/cursor"
 )
 
@@ -115,7 +115,7 @@ func (e registryProviderEdit) valid() bool {
 	if !registryProviderName.MatchString(e.Name) || !rightsText(e.Revision, 128) {
 		return false
 	}
-	if e.Edit == "withdraw" || e.Edit == "turn_on" {
+	if e.Edit == "withdraw" || e.Edit == "turn_on" || e.Edit == "turn_off" {
 		return e.Activation == "" && !e.AuthorizeStartup && e.Program == "" && e.Endpoint == "" && len(e.Arguments) == 0 && len(e.Contracts) == 0 && len(e.Guarantees) == 0 && len(e.Resources) == 0 && len(e.Models) == 0
 	}
 	if e.Edit != "declare" || (e.Activation != "on_demand" && e.Activation != "attach") {
@@ -227,6 +227,9 @@ func (p *servicePanel) registryProviders(w http.ResponseWriter, r *http.Request)
 	case "turn_on":
 		p.logAction(ctx, "registry.registration.turn_on", map[string]string{"registration.name": edit.Name, "registry.revision": edit.Revision})
 		result, err = turnOnRegistryProvider(ctx, registry, edit.Name, edit.Revision)
+	case "turn_off":
+		p.logAction(ctx, "registry.registration.turn_off", map[string]string{"registration.name": edit.Name, "registry.revision": edit.Revision})
+		result, err = turnOffRegistryProvider(ctx, registry, edit.Name, edit.Revision)
 	}
 	if err != nil {
 		panelError(w, err)
@@ -246,7 +249,13 @@ func (p *servicePanel) registrySelection(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "invalid selection policy edit", 400)
 		return
 	}
-	ctx, cancel := panelCall(r)
+	call := panelCall
+	if edit.Edit == "read" || edit.Edit == "effective" {
+		// A read ends with the window.
+		call = panelRead
+	}
+	ctx, cancel := call(r)
+	ctx, cancel = panelStep(ctx, cancel)
 	defer cancel()
 	operator, err := panelMachine().ResolveInferenceSelectionOperatorV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
@@ -261,11 +270,11 @@ func (p *servicePanel) registrySelection(w http.ResponseWriter, r *http.Request)
 	switch edit.Edit {
 	case "read":
 		p.logAction(ctx, "registry.selection.read", map[string]string{"selection.scope": scope, "selection.target_program": edit.TargetProgram, "selection.name": edit.Name})
-		var read iclient.SelectionReadV2
+		var read iwire.SelectionReadV2
 		if edit.AccountDefault {
-			read, err = operator.ReadAccountDefault(ctx, edit.Name)
+			read, err = operator.WithContext(ctx).ReadAccountDefault(edit.Name)
 		} else {
-			read, err = operator.Read(ctx, edit.TargetProgram, edit.Name)
+			read, err = operator.WithContext(ctx).Read(edit.TargetProgram, edit.Name)
 		}
 		if err != nil {
 			panelError(w, err)
@@ -273,7 +282,7 @@ func (p *servicePanel) registrySelection(w http.ResponseWriter, r *http.Request)
 		}
 		result.Read = string(iwire.EncodeSelectionReadV2(&read))
 	case "effective":
-		read, err := operator.ReadEffective(ctx, edit.Name)
+		read, err := operator.WithContext(ctx).ReadEffective(edit.Name)
 		if err != nil {
 			panelError(w, err)
 			return
@@ -282,11 +291,11 @@ func (p *servicePanel) registrySelection(w http.ResponseWriter, r *http.Request)
 	case "put":
 		candidates := edit.Candidates
 		p.logAction(ctx, "registry.selection.put", map[string]string{"selection.scope": scope, "selection.target_program": edit.TargetProgram, "selection.name": edit.Name, "selection.revision": edit.Revision, "selection.candidates": strconv.Itoa(len(candidates))})
-		var change iclient.SelectionChange
+		var change iwire.SelectionChange
 		if edit.AccountDefault {
-			change, err = operator.PutAccountDefault(ctx, edit.Revision, iclient.SelectionPolicyV2{Name: edit.Name, Candidates: candidates})
+			change, err = operator.WithContext(ctx).PutAccountDefault(edit.Revision, iwire.SelectionPolicyV2{Name: edit.Name, Candidates: candidates})
 		} else {
-			change, err = operator.Put(ctx, edit.TargetProgram, edit.Revision, iclient.SelectionPolicyV2{Name: edit.Name, Candidates: candidates})
+			change, err = operator.WithContext(ctx).Put(edit.TargetProgram, edit.Revision, iwire.SelectionPolicyV2{Name: edit.Name, Candidates: candidates})
 		}
 		if err != nil {
 			panelError(w, err)
@@ -295,11 +304,11 @@ func (p *servicePanel) registrySelection(w http.ResponseWriter, r *http.Request)
 		result.Change = string(iwire.EncodeSelectionChange(&change))
 	case "delete":
 		p.logAction(ctx, "registry.selection.delete", map[string]string{"selection.scope": scope, "selection.target_program": edit.TargetProgram, "selection.name": edit.Name, "selection.revision": edit.Revision})
-		var change iclient.SelectionChange
+		var change iwire.SelectionChange
 		if edit.AccountDefault {
-			change, err = operator.DeleteAccountDefault(ctx, edit.Revision, edit.Name)
+			change, err = operator.WithContext(ctx).DeleteAccountDefault(edit.Revision, edit.Name)
 		} else {
-			change, err = operator.DeletePolicy(ctx, edit.TargetProgram, edit.Revision, edit.Name)
+			change, err = operator.WithContext(ctx).DeletePolicy(edit.TargetProgram, edit.Revision, edit.Name)
 		}
 		if err != nil {
 			panelError(w, err)
@@ -357,7 +366,7 @@ func (p *servicePanel) registryView(w http.ResponseWriter, r *http.Request) {
 		Remote:    []rclient.HostState{}, Titles: map[string]string{}, EnginePackages: make(map[string][]rclient.Engine)}
 	if operator, err := machine.ResolveInferenceOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal}); err != nil {
 		view.HostsError = err.Error()
-	} else if hosts, err := operator.Hosts(ctx); err != nil {
+	} else if hosts, err := operator.WithContext(ctx).Hosts(); err != nil {
 		view.HostsError = err.Error()
 	} else {
 		view.Hosts = hosts
@@ -383,7 +392,7 @@ func (p *servicePanel) registryView(w http.ResponseWriter, r *http.Request) {
 	}
 	if routes, err := machine.ResolveRouter(ctx, facade.Requirements{Scope: facade.ScopeLocal}); err != nil {
 		view.RemoteError = err.Error()
-	} else if snapshot, err := routes.HostsContext(ctx, false); err != nil {
+	} else if snapshot, err := routes.WithContext(ctx).Hosts(false); err != nil {
 		view.RemoteError = err.Error()
 	} else {
 		for _, h := range snapshot.Hosts {
@@ -432,7 +441,7 @@ var registrySources = func(machine *facade.Machine) []activitySource {
 		if err != nil {
 			return "", "", err
 		}
-		o, err := router.ObserveHostsContext(ctx, after, waitMS)
+		o, err := router.WithContext(ctx).ObserveHosts(after, waitMS)
 		return o.Outcome.String(), o.Next, err
 	})
 	hosts = shownActivitySource(hosts, func(ctx context.Context) (any, error) {
@@ -440,7 +449,7 @@ var registrySources = func(machine *facade.Machine) []activitySource {
 		if err != nil {
 			return nil, err
 		}
-		snapshot, err := router.HostsContext(ctx, false)
+		snapshot, err := router.WithContext(ctx).Hosts(false)
 		return [2]any{snapshot.Hosts, snapshot.Doubled}, err
 	})
 	operator := shownActivitySource(inferenceOperatorSource("operator", []string{"servers"}), func(ctx context.Context) (any, error) {
@@ -448,15 +457,15 @@ var registrySources = func(machine *facade.Machine) []activitySource {
 		if err != nil {
 			return nil, err
 		}
-		hosts, err := operator.Hosts(ctx)
+		hosts, err := operator.WithContext(ctx).Hosts()
 		if err != nil {
 			return nil, err
 		}
-		keys, err := operator.Keys(ctx)
+		keys, err := operator.WithContext(ctx).Keys()
 		if err != nil {
 			return nil, err
 		}
-		gateway, err := operator.Gateway(ctx)
+		gateway, err := operator.WithContext(ctx).Gateway()
 		if err != nil {
 			return nil, err
 		}

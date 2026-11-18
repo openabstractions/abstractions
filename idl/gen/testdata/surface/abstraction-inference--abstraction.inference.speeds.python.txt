@@ -8,6 +8,10 @@ enum Clock
   ENGINE = 'engine'
 class DispatchError(ValueError)
   __init__(code)
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 enum Power
   MAINS = 'mains'
   BATTERY = 'battery'
@@ -84,6 +88,9 @@ class Speeds
 class SpeedsClient(Speeds)
   __init__(transport)
   list(cursor: str, limit: int) -> SpeedList
+  list_pages(limit: int)
+  list_items(limit: int)
+  list_all(limit: int) -> list[Speed]
   observe(version: str, wait_ms: int) -> SpeedObservation
   observe_pages(version: str, wait_ms: int)
 class SpeedsDispatcher

@@ -364,6 +364,22 @@ func (ChatHistoryOutcome) UnmarshalJSON(data []byte) error
 func ChatHistoryOutcomeValues() []ChatHistoryOutcome
 func (ChatHistoryOutcome) IsKnown() bool
 func (ChatHistoryOutcome) Known() bool
+type TimingOutcome uint32
+const TimingOutcomeAvailable
+const TimingOutcomeUnknown
+const TimingOutcomeInvalid
+const TimingOutcomeForbidden
+const TimingOutcomeUnavailable
+func (TimingOutcome) String() string
+func (TimingOutcome) WireName() (string, bool)
+func ParseTimingOutcome(word string) (TimingOutcome, bool)
+func (TimingOutcome) MarshalText() ([]byte, error)
+func (TimingOutcome) UnmarshalText(text []byte) error
+func (TimingOutcome) MarshalJSON() ([]byte, error)
+func (TimingOutcome) UnmarshalJSON(data []byte) error
+func TimingOutcomeValues() []TimingOutcome
+func (TimingOutcome) IsKnown() bool
+func (TimingOutcome) Known() bool
 type PreloadOutcome uint32
 const PreloadOutcomeEvaluated
 const PreloadOutcomeLoaded
@@ -592,6 +608,13 @@ func (AuditOutcome) UnmarshalJSON(data []byte) error
 func AuditOutcomeValues() []AuditOutcome
 func (AuditOutcome) IsKnown() bool
 func (AuditOutcome) Known() bool
+type CostBasis string
+const CostBasisReported
+const CostBasisListed
+const CostBasisSubscription
+func CostBasisValues() []CostBasis
+func (CostBasis) IsKnown() bool
+func (CostBasis) Known() bool
 type ProgramBudgetReadOutcome uint32
 const ProgramBudgetReadOutcomePage
 const ProgramBudgetReadOutcomeInvalid
@@ -1055,6 +1078,11 @@ type ChatHistoryRead struct
   Outcome ChatHistoryOutcome
   Window *oaImported2
   Refusal *oaImported1
+type Timing struct
+  LoadMs *int64
+type TimingRead struct
+  Outcome TimingOutcome
+  Timing *Timing
 type PreloadReply struct
   Outcome PreloadOutcome
   Reason string
@@ -1304,6 +1332,10 @@ type RequestEntry struct
   UnavailableHosts []string
   Selection string
   Placement *ServedPlace
+  Cost *Cost
+  CostBasis *CostBasis
+  ServedBy *ServedBy
+  HostReason string
 type RequestPage struct
   Outcome AuditOutcome
   Entries []RequestEntry
@@ -1447,6 +1479,22 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
+type RequestStream struct
+  Service string
+  Method string
+var ErrRequestNotStreamed
+func ReadRequestStream(request io.Reader) (*RequestStream, error)
+func ServeRequestStream(ctx context.Context, s *RequestStream, services ...ServedService) ([]byte, error)
 type Chat interface
   Start(request Request) (Admission, error)
   Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (DeltaPage, error)
@@ -1545,6 +1593,8 @@ func (ChatV4Dispatcher) DescribeServiceDefinitionHash() string
 func (ChatV4Dispatcher) WriteFrame(frame []byte) error
 func (ChatV4Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 func (ChatV4Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func (ChatV4Dispatcher) TakesRequestStream(service, method string) bool
+func (ChatV4Dispatcher) ExchangeRequestStream(ctx context.Context, s *RequestStream) ([]byte, error)
 type Preloader interface
   Preload(request Request) (PreloadReply, error)
 type PreloaderTransport interface
@@ -1583,6 +1633,8 @@ func (EmbedderDispatcher) DescribeServiceDefinitionHash() string
 func (EmbedderDispatcher) WriteFrame(frame []byte) error
 func (EmbedderDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 func (EmbedderDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+func (EmbedderDispatcher) TakesRequestStream(service, method string) bool
+func (EmbedderDispatcher) ExchangeRequestStream(ctx context.Context, s *RequestStream) ([]byte, error)
 type Transcription interface
   Start(request TranscriptionRequest) (Admission, error)
   StartByPolicy(selectionPolicy string, request TranscriptionRequest) (Admission, error)
@@ -1664,6 +1716,7 @@ type Image interface
   Start(request ImageRequest) (Admission, error)
   Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (DeltaPage, error)
   Cancel(operation string) (Cancellation, error)
+  GetTiming(operation string) (TimingRead, error)
 type ImageTransport interface
   FrameExchanger
 type ImageClient struct
@@ -1676,6 +1729,7 @@ func (ImageDispatcher) RemoteMethodProfile(contract, method string) (string, boo
 func (ImageClient) Start(request ImageRequest) (result Admission, err error)
 func (ImageClient) Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (result DeltaPage, err error)
 func (ImageClient) Cancel(operation string) (result Cancellation, err error)
+func (ImageClient) GetTiming(operation string) (result TimingRead, err error)
 func (ImageDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ImageDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ImageDispatcher) ServiceContract() string
@@ -1688,6 +1742,7 @@ type ImageV2 interface
   Start(request ImageRequestV2) (AdmissionV2, error)
   Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (DeltaPage, error)
   Cancel(operation string) (Cancellation, error)
+  GetTiming(operation string) (TimingRead, error)
 type ImageV2Transport interface
   FrameExchanger
 type ImageV2Client struct
@@ -1701,6 +1756,7 @@ func (ImageV2Client) StartWithGuarantees(request ImageRequestV2, guarantees []Re
 func (ImageV2Client) Start(request ImageRequestV2) (result AdmissionV2, err error)
 func (ImageV2Client) Observe(operation string, cursor, maxDeltas, maxBytes, waitMs int64) (result DeltaPage, err error)
 func (ImageV2Client) Cancel(operation string) (result Cancellation, err error)
+func (ImageV2Client) GetTiming(operation string) (result TimingRead, err error)
 func (ImageV2Dispatcher) DescribeService() (contract string, ready bool, why string)
 func (ImageV2Dispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ImageV2Dispatcher) ServiceContract() string
@@ -1991,6 +2047,14 @@ func DecodeChatHistoryReadAt(in []byte, depth, limit int) (*ChatHistoryRead, int
 func EncodeChatHistoryReadAt(v *ChatHistoryRead, depth int) []byte
 func EncodeChatHistoryRead(v *ChatHistoryRead) []byte
 func DecodeChatHistoryRead(in []byte) (*ChatHistoryRead, error)
+func DecodeTimingAt(in []byte, depth, limit int) (*Timing, int, error)
+func EncodeTimingAt(v *Timing, depth int) []byte
+func EncodeTiming(v *Timing) []byte
+func DecodeTiming(in []byte) (*Timing, error)
+func DecodeTimingReadAt(in []byte, depth, limit int) (*TimingRead, int, error)
+func EncodeTimingReadAt(v *TimingRead, depth int) []byte
+func EncodeTimingRead(v *TimingRead) []byte
+func DecodeTimingRead(in []byte) (*TimingRead, error)
 func DecodePreloadReplyAt(in []byte, depth, limit int) (*PreloadReply, int, error)
 func EncodePreloadReplyAt(v *PreloadReply, depth int) []byte
 func EncodePreloadReply(v *PreloadReply) []byte

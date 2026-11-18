@@ -13,10 +13,8 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"github.com/openabstractions/abstraction-model/go/releasefiles"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
-	storageclient "github.com/openabstractions/abstraction-storage/go/client"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -46,10 +44,11 @@ func (s hashedHubSource) page() content.SourcePage {
 func (s hashedHubSource) Snapshot(string, int64) (content.SourcePage, error) { return s.page(), nil }
 func (s hashedHubSource) Verify(string) (content.SourcePage, error)          { return s.page(), nil }
 
-// serveInventory runs the storage service's composed inventory@1 over source
-// on a private endpoint, with read deciding each record's digest, and
-// returns the client Setup resolves.
-func serveInventory(t *testing.T, source storageservice.InventorySourceReader, read storageservice.Policy) *storageclient.Inventory {
+// serveInventory runs the storage service's composed inventory@1 and
+// operator@1 over source on a private endpoint, with read deciding each
+// inventory@1 record's digest, and returns the inventory@1 client and the
+// operator@1 client Setup resolves.
+func serveInventory(t *testing.T, source storageservice.InventorySourceReader, read storageservice.Policy) (stepInventoryAt, stepInventoryAt) {
 	t.Helper()
 	if runtime.GOOS == "darwin" {
 		t.Skip("current Program proof limitation")
@@ -65,6 +64,9 @@ func serveInventory(t *testing.T, source storageservice.InventorySourceReader, r
 		return []storageservice.DesignatedSource{{Program: "inventoryd", Stores: []string{"huggingface"}, Reader: source}}
 	}
 	if err := host.EnableInventory(gate, sources); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.EnableOperator(gate); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -83,12 +85,12 @@ func serveInventory(t *testing.T, source storageservice.InventorySourceReader, r
 			t.Error("the storage service did not drain")
 		}
 	})
-	return storageclient.NewInventoryWithTransport(listen.FrameClient{Endpoint: endpoint})
+	transport := listen.FrameClient{Endpoint: endpoint}.WithDefaults(30*time.Second, 1<<20)
+	return func(ctx context.Context) stepInventory { return content.NewInventoryClient(transport).WithContext(ctx) },
+		func(ctx context.Context) stepInventory { return content.NewStorageOperatorClient(transport).WithContext(ctx) }
 }
 
-// readDigests is the read decision installation leaves the Panel with:
-// content.read on exactly these digests (serve's
-// TestInstallationLetsOperatorsReadExactlyTheCatalogDigests).
+// readDigests is a content.read decision on exactly these digests.
 func readDigests(digests []string) storageservice.Policy {
 	return func(_ context.Context, _ *identity.Peer, digest string) error {
 		if slices.Contains(digests, digest) {
@@ -98,42 +100,28 @@ func readDigests(digests []string) storageservice.Policy {
 	}
 }
 
-// Setup finds the owner's hashed plain-file copy of the coding model through
-// the storage inventory's own read filter. The inventory hides a record that
-// carries a digest from a reader without content.read on it; with the
-// catalog digests installation grants, Find answers the record and Setup
-// adopts it before it asks the person. With no such rule (preview-1031l) the
-// record is hidden from Find and List alike and Setup downloads.
-func TestSetupFindsAHashedHubCopyThroughTheReadFilter(t *testing.T) {
+// Setup finds the owner's hashed plain-file copy of the coding model
+// through operator@1, which filters no record by digest, while the Panel
+// holds content.read on no digest. inventory@1 hides the same record from a
+// reader without content.read on it.
+func TestSetupFindsAHashedHubCopyThroughTheOperator(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	plan := setup.CodingModelPlan()
 	pin := plan.Assets[0].Download
-	if !slices.Contains(releasefiles.ModelDigests(), pin.SHA256) {
-		t.Fatalf("the plan's pin %s is not among the catalog digests", pin.SHA256)
-	}
 	root := filepath.Join(privatetest.Dir(t), "hub")
 	folder := "models--" + strings.ReplaceAll(plan.Repository, "/", "--")
 	source := hashedHubSource{root: root, repository: plan.Repository, digest: "sha256:" + pin.SHA256, size: pin.Bytes,
 		locator: folder + "/snapshots/" + plan.Revision + "/" + plan.Assets[0].Path}
-	trusted := ""
-	stepTrustFile = func(path string) error { trusted = path; return nil }
-	t.Cleanup(func() { stepTrustFile = defaultTrustFile })
 
-	var catalog []string
-	for _, d := range releasefiles.ModelDigests() {
-		catalog = append(catalog, "sha256:"+d)
-	}
-	lookup, err := stepFindPinned(ctx, plan, serveInventory(t, source, readDigests(catalog)))
+	inventory, operator := serveInventory(t, source, readDigests(nil))
+	lookup, err := stepFindPinned(ctx, plan, operator)
 	if err != nil || lookup.Local == nil || *lookup.Local != (setup.StepLocal{Store: "huggingface", Object: "hf-qwen3.6-coding"}) {
-		t.Fatalf("lookup through the read filter = %+v, %v", lookup, err)
-	}
-	if want := filepath.Join(root, folder, "snapshots", plan.Revision, plan.Assets[0].Path); trusted != want {
-		t.Fatalf("checked %q, want %q", trusted, want)
+		t.Fatalf("lookup through operator@1 = %+v, %v", lookup, err)
 	}
 
-	hidden, err := stepFindPinned(ctx, plan, serveInventory(t, source, readDigests(nil)))
+	hidden, err := stepFindPinned(ctx, plan, inventory)
 	if err != nil || hidden.Local != nil || hidden.Hashing {
-		t.Fatalf("without the catalog rule the copy should be hidden: %+v, %v", hidden, err)
+		t.Fatalf("inventory@1 without content.read should hide the copy: %+v, %v", hidden, err)
 	}
 }

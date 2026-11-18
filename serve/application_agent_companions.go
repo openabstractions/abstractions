@@ -7,24 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"reflect"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 )
-
-// The producer owns the opaque declaration codec, recipe and native readback.
-// Applications retains exactly those bytes in its existing Keep/intent CAS.
-type agentCompanionProducer interface {
-	Read(context.Context, string, string) ([]byte, error)
-	Successor(context.Context, []byte, string, string) ([]byte, error)
-	Rebind(context.Context, []byte, string, string) ([]byte, error)
-	Validate([]byte) error
-	Observe(context.Context, []byte) (cacheproducer.CopyReading, error)
-}
 
 func committedAgentUpdateCurrent(d *applicationDirectory, legacy map[string]wire.ApplicationDescriptor, marks map[string]selfMark, u *applicationAgentUpdate) bool {
 	for _, c := range u.Members {
@@ -37,35 +27,16 @@ func committedAgentUpdateCurrent(d *applicationDirectory, legacy map[string]wire
 	return true
 }
 
-// Only the producer's actual matching registry/cache readback advances the
-// terminal helper Commit to Ready. A member the batch no longer serves keeps
-// its declaration as recorded and is not read back. Calls and acknowledgements supply no proof.
+// Ready follows the helper's Commit. A companion declaration an earlier
+// release recorded is kept as recorded and no longer read back: the member is
+// Ready on its helper alone, with one log line.
 func (d *applicationDirectory) readyAgentUpdate(ctx context.Context, s rights.Subject, u *applicationAgentUpdate, result applications.AgentUpdateResult) applications.AgentUpdateResult {
 	goals := make([]json.RawMessage, len(u.Members))
 	for i, c := range u.Members {
-		goal := c.CompanionsAfter
-		if agentUpdateUnserved(c.Application) {
-			goals[i] = bytes.Clone(goal)
-			continue
+		goals[i] = bytes.Clone(c.CompanionsAfter)
+		if len(c.CompanionsAfter) > 0 && !agentUpdateUnserved(c.Application) {
+			slog.Info("agent update: the recorded companion declaration is ignored", "update", u.ID, "application", c.Application)
 		}
-		if len(goal) == 0 {
-			var err error
-			goal, err = d.readAgentCompanions(ctx, c.Old.Program, c.Staged.Key)
-			if err != nil {
-				return result
-			}
-		}
-		if !companionDeclarationBounded(goal) || d.companionProducer().Validate(goal) != nil {
-			return result
-		}
-		reading, err := d.companionProducer().Observe(ctx, goal)
-		if err != nil || reading.State != cacheproducer.CopyCurrent {
-			if u.ReadyAt > 0 {
-				return agentUpdateResult(applications.OutcomeUnavailable, "state")
-			}
-			return result
-		}
-		goals[i] = bytes.Clone(goal)
 	}
 	if !d.lock(ctx) {
 		return agentUpdateResult(applications.OutcomeUnavailable, "state")
@@ -131,45 +102,12 @@ func (d *applicationDirectory) readyAgentUpdate(ctx context.Context, s rights.Su
 	return result
 }
 
-type nativeAgentCompanionProducer struct{}
-
-var _ agentCompanionBackups = nativeAgentCompanionProducer{}
-
-func (nativeAgentCompanionProducer) CaptureBackup(ctx context.Context, raw []byte, parent string, authorize func() error) ([]byte, error) {
-	return cacheproducer.CaptureCompanionBackup(ctx, raw, parent, authorize)
-}
-func (nativeAgentCompanionProducer) ValidateBackup(raw []byte) error {
-	return cacheproducer.ValidateCompanionBackup(raw)
-}
-func (nativeAgentCompanionProducer) RestoreBackup(ctx context.Context, prior, current, goal []byte, authorize func() error) error {
-	return cacheproducer.RestoreCompanionBackup(ctx, prior, current, goal, authorize)
-}
-
-func (nativeAgentCompanionProducer) Read(ctx context.Context, program, key string) ([]byte, error) {
-	return cacheproducer.ReadCompanionDeclaration(ctx, program, key)
-}
-func (nativeAgentCompanionProducer) Successor(ctx context.Context, raw []byte, program, key string) ([]byte, error) {
-	return cacheproducer.SuccessorCompanionDeclaration(ctx, raw, program, key)
-}
-func (nativeAgentCompanionProducer) Rebind(ctx context.Context, raw []byte, program, key string) ([]byte, error) {
-	return cacheproducer.RebindCompanionDeclaration(ctx, raw, program, key)
-}
-func (nativeAgentCompanionProducer) Validate(raw []byte) error {
-	return cacheproducer.ValidateCompanionDeclaration(raw)
-}
-func (nativeAgentCompanionProducer) Observe(ctx context.Context, raw []byte) (cacheproducer.CopyReading, error) {
-	return cacheproducer.ObserveCompanionDeclaration(ctx, raw)
-}
-
-func (d *applicationDirectory) companionProducer() agentCompanionProducer {
-	if d.agentCompanionProducer != nil {
-		return d.agentCompanionProducer
-	}
-	return nativeAgentCompanionProducer{}
-}
+// companionDeclarationMaxBytes bounds a companion declaration an earlier
+// release recorded in a mark.
+const companionDeclarationMaxBytes = 256 << 10
 
 func companionDeclarationBounded(raw []byte) bool {
-	return len(raw) > 0 && len(raw) <= cacheproducer.CompanionDeclarationMaxBytes && json.Valid(raw)
+	return len(raw) > 0 && len(raw) <= companionDeclarationMaxBytes && json.Valid(raw)
 }
 func companionDeclarationDigest(raw []byte) string {
 	if len(raw) == 0 {
@@ -177,34 +115,4 @@ func companionDeclarationDigest(raw []byte) string {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
-}
-func (d *applicationDirectory) readAgentCompanions(ctx context.Context, program, key string) (json.RawMessage, error) {
-	raw, err := d.companionProducer().Read(ctx, program, key)
-	if err != nil {
-		return nil, err
-	}
-	if !companionDeclarationBounded(raw) {
-		return nil, errors.New("agent companion declaration unavailable")
-	}
-	if err := d.companionProducer().Validate(raw); err != nil {
-		return nil, err
-	}
-	return bytes.Clone(raw), nil
-}
-
-func (d *applicationDirectory) successorAgentCompanions(ctx context.Context, raw []byte, program, key string) (json.RawMessage, error) {
-	if !companionDeclarationBounded(raw) {
-		return nil, errors.New("agent prior companion declaration unavailable")
-	}
-	next, err := d.companionProducer().Successor(ctx, raw, program, key)
-	if err != nil {
-		return nil, err
-	}
-	if !companionDeclarationBounded(next) {
-		return nil, errors.New("agent successor companion declaration unavailable")
-	}
-	if err := d.companionProducer().Validate(next); err != nil {
-		return nil, err
-	}
-	return bytes.Clone(next), nil
 }

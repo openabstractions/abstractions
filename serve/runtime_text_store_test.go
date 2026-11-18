@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	storageapi "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"io"
 	"os"
 	"path/filepath"
@@ -533,7 +534,7 @@ func TestStoredTextThroughTheRuntimeStart(t *testing.T) {
 	// Stored text is sealed with a key the platform credential store
 	// keeps; a machine without one stores no chat text and its chats stay
 	// inline.
-	if r := keys.holder.WrapKey(credwire.Subject{Account: store.owner, Program: selfProgram(t)}, textWrapScope, make([]byte, 32), nil); r.Outcome == credwire.WrapKeyOutcomeUnavailable {
+	if r := keys.holder.WrapKey(credwire.Subject{Account: store.owner, Program: testProgram(t)}, textWrapScope, make([]byte, 32), nil); r.Outcome == credwire.WrapKeyOutcomeUnavailable {
 		t.Skip("not run: this machine has no platform credential store to seal stored text")
 	}
 	endpoint, err := runtimeContentEndpoint(options)
@@ -544,7 +545,7 @@ func TestStoredTextThroughTheRuntimeStart(t *testing.T) {
 	if stored, err := storageclient.NewWriter(endpoint).Write(ctx, requestID(t), digest, bytes.NewReader(text), int64(len(text))); err != nil || stored.Digest != digest {
 		t.Fatalf("upload: %+v %v", stored, err)
 	}
-	r, outcome := store.open(ctx, inference.Subject{Account: store.owner, Program: selfProgram(t)}, digest)
+	r, outcome := store.open(ctx, inference.Subject{Account: store.owner, Program: testProgram(t)}, digest)
 	if outcome != inference.ContentResolved {
 		t.Fatalf("own read: %v", outcome)
 	}
@@ -563,15 +564,6 @@ func TestStoredTextThroughTheRuntimeStart(t *testing.T) {
 			t.Fatalf("%s holds plaintext", f)
 		}
 	}
-}
-
-func selfProgram(t *testing.T) string {
-	t.Helper()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return program
 }
 
 // textDisk is a disk of capacity bytes holding only the text store's
@@ -715,7 +707,7 @@ func TestStoredTextReadByTheRelayedModelHost(t *testing.T) {
 	content.relayed.Store(&relayed)
 	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)})
 
-	if opened, err := reader.Open(ctx, digest); err != nil || opened.Outcome.String() == "opened" {
+	if opened, err := storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Open(digest); err != nil || opened.Outcome.String() == "opened" {
 		t.Fatalf("no relayed request: %+v %v", opened, err)
 	}
 	relayedNow.Store(true)
@@ -723,7 +715,7 @@ func TestStoredTextReadByTheRelayedModelHost(t *testing.T) {
 	if _, err := reader.ReadVerified(ctx, digest, &got); err != nil || !bytes.Equal(got.Bytes(), text) {
 		t.Fatalf("relayed read: %d bytes, %v", got.Len(), err)
 	}
-	opened, err := reader.Open(ctx, digest)
+	opened, err := storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Open(digest)
 	if err != nil || opened.Outcome.String() != "opened" {
 		t.Fatalf("open: %+v %v", opened, err)
 	}
@@ -732,11 +724,11 @@ func TestStoredTextReadByTheRelayedModelHost(t *testing.T) {
 	if n := content.text.makeRoom(textProgram{}, 1<<30); n != 0 {
 		t.Fatalf("freed %d bytes of text being read", n)
 	}
-	if _, err := reader.Close(ctx, *opened.Resource); err != nil {
+	if _, err := storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Close(opened.Resource.Handle); err != nil {
 		t.Fatal(err)
 	}
 	relayedNow.Store(false)
-	if opened, err := reader.Open(ctx, digest); err != nil || opened.Outcome.String() == "opened" {
+	if opened, err := storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Open(digest); err != nil || opened.Outcome.String() == "opened" {
 		t.Fatalf("after the request ended: %+v %v", opened, err)
 	}
 }
@@ -907,7 +899,7 @@ func TestStoredTextKeepsListsUntilTheirRequestStarts(t *testing.T) {
 	// program is told is present by Missing is held again.
 	content.text.hold(subject, sent)()
 	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)})
-	if got, err := reader.Missing(ctx, sent); err != nil || len(got.Missing) != 0 {
+	if got, err := storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Missing(sent); err != nil || len(got.Missing) != 0 {
 		t.Fatalf("Missing: %+v %v", got, err)
 	}
 	if text, digest := textOf(299, size); true {
@@ -971,7 +963,7 @@ func TestStoredTextMissingAnswersOwnText(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: content.endpoint, Server: fixtureServer(content.endpoint)})
-	got, err := reader.Missing(ctx, []string{digest})
+	got, err := storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Missing([]string{digest})
 	if err != nil {
 		t.Fatal(err)
 	}

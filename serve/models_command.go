@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"text/tabwriter"
@@ -11,7 +12,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	lend "github.com/openabstractions/abstraction-storage/go/abstraction/storage/lend"
 )
 
@@ -49,11 +50,10 @@ Commands:
   models unlend <entry> take one lend back: the link and the directories the
                        lend created go, the source file stays
   models lends         the ledger: every lend in force, oldest first
-  models host <store>/<id> --engine PATH [--as NAME] [--embeddings] [--content DIGEST]
-                       declare that object as hosted: the model host serves it
-                       as a model of its own, loaded once, under a lease
-  models host --engine PATH
-                       declare the hosted models again with that engine
+  models host <store>/<id> [--as NAME] [--engine-id ID] [--engine-arg ARG] [--content DIGEST]
+                       host that object in the installed engine package that
+                       reads its format: the package serves it as a model of
+                       its own, loaded once, under a lease
   models host --video-model SET (--video-engine PATH | --get [--credential NAME])
                        set the model host's sd-server video; with an object,
                        both in one command
@@ -68,13 +68,8 @@ Commands:
                        restore and measure ("modelpack --help")
 
 models host:
-  --engine PATH        absolute path of the llama-server that
-                       "modelhostd engine install --archive ZIP" staged from
-                       the pinned llama.cpp release's archive. Nothing is
-                       bundled and nothing is downloaded. The model host
-                       proves the folder against its pin before the
-                       declaration is written, and refuses any other engine
-                       engine:none
+  --engine-id ID       the engine of the installed package that hosts the
+                       model, when several packages read its format
   --as NAME            the name callers ask for; the store's own name for the
                        content by default, so the router's family and the
                        inventory's held_in name the same model. A store name
@@ -85,22 +80,22 @@ models host:
   --embeddings         start the engine with embeddings and publish
                        abstraction.inference/embed@1 beside chat@1
   --idle DURATION      unload a model nothing has asked for
-  --engine-arg ARG     one extra llama-server argument; repeatable. The model
-                       host passes only its reviewed list and engine check
-                       refuses any other option by name before declaring
+  --engine-arg ARG     one engine word, passed to the package's engine;
+                       repeatable. The words replace the ones given before;
+                       the package's own words stay. The package refuses a
+                       word its engine does not take
   --state DIR          the model host's state folder, where engine install
                        recorded the engine; passed to engine check and to the
                        declared provider. The provider's default otherwise
   --program PATH       the model host provider; beside this command by default
-  --video-model SET    a video model set the provider serves for profile video
-                       (fastwan2.2-ti2v-5b, ltx-2.5)
-  --video-kind sdcpp   the engine the video runs on, sd-server
-  --video-engine PATH  sdcpp: the sd-server that "modelhostd engine install
-                       --kind sdcpp" staged
-  --get                sdcpp: get the pinned sd-server and every file of the
-                       --video-model set through download jobs by SHA-256,
-                       stage and place them, then declare; in place of
-                       --video-engine
+  --video-model SET    a video model the video package offers, by its model
+                       name, that the provider serves for profile video
+  --video-kind WORD    the provider's word for the engine the video runs on,
+                       passed to it unread; the line's earlier word by default
+  --video-engine PATH  the video engine the provider's engine install staged
+  --get                download every file of the installed engine package's
+                       --video-model offer through download jobs by SHA-256;
+                       the package serves it
   --credential NAME    with --get: a registered Hugging Face credential for
                        a gated publisher's files
   --card N             the card the engines load into; 0 by default
@@ -131,6 +126,13 @@ A column the host does not report reads -. IDLE is the time since a request
 last used the model; UNTIL is when the host unloads it, and reads - for a
 model kept loaded with no time limit.
 
+models unload MODEL:
+  --host HOST    the host that holds the model; without it, the one host
+                 "models ps" lists it on
+
+The host waits for running calls, saves each conversation and stops the
+model. The next request loads it again.
+
 models lend:
   --to ENGINE    the registered engine to lend to, such as lmstudio
   --copy         make a copy where no link can be placed; it is counted and
@@ -159,28 +161,30 @@ waiting (pending: confirm it in the OpenAbstractions popup).
 `
 
 func modelsCommand(args []string, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, modelsUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "models: a command is required", "openabstractions models --help")
+		return oasetup.CommandMistake(diagnostics, "models: a command is required", "openabstractions models --help")
 	}
 	command := "models " + args[0]
 	switch args[0] {
 	case "pack":
-		return commandMistake(diagnostics, "models pack is provided by the standalone modelpack tool", "modelpack --help")
+		return oasetup.CommandMistake(diagnostics, "models pack is provided by the standalone modelpack tool", "modelpack --help")
 	case "host", "unhost", "hosts":
 		return modelsHostCommand(command, args[1:], output, diagnostics)
 	case "ps":
 		return modelsPsCommand(command, args[1:], output, diagnostics)
+	case "unload":
+		return modelsUnloadCommand(command, args[1:], output, diagnostics)
 	case "offers":
 		return modelsOffersCommand(command, args[1:], output, diagnostics)
 	case "lend", "unlend", "lends":
 	default:
-		return commandMistake(diagnostics, fmt.Sprintf("models: no command called %q", args[0]), "openabstractions models --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("models: no command called %q", args[0]), "openabstractions models --help")
 	}
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, modelsUsage)
 		return err
 	}
@@ -240,7 +244,9 @@ func modelsCommand(args []string, output, diagnostics io.Writer) error {
 	call, done = w.call()
 	lending := lend.NewLendingClient(binding.Transport().WithDefaults(5*time.Minute, listen.DefaultMaxFrame).WithContext(call))
 	defer done()
-	failed := func(err error) error { return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)} }
+	failed := func(err error) error {
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+	}
 
 	switch command {
 	case "models lend":
@@ -313,7 +319,7 @@ type residentOutput struct {
 var modelsNow = time.Now
 
 func modelsOffersCommand(command string, args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, modelsUsage)
 		return err
 	}
@@ -346,25 +352,25 @@ func modelsOffersCommand(command string, args []string, output, diagnostics io.W
 		return notResolved(command, source, err)
 	}
 	call, done = w.call()
-	snapshot, err := routes.OfferContext(call, routerclient.OfferRequest{Profile: *profile, Placement: routerwire.PlacementAny})
+	snapshot, err := routes.WithContext(call).Offer(routerclient.OfferRequest{Profile: *profile, Placement: routerwire.PlacementAny})
 	done()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	switch snapshot.Outcome {
 	case routerwire.OfferOutcomeOffered:
 		return writeJSON(output, snapshot)
 	case routerwire.OfferOutcomeForbidden, routerwire.OfferOutcomeNotPermitted:
-		return &exitError{exitRefusedCall, fmt.Errorf("%s: %s", command, snapshot.Outcome)}
+		return &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: %s", command, snapshot.Outcome)}
 	default:
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %s", command, snapshot.Outcome)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %s", command, snapshot.Outcome)}
 	}
 }
 
 // modelsPsCommand prints the models each host holds loaded now, from the
 // router's Hosts (router.thrift HostState.resident and residents).
 func modelsPsCommand(command string, args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, modelsUsage)
 		return err
 	}
@@ -396,13 +402,13 @@ func modelsPsCommand(command string, args []string, output, diagnostics io.Write
 	routes, err := machine.ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
 	done()
 	if err != nil {
-		return notResolvedEndpoint(command, endpoint, source, err)
+		return notResolvedEndpoint(command, endpoint, options.runtimeProgram, source, err)
 	}
 	call, done = w.call()
-	snapshot, err := routes.HostsContext(call, *fresh)
+	snapshot, err := routes.WithContext(call).Hosts(*fresh)
 	done()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	residents := projectResidents(snapshot.Hosts)
 	if options.asJSON {

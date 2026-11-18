@@ -1,6 +1,7 @@
 package product
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 
@@ -9,12 +10,13 @@ import (
 )
 
 // EngineDeclaration is the declaration an engine package with its own
-// provider program registers, written from its catalog manifest: the
+// provider program registers, written from its catalog manifest and its installed offers: the
 // program its installer places in tools, the manifest's argument words, its
 // served contracts, and every offer as <modality>:<model>. A device build
 // leases card:0. A package with no provider program or no catalog manifest
-// has none.
-func EngineDeclaration(id, tools string) (fwire.Declaration, bool) {
+// has none. The models are the installed package's own offers, else the
+// catalogue's copy while it is not installed yet.
+func EngineDeclaration(ctx context.Context, id, tools string) (fwire.Declaration, bool) {
 	installer, ok := engineInstallers[id]
 	manifest, found := CatalogEnginePackage(id)
 	if !ok || installer.Program == "" || !found {
@@ -34,7 +36,7 @@ func EngineDeclaration(id, tools string) (fwire.Declaration, bool) {
 			break
 		}
 	}
-	for _, offer := range CatalogEngineOffers(id) {
+	for _, offer := range SetupOffers(ctx, id) {
 		for _, modality := range offer.Modalities {
 			models = append(models, string(modality)+":"+offer.Model)
 			if !profiles[string(modality)] {

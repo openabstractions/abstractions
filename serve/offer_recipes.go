@@ -3,13 +3,10 @@ package main
 import (
 	"context"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
-	"path/filepath"
-	"runtime"
 	"slices"
-	"sort"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	"github.com/openabstractions/abstraction-identity/fileid"
+	reviewed "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	router "github.com/openabstractions/abstraction-router/go"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
@@ -26,9 +23,14 @@ func offerRecipe(offer registration.ModelOffer, modality string) registration.Mo
 }
 
 // packageSets are the model sets of the engine package whose engines.tsv id
-// is id. Tests replace it.
+// is id: the installed package's own, else the engine catalogue's copy for
+// a host whose installed offers file is not proven, so a model it already
+// declares keeps its files. Tests replace it.
 var packageSets = func(id string) []registration.ModelOffer {
-	return product.EngineSets(context.Background(), id)
+	if offers := product.EngineOffers(context.Background(), id); len(offers) != 0 {
+		return product.EngineSets(context.Background(), id)
+	}
+	return product.CatalogEngineSets(id)
 }
 
 // packageEngineIDs are the engine IDs the catalogued manifest of package id
@@ -67,61 +69,43 @@ var enginePackagePrograms = func() map[string]string {
 	return programs
 }
 
-// offerPackage is the engine package whose installed provider program the
-// declaration names: the file in the installation's tools folder, by file
-// identity with links refused, under a name the program ships. Only that
-// package's offers become recipes for the declaration.
-func (p *runtimeProviders) offerPackage(ctx context.Context, file providerFile) (string, bool) {
-	return p.offerPackageAt(ctx, file, currentImageName, shippedProviderImages)
-}
-
-func (p *runtimeProviders) offerPackageAt(ctx context.Context, file providerFile, current func() (string, error), embedded string) (string, bool) {
+// offerPackage is the catalogued engine package whose offers become
+// recipes for the declaration: the declaration's program is the program of
+// an installed package root with product standing under the declaration's
+// name, and that package's manifest lists an engine ID the catalogued
+// package provides. Only that package's offers become recipes for the
+// declaration.
+func (p *runtimeProviders) offerPackage(_ context.Context, file providerFile) (string, bool) {
 	if p.installation == "" {
 		return "", false
 	}
-	programs := enginePackagePrograms()
-	ids := make([]string, 0, len(programs))
-	for id := range programs {
-		ids = append(ids, id)
+	pkg, ok := p.installedPackageOf(file.Declaration.Program)
+	if !ok || !p.packageStanding(pkg.Declaration.Program, file.Declaration.Name) {
+		return "", false
 	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		if p.installedPackageProgram(ctx, file, programs[id], current, embedded) {
+	for _, engineID := range packageRootEngineIDs(pkg.PackageRoot) {
+		if id, ok := catalogPackageForEngine(engineID); ok {
 			return id, true
 		}
 	}
 	return "", false
 }
 
-// installedPackageProgram reports that the declaration's program is the
-// file name program in the installation's tools folder.
-func (p *runtimeProviders) installedPackageProgram(ctx context.Context, file providerFile, program string, current func() (string, error), embedded string) bool {
-	if !product.ShipsProvider(file.Declaration.Program, file.Declaration.Name) {
-		return false
-	}
-	strict := fileid.Options{Links: fileid.RefuseLinks}
-	expected := filepath.Join(filepath.Dir(p.installation), program)
-	installed, err := fileid.Open(ctx, fileid.Self, expected, strict)
+// packageRootEngineIDs are the engine IDs an installed package root's
+// manifest lists. Tests replace it.
+var packageRootEngineIDs = func(root string) []string {
+	manifest, err := reviewed.ReadEnginePackage(root)
 	if err != nil {
-		return false
+		return nil
 	}
-	defer installed.Close()
-	declared, err := fileid.Open(ctx, fileid.Self, file.Declaration.Program, strict)
-	if err != nil {
-		return false
-	}
-	defer declared.Close()
-	info, err := declared.File().Stat()
-	if err != nil || !info.Mode().IsRegular() || !declared.FileID().Equal(installed.FileID()) {
-		return false
-	}
-	if runtime.GOOS != "windows" || p.shippedProgram(file) {
-		return true
-	}
-	if embedded == "" {
-		return false
-	}
-	return matchesEmbeddedShippedImage(ctx, file.Declaration.Program, declared.FileID().Key(), current, embedded)
+	return manifest.EngineIDs
+}
+
+// catalogPackageForEngine is the engines.tsv id of the catalogued package
+// that provides engineID on this platform. Tests replace it.
+var catalogPackageForEngine = func(engineID string) (string, bool) {
+	id, _, err := product.CatalogEngineForID(engineID)
+	return id, err == nil
 }
 
 // projectOfferRecipes gives a host the files of each model it declares that

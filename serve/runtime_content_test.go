@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	storageapi "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"os"
 	"path/filepath"
 	"testing"
@@ -187,19 +188,19 @@ func TestGeneratedOutputReadProvenanceSurvivesRestartAndRevocation(t *testing.T)
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() { _ = server.Serve(ctx) }()
 		reader := storageclient.NewWithTransport(listen.FrameClient{Endpoint: restarted.endpoint, Server: fixtureServer(restarted.endpoint)})
-		opened, err := reader.Open(ctx, digest)
-		if err != nil || opened.Outcome != storageclient.OpenOutcomeOpened {
+		opened, err := storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Open(digest)
+		if err != nil || opened.Outcome != storageapi.OpenOutcomeOpened {
 			t.Fatalf("IPC open=%+v %v", opened, err)
 		}
-		chunk, err := reader.Read(ctx, *opened.Resource, 0, int64(len(data)))
-		if err != nil || chunk.Outcome != storageclient.ReadOutcomeData || !bytes.Equal(chunk.Chunk.Data, data) {
+		chunk, err := storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Read(opened.Resource.Handle, 0, int64(len(data)))
+		if err != nil || chunk.Outcome != storageapi.ReadOutcomeData || !bytes.Equal(chunk.Chunk.Data, data) {
 			t.Fatalf("IPC read=%+v %v", chunk, err)
 		}
 		if err := rights.policy.Set(bound, contentReadAction, "output:image", false); err != nil {
 			t.Fatal(err)
 		}
-		chunk, err = reader.Read(ctx, *opened.Resource, 0, int64(len(data)))
-		if err != nil || chunk.Outcome != storageclient.ReadOutcomeForbidden {
+		chunk, err = storageapi.NewContentReaderClient(reader.Transport().WithContext(ctx)).Read(opened.Resource.Handle, 0, int64(len(data)))
+		if err != nil || chunk.Outcome != storageapi.ReadOutcomeForbidden {
 			t.Fatalf("IPC revoked read=%+v %v", chunk, err)
 		}
 		cancel()

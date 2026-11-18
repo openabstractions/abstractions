@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -16,8 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
@@ -62,10 +62,7 @@ type mediationReadinessFixture struct {
 
 func readinessTestProvider(t *testing.T, name string) providerFile {
 	t.Helper()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	return providerFile{Version: providerFileVersion, Generation: "readiness-fixture", Source: declarationSourceProduct,
 		Declaration: providerDeclaration{Name: name, Program: program, Endpoint: name + "-endpoint",
 			Transport: transportNative, Contracts: []string{inference.Contract}, Activation: wire.ActivationOnDemand.String(),
@@ -869,10 +866,7 @@ func TestMediationReadinessRequiresTheServingProcessAndReadyInference(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	m := &providerMediation{}
 	for _, otherProgram := range []bool{false, true} {
 		t.Run(fmt.Sprintf("other program=%t", otherProgram), func(t *testing.T) {

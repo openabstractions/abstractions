@@ -7,6 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/openabstractions/abstraction-identity/listen"
+	inference "github.com/openabstractions/abstraction-inference/go"
+	router "github.com/openabstractions/abstraction-router/go"
 )
 
 // programMissingReason is the reading of a local provider declaration whose
@@ -125,4 +129,24 @@ func (p *runtimeProviders) logProgramPresence(name, program string, missing bool
 	if p.programLogged.CompareAndSwap(name, true, false) && p.report != nil {
 		p.report(fmt.Errorf("provider %s: program %s is back; the router offers it again", name, program))
 	}
+}
+
+// programMissingHost is the router host of a declaration whose program is
+// missing: its declared models stay listed, not servable, with the reason
+// program:missing:<name>, so a request for one names what it waits for. The
+// host is never dialed. A declaration that lists its models only live has
+// nothing to list and gets no host.
+func (p *runtimeProviders) programMissingHost(s *providerSupervisor) *router.Host {
+	d := s.file.Declaration
+	if len(d.Models) == 0 || s.endpoint == "" {
+		return nil
+	}
+	h, err := router.NewNative(d.Name, s.endpoint, listen.ServerExpectation{Principal: p.principal, Program: d.Program}, d.Models, d.mediatedInferenceProfiles())
+	if err != nil {
+		return nil
+	}
+	h.BindingID, h.DeclaredBy = s.file.bindingID(), s.file.DeclaredBy
+	reason := inference.ProgramMissingPrefix + d.Name
+	h.Unavailable = func() string { return reason }
+	return h
 }

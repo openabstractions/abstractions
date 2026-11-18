@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 6/7] vulkan, llama : place lent weights in imported device
+ memory
+
+The Vulkan device enables VK_KHR_external_memory_win32 when it offers it,
+and the backend registry answers ggml_backend_vk_buffer_import_win32: a
+buffer over exportable device memory another process allocated, imported
+from its opaque NT handle. The buffer frees its import; the handle stays
+the caller's. Weights are only read by shaders, so the buffer needs no
+device address.
+
+When a loan carries device parts of its weights, each part is imported as
+a buffer of the device's default buffer type, and every tensor that lies
+wholly inside a part, at an offset the buffer type's alignment admits and
+with its allocation size inside the part, points at its offset there.
+Those tensors are not uploaded. Every other tensor, and every tensor of a
+part that does not import, loads from the mapping.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h |   3 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp     |  89 ++++++++++++++++++
+ src/llama-model-loader.cpp               |   6 ++
+ src/llama-model.cpp                      | 111 ++++++++++++++++++++---
+ src/llama-model.h                        |   4 +
+ 5 files changed, 199 insertions(+), 14 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 14e8139ba6ebbff5646de6032294d4a8086bcd27..6b632b07ab6118738cb8dab0efa149093f8ea677 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -761,6 +761,9 @@ struct vk_device_struct {
+     uint64_t suballocation_block_size;
+     uint64_t min_imported_host_pointer_alignment;
+     bool external_memory_host {};
++    // OA (adopters/llamacpp, KIT-MB8): the device imports exportable memory
++    // another process lent through an NT handle (VK_KHR_external_memory_win32).
++    bool external_memory_win32 {};
+     bool fp16;
+     bool bf16;
+     bool pipeline_robustness;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index c96af263a0267bc91353850a7ca93c0e361d5d66..764686f3ebccec3e2b3cb33e4cd02d7a4649a21f 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -5138,6 +5138,10 @@ vk_device ggml_vk_get_device(size_t idx) {
+                 device->memory_priority = true;
+             } else if (strcmp("VK_EXT_external_memory_host", properties.extensionName) == 0) {
+                 device->external_memory_host = true;
++#if defined(_WIN32)
++            } else if (strcmp("VK_KHR_external_memory_win32", properties.extensionName) == 0) {
++                device->external_memory_win32 = true;
++#endif
+ #if defined(VK_EXT_shader_64bit_indexing)
+             } else if (strcmp("VK_EXT_shader_64bit_indexing", properties.extensionName) == 0) {
+                 device->shader_64b_indexing = true;
+@@ -5368,6 +5372,10 @@ vk_device ggml_vk_get_device(size_t idx) {
+             device_extensions.push_back(VK_KHR_INTERNALLY_SYNCHRONIZED_QUEUES_EXTENSION_NAME);
+         }
+ 
++        if (device->external_memory_win32) {
++            device_extensions.push_back("VK_KHR_external_memory_win32");
++        }
++
+         VkPhysicalDevicePipelineRobustnessFeaturesEXT pl_robustness_features;
+         pl_robustness_features.pNext = nullptr;
+         pl_robustness_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT;
+@@ -18760,8 +18768,89 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
+     return devices[device];
+ }
+ 
++// OA (adopters/llamacpp, KIT-MB8): a buffer over exportable device memory
++// another process allocated, imported from an opaque NT handle of size
++// bytes. The handle stays the caller's; the buffer frees only its own
++// import. Weights in it are read by shaders and never written, so it needs
++// no device address. Answers NULL when the device cannot import it.
++static ggml_backend_buffer_t ggml_backend_vk_buffer_import_win32(ggml_backend_dev_t dev, void * handle, size_t size) {
++#if defined(_WIN32)
++    ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
++    vk_device device = ggml_vk_get_device(ctx->device);
++    if (!device->external_memory_win32 || handle == nullptr || size == 0 || size > device->max_buffer_size) {
++        return nullptr;
++    }
++    vk_buffer buf = std::make_shared<vk_buffer_struct>();
++    buf->device = device;
++    vk::ExternalMemoryBufferCreateInfo external_bci;
++    external_bci.handleTypes = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueWin32;
++    vk::BufferCreateInfo bci{
++        vk::BufferCreateFlags(), size,
++        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst,
++        vk::SharingMode::eExclusive, 0, nullptr,
++    };
++    bci.setPNext(&external_bci);
++    try {
++        buf->buffer = device->device.createBuffer(bci);
++    } catch (const vk::SystemError & e) {
++        GGML_LOG_WARN("ggml_vulkan: OA loan: no buffer for an imported allocation (%s)\n", e.what());
++        return nullptr;
++    }
++    const vk::MemoryRequirements req = device->device.getBufferMemoryRequirements(buf->buffer);
++    const vk::PhysicalDeviceMemoryProperties props = device->physical_device.getMemoryProperties();
++    uint32_t type = 32;
++    for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
++        if ((req.memoryTypeBits & (1u << i)) && (props.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
++            type = i;
++            break;
++        }
++    }
++    if (type == 32 || req.size > size) {
++        device->device.destroyBuffer(buf->buffer);
++        return nullptr;
++    }
++    VkMemoryDedicatedAllocateInfo dedicated = {};
++    dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
++    dedicated.buffer = (VkBuffer)buf->buffer;
++    // VkImportMemoryWin32HandleInfoKHR, spelled here so that no Windows
++    // header is needed: sType, pNext, handleType, handle, name.
++    struct {
++        VkStructureType sType;
++        const void * pNext;
++        VkExternalMemoryHandleTypeFlagBits handleType;
++        void * handle;
++        const wchar_t * name;
++    } import_info = { VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR, &dedicated,
++                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT, handle, nullptr };
++    try {
++        buf->device_memory = device->device.allocateMemory(vk::MemoryAllocateInfo(size, type, &import_info));
++        device->device.bindBufferMemory(buf->buffer, buf->device_memory, 0);
++    } catch (const vk::SystemError & e) {
++        GGML_LOG_WARN("ggml_vulkan: OA loan: the lent allocation was not imported (%s)\n", e.what());
++        if (buf->device_memory) {
++            device->device.freeMemory(buf->device_memory);
++        }
++        device->device.destroyBuffer(buf->buffer);
++        return nullptr;
++    }
++    buf->memory_property_flags = props.memoryTypes[type].propertyFlags;
++    buf->ptr = nullptr;
++    buf->size = size;
++    ggml_backend_vk_buffer_context * bufctx = new ggml_backend_vk_buffer_context(device, std::move(buf), device->name);
++    return ggml_backend_buffer_init(ggml_backend_vk_device_get_buffer_type(dev), ggml_backend_vk_buffer_interface, bufctx, size);
++#else
++    GGML_UNUSED(dev);
++    GGML_UNUSED(handle);
++    GGML_UNUSED(size);
++    return nullptr;
++#endif
++}
++
+ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     UNUSED(reg);
++    if (strcmp(name, "ggml_backend_vk_buffer_import_win32") == 0) {
++        return (void *)ggml_backend_vk_buffer_import_win32;
++    }
+ #if !defined(_WIN32)
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+         return (void *) ggml_backend_vk_comm_init;
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index fd3c424f9f46b960bb22e8c4e5263b433e201128..80cd3385a8e15ebcad2d99e7d3d6be291e99fcbc 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1926,6 +1926,12 @@ bool llama_model_loader::load_all_data(
+             continue;
+         }
+ 
++        if (oa_placed.count(cur)) {
++            // OA: the lent device memory holds this tensor's bytes already.
++            size_done += ggml_nbytes(cur);
++            continue;
++        }
++
+         if (progress_callback) {
+             if (!progress_callback((float) size_done / size_data, progress_callback_user_data)) {
+                 return false;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index e4cf913ea4ecc79220cae5cd04a1d89ef895171d..020fbce51eca50385412e12e5cb1d4f2d4d45480 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -45,6 +45,69 @@
+ #include <string>
+ #include <vector>
+ 
++#ifdef LLAMA_OA_LOANS
++// OA (adopters/llamacpp, KIT-MB8): place each tensor of ctx that lies wholly
++// inside a device part the model's loan lends for its weights at its offset
++// in an import of that part. Tensors outside every part, straddling two,
++// misaligned for the buffer type or reaching past their part's end keep the
++// copy path. A part that does not import leaves the rest of the role on the
++// copy path. Answers the imported buffers.
++static std::vector<ggml_backend_buffer_t> llama_oa_place_weights(llama_model_loader & ml, ggml_context * ctx,
++        ggml_backend_buffer_type_t buft, ggml_backend_dev_t dev) {
++    std::vector<ggml_backend_buffer_t> imported;
++    const enum ggml_backend_dev_type type = ggml_backend_dev_type(dev);
++    if (ml.oa_loan.empty() || ml.no_alloc || buft != ggml_backend_dev_buffer_type(dev) ||
++            (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU)) {
++        return imported;
++    }
++    using import_fn = ggml_backend_buffer_t (*)(ggml_backend_dev_t, void *, size_t);
++    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++    const auto import = reg ? (import_fn) ggml_backend_reg_get_proc_address(reg, "ggml_backend_vk_buffer_import_win32") : nullptr;
++    if (import == nullptr) {
++        return imported;
++    }
++    const std::vector<llama_oa_device_part> parts = llama_oa_loan_device_parts(ml.oa_loan, "weights");
++    const size_t align = ggml_backend_buft_get_alignment(buft);
++    for (const auto & part : parts) {
++        std::vector<std::pair<ggml_tensor *, size_t>> inside;
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            if (t->data != nullptr || t->view_src != nullptr) {
++                continue;
++            }
++            const auto * w = ml.get_weight(ggml_get_name(t));
++            if (w == nullptr || w->idx != 0 || w->offs < part.offset || w->offs - part.offset >= part.length) {
++                continue;
++            }
++            const size_t at   = w->offs - part.offset;
++            const size_t need = ggml_backend_buft_get_alloc_size(buft, t);
++            if (align == 0 || at % align != 0 || need > part.length - at) {
++                continue;
++            }
++            inside.emplace_back(t, at);
++        }
++        if (inside.empty()) {
++            continue;
++        }
++        ggml_backend_buffer_t buf = import(dev, part.handle, part.length);
++        if (buf == nullptr) {
++            LLAMA_LOG_WARN("%s: a lent device allocation did not import; the weights load from the mapping\n", __func__);
++            break;
++        }
++        char * base = (char *) ggml_backend_buffer_get_base(buf);
++        for (const auto & [t, at] : inside) {
++            if (ggml_backend_tensor_alloc(buf, t, base + at) != GGML_STATUS_SUCCESS) {
++                throw std::runtime_error(format("unable to place tensor %s in lent device memory", ggml_get_name(t)));
++            }
++            ml.oa_placed.insert(t);
++        }
++        ml.oa_promised = ml.oa_promised || part.promised;
++        LLAMA_LOG_INFO("%s: %zu tensors in lent device memory at offset %zu (%zu bytes)\n", __func__, inside.size(), part.offset, part.length);
++        imported.push_back(buf);
++    }
++    return imported;
++}
++#endif
++
+ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
+     switch (arch) {
+         case LLM_ARCH_CLIP:
+@@ -2099,33 +2162,53 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+             }
+         } else {
+             ggml_backend_buffer_t buf;
++            bool oa_all_placed = false;
+             if (ml.no_alloc) {
+                 buf = ggml_backend_buft_alloc_buffer(buft, /*size =*/ 0); // dummy buffer
+                 for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+                     t->buffer = buf; // set dummy buffer for weights so that the backend scheduler won't try to allocate them
+                 }
+             } else {
++#ifdef LLAMA_OA_LOANS
++                for (ggml_backend_buffer_t placed : llama_oa_place_weights(ml, ctx, buft, dev)) {
++                    bufs.emplace_back(placed);
++                }
++                if (ml.oa_promised) {
++                    oa_promised_loan = ml.oa_loan;
++                }
++                bool unplaced = false;
++                for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++                    unplaced = unplaced || (t->data == nullptr && t->view_src == nullptr);
++                }
++                // Every tensor in lent device memory: no buffer of its own.
++                buf = unplaced || bufs.empty() ? ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft) : nullptr;
++                oa_all_placed = !unplaced && !bufs.empty();
++#else
+                 buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft); // real buffer
++#endif
+             }
+-            if (buf == nullptr) {
++            if (buf == nullptr && !oa_all_placed) {
+                 throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
+             }
+-            // lock the buffers that hold the tensors: a multi_buffer has no base, and its parts are pageable memory when pinning fails
+-            if (use_mlock && !ml.no_alloc && ggml_backend_buffer_is_host(buf)) {
+-                std::vector<ggml_backend_buffer_t> lock_bufs;
+-                for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+-                    if (t->buffer != nullptr && std::find(lock_bufs.begin(), lock_bufs.end(), t->buffer) == lock_bufs.end()) {
+-                        lock_bufs.push_back(t->buffer);
++            // OA: buf is null when the context's tensors all sit in lent device memory.
++            if (buf != nullptr) {
++                // lock the buffers that hold the tensors: a multi_buffer has no base, and its parts are pageable memory when pinning fails
++                if (use_mlock && !ml.no_alloc && ggml_backend_buffer_is_host(buf)) {
++                    std::vector<ggml_backend_buffer_t> lock_bufs;
++                    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++                        if (t->buffer != nullptr && std::find(lock_bufs.begin(), lock_bufs.end(), t->buffer) == lock_bufs.end()) {
++                            lock_bufs.push_back(t->buffer);
++                        }
++                    }
++                    for (ggml_backend_buffer_t lock_buf : lock_bufs) {
++                        pimpl->mlock_bufs.emplace_back(new llama_mlock);
++                        auto & mlock_buf = pimpl->mlock_bufs.back();
++                        mlock_buf->init   (ggml_backend_buffer_get_base(lock_buf));
++                        mlock_buf->grow_to(ggml_backend_buffer_get_size(lock_buf));
+                     }
+                 }
+-                for (ggml_backend_buffer_t lock_buf : lock_bufs) {
+-                    pimpl->mlock_bufs.emplace_back(new llama_mlock);
+-                    auto & mlock_buf = pimpl->mlock_bufs.back();
+-                    mlock_buf->init   (ggml_backend_buffer_get_base(lock_buf));
+-                    mlock_buf->grow_to(ggml_backend_buffer_get_size(lock_buf));
+-                }
++                bufs.emplace_back(buf);
+             }
+-            bufs.emplace_back(buf);
+         }
+ 
+         std::vector<ggml_backend_buffer_t> buf_ptrs;
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 8c18a22ffdf2a24195f0db7cdd965c1cc56fcc38..359d5e225ddfc973a152c8148e28dad4366506c2 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -1005,6 +1005,10 @@ struct llama_model {
+     // for quantize-stats only
+     std::vector<std::pair<std::string, struct ggml_tensor *>> tensors_by_name;
+ 
++    // OA: the loan whose promised device parts hold some weights; empty when
++    // every weight was in place at load (adopters/llamacpp).
++    std::string oa_promised_loan;
++
+     // for keeping track of associated LoRA adapters
+     std::unordered_set<llama_adapter_lora *> loras;
+ 

@@ -117,7 +117,7 @@ func (p *servicePanel) activitySetupGrants(w http.ResponseWriter, r *http.Reques
 			at, _ := time.Parse(time.RFC3339Nano, record.SetAt)
 			program := record.Rule.Subject.Program
 			out.Events = append(out.Events, activityEvent{At: at.UnixMilli(), App: names.name(program), Program: program,
-				What: "Setup let it use the coding model on this computer", Result: "Allowed",
+				What: "Setup let it use the coding model on this PC", Result: "Allowed",
 				Undo: &activityUndo{Program: program, Action: record.Rule.Action, Resource: record.Rule.Resource}})
 		}
 		panelJSON(w, out)

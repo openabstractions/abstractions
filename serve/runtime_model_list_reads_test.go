@@ -72,6 +72,23 @@ func (h *standInHost) holdNext() (entered, release chan struct{}) {
 // of broken.json.
 func startModelListRuntime(t *testing.T, first *standInHost, before func(dir string)) (*runtimeInference, *atomic.Int32) {
 	t.Helper()
+	composed, damaged := composeModelListRuntime(t, first, before)
+	serveModelListRuntime(t, composed)
+	return composed, damaged
+}
+
+// serveModelListRuntime serves composed until the test ends.
+func serveModelListRuntime(t *testing.T, composed *runtimeInference) {
+	serveCtx, stopServe := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- composed.Serve(serveCtx) }()
+	t.Cleanup(func() { stopServe(); <-served })
+}
+
+// composeModelListRuntime is startModelListRuntime up to the point where
+// the runtime serves.
+func composeModelListRuntime(t *testing.T, first *standInHost, before func(dir string)) (*runtimeInference, *atomic.Int32) {
+	t.Helper()
 	options, _ := isolatedRuntime(t)
 	saved := declarationEnv
 	declarationEnv = fixtureDeclarations(nil, map[string]string{"OLLAMA_HOST": first.server.URL})
@@ -84,6 +101,7 @@ func startModelListRuntime(t *testing.T, first *standInHost, before func(dir str
 		t.Fatal(err)
 	}
 	rightsState, err := composeRights(options)
+	closeRightsAtCleanup(t, rightsState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,11 +133,53 @@ func startModelListRuntime(t *testing.T, first *standInHost, before func(dir str
 	if _, err := composed.providers.adoptHostsBeforeReady(t.Context(), func(err error) { t.Log(err) }); err != nil {
 		t.Fatal(err)
 	}
-	serveCtx, stopServe := context.WithCancel(t.Context())
-	served := make(chan error, 1)
-	go func() { served <- composed.Serve(serveCtx) }()
-	t.Cleanup(func() { stopServe(); <-served })
 	return composed, damaged
+}
+
+// A model list asked for while the runtime is still starting waits for the
+// first store reading of this start and lists the model. A list whose
+// caller's time ends first is an error, never an empty list.
+func TestAModelListAskedDuringStartWaitsForTheFirstReading(t *testing.T) {
+	composed, _ := composeModelListRuntime(t, newStandInHost(t, "m"), nil)
+	early, cancel := context.WithCancel(t.Context())
+	cancel()
+	if families, _, err := composed.router.ModelsContext(early, false); err == nil {
+		t.Fatalf("a list whose caller ended before the first reading: %v, no error", families)
+	}
+	listed := make(chan error, 1)
+	var finishedAtAnswer uint64
+	var families []router.Family
+	go func() {
+		var err error
+		families, _, err = composed.router.ModelsContext(t.Context(), false)
+		composed.provenance.readsMu.Lock()
+		finishedAtAnswer = composed.provenance.readsFinished
+		composed.provenance.readsMu.Unlock()
+		listed <- err
+	}()
+	serveModelListRuntime(t, composed)
+	if err := <-listed; err != nil {
+		t.Fatal(err)
+	}
+	if finishedAtAnswer == 0 {
+		t.Fatal("the list answered before the first store reading of this start finished")
+	}
+	names := []string{}
+	for _, f := range families {
+		for _, a := range f.Names {
+			names = append(names, a.Name)
+		}
+	}
+	if !slices.Contains(names, "m") {
+		t.Fatalf("listed %v", names)
+	}
+	// A runtime that stops before its store reading starts has no list to
+	// give: the answer is an error.
+	stopped, _ := composeModelListRuntime(t, newStandInHost(t, "m"), nil)
+	stopped.provenance.stop()
+	if families, _, err := stopped.router.ModelsContext(t.Context(), false); err == nil {
+		t.Fatalf("a list from a runtime whose store reading never started: %v, no error", families)
+	}
 }
 
 // Model lists share host readings: a list waits for a running reading, many

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"os"
@@ -20,7 +21,7 @@ import (
 )
 
 func adoptionPathAbsent(ctx context.Context, path string) bool {
-	if err := resetSafePath(ctx, path); err != nil {
+	if err := oasetup.ResetSafePath(ctx, path); err != nil {
 		return false
 	}
 	_, err := os.Lstat(path)
@@ -28,7 +29,7 @@ func adoptionPathAbsent(ctx context.Context, path string) bool {
 }
 
 func noSavedDirectoryEntries(ctx context.Context, path string) bool {
-	if err := resetSafePath(ctx, path); err != nil {
+	if err := oasetup.ResetSafePath(ctx, path); err != nil {
 		return false
 	}
 	before, err := os.Lstat(path)
@@ -55,7 +56,7 @@ func noSavedDirectoryEntries(ctx context.Context, path string) bool {
 }
 
 func noPriorProviderState(ctx context.Context, state, registry string) bool {
-	return adoptionPathAbsent(ctx, filepath.Join(state, disabledDeclarationsFile)) &&
+	return adoptionPathAbsent(ctx, filepath.Join(state, oasetup.DisabledDeclarationsFile)) &&
 		noSavedDirectoryEntries(ctx, filepath.Join(state, providersDir)) &&
 		noSavedDirectoryEntries(ctx, registry) && noSavedDirectoryEntries(ctx, setAsideFolder(registry))
 }
@@ -116,7 +117,7 @@ func (s *applicationV3Registrations) priorAutomaticPermissionTargets(ctx context
 			return nil, false
 		}
 	}
-	disabledPath := filepath.Join(state, disabledDeclarationsFile)
+	disabledPath := filepath.Join(state, oasetup.DisabledDeclarationsFile)
 	mask, err := cas.ReadLimitContext(ctx, disabledPath, registrationRecordFileLimit)
 	var disabled []string
 	if err != nil || mask != nil && (json.Unmarshal(mask, &disabled) != nil || disabled == nil || len(disabled) > maxProviders) {

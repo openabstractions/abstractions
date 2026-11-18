@@ -279,9 +279,16 @@ fn legacy_timed_describe(endpoint: &str) {
     let capture = EndpointClient::new(Plain(RefCell::new(Vec::new())));
     assert_eq!(capture.describe().unwrap().program, "fixture");
     let describe = || {
-        let desc = Machine::new(endpoint)
-            .with_deadline(Instant::now() + Duration::from_secs(5))
-            .describe_endpoint(endpoint)
+        let binding = abstraction_facade_service::Binding::restore(
+            NativeConnector::default(),
+            endpoint,
+            Some(Instant::now() + Duration::from_secs(5)),
+            None,
+            abstraction_facade_service::DEFAULT_MAX_FRAME,
+        )
+        .expect("connection to the private older Go endpoint");
+        let desc = EndpointClient::new(binding)
+            .describe()
             .expect("generated Describe on the private older Go endpoint");
         assert_eq!(desc.program, "fixture");
     };

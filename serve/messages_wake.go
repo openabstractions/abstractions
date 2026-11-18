@@ -110,6 +110,17 @@ func (w *messageWakes) turn(application, contextName string, origin []string, no
 	w.rows[key] = messageWake{origin: slices.Clone(origin), until: now.Add(messageTurnWakeLease)}
 }
 
+// holdTurn records an open chat's turn that lasts until its end signal, and
+// one wake lease at most when that signal never comes.
+func (w *messageWakes) holdTurn(application, contextName string, origin []string, now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.rows == nil {
+		w.rows = map[string]messageWake{}
+	}
+	w.rows[application+"\x00"+contextName] = messageWake{origin: slices.Clone(origin), until: now.Add(messageTurnWakeLease)}
+}
+
 // endTurn ends an open chat's turn row. A serve-run start's row ends only with
 // its start.
 func (w *messageWakes) endTurn(application, contextName string) {
@@ -153,6 +164,67 @@ func (w *messageWakes) origin(application, contextName string, now time.Time) []
 		return nil
 	}
 	return slices.Clone(row.origin)
+}
+
+// woken reports whether the chat runs a turn another message woke.
+func (w *messageWakes) woken(application, contextName string, now time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	row, ok := w.rows[application+"\x00"+contextName]
+	return ok && (row.attempt != "" || now.Before(row.until))
+
+}
+
+// personTurns holds, per application and inbox context, the inbox instance
+// whose retained native owner reported that the person started the chat's
+// current turn. The next TurnWake for that chat ends it; a later inbox of the
+// chat has another instance and holds no person start.
+type personTurns struct {
+	mu   sync.Mutex
+	rows map[string]string
+}
+
+func (p *personTurns) start(application, contextName, instance string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.rows == nil {
+		p.rows = map[string]string{}
+	}
+	p.rows[application+"\x00"+contextName] = instance
+}
+
+func (p *personTurns) end(application, contextName string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.rows, application+"\x00"+contextName)
+}
+
+// endInstance removes the chat's row when instance holds it: its inbox
+// closed.
+func (p *personTurns) endInstance(application, contextName, instance string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := application + "\x00" + contextName
+	if got, ok := p.rows[key]; ok && got == instance {
+		delete(p.rows, key)
+	}
+}
+
+// running reports whether a person's start holds the chat's current turn.
+func (p *personTurns) running(application, contextName string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.rows[application+"\x00"+contextName]
+	return ok
+}
+
+// held reports whether the chat's inbox instance reported a person's start
+// for its current turn.
+func (p *personTurns) held(application, contextName, instance string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	got, ok := p.rows[application+"\x00"+contextName]
+	return ok && instance != "" && got == instance
 }
 
 // messageStartTurn identifies a claimed attempt and its exact message record.

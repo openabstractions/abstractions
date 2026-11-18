@@ -78,4 +78,3 @@ func TestPlugAnswersInitializeWhileRegistrationWaits(t *testing.T) {
 		t.Fatal("the plug did not answer initialize while its registration waited")
 	}
 }
-

@@ -126,7 +126,7 @@ func TestProviderSetupAnswerCommitsBothTargetsOnlyAfterGuard(t *testing.T) {
 			if err := r.policy.AdoptHostBindings(t.Context(), map[string]string{}); err != nil {
 				t.Fatal(err)
 			}
-			subject := rwire.Subject{Account: r.owner, Program: appProgram("requester")}
+			subject := rwire.Subject{Account: r.owner, Program: askingProgram(t, "requester")}
 			panel := rwire.Subject{Account: r.owner, Program: appProgram("Panel")}
 			binding, err := hostedcatalogue.Select("deepseek")
 			if err != nil {

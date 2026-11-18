@@ -13,17 +13,16 @@ import (
 	"testing"
 	"time"
 
-	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	askbook "github.com/openabstractions/abstraction-asks/go"
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 	watch "github.com/openabstractions/abstraction-watch/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 func TestPairingOwnedCeremonyWaitsForReconciliation(t *testing.T) {
@@ -410,7 +409,7 @@ func TestOneHostPairingFollowsTheApprovedHostBinding(t *testing.T) {
 	}
 	bindFixtureHostRights(t, f.p, f.r)
 	panel := f.program("Abstraction Panel.exe")
-	d := setupDeclaration(product.ModelHost, f.program("modelhostd.exe"), t.TempDir())
+	d := setupDeclaration("example-image", f.program("example-provider.exe"), t.TempDir())
 	d.Contracts, d.Resources, d.Models = []string{inference.Contract}, []string{"profile:chat"}, []string{"fixture-chat"}
 	f.declare(t, panel, d)
 

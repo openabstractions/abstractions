@@ -10,6 +10,8 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
+	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
@@ -21,6 +23,29 @@ import (
 // its certificate mapped to, so its revoke ends it the same way. The next
 // Start of a refused program is what asks again.
 func (c *runtimeCredentials) standingInference(ctx context.Context, s inference.Subject, host, credential string) (string, error) {
+	refusal, err := c.standingInferenceOnce(ctx, s, host, credential)
+	return refusal, namedStanding(err, s, host)
+}
+
+// namedStanding adds the right and the program to a standing decision that
+// came back undecided, so its log line says whose decision it was.
+func namedStanding(err error, s inference.Subject, host string) error {
+	var undecided standingUndecided
+	if errors.As(err, &undecided) {
+		return fmt.Errorf("%w: complete on %s for %s", err, inference.ResourceHost(host), s.Program)
+	}
+	return err
+}
+
+// standingUndecided is a standing decision that came back without an
+// evaluated outcome.
+type standingUndecided rwire.DecisionOutcome
+
+func (u standingUndecided) Error() string {
+	return "standing decision: " + rwire.DecisionOutcome(u).String()
+}
+
+func (c *runtimeCredentials) standingInferenceOnce(ctx context.Context, s inference.Subject, host, credential string) (string, error) {
 	call, incoming := ctx.Value(incomingRemoteKey{}).(incomingRemoteCall)
 	if incoming || remote.ValidSubjectProgram(s.Program) {
 		if !incoming || c == nil || c.runtimeRights == nil || !call.matchesSubject(c.runtimeRights.owner, s.Account, s.Program) {
@@ -69,7 +94,7 @@ func (c *runtimeCredentials) standingInference(ctx context.Context, s inference.
 				return prefix + decision.Outcome.String(), nil
 			}
 			if decision.PolicyRevision == "" || !enforce.Evaluated(decision.Outcome) {
-				return "", fmt.Errorf("standing decision: %s", decision.Outcome)
+				return "", standingUndecided(decision.Outcome)
 			}
 			return prefix + decision.Outcome.String(), nil
 		}
@@ -131,7 +156,7 @@ func standingWord(prefix string, outcome rwire.DecisionOutcome) (string, error) 
 	case enforce.Evaluated(outcome):
 		return prefix + outcome.String(), nil
 	}
-	return "", fmt.Errorf("standing decision: %s", outcome)
+	return "", standingUndecided(outcome)
 }
 
 // recheckInferenceOnChange has every committed rights change end the running
@@ -192,7 +217,7 @@ func gateJobStanding(o *host.Options, rights *runtimeRights) {
 	if o.JobRoot == "" {
 		return
 	}
-	o.JobStanding = host.JobStandingFromRights(rights.jobSubjectDecision)
+	o.JobStanding = namedJobRefusal(host.JobStandingFromRights(rights.jobSubjectDecision))
 	if rights != nil && rights.policy != nil {
 		o.JobStandingChanges = rights.policy.OnChange
 	}
@@ -204,4 +229,17 @@ func (r *runtimeRights) jobSubjectDecision(ctx context.Context, account, program
 		return rwire.DecisionOutcomeUnavailable.String(), nil
 	}
 	return r.decide(ctx, rwire.Subject{Account: account, Program: program}, action, resource).Outcome.String(), nil
+}
+
+// namedJobRefusal logs, for each refusal decide answers, the right the
+// refusal's words leave unnamed: submit on the job kind for the program.
+func namedJobRefusal(decide acceptanceprovider.StandingDecider) acceptanceprovider.StandingDecider {
+	return func(ctx context.Context, subject acceptanceprovider.AuthenticatedSubject, kind string) (string, error) {
+		refusal, err := decide(ctx, subject, kind)
+		if refusal != "" {
+			runtimeDiagnostic(logstore.LevelWarn, fmt.Sprintf("runtime: job %s: %s on %s or %s for %s", refusal, host.JobSubmitAction,
+				host.JobKindResource(kind), host.JobResource, subject.Program))
+		}
+		return refusal, err
+	}
 }

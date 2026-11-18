@@ -102,6 +102,13 @@ type chaosRuntime struct {
 	// hostToolsOpen is the stand-in plug's word that its program's own
 	// tools stay open in a woken turn.
 	hostToolsOpen bool
+	// fullToolsAllowed answers RequestFullTools; fullToolsAsks counts the
+	// requests that ask the person.
+	fullToolsAllowed bool
+	fullToolsAsks    int
+	// peerFrom and peerTo, when set, name the sender and receiving app of
+	// the incoming headers.
+	peerFrom, peerTo string
 }
 
 type chaosAllocationCall struct {
@@ -122,7 +129,11 @@ func (r *chaosRuntime) incoming(application, contextName string) []msg.Header {
 	var headers []msg.Header
 	submitted := msg.TaskStateSubmitted
 	for n := max(1, r.revision-49); n <= r.revision; n++ {
-		headers = append(headers, msg.Header{MessageID: "chaos-question-" + strconv.Itoa(n), To: "app:" + application, Context: contextName, Kind: msg.KindQuestion, TaskState: &submitted, ExpiresUnixMs: r.pendingUntil, AnswerByUnixMs: r.pendingUntil})
+		h := msg.Header{MessageID: "chaos-question-" + strconv.Itoa(n), To: "app:" + application, Context: contextName, Kind: msg.KindQuestion, TaskState: &submitted, ExpiresUnixMs: r.pendingUntil, AnswerByUnixMs: r.pendingUntil}
+		if r.peerFrom != "" {
+			h.From, h.FromContext, h.To = "app:"+r.peerFrom, "source", "app:"+r.peerTo
+		}
+		headers = append(headers, h)
 	}
 	return headers
 }
@@ -269,7 +280,16 @@ func (r *chaosRuntime) Reply(string, string, string, string) (msg.SendResult, er
 	return msg.SendResult{}, errChaosPipe
 }
 
-func (r *chaosRuntime) RequestFullTools(string, string, msg.FullToolsRequest) (msg.FullToolsResult, error) {
+func (r *chaosRuntime) RequestFullTools(_, _ string, request msg.FullToolsRequest) (msg.FullToolsResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fullToolsAllowed {
+		return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeAllowed}, nil
+	}
+	if request.Ask {
+		r.fullToolsAsks++
+		return msg.FullToolsResult{Outcome: msg.FullToolsOutcomePending}, nil
+	}
 	return msg.FullToolsResult{Outcome: msg.FullToolsOutcomeForbidden}, nil
 }
 
@@ -518,7 +538,7 @@ func startChaosHelperConfigured(t *testing.T, runtime *chaosRuntime, queue *chao
 				return agentPresenceAttempt(ctx, runtime, func(context.Context) nativeMessages { return runtime }, application, contextName, ready, status, readmit, stop)
 			}, status, time.After, time.Now)
 		}, backend, func(ctx context.Context, b gateway.Backend) error {
-			server, err := newGatewayServer(b, false, replyOnly)
+			server, err := newGatewayServer(ctx, b, false, replyOnly)
 			if err != nil {
 				return err
 			}
@@ -570,8 +590,24 @@ func (h *chaosHelper) consumePointer(queue *chaosQueue) {
 	if !validWakeTicket(ticket) {
 		h.t.Fatal("owned pointer omitted ticket", ticket)
 	}
-	if out := h.call(gateway.ToolMessagesWait, map[string]any{"wait_ms": 0, "wake_ticket": ticket}); out.IsError {
-		h.t.Fatal("owned pointer body consumption refused", out)
+	// The shortened lease can lapse between the wake and this read on a busy
+	// machine. The helper then refuses until it is admitted again.
+	deadline := time.Now().Add(testBound(h.t))
+	for {
+		out := h.call(gateway.ToolMessagesWait, map[string]any{"wait_ms": 0, "wake_ticket": ticket})
+		if !out.IsError {
+			return
+		}
+		if time.Now().After(deadline) {
+			text := ""
+			if len(out.Content) != 0 {
+				if first, ok := out.Content[0].(*mcp.TextContent); ok {
+					text = first.Text
+				}
+			}
+			h.t.Fatalf("owned pointer body consumption refused: %q", text)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -1178,7 +1214,7 @@ func TestChaosRawStdioLines(t *testing.T) {
 	fromServer, toHost := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		server, _ := newGatewayServer(backend, false)
+		server, _ := newGatewayServer(t.Context(), backend, false)
 		done <- runNativeMCPServerTransport(context.Background(), server, backend, t.TempDir(), handover.Guarded(fromHost, toHost, nil))
 		_ = toHost.Close()
 	}()
@@ -1297,7 +1333,7 @@ func TestChaosUnadmittedAndRefusedConnectionsDispatchNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalogue, _ := agentToolCatalogue(t)
-	expected := map[string]bool{ToolChatStart: true, ToolChatEnd: true}
+	expected := map[string]bool{ToolChatStart: true, ToolChatEnd: true, toolChatHeldAction: true}
 	for _, tool := range catalogue {
 		expected[tool.Name] = true
 	}
@@ -1329,6 +1365,14 @@ func TestChaosUnadmittedAndRefusedConnectionsDispatchNothing(t *testing.T) {
 			if !out.IsError || outcome != "unavailable" || state != wantState {
 				t.Fatalf("%s answered %s/%s, want unavailable/%s", tool.Name, outcome, state, wantState)
 			}
+			if tool.Name == toolChatHeldAction {
+				// A well-formed host piece call reaches nothing either.
+				out := h.call(tool.Name, map[string]any{"adapter_key": "0123456789abcdef0123456789abcdef", "op": "ask", "id": "fixture", "kind": "command", "tool": "Bash"})
+				if outcome, state := typedAnswer(t, out); !out.IsError || outcome != "unavailable" || state != wantState {
+					t.Fatalf("a well-formed %s answered %s/%s, want unavailable/%s", tool.Name, outcome, state, wantState)
+				}
+			}
+
 		}
 		if runtime.actions.Load() != 0 || h.backend.models.Load() != 0 {
 			t.Fatalf("an unadmitted call dispatched: %d message calls, %d backend calls", runtime.actions.Load(), h.backend.models.Load())
@@ -1540,4 +1584,16 @@ func (p *chaosRuntime) InboxOpenChat(i, c, s string, claim msg.ChatBinding) (msg
 		return msg.ChatInboxChange{}, io.EOF
 	}
 	return msg.ChatInboxChange{Outcome: msg.OutcomeOpened, Context: canonical, Revision: strconv.Itoa(p.revision)}, nil
+}
+
+func (r *chaosRuntime) AgentApplicationsList() (msg.AgentApplications, error) {
+	return msg.AgentApplications{Outcome: msg.OutcomeUnavailable, AgentApplications: []msg.AgentApplication{}}, nil
+}
+
+func (*chaosRuntime) TurnActivity(string, string, msg.ChatActivity) (msg.TurnWakeResult, error) {
+	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
+}
+
+func (*chaosRuntime) InterruptTurn(string, string, string) (msg.StopResult, error) {
+	return msg.StopResult{Outcome: msg.OutcomeUnknown}, nil
 }

@@ -1,5 +1,5 @@
-# MATRIX  produced by scripts/matrix.sh on 2026-12-25, commit 08c666484d
-# measures  openabstractions-flat/abstraction-asks openabstractions-flat/abstraction-cas openabstractions-flat/abstraction-config openabstractions-flat/abstraction-credentials openabstractions-flat/abstraction-download openabstractions-flat/abstraction-facade openabstractions-flat/abstraction-identity openabstractions-flat/abstraction-inference openabstractions-flat/abstraction-job openabstractions-flat/abstraction-logging openabstractions-flat/abstraction-model openabstractions-flat/abstraction-provider-kit openabstractions-flat/abstraction-provider-lemonade openabstractions-flat/abstraction-provider-localai openabstractions-flat/abstraction-provider-modelbridge openabstractions-flat/abstraction-provider-modelhost openabstractions-flat/abstraction-provider-pytorch openabstractions-flat/abstraction-provider-thenoise openabstractions-flat/abstraction-resource openabstractions-flat/abstraction-rights openabstractions-flat/abstraction-router openabstractions-flat/abstraction-storage openabstractions-flat/abstraction-storage-over-local-stores openabstractions-flat/abstraction-watch
+# MATRIX  produced by scripts/matrix.sh on 2026-12-30, commit d3f5c475b0
+# measures  openabstractions-flat/abstraction-asks openabstractions-flat/abstraction-cas openabstractions-flat/abstraction-config openabstractions-flat/abstraction-credentials openabstractions-flat/abstraction-download openabstractions-flat/abstraction-facade openabstractions-flat/abstraction-identity openabstractions-flat/abstraction-inference openabstractions-flat/abstraction-job openabstractions-flat/abstraction-logging openabstractions-flat/abstraction-model openabstractions-flat/abstraction-provider-kit adopters/lemonade/provider adopters/localai/provider openabstractions-flat/abstraction-provider-modelbridge openabstractions-flat/abstraction-provider-modelhost adopters/pytorch/provider openabstractions-flat/abstraction-resource openabstractions-flat/abstraction-rights openabstractions-flat/abstraction-router openabstractions-flat/abstraction-storage openabstractions-flat/abstraction-storage-over-local-stores openabstractions-flat/abstraction-watch
 # regenerate  sh scripts/matrix.sh   (--check refuses a grid the evidence no longer produces)
 # scope     this tree only. It reads what is committed here and the transcripts
 #           in docs/results/; it runs no implementation and no harness. Each
@@ -43,7 +43,6 @@ abstraction-provider-localai          UNPROVEN  —         —         —     
 abstraction-provider-modelbridge      UNPROVEN  —         —         —         —
 abstraction-provider-modelhost        UNPROVEN  —         —         —         —
 abstraction-provider-pytorch          UNPROVEN  —         —         —         —
-abstraction-provider-thenoise         UNPROVEN  —         —         —         —
 abstraction-resource                  UNPROVEN  UNPROVEN  UNPROVEN  UNPROVEN  UNPROVEN
 abstraction-rights                    UNPROVEN  UNPROVEN  UNPROVEN  UNPROVEN  UNPROVEN
 abstraction-router                    UNPROVEN  UNPROVEN  UNPROVEN  UNPROVEN  UNPROVEN
@@ -51,12 +50,12 @@ abstraction-storage                   UNPROVEN  UNPROVEN  UNPROVEN  UNPROVEN  UN
 abstraction-storage-over-local-stores UNPROVEN  —         —         —         —
 abstraction-watch                     UNPROVEN  UNPROVEN  UNPROVEN  —         —
 
-120 cells over 24 layers: 0 PASS, 0 FAIL, 88 UNPROVEN, 0 ABSENT, 32 with no implementation.
+115 cells over 23 layers: 0 PASS, 0 FAIL, 87 UNPROVEN, 0 ABSENT, 28 with no implementation.
 88 implementations exist and 88 of them carry no verdict attributed to this tree.
 * Documented platform limitation: historical macOS Unix-socket tests could not supply the required caller proof. Current source implements XPC caller identity; the 0.3.0 release notes state the package-specific macOS installation evidence. Matching FAIL* cells retain their recorded failures, and changed test inputs remain UNPROVEN.
 
 LANGUAGE SUPPORT (the model behind coverage.html and coverage.json)
-  0 checked, 76 available, 2 types, 0 failed, 7 none over the capability rows; 0 checked over a test or unrecorded connection (*)
+  0 checked, 75 available, 5 types, 0 failed, 5 none over the capability rows; 0 checked over a test or unrecorded connection (*)
   checked    a current focused client record for this module and language passed, and nothing current failed
   available  a handwritten client or a generated service interface exists, and no current check is recorded
   types      generated record types only; no handwritten client or generated service interface
@@ -66,12 +65,12 @@ LANGUAGE SUPPORT (the model behind coverage.html and coverage.json)
   No recorded check is current. A check covers the source it ran on and clears when that source changes.
 module | language | state | platforms | checks | module tests
 facade | go | available | - | - | GATE PASS 2026-11-25 at tree 4fee870; source changed since
-facade | python | available | - | - | 11 test files; no gate runs them
+facade | python | available | - | - | 9 test files; no gate runs them
 facade | cpp | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 facade | rust | available | - | - | no module tests
 facade | javascript | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 job | go | available | - | - | GATE PASS 2026-11-25 at tree 30ffc73; source changed since
-job | python | available | - | - | GATE PASS 2026-11-25 at tree c51885e; source changed since
+job | python | available | - | - | 1 test file; no gate runs them
 job | cpp | available | - | - | GATE PASS 2026-11-25 at tree 30ffc73; source changed since
 job | rust | available | - | - | no module tests
 job | javascript | available | - | - | GATE PASS 2026-11-25 at tree c51885e; source changed since
@@ -101,7 +100,7 @@ storage | cpp | available | - | - | GATE PASS 2026-11-25 at tree e97f1c0; source
 storage | rust | available | - | - | no module tests
 storage | javascript | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 watch | go | available | - | - | GATE PASS 2026-11-25 at tree 27bd982; source changed since
-watch | python | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
+watch | python | types | - | - | no module tests
 watch | cpp | available | - | - | GATE PASS 2026-11-25 at tree 27bd982; source changed since
 watch | rust | none | - | - | -
 watch | javascript | none | - | - | -
@@ -116,17 +115,17 @@ asks | cpp | available | - | - | no module tests
 asks | rust | available | - | - | no module tests
 asks | javascript | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 identity | go | available | - | - | GATE PASS 2026-11-25 at tree b812381; source changed since
-identity | python | available | - | - | 9 test files; no gate runs them
+identity | python | available | - | - | 11 test files; no gate runs them
 identity | cpp | available | - | - | GATE UNPROVEN 2026-11-25 at tree 10f01bb; source changed since
-identity | rust | available | - | - | 2 test files; no gate runs them
+identity | rust | available | - | - | 3 test files; no gate runs them
 identity | javascript | available | - | - | GATE UNPROVEN 2026-11-25 at tree 10f01bb; source changed since
 inference | go | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 inference | python | available | - | - | no module tests
 inference | cpp | available | - | - | no module tests
 inference | rust | available | - | - | no module tests
-inference | javascript | available | - | - | 3 test files; no gate runs them
+inference | javascript | available | - | - | 4 test files; no gate runs them
 model | go | available | - | - | GATE PASS 2026-11-25 at tree 7cf857e; source changed since
-model | python | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
+model | python | available | - | - | no module tests
 model | cpp | available | - | - | GATE UNPROVEN 2026-11-25 at tree none; source changed since
 model | rust | available | - | - | no module tests
 model | javascript | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
@@ -136,9 +135,9 @@ router | cpp | available | - | - | no module tests
 router | rust | available | - | - | no module tests
 router | javascript | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 ipc | go | types | - | - | -
-ipc | python | none | - | - | -
+ipc | python | types | - | - | -
 ipc | cpp | types | - | - | -
-ipc | rust | none | - | - | -
+ipc | rust | types | - | - | -
 ipc | javascript | none | - | - | -
 resource | go | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 resource | python | available | - | - | no module tests
@@ -146,7 +145,7 @@ resource | cpp | available | - | - | GATE UNPROVEN 2026-11-25 at tree none; sour
 resource | rust | available | - | - | no module tests
 resource | javascript | available | - | - | no module tests
 cas | go | available | - | - | GATE PASS 2026-11-25 at tree f9cb388; source changed since
-cas | python | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
+cas | python | available | - | - | no module tests
 cas | cpp | available | - | - | GATE PASS 2026-11-25 at tree f9cb388; source changed since
 cas | rust | none | - | - | -
 cas | javascript | none | - | - | -
@@ -160,7 +159,6 @@ provider-localai | go | available | - | - | GATE PASS 2026-11-25 at tree none; s
 provider-modelbridge | go | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 provider-modelhost | go | available | - | - | GATE PASS 2026-11-25 at tree 7e388b6; source changed since
 provider-pytorch | go | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
-provider-thenoise | go | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 storage-over-local-stores | go | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 
 INFERENCE MODALITIES (source API; each provider declares the modalities it serves)
@@ -173,25 +171,25 @@ abstraction.inference/embed@1 | Embed
 abstraction.inference/transcription@1 | Start, StartByPolicy, Observe, Cancel
 abstraction.inference/speech@1 | Start, StartByPolicy, Observe, Cancel
 abstraction.inference/live@1 | Start, Append, Observe, Commit, Cancel
-abstraction.inference/image@1 | Start, Observe, Cancel
-abstraction.inference/image@2 | StartWithGuarantees, Start, Observe, Cancel
+abstraction.inference/image@1 | Start, Observe, Cancel, GetTiming
+abstraction.inference/image@2 | StartWithGuarantees, Start, Observe, Cancel, GetTiming
 abstraction.inference/video@1 | Start, Observe, Cancel
 abstraction.inference/operator@1 | Hosts, AddHost, RemoveHost, Keys, IssueKey, RevokeKey, Audit, Requests, Gateway, SetGateway, Ollama, ObserveOperator, SetOllama, ProgramBudgets, SetProgramBudget
 abstraction.inference/selection-operator@2 | ReadEffective, Read, Put, DeletePolicy, ReadAccountDefault, PutAccountDefault, DeleteAccountDefault
 
 Shared IPC runtime source: reusable C ABI client binding, C++ wrapper, native transport; source availability is separate from full identity provider conformance.
 SERVICE CLIENTS / focused checks (separate from capability conformance; no provider verdict is replaced):
-  config-cpp-windows-service | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  logging-cpp-windows-service | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  logging-go-windows-service | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  router-cpp-windows-service | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  shared-cpp-inventory-windows | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  shared-cpp-log-history-windows | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  shared-cpp-model-windows | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  shared-javascript-capabilities-windows | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage | -
-  shared-python-config-windows | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  shared-python-logging-windows | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
-  shared-rust-logging-windows | - | - | - | - | UNPROVEN | missing input: deploy/nas/mkimage/go.mod | -
+  config-cpp-windows-service | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  logging-cpp-windows-service | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  logging-go-windows-service | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  router-cpp-windows-service | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  shared-cpp-inventory-windows | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  shared-cpp-log-history-windows | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  shared-cpp-model-windows | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  shared-javascript-capabilities-windows | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  shared-python-config-windows | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  shared-python-logging-windows | - | - | - | - | UNPROVEN | record integrity mismatch | -
+  shared-rust-logging-windows | - | - | - | - | UNPROVEN | record integrity mismatch | -
 
 why each cell reads as it does
   abstraction-asks                      go         UNPROVEN  drifted     GATE recorded FAIL at openabstractions-flat/abstraction-asks@7e9ea82; the tree has changed since
@@ -200,7 +198,7 @@ why each cell reads as it does
   abstraction-asks                      rust       UNPROVEN  unreached   openabstractions-flat/abstraction-asks/rust exists with 0 test files and nothing the gate runs names it
   abstraction-asks                      javascript UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-asks@none; the tree has changed since
   abstraction-cas                       go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-cas@f9cb388; the tree has changed since
-  abstraction-cas                       python     UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-cas@none; the tree has changed since
+  abstraction-cas                       python     UNPROVEN  unreached   openabstractions-flat/abstraction-cas/py exists with 0 test files and nothing the gate runs names it
   abstraction-cas                       cpp        UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-cas@f9cb388; the tree has changed since
   abstraction-cas                       rust       —         undeclared  no rust implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-cas
   abstraction-cas                       javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-cas
@@ -220,22 +218,22 @@ why each cell reads as it does
   abstraction-download                  rust       UNPROVEN  unreached   openabstractions-flat/abstraction-download/rust exists with 0 test files and nothing the gate runs names it
   abstraction-download                  javascript UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-download@none; the tree has changed since
   abstraction-facade                    go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-facade@4fee870; the tree has changed since
-  abstraction-facade                    python     UNPROVEN  unreached   openabstractions-flat/abstraction-facade/py exists with 11 test files and nothing the gate runs names it
+  abstraction-facade                    python     UNPROVEN  unreached   openabstractions-flat/abstraction-facade/py exists with 9 test files and nothing the gate runs names it
   abstraction-facade                    cpp        UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-facade@none; the tree has changed since
   abstraction-facade                    rust       UNPROVEN  unreached   openabstractions-flat/abstraction-facade/rust exists with 0 test files and nothing the gate runs names it
   abstraction-facade                    javascript UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-facade@none; the tree has changed since
   abstraction-identity                  go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-identity@b812381; the tree has changed since
-  abstraction-identity                  python     UNPROVEN  unreached   openabstractions-flat/abstraction-identity/py exists with 9 test files and nothing the gate runs names it
+  abstraction-identity                  python     UNPROVEN  unreached   openabstractions-flat/abstraction-identity/py exists with 11 test files and nothing the gate runs names it
   abstraction-identity                  cpp        UNPROVEN  drifted     GATE recorded UNPROVEN at openabstractions-flat/abstraction-identity@10f01bb529; the tree has changed since
-  abstraction-identity                  rust       UNPROVEN  unreached   openabstractions-flat/abstraction-identity/rust exists with 2 test files and nothing the gate runs names it
+  abstraction-identity                  rust       UNPROVEN  unreached   openabstractions-flat/abstraction-identity/rust exists with 3 test files and nothing the gate runs names it
   abstraction-identity                  javascript UNPROVEN  drifted     GATE recorded UNPROVEN at openabstractions-flat/abstraction-identity@10f01bb529; the tree has changed since
   abstraction-inference                 go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-inference@none; the tree has changed since
   abstraction-inference                 python     UNPROVEN  unreached   openabstractions-flat/abstraction-inference/py exists with 0 test files and nothing the gate runs names it
   abstraction-inference                 cpp        UNPROVEN  unreached   openabstractions-flat/abstraction-inference/cpp exists with 0 test files and nothing the gate runs names it
   abstraction-inference                 rust       UNPROVEN  unreached   openabstractions-flat/abstraction-inference/rust exists with 0 test files and nothing the gate runs names it
-  abstraction-inference                 javascript UNPROVEN  unreached   openabstractions-flat/abstraction-inference/javascript exists with 3 test files and nothing the gate runs names it
+  abstraction-inference                 javascript UNPROVEN  unreached   openabstractions-flat/abstraction-inference/javascript exists with 4 test files and nothing the gate runs names it
   abstraction-job                       go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-job@30ffc73; the tree has changed since
-  abstraction-job                       python     UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-job@c51885e06d; the tree has changed since
+  abstraction-job                       python     UNPROVEN  unreached   openabstractions-flat/abstraction-job/py exists with 1 test file and nothing the gate runs names it
   abstraction-job                       cpp        UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-job@30ffc73; the tree has changed since
   abstraction-job                       rust       UNPROVEN  unreached   openabstractions-flat/abstraction-job/rust exists with 0 test files and nothing the gate runs names it
   abstraction-job                       javascript UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-job@c51885e06d; the tree has changed since
@@ -245,7 +243,7 @@ why each cell reads as it does
   abstraction-logging                   rust       UNPROVEN  unreached   openabstractions-flat/abstraction-logging/rust exists with 1 test file and nothing the gate runs names it
   abstraction-logging                   javascript UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-logging@none; the tree has changed since
   abstraction-model                     go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-model@7cf857e; the tree has changed since
-  abstraction-model                     python     UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-model@none; the tree has changed since
+  abstraction-model                     python     UNPROVEN  unreached   openabstractions-flat/abstraction-model/py exists with 0 test files and nothing the gate runs names it
   abstraction-model                     cpp        UNPROVEN  drifted     GATE recorded UNPROVEN at openabstractions-flat/abstraction-model@none; the tree has changed since
   abstraction-model                     rust       UNPROVEN  unreached   openabstractions-flat/abstraction-model/rust exists with 0 test files and nothing the gate runs names it
   abstraction-model                     javascript UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-model@none; the tree has changed since
@@ -254,16 +252,16 @@ why each cell reads as it does
   abstraction-provider-kit              cpp        UNPROVEN  unreached   openabstractions-flat/abstraction-provider-kit/cpp exists with 0 test files and nothing the gate runs names it
   abstraction-provider-kit              rust       UNPROVEN  unreached   openabstractions-flat/abstraction-provider-kit/rust exists with 0 test files and nothing the gate runs names it
   abstraction-provider-kit              javascript UNPROVEN  unreached   openabstractions-flat/abstraction-provider-kit/javascript exists with 0 test files and nothing the gate runs names it
-  abstraction-provider-lemonade         go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-provider-lemonade@d26de05587; the tree has changed since
-  abstraction-provider-lemonade         python     —         undeclared  no python implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-lemonade
-  abstraction-provider-lemonade         cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-lemonade
-  abstraction-provider-lemonade         rust       —         undeclared  no rust implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-lemonade
-  abstraction-provider-lemonade         javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-lemonade
-  abstraction-provider-localai          go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-provider-localai@none; the tree has changed since
-  abstraction-provider-localai          python     —         undeclared  no python implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-localai
-  abstraction-provider-localai          cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-localai
-  abstraction-provider-localai          rust       —         undeclared  no rust implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-localai
-  abstraction-provider-localai          javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-localai
+  abstraction-provider-lemonade         go         UNPROVEN  drifted     GATE recorded PASS at adopters/lemonade/provider@d26de05587; the tree has changed since
+  abstraction-provider-lemonade         python     —         undeclared  no python implementation/client found; the inventory carries no row for adopters/lemonade/provider
+  abstraction-provider-lemonade         cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for adopters/lemonade/provider
+  abstraction-provider-lemonade         rust       —         undeclared  no rust implementation/client found; the inventory carries no row for adopters/lemonade/provider
+  abstraction-provider-lemonade         javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for adopters/lemonade/provider
+  abstraction-provider-localai          go         UNPROVEN  drifted     GATE recorded PASS at adopters/localai/provider@none; the tree has changed since
+  abstraction-provider-localai          python     —         undeclared  no python implementation/client found; the inventory carries no row for adopters/localai/provider
+  abstraction-provider-localai          cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for adopters/localai/provider
+  abstraction-provider-localai          rust       —         undeclared  no rust implementation/client found; the inventory carries no row for adopters/localai/provider
+  abstraction-provider-localai          javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for adopters/localai/provider
   abstraction-provider-modelbridge      go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-provider-modelbridge@none; the tree has changed since
   abstraction-provider-modelbridge      python     —         undeclared  no python implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-modelbridge
   abstraction-provider-modelbridge      cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-modelbridge
@@ -274,16 +272,11 @@ why each cell reads as it does
   abstraction-provider-modelhost        cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-modelhost
   abstraction-provider-modelhost        rust       —         undeclared  no rust implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-modelhost
   abstraction-provider-modelhost        javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-modelhost
-  abstraction-provider-pytorch          go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-provider-pytorch@none; the tree has changed since
-  abstraction-provider-pytorch          python     —         undeclared  no python implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-pytorch
-  abstraction-provider-pytorch          cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-pytorch
-  abstraction-provider-pytorch          rust       —         undeclared  no rust implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-pytorch
-  abstraction-provider-pytorch          javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-pytorch
-  abstraction-provider-thenoise         go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-provider-thenoise@none; the tree has changed since
-  abstraction-provider-thenoise         python     —         undeclared  no python implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-thenoise
-  abstraction-provider-thenoise         cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-thenoise
-  abstraction-provider-thenoise         rust       —         undeclared  no rust implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-thenoise
-  abstraction-provider-thenoise         javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-provider-thenoise
+  abstraction-provider-pytorch          go         UNPROVEN  drifted     GATE recorded PASS at adopters/pytorch/provider@none; the tree has changed since
+  abstraction-provider-pytorch          python     —         undeclared  no python implementation/client found; the inventory carries no row for adopters/pytorch/provider
+  abstraction-provider-pytorch          cpp        —         undeclared  no cpp implementation/client found; the inventory carries no row for adopters/pytorch/provider
+  abstraction-provider-pytorch          rust       —         undeclared  no rust implementation/client found; the inventory carries no row for adopters/pytorch/provider
+  abstraction-provider-pytorch          javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for adopters/pytorch/provider
   abstraction-resource                  go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-resource@none; the tree has changed since
   abstraction-resource                  python     UNPROVEN  unreached   openabstractions-flat/abstraction-resource/py exists with 0 test files and nothing the gate runs names it
   abstraction-resource                  cpp        UNPROVEN  drifted     GATE recorded UNPROVEN at openabstractions-flat/abstraction-resource@none; the tree has changed since
@@ -310,7 +303,7 @@ why each cell reads as it does
   abstraction-storage-over-local-stores rust       —         undeclared  no rust implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-storage-over-local-stores
   abstraction-storage-over-local-stores javascript —         undeclared  no javascript implementation/client found; the inventory carries no row for openabstractions-flat/abstraction-storage-over-local-stores
   abstraction-watch                     go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-watch@27bd982; the tree has changed since
-  abstraction-watch                     python     UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-watch@none; the tree has changed since
+  abstraction-watch                     python     UNPROVEN  unreached   openabstractions-flat/abstraction-watch/py exists with 0 test files and nothing the gate runs names it
   abstraction-watch                     cpp        UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-watch@27bd982; the tree has changed since
   abstraction-watch                     rust       —         none        no rust implementation/client found; no inventory claim establishes why it is missing
   abstraction-watch                     javascript —         none        no javascript implementation/client found; no inventory claim establishes why it is missing

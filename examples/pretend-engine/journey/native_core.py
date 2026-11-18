@@ -432,7 +432,7 @@ class NativeCore:
         self.runtime = checked(self.request["runtime"])
         self.panel = checked(self.request["panel"])
         if (self.request['runtime']['sha256'] != self.core['runtime_sha256']
-                or self.request['panel']['sha256'] != self.core['panel_sha256']):
+                or self.request['panel']['sha256'] != self.core.get('dev_panel_sha256', self.core['panel_sha256'])):
             raise ValueError('native core installed runtime/presenter differs from package')
         checked(self.request["native_request"])
         pythonpath = Path(self.core["pythonpath"]).resolve()
@@ -1521,7 +1521,7 @@ def validate_ordinary_result(value, core):
         if (value.get('result') != 'pass' or value.get('core') != core or ordinary.get('prepared') != prepared
                 or value.get('owned_children_exited') is not True or value.get('native_owner_closed') is not True
                 or value.get('private_evidence') is not True or ordinary.get('cleanup_completed') is not True
-                or value['runtime']['sha256'] != core['runtime_sha256'] or value['panel']['sha256'] != core['panel_sha256']):
+                or value['runtime']['sha256'] != core['runtime_sha256'] or value['panel']['sha256'] != core.get('dev_panel_sha256', core['panel_sha256'])):
             raise ValueError('ordinary scene is incomplete or bound to another source/install')
         checked(value['request'], root)
         checked(value['native_request'])

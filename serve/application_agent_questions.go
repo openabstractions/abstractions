@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
 	"maps"
 	"sync"
 
@@ -68,6 +70,7 @@ func (a *runtimeAsks) keepAgentEnrollments(ctx context.Context, d *applicationDi
 		d.startAgentAdmissionBookFollow(ctx, a.book)
 	}
 	d.mu.Lock()
+	d.lockCtx = ctx
 	d.agentQuestions = k
 	names := []string{}
 	for name, m := range d.unconfirmed {
@@ -102,14 +105,14 @@ func (k *agentEnrollmentQuestions) ask(name string) error {
 			// authorized Set rotates it under the registration CAS owner.
 			return nil
 		}
-		if r.Key != asks.AgentEnrollmentKey {
+		if r.Key != asks.AgentEnrollmentKey && r.Key != asks.ConnectKey {
 			return errors.New("agent enrollment: recorded question unavailable")
 		}
 		if r.Pending() {
 			k.follow(name, m.RegistrationRevision, r.ID)
 			return nil
 		}
-		return k.d.applyAgentAnswer(k.ctx, name, m.RegistrationRevision, r)
+		return k.applyAndGrant(name, m.RegistrationRevision, r)
 	}
 	// The durable generation makes a removed/recreated registration a distinct
 	// trusted Asks scope, even when its app-written title/program are identical.
@@ -121,16 +124,28 @@ func (k *agentEnrollmentQuestions) ask(name string) error {
 		return errors.New("agent enrollment: registration changed")
 	}
 	scope := agentEnrollmentScope(k.a.scope, m.RegistrationRevision)
-	r, out, err := k.a.book.AskApplicationFrom(scope, k.a.display, "agent-enrollment:"+m.RegistrationRevision, asks.AgentEnrollmentKey, map[string]string{"program": selfRegisteredSlot(m.Program), "title": selfRegisteredTitle(v)}, listen.Seen{Why: "explicit operator request for person-kept native agent enrollment"}, m.publisher())
-	if err != nil {
+	title := k.d.questionTitle(k.ctx, name, v, m.Program)
+	requests, purposes, digest := k.d.shownManifest(k.ctx, name, title)
+	// The person's Allow on the app's connect question for this program,
+	// name and manifest is the enrollment's answer: the enrollment joins it
+	// and the person is asked once.
+	r, out := asks.Record{}, ""
+	if joined, ok := k.a.joinedConnect(k.ctx, k.d, m.Program, name, digest); ok && joined.AnsweredBy == asks.AnsweredByOperator {
+		r, out = joined, "answered"
+	} else if r, out, err = k.a.book.AskApplicationFrom(scope, k.a.display, "agent-enrollment:"+m.RegistrationRevision, asks.ConnectKey, map[string]string{"program": selfRegisteredSlot(m.Program), "title": title, "name": selfRegisteredSlot(name), "requests": requests, "purposes": purposes, "digest": digest}, listen.Seen{Why: "explicit operator request for person-kept native agent enrollment"}, m.publisher()); err != nil {
 		return err
 	}
-	if (out != "pending" && out != "answered") || r.ID == "" || r.Key != asks.AgentEnrollmentKey {
-		return errors.New("agent enrollment: question unavailable")
+	if (out != "pending" && out != "answered") || r.ID == "" || r.Key != asks.ConnectKey {
+		return fmt.Errorf("agent enrollment: question unavailable: outcome %q, key %q", out, r.Key)
 	}
+	selfRegisteredQuestionRaised(name, r.ID)
 	if !k.d.lock(k.ctx) {
 		return k.ctx.Err()
 	}
+	// changed is set when another act, as the person's Connect, wrote the
+	// entry after its pending mark was read; held when the entry already
+	// names r.
+	changed, held := false, false
 	err = k.d.withRegistrationStorageLocked(k.ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		marks, base, err := k.d.readSelfMarksAtDescriptorLocked(k.ctx)
 		if err != nil {
@@ -138,7 +153,8 @@ func (k *agentEnrollmentQuestions) ask(name string) error {
 		}
 		current := marks[name]
 		_, nowBinding, found := k.d.agentEntryLocked(legacy, name)
-		if !found || current.Kind != "agent" || current.Agent.State != "pending" || current.RegistrationRevision != m.RegistrationRevision || current.Agent.Binding != nowBinding || current.Question != "" && current.Question != r.ID {
+		if !found || current.Kind != "agent" || current.Agent == nil || current.Agent.State != "pending" || current.RegistrationRevision != m.RegistrationRevision || current.Agent.Binding != nowBinding || current.Question != "" && current.Question != r.ID {
+			changed, held = true, current.Question == r.ID
 			return errors.New("agent enrollment: stale question")
 		}
 		current.Question = r.ID
@@ -148,6 +164,17 @@ func (k *agentEnrollmentQuestions) ask(name string) error {
 		return k.d.persistUnconfirmedAtDescriptorLocked(k.ctx, next, legacy)
 	})
 	k.d.unlock()
+	if changed {
+		// The question raised here closes unanswered, and no popup stays. A
+		// question the entry names, or the person's answered connect question
+		// it joined, stays.
+		if out == "pending" && !held {
+			if _, _, err := k.a.book.RetirePendingApplicationAuthorized(r.ID, func() error { return nil }); err != nil {
+				slog.Warn("agent enrollment: the question about an app whose entry changed stays open", "app", name, "question", r.ID, "error", err)
+			}
+		}
+		return errSelfRegisteredEntryChanged
+	}
 	if err != nil {
 		return err
 	}
@@ -158,7 +185,48 @@ func (k *agentEnrollmentQuestions) ask(name string) error {
 		k.follow(name, m.RegistrationRevision, r.ID)
 		return nil
 	}
-	return k.d.applyAgentAnswer(k.ctx, name, m.RegistrationRevision, r)
+	return k.applyAndGrant(name, m.RegistrationRevision, r)
+}
+
+// applyAndGrant applies the answer r to name's agent enrollment and, for
+// the person's Allow on the connect question, writes the manifest's
+// requests the question listed. The requests are read again and must read
+// as the question showed them, or nothing more is granted.
+func (k *agentEnrollmentQuestions) applyAndGrant(name, revision string, r asks.Record) error {
+	if err := k.d.applyAgentAnswer(k.ctx, name, revision, r); err != nil {
+		return err
+	}
+	if r.Key != asks.ConnectKey || !asks.ConnectYes(r) || r.AnsweredBy != asks.AnsweredByOperator || r.Content == nil || r.Content.Slots["requests"] == "" || k.d.allowTurnOn == nil {
+		return nil
+	}
+	// Allow grants the manifest the question showed: the same digest, read
+	// with the entry's revision. The Connect checks both again right before
+	// the rights are written.
+	digest, entryRevision := k.d.manifestAt(k.ctx, name)
+	if digest == "" || digest != r.Content.Slots["digest"] {
+		slog.Info("agent enrollment: the manifest changed after the connect question, so Allow granted no requests", "application", name, "question", r.ID)
+		return nil
+	}
+	if entryRevision == "" {
+		return nil
+	}
+	var retained []string
+	if _, err := k.a.book.WithApplicationRecordContext(k.ctx, r.ID, func(_ asks.Record, _ string, ids []string) error {
+		retained = append([]string(nil), ids...)
+		return nil
+	}); err != nil {
+		return err
+	}
+	authorize := func() error {
+		current, found, err := k.a.book.ApplicationRecord(r.ID)
+		if err != nil || !found || !asks.ConnectYes(current) || current.AnsweredBy != asks.AnsweredByOperator {
+			return errors.New("agent enrollment: the Allow answer is no longer recorded")
+		}
+		return k.ctx.Err()
+	}
+	result := k.d.allowTurnOn(context.WithValue(k.ctx, connectAnswerKey{}, connectAnswer{id: r.ID, retained: retained, digest: digest}), name, entryRevision, authorize)
+	slog.Info("agent enrollment: the connect answer's requests", "application", name, "question", r.ID, "outcome", result.Outcome.String(), "reason", result.Reason)
+	return nil
 }
 
 func (k *agentEnrollmentQuestions) follow(name, revision, id string) {
@@ -179,7 +247,7 @@ func (k *agentEnrollmentQuestions) follow(name, revision, id string) {
 		}
 		r, found, err := k.a.book.ApplicationRecord(id)
 		if err == nil && found {
-			err = k.d.applyAgentAnswer(k.ctx, name, revision, r)
+			err = k.applyAndGrant(name, revision, r)
 		}
 		if err != nil {
 			k.a.report(err)

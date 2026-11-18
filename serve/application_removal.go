@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"log"
 	"path/filepath"
@@ -51,6 +52,9 @@ type applicationRemoval struct {
 
 type applicationRemovals struct {
 	Removals []applicationRemoval `json:"removals"`
+	// Facets are the program facets the person turned off. Only the
+	// turned-off check and the registry read them.
+	Facets []facetTurnOff `json:"facets,omitempty"`
 }
 
 func applicationRemovalsPath(registrations string) string {
@@ -104,11 +108,7 @@ func (s *applicationV3Registrations) removalFor(name, revision string, at time.T
 	}
 	r := applicationRemoval{Application: name, Title: title, Program: identity.NormalizeSubjectProgram(f.Source.Program),
 		FileKey: f.Source.FileKey, Image: f.Image, Revision: revision, RemovedAt: at.UTC()}
-	if f.Source.signed() {
-		if subject, ok := identity.PublisherSubject(f.Source.Program, f.Source.Code, f.Source.Proof); ok {
-			r.Publisher = subject
-		}
-	}
+	r.Publisher = removalAddress(f)
 	return r
 }
 
@@ -176,10 +176,7 @@ func (s *applicationV3Registrations) dropRemoval(ctx context.Context, name, revi
 // source f matches. A signed program matches by its publisher subject; any
 // other by its path, file key or image SHA-256.
 func removalMatch(all applicationRemovals, name string, f applicationV3ManifestFile) (applicationRemoval, bool) {
-	publisher := ""
-	if f.Source.signed() {
-		publisher, _ = identity.PublisherSubject(f.Source.Program, f.Source.Code, f.Source.Proof)
-	}
+	publisher := removalAddress(f)
 	program := identity.NormalizeSubjectProgram(f.Source.Program)
 	for _, r := range all.Removals {
 		if r.Application == name {
@@ -191,10 +188,10 @@ func removalMatch(all applicationRemovals, name string, f applicationV3ManifestF
 			}
 			continue
 		}
-		if publisher != "" {
+		if identity.IsPublisherSubject(publisher) {
 			continue
 		}
-		if r.Program != "" && samePrograms(r.Program, program) ||
+		if r.Program != "" && oasetup.SamePrograms(r.Program, program) ||
 			r.FileKey != "" && r.FileKey == f.Source.FileKey ||
 			r.Image != "" && r.Image == f.Image {
 			return r, true
@@ -263,6 +260,33 @@ func (d *applicationDirectory) clearRemoval(ctx context.Context, name, revision 
 	}
 	log.Printf("INFO applications: the person connected %s again", name)
 	return applications.ConnectResult{Outcome: applications.ConnectOutcomeApplied}, true
+}
+
+// answerStands reports whether the person's earlier Allow on name may still
+// be carried out: name is registered and no removal record names it. A
+// Remove after the Allow stays; the person's own Connect takes it back.
+func (d *applicationDirectory) answerStands(ctx context.Context, name string) bool {
+	if !d.lock(ctx) {
+		return false
+	}
+	defer d.unlock()
+	if d.v3 == nil {
+		return false
+	}
+	if _, ok := d.v3.entries[name]; !ok {
+		log.Printf("applications: an Allow on %s connects nothing: the app is not registered", name)
+		return false
+	}
+	all, err := d.v3.readRemovals(ctx)
+	if err != nil {
+		log.Printf("applications: an Allow on %s waits: the removal records do not read: %v", name, err)
+		return false
+	}
+	if slices.ContainsFunc(all.Removals, func(r applicationRemoval) bool { return r.Application == name }) {
+		log.Printf("applications: an Allow on %s connects nothing: the person removed it", name)
+		return false
+	}
+	return true
 }
 
 // refuseRemovedLegacyLocked is the removal check of the applications@2 and
@@ -354,4 +378,19 @@ func (d *applicationDirectory) removedLegacyBeforeName(ctx context.Context, v wi
 // file by the time it was found.
 func applicationRemovalsDamagedName(at time.Time) string {
 	return applicationRemovalsFile + "." + at.UTC().Format("20060102T150405.000000000Z") + applicationRemovalsDamagedSuffix
+}
+
+// removalAddress is the address a removal record names a source by: its
+// publisher subject or its package family, "" for a program its path names.
+// A record that names a path matches a package program by its path, file
+// key or image as well.
+func removalAddress(f applicationV3ManifestFile) string {
+	if !f.Source.signed() {
+		return ""
+	}
+	address := heldAddress(f.Source.Program, f.Source.Code, f.Source.Proof)
+	if identity.IsPublisherSubject(address) || strings.HasPrefix(address, identity.PackagedProgramPrefix) {
+		return address
+	}
+	return ""
 }

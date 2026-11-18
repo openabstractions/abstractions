@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -33,7 +35,7 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 	if r.host.messages == nil || r.host.messageRights == nil {
 		return refuse(msg.OutcomeUnavailable, "")
 	}
-	if !strings.HasPrefix(in.Receiver, "app:") || !providerName.MatchString(strings.TrimPrefix(in.Receiver, "app:")) || in.Context != "" && !applicationContextName.MatchString(in.Context) {
+	if !strings.HasPrefix(in.Receiver, "app:") || !messageReceiverWord(strings.TrimPrefix(in.Receiver, "app:")) || in.Context != "" && !applicationContextName.MatchString(in.Context) {
 		return refuse(msg.OutcomeInvalid, "receiver")
 	}
 	normalizedTitle, titleValid := appservice.NormalizeChatTitle(in.ContextTitle)
@@ -71,6 +73,9 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 			return refuse(msg.OutcomeConflict, "ambiguous_receiver")
 		}
 		return refuse(msg.OutcomeUnavailable, "receiver_unavailable")
+	}
+	if !providerName.MatchString(name) {
+		return refuse(msg.OutcomeInvalid, "receiver")
 	}
 	in.Receiver = "app:" + name
 	var receiver applicationAgentImage
@@ -128,14 +133,14 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 	}
 	// A send names its chat. A program name
 	// alone sends nothing, with one chat or several: it lists the program's
-	// known, unretired chats, most recently exchanged with this chat first.
+	// known, unretired chats in messageChoiceOrder.
 	if in.Context == "" && in.ContextTitle == "" {
 		known := messageKnownChats(candidates)
 		if len(known) == 0 {
 			return refuse(msg.OutcomeUnavailable, messageNoReachableChat)
 		}
 		r.markExchanged(actor, mine, known)
-		sort.SliceStable(known, func(i, j int) bool { return known[i].LastExchangedUnixMs > known[j].LastExchangedUnixMs })
+		messageChoiceOrder(known, false)
 		choices := messageBoundedChoices(known)
 		r.markChoiceHints(actor, mine, choices)
 		return msg.PrepareResult{Outcome: msg.OutcomeInvalid, Reason: messageChatRequired, Choices: choices}, nil
@@ -209,8 +214,25 @@ func messageKnownChats(candidates []msg.Inbox) []msg.Inbox {
 // at most 8 chats, most recently seen first, titles cut to 60 characters.
 func messageAmbiguousChoices(rows []msg.Inbox) []msg.Inbox {
 	choices := append([]msg.Inbox(nil), rows...)
-	sort.SliceStable(choices, func(i, j int) bool { return choices[i].LastSeenUnixMs > choices[j].LastSeenUnixMs })
+	messageChoiceOrder(choices, true)
 	return messageBoundedChoices(choices)
+}
+
+// messageChoiceOrder sorts chats to choose from: the chats open now first,
+// then the chats most recently exchanged with the sender, then, with seen,
+// the most recently used. Other rows keep the listing's order, latest
+// activity first.
+func messageChoiceOrder(rows []msg.Inbox, seen bool) {
+	open := func(c msg.Inbox) bool { return c.Reach != nil && *c.Reach == msg.InboxReachOpen }
+	sort.SliceStable(rows, func(i, j int) bool {
+		if open(rows[i]) != open(rows[j]) {
+			return open(rows[i])
+		}
+		if rows[i].LastExchangedUnixMs != rows[j].LastExchangedUnixMs {
+			return rows[i].LastExchangedUnixMs > rows[j].LastExchangedUnixMs
+		}
+		return seen && rows[i].LastSeenUnixMs > rows[j].LastSeenUnixMs
+	})
 }
 
 // messageBoundedChoices keeps the first 8 rows in their order, with titles
@@ -361,4 +383,19 @@ func (r *messagesReceiver) markChoiceHints(actor messageActor, mine []messageCha
 	if best >= 0 {
 		choices[best].Hints = append(choices[best].Hints, messageHintLastExchanged)
 	}
+}
+
+// messageReceiverWord reports a receiver word Prepare resolves: 1 to 64
+// bytes of valid UTF-8 with no control, line-break or direction character
+// and no space at either end. The resolved name is checked as an app name.
+func messageReceiverWord(word string) bool {
+	if len(word) == 0 || len(word) > 64 || !utf8.ValidString(word) || strings.TrimSpace(word) != word {
+		return false
+	}
+	for _, r := range word {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) || unicode.Is(unicode.Bidi_Control, r) {
+			return false
+		}
+	}
+	return true
 }

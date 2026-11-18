@@ -1,3 +1,14 @@
+dataclass ActionApproval
+  kind: ActionApprovalKind | None
+  tool: str
+  targets: list[str]
+  call: str
+  context: str
+  subagent: bool
+enum ActionApprovalKind
+  OUTSIDE_FOLDER = 'outside_folder'
+  REPEATED_CALL = 'repeated_call'
+  OTHER = 'other'
 dataclass Answer
   id: str
   pending: bool
@@ -37,6 +48,19 @@ dataclass AnswerEntryPage
 enum AnswerKind
   QUESTION = 'question'
   CHOICE = 'choice'
+dataclass AnswerableActionApproval
+  id: str
+  asker: str
+  context: str
+  pending_until_ms: int
+  options: list[ChoiceOption]
+  action: ActionApproval | None
+  wake: bool
+dataclass AnswerableActionApprovalPage
+  outcome: OperatorPageOutcome | None
+  approvals: list[AnswerableActionApproval]
+  next: str
+  complete: bool
 dataclass AnswerableChoice
   id: str
   asker: str
@@ -89,6 +113,7 @@ class ChoiceApplication
   answer(request_ref: RequestRef, option: str, if_pending: bool) -> ChoiceDecision
   dismiss(request_ref: RequestRef) -> ChoiceDecision
   share_choice(request: ChoiceRequest, assistant_options: list[str]) -> ChoiceObservation
+  ask_action_approval(request_ref: RequestRef, pending_until_ms: int, action: ActionApproval) -> ChoiceObservation
   acknowledge(request_ref: RequestRef, answer: ChoiceAnswer) -> ChoiceAcknowledgement
 class ChoiceApplicationClient(ChoiceApplication)
   __init__(transport)
@@ -97,6 +122,7 @@ class ChoiceApplicationClient(ChoiceApplication)
   answer(request_ref: RequestRef, option: str, if_pending: bool) -> ChoiceDecision
   dismiss(request_ref: RequestRef) -> ChoiceDecision
   share_choice(request: ChoiceRequest, assistant_options: list[str]) -> ChoiceObservation
+  ask_action_approval(request_ref: RequestRef, pending_until_ms: int, action: ActionApproval) -> ChoiceObservation
   acknowledge(request_ref: RequestRef, answer: ChoiceAnswer) -> ChoiceAcknowledgement
 class ChoiceApplicationDispatcher
   __init__(handler)
@@ -177,6 +203,10 @@ enum ChoiceState
   EXPIRED = 'expired'
 class DispatchError(ValueError)
   __init__(code)
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 dataclass NotificationAction
   id: str
   title: str
@@ -241,11 +271,17 @@ class NotificationOperator
 class NotificationOperatorClient(NotificationOperator)
   __init__(transport)
   list_notifications(cursor: str, limit: int) -> NotificationPage
+  list_notifications_pages(limit: int)
+  list_notifications_items(limit: int)
+  list_notifications_all(limit: int) -> list[NotificationRecord]
   read_notification(id: str) -> NotificationRead
   act(id: str, action: str, presentation: str) -> NotificationDecision
   dismiss(id: str) -> NotificationDecision
   withdraw_program(program: str) -> NotificationDecision
   list_notifiers(cursor: str, limit: int) -> NotifierPage
+  list_notifiers_pages(limit: int)
+  list_notifiers_items(limit: int)
+  list_notifiers_all(limit: int) -> list[NotifierCount]
   observe(cursor: str, wait_ms: int) -> NotificationChangePage
   observe_pages(cursor: str, wait_ms: int)
 class NotificationOperatorDispatcher
@@ -402,17 +438,41 @@ enum OperatorRetirementOutcome
   INVALID = 'invalid'
   FORBIDDEN = 'forbidden'
   UNAVAILABLE = 'unavailable'
+dataclass OwnQuestion
+  id: str
+  state: OwnQuestionState | None
+  pending_until_ms: int
+enum OwnQuestionOutcome
+  PAGE = 'page'
+  INVALID = 'invalid'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+dataclass OwnQuestionPage
+  outcome: OwnQuestionOutcome | None
+  questions: list[OwnQuestion]
+  next: str
+enum OwnQuestionState
+  PENDING = 'pending'
+  ALLOWED = 'allowed'
+  REFUSED = 'refused'
+  NEVER = 'never'
+  EXPIRED = 'expired'
+  NONE = 'none'
+  CHANGED = 'changed'
 dataclass PendingQuestion
   observation: PermissionObservation
   pending_until_ms: int
 class PermissionApplication
   request(request: PermissionIntent) -> PermissionObservation
   observe(request_key: str, wait_ms: int) -> PermissionObservation
+  observe_own_questions(cursor: str, wait_ms: int, question: str) -> OwnQuestionPage
   observe_question(id: str, wait_ms: int) -> PendingQuestion
 class PermissionApplicationClient(PermissionApplication)
   __init__(transport)
   request(request: PermissionIntent) -> PermissionObservation
   observe(request_key: str, wait_ms: int) -> PermissionObservation
+  observe_own_questions(cursor: str, wait_ms: int, question: str) -> OwnQuestionPage
+  observe_own_questions_pages(cursor: str, wait_ms: int, question: str)
   observe_question(id: str, wait_ms: int) -> PendingQuestion
 class PermissionApplicationDispatcher
   __init__(handler)
@@ -449,6 +509,9 @@ class PermissionOperator
 class PermissionOperatorClient(PermissionOperator)
   __init__(transport)
   list_permissions(cursor: str, limit: int) -> OperatorPage
+  list_permissions_pages(limit: int)
+  list_permissions_items(limit: int)
+  list_permissions_all(limit: int) -> list[RecordMetadata]
   read_permission_details(id: str) -> TypedPermissionDetails
   answer_permission_if_pending(id: str, option: str) -> OperatorDecision
 class PermissionOperatorDispatcher
@@ -526,11 +589,20 @@ class QuestionOperatorClient(QuestionOperator)
   __init__(transport)
   read_question_content(id: str) -> QuestionContent
   list_answer_contents(cursor: str, limit: int) -> AnswerContentPage
+  list_answer_contents_pages(limit: int)
+  list_answer_contents_items(limit: int)
+  list_answer_contents_all(limit: int) -> list[AnswerContent]
   list_choices(cursor: str, limit: int) -> ChoicePage
+  list_choices_pages(limit: int)
+  list_choices_items(limit: int)
+  list_choices_all(limit: int) -> list[ChoiceRecord]
   read_choice(id: str) -> ChoiceRead
   answer_choice(id: str, option: str, if_pending: bool) -> ChoiceDecision
   dismiss_choice(id: str) -> ChoiceDecision
   list_questions(cursor: str, limit: int) -> OperatorPage
+  list_questions_pages(limit: int)
+  list_questions_items(limit: int)
+  list_questions_all(limit: int) -> list[RecordMetadata]
   answer_question(id: str, option: str) -> OperatorDecision
   retire_question(id: str) -> OperatorRetirement
   read_attributed_question(id: str) -> AttributedQuestion
@@ -538,6 +610,9 @@ class QuestionOperatorClient(QuestionOperator)
   read_question_asker(id: str) -> QuestionAsker
   answer_question_if_pending(id: str, option: str) -> OperatorDecision
   list_answers(cursor: str, limit: int) -> AnswerEntryPage
+  list_answers_pages(limit: int)
+  list_answers_items(limit: int)
+  list_answers_all(limit: int) -> list[AnswerEntry]
   observe(cursor: str, wait_ms: int) -> OccurrenceChangePage
   observe_pages(cursor: str, wait_ms: int)
 class QuestionOperatorDispatcher
@@ -552,13 +627,26 @@ class QuestionResponder
   answer(id: str, option: str) -> ResponderDecision
   list_choices(cursor: str, limit: int) -> AnswerableChoicePage
   request_answering() -> _dependency_rights.Decision
+  list_action_approvals(context: str, cursor: str, limit: int) -> AnswerableActionApprovalPage
+  answer_action_approval(context: str, id: str, option: str) -> ChoiceDecision
   answer_choice(id: str, option: str) -> ChoiceDecision
 class QuestionResponderClient(QuestionResponder)
   __init__(transport)
   list_answerable(cursor: str, limit: int) -> OperatorPage
+  list_answerable_pages(limit: int)
+  list_answerable_items(limit: int)
+  list_answerable_all(limit: int) -> list[RecordMetadata]
   answer(id: str, option: str) -> ResponderDecision
   list_choices(cursor: str, limit: int) -> AnswerableChoicePage
+  list_choices_pages(limit: int)
+  list_choices_items(limit: int)
+  list_choices_all(limit: int) -> list[AnswerableChoice]
   request_answering() -> _dependency_rights.Decision
+  list_action_approvals(context: str, cursor: str, limit: int) -> AnswerableActionApprovalPage
+  list_action_approvals_pages(context: str, limit: int)
+  list_action_approvals_items(context: str, limit: int)
+  list_action_approvals_all(context: str, limit: int) -> list[AnswerableActionApproval]
+  answer_action_approval(context: str, id: str, option: str) -> ChoiceDecision
   answer_choice(id: str, option: str) -> ChoiceDecision
 class QuestionResponderDispatcher
   __init__(handler)
@@ -628,11 +716,14 @@ dataclass TypedPermissionDetails
   display: PermissionDisplay | None
 def call_context()
 def decode(data)
+def decode_action_approval(data)
 def decode_answer(data)
 def decode_answer_content(data)
 def decode_answer_content_page(data)
 def decode_answer_entry(data)
 def decode_answer_entry_page(data)
+def decode_answerable_action_approval(data)
+def decode_answerable_action_approval_page(data)
 def decode_answerable_choice(data)
 def decode_answerable_choice_page(data)
 def decode_application_question(data)
@@ -666,6 +757,8 @@ def decode_operator_decision(data)
 def decode_operator_page(data)
 def decode_operator_question(data)
 def decode_operator_retirement(data)
+def decode_own_question(data)
+def decode_own_question_page(data)
 def decode_pending_question(data)
 def decode_permission_display(data)
 def decode_permission_display_selection(data)
@@ -685,11 +778,14 @@ def decode_responder_decision(data)
 def decode_response_metadata(data)
 def decode_typed_permission_details(data)
 def encode(v)
+def encode_action_approval(v)
 def encode_answer(v)
 def encode_answer_content(v)
 def encode_answer_content_page(v)
 def encode_answer_entry(v)
 def encode_answer_entry_page(v)
+def encode_answerable_action_approval(v)
+def encode_answerable_action_approval_page(v)
 def encode_answerable_choice(v)
 def encode_answerable_choice_page(v)
 def encode_application_question(v)
@@ -723,6 +819,8 @@ def encode_operator_decision(v)
 def encode_operator_page(v)
 def encode_operator_question(v)
 def encode_operator_retirement(v)
+def encode_own_question(v)
+def encode_own_question_page(v)
 def encode_pending_question(v)
 def encode_permission_display(v)
 def encode_permission_display_selection(v)

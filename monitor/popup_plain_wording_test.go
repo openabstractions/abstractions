@@ -1,13 +1,19 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	"github.com/openabstractions/abstraction-asks/go/catalogue"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -74,12 +80,7 @@ func TestPopupQuestionLineKeepsRequestFactsInDetails(t *testing.T) {
 		appQuestion("content-replace", "content.replace", map[string]string{"target": "notes.md", "replacement": "notes (edited).md", "code": code, "until": until}, code, until),
 		appQuestion("rights-register", "rights.register", map[string]string{"rights": "abstraction.inference/complete, abstraction.jobs/submit"}, "abstraction.inference/complete"),
 	}
-	set, ok := modelhost.ModelSetNamed(modelhost.LTX25.Name)
-	engine, engineOK := modelhost.PinnedVideoEngine("windows", "amd64")
-	if !ok || !engineOK {
-		t.Fatal("the LTX video set or its engine is not pinned for windows/amd64")
-	}
-	video := setup.VideoSetupFact(set, engine)
+	video := setup.VideoSetupFact(sdcppPackageOffer(t, "ltx-2.5"))
 	videoSlots, err := asks.SetupFactSlots(asks.SetupQuestionFacts{Occurrence: strings.Repeat("b", 48), Requester: "OpenCode", RequestUse: "video", Video: &video})
 	if err != nil {
 		t.Fatal(err)
@@ -96,9 +97,9 @@ func TestPopupQuestionLineKeepsRequestFactsInDetails(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			var retained *askclient.CatalogueContent
+			var retained *asksapi.CatalogueContent
 			if c.slots != nil {
-				retained = &askclient.CatalogueContent{Slots: c.slots}
+				retained = &asksapi.CatalogueContent{Slots: c.slots}
 			}
 			view := trayQuestionViewForContent(c.record, trayPublisher{}, nil, c.asker, retained)
 			line := view.Instruction
@@ -214,10 +215,29 @@ func TestACommandLineChangeIsAtMostYellow(t *testing.T) {
 	}
 	record := askclient.RecordMetadata{ID: "q-cli", Key: asks.RightsChangeKey, Asker: "claude.exe", Asked: "2026-12-22T11:50:00Z", Options: []string{"allow", "not_now"}, Text: text}
 	trusted := trayPublisher{Trusted: true, Subject: "publisher:anthropic", Description: "Claude"}
-	if view := trayQuestionViewForContent(record, trusted, nil, program, &askclient.CatalogueContent{Slots: slots}); view.Level != promptLevelYellow {
+	if view := trayQuestionViewForContent(record, trusted, nil, program, &asksapi.CatalogueContent{Slots: slots}); view.Level != promptLevelYellow {
 		t.Fatalf("a signed launcher's change question is %v, want yellow", view.Level)
 	}
 	if level := promptLevelFor(promptEvidence{Program: program, Publisher: trusted}); level != promptLevelBlue {
 		t.Fatalf("the cap is the question's: the same publisher's own prompt reads %v", level)
 	}
+}
+
+// sdcppPackageOffer is the stable-diffusion.cpp package's offer of model,
+// from the models.json its installer places.
+func sdcppPackageOffer(t *testing.T, model string) registration.ModelOffer {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "adopters", "sdcpp", "manifest", "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, err := product.DecodePackageModels(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(models.Offers, func(o registration.ModelOffer) bool { return o.Model == model })
+	if i < 0 {
+		t.Fatalf("the package offers no %s", model)
+	}
+	return models.Offers[i]
 }

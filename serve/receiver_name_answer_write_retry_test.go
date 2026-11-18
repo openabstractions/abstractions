@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -33,9 +34,10 @@ func (f *failingRuleWrites) ApplyFirstUseAllowContext(ctx context.Context, expec
 func (f *failingRuleWrites) Reconnect() { f.reconnects++ }
 
 // TestNameAllowRuleWriteRetriesOnAFreshConnection answers a receiver name
-// question as the Panel does. A rule write that fails once lands on retry and
-// the app registers with no new question; a write that keeps failing returns
-// its error with the answer recorded.
+// question as the Panel does. A rule write that fails once lands on retry; a
+// write that keeps failing returns its error with the answer recorded. The
+// runtime completes the recorded Allow either way: the app registers with no
+// new question.
 func TestNameAllowRuleWriteRetriesOnAFreshConnection(t *testing.T) {
 	options := gatedRuntime(t)
 	ctx := t.Context()
@@ -71,9 +73,14 @@ func TestNameAllowRuleWriteRetriesOnAFreshConnection(t *testing.T) {
 		outcome wire.ApplicationOutcome
 	}{
 		{"retry-lands", 1, true, wire.ApplicationOutcomeApplied},
-		{"retry-fails", 100, false, wire.ApplicationOutcomeForbidden},
+		{"retry-fails", 100, false, wire.ApplicationOutcomeApplied},
 	} {
 		descriptor := wire.ApplicationDescriptor{Name: c.name, Program: filepath.Join(options.stateDir, c.name+".exe"), Title: c.name}
+		// The Allow pins the image of the program that asked: the app's
+		// program is a file on disk, as an installed app's is.
+		if err := os.WriteFile(descriptor.Program, []byte("the app "+c.name), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		register := func() (wire.ApplicationChange, error) { return apps.WithContext(ctx).Register(descriptor) }
 		if first, err := register(); err != nil || first.Reason != receiveNamePending {
 			t.Fatalf("%s first registration: %+v %v", c.name, first, err)
@@ -91,7 +98,7 @@ func TestNameAllowRuleWriteRetriesOnAFreshConnection(t *testing.T) {
 		if err != nil || again.Outcome != c.outcome {
 			t.Fatalf("%s registration after the answer: %+v %v", c.name, again, err)
 		}
-		if c.landed && openQuestion(c.name) != "" {
+		if openQuestion(c.name) != "" {
 			t.Fatalf("%s asked again", c.name)
 		}
 	}

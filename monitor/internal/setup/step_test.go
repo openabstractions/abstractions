@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 )
 
@@ -32,7 +31,7 @@ type stepTransfer struct {
 func (f *stepTransfer) Reserve(_ context.Context, _ PinnedDownload, key string) (WorkIdentity, error) {
 	f.reserves++
 	f.reserved = key
-	b := client.JobsBinding{Endpoint: "pipe", LogicalOwner: "owner"}
+	b := JobBinding{Endpoint: "pipe", LogicalOwner: "owner"}
 	return WorkIdentity{Key: key, HistoryEpoch: "epoch", Binding: b, OperationsBinding: b}, nil
 }
 func (f *stepTransfer) Submit(_ context.Context, _ PinnedDownload, work WorkIdentity) error {
@@ -166,7 +165,7 @@ func TestStepAsksOneQuestionThenSetsUp(t *testing.T) {
 	if w.transfer.reserves != 1 || w.hosted != 1 || w.selects != 1 {
 		t.Fatalf("reserves %d hosted %d selects %d", w.transfer.reserves, w.hosted, w.selects)
 	}
-	if n := w.last(); n.Title != "Apps are ready" || n.Body != "Apps use Qwen3.6 35B on this computer." {
+	if n := w.last(); n.Title != "Apps are ready" || n.Body != "Apps use Qwen3.6 35B on this PC." {
 		t.Fatalf("last notice = %+v", n)
 	}
 	state, _ := w.step().Load(context.Background())
@@ -351,7 +350,7 @@ func TestStepHostsTheModelUnderTheCatalogueFamily(t *testing.T) {
 
 // Owner, 2026-11-01: a model the person removed from OA stays removed until
 // an app's setup asks for it; the person's new answer hosts it again using
-// the copy already on this computer. The inventory lists Setup's own
+// the copy already on this PC. The inventory lists Setup's own
 // downloaded file, which on main made the request ask again.
 func TestStepAppRequestHostsAgainARemovedModelAfterConsent(t *testing.T) {
 	w := newStepWorld(t)
@@ -492,7 +491,7 @@ func TestStepExplicitUpdateFinishLeavesAnUnrecordedRemoval(t *testing.T) {
 	}
 }
 
-// A removed model with no copy left on this computer would need a download:
+// A removed model with no copy left on this PC would need a download:
 // the app's request asks the person, as any download does.
 func TestStepAppRequestAsksBeforeDownloadingARemovedModel(t *testing.T) {
 	w := newStepWorld(t)
@@ -540,7 +539,7 @@ func TestStepAppRequestAsksBeforeDownloadingARemovedModel(t *testing.T) {
 
 // The remote case in slice 1: a model only a paired machine serves is no
 // pick. The step writes a local chat candidate only, so it asks nothing,
-// selects nothing and says what this computer lacks.
+// selects nothing and says what this PC lacks.
 func TestStepServedOnlyByPairedMachineIsNoPick(t *testing.T) {
 	w := newStepWorld(t)
 	s := w.step()
@@ -555,7 +554,7 @@ func TestStepServedOnlyByPairedMachineIsNoPick(t *testing.T) {
 	if w.asked != 0 || w.transfer.reserves != 0 || w.hosted != 0 || w.selects != 0 {
 		t.Fatalf("paired-only pick caused effects: asked %d reserves %d hosted %d selects %d", w.asked, w.transfer.reserves, w.hosted, w.selects)
 	}
-	if n := w.last(); n.Body != "This computer has 4 GB free for models; Qwen3.6 35B needs 24 GB." || strings.Contains(n.Body, "desktop") {
+	if n := w.last(); n.Body != "This PC has 4 GB free for models; Qwen3.6 35B needs 24 GB." || strings.Contains(n.Body, "desktop") {
 		t.Fatalf("paired-only notice = %+v", n)
 	}
 	// With the smallest need computed after the local filter, Fit may name
@@ -564,12 +563,12 @@ func TestStepServedOnlyByPairedMachineIsNoPick(t *testing.T) {
 	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepCannotRun {
 		t.Fatalf("no local entry = %q, %v", outcome, err)
 	}
-	if n := w.last(); n.Body != "This computer has 4 GB free for models, and no model in this release fits it." {
+	if n := w.last(); n.Body != "This PC has 4 GB free for models, and no model in this release fits it." {
 		t.Fatalf("no local entry notice = %+v", n)
 	}
 }
 
-// A model this computer already serves needs no download; the question says so.
+// A model this PC already serves needs no download; the question says so.
 func TestStepServedHereDownloadsNothing(t *testing.T) {
 	w := newStepWorld(t)
 	s := w.step()
@@ -695,7 +694,7 @@ func TestStepReportsFailureThroughOneNotice(t *testing.T) {
 		t.Fatal("failure reported success")
 	}
 	if len(w.notices) != 1 || w.notices[0].Title != "Couldn't finish setup" ||
-		w.notices[0].Body != "OpenAbstractions cannot tell now which model fits this computer. Open Models and choose Set up." {
+		w.notices[0].Body != "OpenAbstractions cannot tell now which model fits this PC. Open Models and choose Set up." {
 		t.Fatalf("failure notices = %+v", w.notices)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -732,7 +731,7 @@ func TestStepCannotRunAsksNothing(t *testing.T) {
 	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepCannotRun || w.asked != 0 {
 		t.Fatalf("cannot run = %q, %v asked %d", outcome, err, w.asked)
 	}
-	if n := w.last(); n.Title != "This computer cannot run a coding model" || n.Body != "This computer has 4 GB free for models; Qwen3.6 35B needs 24 GB." {
+	if n := w.last(); n.Title != "This PC cannot run a coding model" || n.Body != "This PC has 4 GB free for models; Qwen3.6 35B needs 24 GB." {
 		t.Fatalf("cannot-run notice = %+v", n)
 	}
 }
@@ -938,4 +937,31 @@ func TestStepAnnouncesAnUnnamedJob(t *testing.T) {
 func (f *stepTransfer) Follow(ctx context.Context, work WorkIdentity, _ string, _ int64) (TransferObservation, string, error) {
 	observation, err := f.Observe(ctx, work)
 	return observation, "next", err
+}
+
+// Setup's Finish leaves work the page after the installation approved for
+// this build running; other approved work it stops for the person's Set up.
+func TestStepFinishKeepsWorkTheSetupPageAdded(t *testing.T) {
+	for _, c := range []struct {
+		occurrence string
+		want       stepOutcome
+	}{{SetupAddOccurrence("0123456789abcdef0123456789abcdef"), stepDeferredByFinish}, {"book:1", stepStoppedByUpdate}} {
+		w := newStepWorld(t)
+		s := w.step()
+		if _, err := s.save(context.Background(), func(st *StepState) error {
+			*st = StepState{Progress: stepApproved, Use: UseCode, ApprovalOccurrence: c.occurrence, Build: PanelBuild()}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s.Finish = true
+		outcome, err := s.Run(context.Background())
+		if err != nil || outcome != c.want {
+			t.Fatalf("%s: Finish = %q, %v; want %q", c.occurrence, outcome, err, c.want)
+		}
+		state, _ := s.Load(context.Background())
+		if pending, _ := s.Pending(context.Background()); pending != (c.want == stepDeferredByFinish) || (state.Stopped == nil) == (c.want == stepStoppedByUpdate) {
+			t.Fatalf("%s: after Finish pending %v, journal %+v", c.occurrence, pending, state)
+		}
+	}
 }

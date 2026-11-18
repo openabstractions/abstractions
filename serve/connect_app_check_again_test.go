@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 )
@@ -24,7 +26,7 @@ func (s *swappingIntegration) host(ctx context.Context, name string) (hostFacts,
 	swapped := false
 	s.once.Do(func() { s.swap(); swapped = true })
 	if swapped {
-		return hostFacts{}, errHeldProgramReplaced
+		return hostFacts{}, oasetup.ErrHeldProgramReplaced
 	}
 	return s.standInIntegration.host(ctx, name)
 }
@@ -131,5 +133,104 @@ func TestPageReadsAskASilentHelperOnceUntilAnEvent(t *testing.T) {
 	read(10)
 	if passes.Load() != 3 {
 		t.Fatalf("page reads after an announcement asked for %d passes in all", passes.Load())
+	}
+}
+
+// shortRecheckPause makes the pause before a check without an answer is
+// made again short for the test.
+func shortRecheckPause(t *testing.T) {
+	first, most := connectionRecheckFirst, connectionRecheckMost
+	connectionRecheckFirst, connectionRecheckMost = time.Millisecond, time.Minute
+	t.Cleanup(func() { connectionRecheckFirst, connectionRecheckMost = first, most })
+}
+
+// waitForConnectedRow reads the Apps page as an open page does, through the
+// long poll from cursor, until the row reads connected or the test ends.
+func waitForConnectedRow(t *testing.T, run *removalRun, cursor string) applications.ApplicationConnection {
+	t.Helper()
+	for t.Context().Err() == nil {
+		page := run.d.observeConnections(t.Context(), run.panel, cursor, 1000, func() error { return nil })
+		for _, a := range page.Applications {
+			if a.Application == "oa-codex-integration" && a.State == applications.ConnectionStateConnected {
+				return a
+			}
+		}
+		cursor = page.Cursor
+	}
+	t.Fatal("the open page never read connected")
+	return applications.ApplicationConnection{}
+}
+
+// Turn on's settings write got no answer from a helper that started late.
+// The open Apps page reads couldn't check, then connected by itself once
+// the helper answers, with no click, announcement or new opening.
+func TestTurnOnWithoutAnAnswerRecoversOnAnOpenPage(t *testing.T) {
+	shortRecheckPause(t)
+	run, host, stand := connectAppRun(t, "")
+	stand.mu.Lock()
+	stand.silent = true
+	stand.mu.Unlock()
+	run.d.integrationRecheck = func() {
+		go host.checkApp(t.Context(), run.d.owner, "oa-codex-integration")
+	}
+	run.d.connectionsOpened = host.pageOpened
+	if err := host.connectApp(t.Context(), run.d.owner, "oa-codex-integration", applications.ConnectedByTurnOn); err == nil {
+		t.Fatal("a silent helper connected")
+	}
+	stand.mu.Lock()
+	page := run.d.observeConnections(t.Context(), run.panel, "", 0, func() error { return nil })
+	row := applications.ApplicationConnection{}
+	for _, a := range page.Applications {
+		if a.Application == "oa-codex-integration" {
+			row = a
+		}
+	}
+	stand.silent = false
+	stand.mu.Unlock()
+	if row.State != applications.ConnectionStateCouldntCheck {
+		t.Fatalf("before the answer the row reads %+v", row)
+	}
+	waitForConnectedRow(t, run, page.Cursor)
+}
+
+// The helper's announcement after a check without an answer asks for the
+// check at once.
+func TestAnAnnouncementChecksAnUnansweredAppAgain(t *testing.T) {
+	run, host, stand := connectAppRun(t, "")
+	stand.silent = true
+	var passes atomic.Int32
+	run.d.integrationRecheck = func() {
+		passes.Add(1)
+		go host.checkApp(t.Context(), run.d.owner, "oa-codex-integration")
+	}
+	if err := host.connectApp(t.Context(), run.d.owner, "oa-codex-integration", applications.ConnectedByTurnOn); err == nil {
+		t.Fatal("a silent helper connected")
+	}
+	page := run.d.observeConnections(t.Context(), run.panel, "", 0, func() error { return nil })
+	stand.mu.Lock()
+	stand.silent = false
+	stand.mu.Unlock()
+	host.connectionEvent()
+	waitForConnectedRow(t, run, page.Cursor)
+	if passes.Load() == 0 {
+		t.Fatal("the announcement asked for no check")
+	}
+}
+
+// A helper that stays silent through many checks is given longer pauses up
+// to the longest one. The pause never wraps to one that fires at once.
+func TestAHelperSilentForManyChecksIsNotCheckedInALoop(t *testing.T) {
+	run, host, stand := connectAppRun(t, "")
+	checkAgainHelper(t, host)
+	stand.silent = true
+	run.d.integrationRecheck = func() {}
+	for i := range 80 {
+		host.checkApp(t.Context(), run.d.owner, "oa-codex-integration")
+		host.connectionChecks.Lock()
+		pause := host.connectionRecheckPause["oa-codex-integration"]
+		host.connectionChecks.Unlock()
+		if pause < connectionRecheckFirst || pause > 2*connectionRecheckMost {
+			t.Fatalf("after %d silent checks the pause is %s", i+1, pause)
+		}
 	}
 }

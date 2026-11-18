@@ -265,10 +265,7 @@ func TestCommittedProgramReviewExpiryAdvancesTheQueue(t *testing.T) {
 
 func committedProgramReviewFixture(t *testing.T) (*selfRegisteredRun, string) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	folder, err := os.MkdirTemp(filepath.Dir(self), "program-review-queue-")
 	if err != nil {
 		t.Fatal(err)
@@ -380,10 +377,7 @@ func TestShippedProgramGroupReviewUsesOneActualAnswerAndCapturedImages(t *testin
 				t.Fatal(err)
 			}
 			run.d.askKeep = nil
-			self, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			self := testProgram(t)
 			data, err := os.ReadFile(self)
 			if err != nil {
 				t.Fatal(err)
@@ -678,7 +672,7 @@ func TestShippedProgramGroupReviewUsesOneActualAnswerAndCapturedImages(t *testin
 					id = g.question
 					pending := 0
 					for _, record := range run.f.a.book.List(true) {
-						if record.Key == asks.SelfRegisteredKey {
+						if asks.IsSelfRegistered(record.Key) {
 							t.Fatal("restart admitted per-program fallback")
 						}
 						if record.Key == asks.ProgramReviewKey {
@@ -784,8 +778,12 @@ func TestShippedProgramGroupReviewUsesOneActualAnswerAndCapturedImages(t *testin
 			if positive {
 				deadline = testWaitDeadline(t)
 			}
-			for time.Now().Before(deadline) {
-				rows, _, _, _, _, err := run.d.programRegistrations(run.ctx)
+			// Each read hands back the registry's change signal: the loop
+			// reads again when the registry changes and ends at deadline.
+			window := time.NewTimer(time.Until(deadline))
+			defer window.Stop()
+			for settled := false; !settled; {
+				rows, _, _, _, changed, err := run.d.programRegistrations(run.ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -804,18 +802,20 @@ func TestShippedProgramGroupReviewUsesOneActualAnswerAndCapturedImages(t *testin
 				if !positive && kept != 0 {
 					t.Fatal("unanswered or stale snapshot enabled a provider")
 				}
-				if mode == "changed-image" || mode == "changed-identity" || mode == "changed-revision" {
-					select {
-					case <-errors:
-						return
-					default:
-					}
-				}
 				if mode == "not_now" {
-					time.Sleep(30 * time.Millisecond)
 					return
 				}
-				time.Sleep(10 * time.Millisecond)
+				var failed <-chan error
+				if mode == "changed-image" || mode == "changed-identity" || mode == "changed-revision" {
+					failed = errors
+				}
+				select {
+				case <-changed:
+				case <-failed:
+					return
+				case <-window.C:
+					settled = true
+				}
 			}
 			t.Fatal("group did not settle", mode)
 		})

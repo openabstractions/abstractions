@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"runtime"
@@ -67,15 +68,13 @@ failure), 2 misuse (or an invalid mapping), 3 refused (records refused with
 typed reasons on stderr, or a conflicting migration or owner).
 `
 
-func isHelp(arg string) bool { return arg == "--help" || arg == "-h" || arg == "help" }
-
 func jobsCommand(args []string, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, jobsUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "jobs: a command is required", "openabstractions jobs --help")
+		return oasetup.CommandMistake(diagnostics, "jobs: a command is required", "openabstractions jobs --help")
 	}
 	switch args[0] {
 	case "migrate-legacy":
@@ -83,16 +82,16 @@ func jobsCommand(args []string, output, diagnostics io.Writer) error {
 	case "list", "show", "wait", "cancel", "result":
 		return jobsServiceCommand(args[0], args[1:], output, diagnostics)
 	}
-	return commandMistake(diagnostics, fmt.Sprintf("jobs: no command called %q", args[0]), "openabstractions jobs --help")
+	return oasetup.CommandMistake(diagnostics, fmt.Sprintf("jobs: no command called %q", args[0]), "openabstractions jobs --help")
 }
 
 func migrateLegacyCommand(args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, migrateUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "jobs migrate-legacy: a command is required", "openabstractions jobs migrate-legacy --help")
+		return oasetup.CommandMistake(diagnostics, "jobs migrate-legacy: a command is required", "openabstractions jobs migrate-legacy --help")
 	}
 	sub := args[0]
 	flags := flag.NewFlagSet("jobs migrate-legacy "+sub, flag.ContinueOnError)
@@ -110,7 +109,7 @@ func migrateLegacyCommand(args []string, output, diagnostics io.Writer) error {
 		mapping = flags.String("mapping", "", "operator mapping JSON file")
 	case "abandon":
 	default:
-		return commandMistake(diagnostics, fmt.Sprintf("jobs migrate-legacy: no command called %q", sub), "openabstractions jobs migrate-legacy --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("jobs migrate-legacy: no command called %q", sub), "openabstractions jobs migrate-legacy --help")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return badFlag(flags, diagnostics, "jobs migrate-legacy "+sub, migrateUsage, args[1:], err)
@@ -137,7 +136,7 @@ func migrateLegacyCommand(args []string, output, diagnostics io.Writer) error {
 		if supplied {
 			return nil
 		}
-		return refuseVirtualizedProfile("jobs migrate-legacy", bootstrap.CurrentProfileView)
+		return oasetup.RefuseVirtualizedProfile("jobs migrate-legacy", bootstrap.CurrentProfileView)
 	}
 	switch sub {
 	case "inspect":
@@ -353,11 +352,11 @@ func decodeLegacyMapping(data []byte) (acceptanceprovider.LegacyMapping, map[str
 func migrationExit(diagnostics io.Writer, action string, err error) error {
 	switch {
 	case errors.Is(err, acceptanceprovider.ErrHostActive):
-		return &exitError{exitHostActive, fmt.Errorf("%s: a runtime job host is running on this root; stop it first: %w", action, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitHostActive, Err: fmt.Errorf("%s: a runtime job host is running on this root; stop it first: %w", action, err)}
 	case errors.Is(err, acceptanceprovider.ErrLegacyMigrationRefused):
-		return &exitError{exitRefused, fmt.Errorf("%s: %w", action, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitRefused, Err: fmt.Errorf("%s: %w", action, err)}
 	case errors.Is(err, acceptanceprovider.ErrLegacyMigrationConflict):
-		return &exitError{exitConflict, fmt.Errorf("%s: %w", action, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitConflict, Err: fmt.Errorf("%s: %w", action, err)}
 	case errors.Is(err, acceptanceprovider.ErrLegacyMappingInvalid):
 		return flagMistake(diagnostics, action, migrateUsage, err.Error())
 	}
@@ -370,7 +369,7 @@ func applyLegacy(root, path string, output, diagnostics io.Writer) error {
 	if err != nil {
 		// --mapping names a well-formed path; opening it is a run-time
 		// failure (exitNotResolved), not a usage mistake.
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %s", action, pathProblem("--mapping", path, err))}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %s", action, pathProblem("--mapping", path, err))}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxMappingBytes+1))
 	if closeErr := f.Close(); err == nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -76,7 +77,7 @@ func boxRoot(state string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if state, err = runtimeStateDir("windows", func(string) string { return local }, layout.AccountHome); err != nil {
+		if state, err = oasetup.RuntimeStateDir("windows", func(string) string { return local }, layout.AccountHome); err != nil {
 			return "", err
 		}
 	}
@@ -174,12 +175,12 @@ func runCommand(args []string, output, diagnostics io.Writer) error {
 			break
 		}
 	}
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, runUsage)
 		return err
 	}
 	if len(args) == 0 || args[0] == "" || args[0][0] == '-' {
-		return commandMistake(diagnostics, "run needs an application name", "openabstractions run --help")
+		return oasetup.CommandMistake(diagnostics, "run needs an application name", "openabstractions run --help")
 	}
 	app := args[0]
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
@@ -198,10 +199,10 @@ func runCommand(args []string, output, diagnostics io.Writer) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return commandMistake(diagnostics, "run takes one folder; pass program arguments after --", "openabstractions run --help")
+		return oasetup.CommandMistake(diagnostics, "run takes one folder; pass program arguments after --", "openabstractions run --help")
 	}
 	if !identity.ValidBoxApp(app) {
-		return commandMistake(diagnostics, fmt.Sprintf("%q is not an application name: lower-case letters, digits and hyphens", app), "openabstractions run --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("%q is not an application name: lower-case letters, digits and hyphens", app), "openabstractions run --help")
 	}
 	if workspace == "" {
 		var err error
@@ -270,7 +271,7 @@ func runCommand(args []string, output, diagnostics io.Writer) error {
 		return closeErr
 	}
 	if code != 0 {
-		return &exitError{code: code, err: fmt.Errorf("%s exited with %d", filepath.Base(exe), code)}
+		return &oasetup.ExitError{Code: code, Err: fmt.Errorf("%s exited with %d", filepath.Base(exe), code)}
 	}
 	return nil
 }
@@ -286,17 +287,17 @@ func boxCommand(args []string, output, diagnostics io.Writer) error {
 	if len(args) > 0 && args[0] == "open" {
 		return boxOpenCommand(args[1:], output, diagnostics)
 	}
-	if len(args) == 0 || containsHelp(args) {
+	if len(args) == 0 || oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, boxUsage)
 		return err
 	}
 	verb := args[0]
 	if verb != "grant" && verb != "remove" {
-		return commandMistake(diagnostics, fmt.Sprintf("box has no command %q", verb), "openabstractions box --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("box has no command %q", verb), "openabstractions box --help")
 	}
 	args = args[1:]
 	if len(args) == 0 || args[0] == "" || args[0][0] == '-' {
-		return commandMistake(diagnostics, "box "+verb+" needs an application", "openabstractions box --help")
+		return oasetup.CommandMistake(diagnostics, "box "+verb+" needs an application", "openabstractions box --help")
 	}
 	app, folder := args[0], ""
 	rest := args[1:]
@@ -304,7 +305,7 @@ func boxCommand(args []string, output, diagnostics io.Writer) error {
 		folder, rest = rest[0], rest[1:]
 	}
 	if verb == "grant" && folder == "" {
-		return commandMistake(diagnostics, "box grant needs an application and a folder", "openabstractions box --help")
+		return oasetup.CommandMistake(diagnostics, "box grant needs an application and a folder", "openabstractions box --help")
 	}
 	flags := flag.NewFlagSet("box "+verb, flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
@@ -318,7 +319,7 @@ func boxCommand(args []string, output, diagnostics io.Writer) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return commandMistake(diagnostics, "box "+verb+" takes one folder", "openabstractions box --help")
+		return oasetup.CommandMistake(diagnostics, "box "+verb+" takes one folder", "openabstractions box --help")
 	}
 	if *workspace == "" {
 		var err error

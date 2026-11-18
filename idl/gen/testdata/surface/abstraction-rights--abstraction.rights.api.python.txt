@@ -38,6 +38,9 @@ class AuthorizationClient(Authorization)
   __init__(transport)
   decide_for_at_least_revision(subject: Subject, action: str, resource: str, at_least_revision: str) -> RevisionDecision
   list_action_descriptions(cursor: str, limit: int) -> DescriptionPage
+  list_action_descriptions_pages(limit: int)
+  list_action_descriptions_items(limit: int)
+  list_action_descriptions_all(limit: int) -> list[DescribedAction]
   decide(action: str, resource: str) -> Decision
   decide_for(subject: Subject, action: str, resource: str) -> Decision
 class AuthorizationDispatcher
@@ -231,6 +234,10 @@ dataclass LegacyOperationRequest
   legacy_action: str
   legacy_resource: str
   concrete_operation: ConcreteResource | None
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 const OPERATIONS
 dataclass PermissionBundleDefinition
   bundle_ref: str
@@ -413,7 +420,13 @@ class SelectorAuthorization
 class SelectorAuthorizationClient(SelectorAuthorization)
   __init__(transport)
   list_permission_definitions(cursor: str, limit: int) -> PermissionDefinitionPage
+  list_permission_definitions_pages(limit: int)
+  list_permission_definitions_items(limit: int)
+  list_permission_definitions_all(limit: int) -> list[SelectorPermissionDefinition]
   list_permission_bundles(cursor: str, limit: int) -> PermissionBundlePage
+  list_permission_bundles_pages(limit: int)
+  list_permission_bundles_items(limit: int)
+  list_permission_bundles_all(limit: int) -> list[PermissionBundleDefinition]
   check_batch(request: CheckBatchRequest) -> BatchDecision
   check_batch_for(subject: Subject, request: CheckBatchRequest) -> BatchDecision
   check_legacy_operation_for(subject: Subject, request: LegacyOperationRequest) -> Decision
@@ -438,6 +451,9 @@ class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator)
   __init__(transport)
   edit_selector_rules(edit: SelectorRulesEdit) -> SelectorRulesResult
   list_selector_rules(cursor: str, limit: int) -> SelectorRulePage
+  list_selector_rules_pages(limit: int)
+  list_selector_rules_items(limit: int)
+  list_selector_rules_all(limit: int) -> list[SelectorRuleRecord]
   read_selector_rule(subject: Subject, selection: PermissionSelection) -> SelectorRuleRead
   set_selector_rule(expected_revision: str, rule: SelectorRule, ttl_ms: int, why: str) -> SelectorEdit
   remove_selector_rule(expected_revision: str, subject: Subject, selection: PermissionSelection) -> SelectorEdit

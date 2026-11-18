@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,7 +44,7 @@ func TestInstalledIntegrationTakesOverTheNameAndRules(t *testing.T) {
 	run.discover(t)
 
 	_, f, ok := run.entry()
-	if !ok || !samePrograms(f.Source.Program, installed) {
+	if !ok || !oasetup.SamePrograms(f.Source.Program, installed) {
 		t.Fatalf("the registration did not move to the installed copy: %v %+v", ok, f.Source)
 	}
 	now := rwire.Subject{Account: old.Account, Program: identity.NormalizeSubjectProgram(installed)}
@@ -104,7 +105,7 @@ func TestInstalledIntegrationNeedsNoNameQuestion(t *testing.T) {
 	placeIntegration(t, run, root)
 	run.discover(t)
 	_, f, ok := run.entry()
-	if !ok || !samePrograms(f.Source.Program, run.program) {
+	if !ok || !oasetup.SamePrograms(f.Source.Program, run.program) {
 		t.Fatalf("the installed helper is not registered: %v %+v", ok, f.Source)
 	}
 	if asked := receiveQuestions(run.selfRegisteredRun, identity.NormalizeSubjectProgram(run.program), "comfyui"); len(asked) != 0 {

@@ -24,7 +24,6 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	"github.com/openabstractions/abstraction-model/go/releasefiles"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -109,28 +108,28 @@ func probeServingGrants(t *testing.T, options runtimeFlags, choice string, repla
 	if operator, err := machine.ResolveJobOperator(ctx, local); err != nil {
 		out.Jobs = "unresolved: " + err.Error()
 	} else {
-		page, err := operator.ListAccountWork(ctx, "", 16)
+		page, err := operator.WithContext(ctx).ListAccountWork("", 16)
 		out.Jobs = outcome(page.Outcome, err)
 	}
 	if inventory, err := machine.ResolveStorageInventory(ctx, local); err != nil {
 		out.Storage = "unresolved: " + err.Error()
 	} else {
-		page, err := inventory.List(ctx, "", 16)
+		page, err := inventory.WithContext(ctx).List("", 16)
 		out.Storage = outcome(page.Outcome, err)
 	}
 	if operator, err := machine.ResolveInferenceOperator(ctx, local); err != nil {
 		out.Audit = "unresolved: " + err.Error()
 	} else {
-		page, err := operator.Audit(ctx, 0, 16)
+		page, err := operator.WithContext(ctx).Audit(0, 16)
 		out.Audit = outcome(page.Outcome, err)
 	}
 	if notices, err := machine.ResolveAsksNotification(ctx, local); err != nil {
 		out.Observe = "unresolved: " + err.Error()
 	} else {
 		ref := askswire.RequestRef{Key: servingGrantsChoice, ReplayUntilMs: replay}
-		observed, err := notices.ObserveContext(ctx, ref, 0)
+		observed, err := notices.WithContext(ctx).Observe(ref, 0)
 		out.Observe = outcome(observed.Outcome, err)
-		withdrawn, err := notices.WithdrawContext(ctx, ref)
+		withdrawn, err := notices.WithContext(ctx).Withdraw(ref)
 		out.Withdraw = outcome(withdrawn.Outcome, err)
 	}
 	if choice != "" {
@@ -193,10 +192,7 @@ func TestRuntimeImageReachesNoServingGrantOverIPC(t *testing.T) {
 		}
 	}
 
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	args, err := json.Marshal(struct {
 		Endpoint, Choice string
 		Replay           int64
@@ -305,8 +301,8 @@ func runtimeImagePeer(t *testing.T, program string) *identity.Peer {
 // process of its image, only for operator administration (architect ruling
 // 2026-11-27). Under the installed rules and the rules adding a paid hosted
 // server writes, that process reads not_granted for job submit, cancel and
-// inventory, the download operator, storage inventory and release model
-// content, the resource table and its holds, the inference audit, whole log
+// inventory, the download operator, the storage inventory and its operator
+// listing, the resource table and its holds, the inference audit, whole log
 // history, hosted inference on the paid server and its credential. The paid
 // server's not_granted asks the person through the first-use question, and
 // a rule the person gives admits the process. Settings, the credential
@@ -317,7 +313,7 @@ func TestRuntimeImageHoldsOnlyOperatorAdministration(t *testing.T) {
 		t.Skip("Program proof unavailable on this transport")
 	}
 	// The console runtime image beside this one, as installed.
-	twin := copyTestBinaryTo(t, filepath.Dir(mustExecutable(t)), "openabstractions")
+	twin := copyTestBinaryTo(t, filepath.Dir(testProgram(t)), "openabstractions")
 	t.Cleanup(func() { os.Remove(twin) })
 	r := testRights(t, t.TempDir())
 	r.operators = append(r.operators, twin)
@@ -341,10 +337,7 @@ func TestRuntimeImageHoldsOnlyOperatorAdministration(t *testing.T) {
 		}
 		return err.Error()
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	servingPeer, second, twinPeer := runtimeImagePeer(t, ""), runtimeImagePeer(t, exe), runtimeImagePeer(t, twin)
 	for _, rule := range append(append([]installationRule{}, held...), administration...) {
 		if got := decide(servingPeer, rule); got != "permitted" {
@@ -370,12 +363,15 @@ func TestRuntimeImageHoldsOnlyOperatorAdministration(t *testing.T) {
 	content := &runtimeContent{rights: r, provenance: t.TempDir()}
 	var storageOptions host.Options
 	content.configure(&storageOptions)
-	release := "sha256:" + releasefiles.ModelDigests()[0]
+	model := "sha256:" + strings.Repeat("a", 64)
 	for name, peer := range map[string]*identity.Peer{"serving runtime": servingPeer, "second process": second, "windowless twin": twinPeer} {
 		history := logOptions.LogHistoryPolicy(ctx, peer)
-		read := storageOptions.StoragePolicy(ctx, peer, release)
-		if serving := name == "serving runtime"; serving != (history == nil) || serving != (read == nil) {
-			t.Errorf("the %s's whole history: %v; release model read: %v", name, history, read)
+		if serving := name == "serving runtime"; serving != (history == nil) {
+			t.Errorf("the %s's whole history: %v", name, history)
+		}
+		// Installation grants no process a model file's bytes.
+		if read := storageOptions.StoragePolicy(ctx, peer, model); read == nil {
+			t.Errorf("the %s reads a model file's bytes by installation", name)
 		}
 	}
 	if !slicesContainsString(asked, inference.ActionComplete+" "+inference.ResourceHost(paid.Name)) {
@@ -407,7 +403,7 @@ func installServingRules(t *testing.T, r *runtimeRights) (held, administration [
 	t.Helper()
 	permit := storageservice.Policy(func(context.Context, *identity.Peer, string) error { return nil })
 	o := host.Options{JobRoot: t.TempDir(), JobExecutor: composedDownloadExecutor(t), Router: &router.Router{},
-		ResourceTable: &resourceservice.Table{}, ResourceLeases: &resourceservice.Book{}, StorageInventoryPolicy: permit,
+		ResourceTable: &resourceservice.Table{}, ResourceLeases: &resourceservice.Book{}, StorageInventoryPolicy: permit, StorageOperatorPolicy: permit,
 		Credentials: struct{ host.CredentialsService }{}, Inference: struct{ host.InferenceService }{},
 		Registry: struct{ host.RegistryService }{}, Applications: struct{ host.ApplicationsService }{}}
 	rules := installationRules(o, []string{"registry:test"})
@@ -454,7 +450,7 @@ func installServingRules(t *testing.T, r *runtimeRights) (held, administration [
 		}
 	}
 	for _, want := range []string{host.JobInventoryAction, host.JobSubmitAction, host.JobCancelAction, host.DownloadOperatorReadAction,
-		inventoryReadAction, contentReadAction, host.ResourceTableReadAction, resourceservice.ActionHold, inference.ActionAuditRead, host.LogHistoryAction} {
+		inventoryReadAction, storageservice.OperatorReadAction, host.ResourceTableReadAction, resourceservice.ActionHold, inference.ActionAuditRead, host.LogHistoryAction} {
 		if !slicesContainsAction(held, want) {
 			t.Fatalf("the installed rules name no %s", want)
 		}
@@ -479,7 +475,7 @@ func TestUnboundRuntimeImageDecisionFailsClosed(t *testing.T) {
 		t.Skip("Program proof unavailable on this transport")
 	}
 	// The console runtime image beside this one, as installed.
-	twin := copyTestBinaryTo(t, filepath.Dir(mustExecutable(t)), "openabstractions")
+	twin := copyTestBinaryTo(t, filepath.Dir(testProgram(t)), "openabstractions")
 	t.Cleanup(func() { os.Remove(twin) })
 	r := testRights(t, t.TempDir())
 	r.operators = append(r.operators, twin)
@@ -596,15 +592,6 @@ func TestEngineCheckLauncherBindsCreationTime(t *testing.T) {
 	if r.ownProgramPeer(peer) {
 		t.Error("a launcher without a creation time is the runtime's operator")
 	}
-}
-
-func mustExecutable(t *testing.T) string {
-	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return exe
 }
 
 func slicesContainsAction(rules []installationRule, action string) bool {

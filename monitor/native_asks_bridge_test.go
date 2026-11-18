@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bufio"
 	"context"
 	"encoding/json"
@@ -184,7 +186,7 @@ func TestNativeAsksBridgeDismissesChangedQuestionAndReportsErrors(t *testing.T) 
 			switch mode {
 			case "stale":
 				operator.set()
-				operator.note(record.ID, askclient.OccurrenceStateWithdrawn)
+				operator.note(record.ID, asksapi.OccurrenceStateWithdrawn)
 				_ = nextNativeFrame(t, frames, "dismiss")
 			case "failed":
 				if err := bridge.accept(nativeAsksReply{Kind: "failed", ID: shown.ID, Error: "AppKit fixture failure"}, nil); err != nil {

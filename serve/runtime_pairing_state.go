@@ -13,7 +13,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"os/user"
@@ -21,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -50,7 +53,7 @@ type pairingPeerRecord struct {
 	BindingName        string          `json:"binding_name,omitempty"`
 	PeerServiceAddress string          `json:"peer_service_address,omitempty"`
 	Consent            *pairingConsent `json:"consent,omitempty"`
-	// RunModels is this computer's answer to running its models on the
+	// RunModels is this PC's answer to running its models on the
 	// peer: pairingRunModelsAllowed, pairingRunModelsRefused, or empty for
 	// a pairing made before the pairing question carried that line.
 	RunModels string `json:"run_models,omitempty"`
@@ -64,14 +67,21 @@ const (
 // All authority-bearing bytes are coherent in one owner-private CAS document.
 // No file identity/rollback anchor is serialized into this replaceable value.
 type pairingDocument struct {
-	Version          int                          `json:"version"`
-	Account          string                       `json:"account"`
-	Revision         uint64                       `json:"revision"`
-	PrivateKey       []byte                       `json:"private_key"`
-	Certificate      []byte                       `json:"certificate"`
-	Peers            map[string]pairingPeerRecord `json:"peers"`
-	ReceivingAddress string                       `json:"receiving_address,omitempty"`
-	Pending          *pairingConsent              `json:"pending,omitempty"`
+	Version    int    `json:"version"`
+	Account    string `json:"account"`
+	Revision   uint64 `json:"revision"`
+	PrivateKey []byte `json:"private_key,omitempty"`
+	// Key and KeyRevision name the secure store item that holds the private
+	// key; the state then holds no private key bytes.
+	Key         string `json:"key,omitempty"`
+	KeyRevision string `json:"key_revision,omitempty"`
+	// ForgottenKeyRevisions name stored items of keys the state no longer
+	// uses; a start that finds the store open deletes them.
+	ForgottenKeyRevisions []string                     `json:"forgotten_key_revisions,omitempty"`
+	Certificate           []byte                       `json:"certificate"`
+	Peers                 map[string]pairingPeerRecord `json:"peers"`
+	ReceivingAddress      string                       `json:"receiving_address,omitempty"`
+	Pending               *pairingConsent              `json:"pending,omitempty"`
 }
 
 type runtimePairingState struct {
@@ -83,6 +93,53 @@ type runtimePairingState struct {
 	onUnexpected             func()
 	activityMu               sync.Mutex
 	activity                 map[string]*pairingActivity
+	// alive holds, by peer key, the channel that the peer's next admitted
+	// call closes: a dial to that peer waiting for its listener ends its
+	// pause there. It changes under activityMu.
+	alive map[string]chan struct{}
+	// storedKey is the private key read from the secure store item the
+	// state names; nil while the state holds the key itself.
+	storedKey []byte
+	// keyWaitLogged records that the wait for the secure store was logged.
+	keyWaitLogged bool
+	// keyRetryAt is when a pairing read next asks a store that could not
+	// give the key.
+	keyRetryAt time.Time
+	// otherStoresSeen records that the account's other stores were looked at.
+	otherStoresSeen bool
+	// storedKey, keyWaitLogged, keyRetryAt and otherStoresSeen change only
+	// under mu.
+	// changes counts the edits this runtime committed to the state.
+	changes atomic.Uint64
+	// reads counts the reads of the state file.
+	reads atomic.Int64
+}
+
+// pairingReadShareKey holds a *pairingReadShare in a context.
+type pairingReadShareKey struct{}
+
+// pairingReadShare hands the first read of one act to the act's later reads
+// while this runtime committed no edit in between. It lives in that act's
+// context and nowhere else.
+type pairingReadShare struct {
+	mu      sync.Mutex
+	state   *runtimePairingState
+	changes uint64
+	doc     *pairingDocument
+}
+
+// sharePairingReads gives ctx a read share unless it has one.
+func sharePairingReads(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(pairingReadShareKey{}).(*pairingReadShare); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, pairingReadShareKey{}, &pairingReadShare{})
+}
+
+// clonePairingDocument copies d with its own peer map.
+func clonePairingDocument(d pairingDocument) pairingDocument {
+	d.Peers = maps.Clone(d.Peers)
+	return d
 }
 
 type pairingNotificationsKey struct{ state *runtimePairingState }
@@ -218,6 +275,10 @@ func (s *runtimePairingState) observeCall(peer remote.Peer) func() {
 	key := hex.EncodeToString(peer.Key[:])
 	s.activityMu.Lock()
 	activity := s.activity[key]
+	if alive := s.alive[key]; alive != nil {
+		close(alive)
+		delete(s.alive, key)
+	}
 	s.activityMu.Unlock()
 	observed := false
 	return func() {
@@ -234,6 +295,22 @@ func (s *runtimePairingState) observeCall(peer remote.Peer) func() {
 			activity.lastCallMs = time.Now().UnixMilli()
 		}
 	}
+}
+
+// peerAlive is the channel that the next admitted call of the peer with key
+// closes: its sign of life.
+func (s *runtimePairingState) peerAlive(key string) <-chan struct{} {
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	alive := s.alive[key]
+	if alive == nil {
+		if s.alive == nil {
+			s.alive = map[string]chan struct{}{}
+		}
+		alive = make(chan struct{})
+		s.alive[key] = alive
+	}
+	return alive
 }
 
 func (s *runtimePairingState) lastCall(key string, peer pairingPeerRecord) int64 {
@@ -256,7 +333,7 @@ func loadRuntimePairingState(ctx context.Context, stateRoot string) (*runtimePai
 }
 
 func openPairingState(ctx context.Context, stateRoot string, create bool) (*runtimePairingState, error) {
-	if err := resetSafePath(ctx, stateRoot); err != nil {
+	if err := oasetup.ResetSafePath(ctx, stateRoot); err != nil {
 		return nil, err
 	}
 	parentID, err := pairingFileIdentity(ctx, stateRoot, true)
@@ -268,7 +345,7 @@ func openPairingState(ctx context.Context, stateRoot string, create bool) (*runt
 		return nil, errPairingState
 	}
 	root := filepath.Join(stateRoot, "pairing")
-	if err = resetSafePath(ctx, root); err != nil {
+	if err = oasetup.ResetSafePath(ctx, root); err != nil {
 		return nil, err
 	}
 	if create {
@@ -283,6 +360,14 @@ func openPairingState(ctx context.Context, stateRoot string, create bool) (*runt
 	s.rootID, err = pairingFileIdentity(ctx, root, true)
 	if err != nil {
 		return nil, err
+	}
+	store := currentPairingKeyStore(stateRoot)
+	if !create {
+		data, err := cas.ReadLimitContext(ctx, s.path, pairingStateLimit)
+		if err != nil {
+			return nil, err
+		}
+		s.ensureStoredKey(ctx, data)
 	}
 	var created []byte
 	if create {
@@ -319,6 +404,7 @@ func openPairingState(ctx context.Context, stateRoot string, create bool) (*runt
 	if err = s.renewExpiredIdentity(ctx, d); err != nil {
 		return nil, err
 	}
+	s.moveKeyIntoStore(ctx, store)
 	return s, nil
 }
 
@@ -351,11 +437,15 @@ func pairingCertificate(key ed25519.PrivateKey, notBefore time.Time) ([]byte, er
 	return x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
 }
 
-// renewExpiredIdentity replaces this computer's own certificate once its end
+// renewExpiredIdentity replaces this PC's own certificate once its end
 // date has passed. The new certificate has the same key and start date and no
 // end date. A certificate still in its dates stays as it is, because a peer on
 // an earlier release admits only the exact certificate it stored.
 func (s *runtimePairingState) renewExpiredIdentity(ctx context.Context, d pairingDocument) error {
+	if len(d.PrivateKey) == 0 {
+		// The key waits for the secure store; a later start renews.
+		return nil
+	}
 	own, err := pairingIdentity(d)
 	if err != nil {
 		return err
@@ -397,7 +487,7 @@ func pairingFileIdentity(ctx context.Context, path string, directory bool) (file
 }
 
 func (s *runtimePairingState) checkRoot(ctx context.Context) error {
-	if err := resetSafePath(ctx, filepath.Dir(s.root)); err != nil {
+	if err := oasetup.ResetSafePath(ctx, filepath.Dir(s.root)); err != nil {
 		return err
 	}
 	_, parentState, err := fileid.Revalidate(ctx, s.parentID)
@@ -410,7 +500,7 @@ func (s *runtimePairingState) checkRoot(ctx context.Context) error {
 	if err := privatedir.CheckDir(s.root); err != nil {
 		return err
 	}
-	if err := resetSafePath(ctx, s.path); err != nil {
+	if err := oasetup.ResetSafePath(ctx, s.path); err != nil {
 		return err
 	}
 	_, state, err := fileid.Revalidate(ctx, s.rootID)
@@ -438,7 +528,7 @@ func (s *runtimePairingState) capture(ctx context.Context, expected []byte) erro
 	if expected != nil && !bytes.Equal(data, expected) {
 		return errPairingState
 	}
-	if _, err = decodePairingDocument(data, s.account); err != nil {
+	if _, err = s.decode(ctx, data); err != nil {
 		return err
 	}
 	_, state, err := fileid.Revalidate(ctx, id)
@@ -454,6 +544,7 @@ func (s *runtimePairingState) capture(ctx context.Context, expected []byte) erro
 // before and after the bounded CAS read. Restart trusts the accepted private
 // file assumption; it has no independent hostile-same-account rollback anchor.
 func (s *runtimePairingState) read(ctx context.Context) (pairingDocument, []byte, error) {
+	s.reads.Add(1)
 	if err := s.checkRoot(ctx); err != nil {
 		if errors.Is(err, errPairingState) {
 			s.unexpectedChange()
@@ -484,16 +575,42 @@ func (s *runtimePairingState) read(ctx context.Context) (pairingDocument, []byte
 	if state != fileid.StateSame {
 		return pairingDocument{}, nil, s.unexpectedChange()
 	}
-	doc, err := decodePairingDocument(data, s.account)
+	doc, err := s.decode(ctx, data)
 	return doc, data, err
 }
 
+// decode is decodePairingDocument with the key the state's reference names,
+// read from the secure store once it is readable.
+func (s *runtimePairingState) decode(ctx context.Context, data []byte) (pairingDocument, error) {
+	s.ensureStoredKey(ctx, data)
+	return decodePairingDocumentKey(data, s.account, s.storedKey)
+}
+
 func decodePairingDocument(data []byte, account string) (pairingDocument, error) {
+	return decodePairingDocumentKey(data, account, nil)
+}
+
+// decodePairingDocumentKey decodes a state; key is the private key of a
+// state that names a secure store item instead of holding it.
+func decodePairingDocumentKey(data []byte, account string, key []byte) (pairingDocument, error) {
 	var d pairingDocument
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&d) != nil {
 		return d, errPairingState
+	}
+	if d.Key != "" || d.KeyRevision != "" {
+		if d.Key != pairingKeyItem || !validPairingHex(d.KeyRevision, 8) || len(d.PrivateKey) != 0 {
+			return d, errPairingState
+		}
+		// A key the secure store does not yet give leaves the document
+		// without one: everything that signs waits for it.
+		d.PrivateKey = slices.Clone(key)
+	}
+	for _, revision := range d.ForgottenKeyRevisions {
+		if !validPairingHex(revision, 8) {
+			return d, errPairingState
+		}
 	}
 	var extra any
 	if decoder.Decode(&extra) != io.EOF {
@@ -502,11 +619,11 @@ func decodePairingDocument(data []byte, account string) (pairingDocument, error)
 	if d.Version != 1 || d.Account != account || d.Revision == 0 || d.Peers == nil || len(d.Peers) > pairingPeerLimit {
 		return d, errPairingState
 	}
-	ownIdentity, err := pairingIdentity(d)
+	ownCertificate, err := pairingOwnCertificate(d)
 	if err != nil {
 		return d, err
 	}
-	ownKey := sha256.Sum256(ownIdentity.Leaf.RawSubjectPublicKeyInfo)
+	ownKey := sha256.Sum256(ownCertificate.RawSubjectPublicKeyInfo)
 	for key, p := range d.Peers {
 		cert, err := x509.ParseCertificate(p.Certificate)
 		if err != nil {
@@ -551,6 +668,23 @@ func decodePairingDocument(data []byte, account string) (pairingDocument, error)
 		}
 	}
 	return d, nil
+}
+
+// pairingOwnCertificate is this computer's certificate; with the private key
+// at hand it must match it.
+func pairingOwnCertificate(d pairingDocument) (*x509.Certificate, error) {
+	if len(d.PrivateKey) == 0 && d.Key != "" {
+		cert, err := x509.ParseCertificate(d.Certificate)
+		if err != nil {
+			return nil, errPairingState
+		}
+		return cert, nil
+	}
+	own, err := pairingIdentity(d)
+	if err != nil {
+		return nil, err
+	}
+	return own.Leaf, nil
 }
 
 func pairingIdentity(d pairingDocument) (tls.Certificate, error) {
@@ -605,12 +739,27 @@ func (s *runtimePairingState) snapshot(ctx context.Context, current ...func() er
 
 // snapshotWaiting reads like snapshot, and waits within ctx for a concurrent
 // reader or edit to release the state.
+// Within an act that shares its reads (sharePairingReads), the act's first
+// read answers the later ones while this runtime committed no edit.
 func (s *runtimePairingState) snapshotWaiting(ctx context.Context) (pairingDocument, error) {
+	share, _ := ctx.Value(pairingReadShareKey{}).(*pairingReadShare)
+	if share != nil {
+		share.mu.Lock()
+		defer share.mu.Unlock()
+		if share.doc != nil && share.state == s && share.changes == s.changes.Load() {
+			return clonePairingDocument(*share.doc), nil
+		}
+	}
 	if err := s.mu.lockContext(ctx); err != nil {
 		return pairingDocument{}, fmt.Errorf("pairing snapshot lock: %w: %w", errPairingBusy, err)
 	}
 	defer s.mu.Unlock()
+	changes := s.changes.Load()
 	d, _, err := s.read(ctx)
+	if share != nil && err == nil {
+		kept := clonePairingDocument(d)
+		share.state, share.changes, share.doc = s, changes, &kept
+	}
 	return d, err
 }
 
@@ -629,6 +778,9 @@ func (s *runtimePairingState) change(ctx context.Context, expected uint64, edit 
 	if d.Revision != expected {
 		return d.Revision, errPairingRevision
 	}
+	// A shared read is current only while no write was attempted since it:
+	// a write whose anchor capture fails still changed the file.
+	s.changes.Add(1)
 	var next []byte
 	err = cas.ChangeLimitContext(ctx, s.path, pairingStateLimit, func(current []byte) ([]byte, error) {
 		if err := s.checkRoot(ctx); err != nil {
@@ -663,11 +815,15 @@ func (s *runtimePairingState) change(ctx context.Context, expected uint64, edit 
 			return nil, errPairingState
 		}
 		d.Revision++
-		next, err = json.Marshal(d)
+		stored := d
+		if stored.Key != "" {
+			stored.PrivateKey = nil
+		}
+		next, err = json.Marshal(stored)
 		if err != nil {
 			return nil, err
 		}
-		if _, err = decodePairingDocument(next, s.account); err != nil {
+		if _, err = s.decode(ctx, next); err != nil {
 			return nil, err
 		}
 		return next, nil
@@ -726,7 +882,7 @@ func (s *runtimePairingState) activate(ctx context.Context, expected uint64, key
 		}
 		p.State = "active"
 		p.RightsEffect = effect
-		// The person's Pair answered "Run models for this computer" when the
+		// The person's Pair answered "Run models for this PC" when the
 		// other computer offered its models (pairingQuestionSlots).
 		if p.Consent != nil {
 			if agreement, _, _, err := pairingAgreement(p.Consent.view()); err == nil && agreement.Received.Kind != mwire.MachineScopeKindNone {
@@ -762,7 +918,9 @@ func (s *runtimePairingState) finishRemoval(ctx context.Context, expected uint64
 	if recheck == nil {
 		return 0, errPairingState
 	}
-	return s.change(ctx, expected, func(d *pairingDocument) error {
+	forgotten := ""
+	revision, err := s.change(ctx, expected, func(d *pairingDocument) error {
+		forgotten = ""
 		p, ok := d.Peers[key]
 		if !ok || p.State != "removing" {
 			return errPairingState
@@ -771,6 +929,18 @@ func (s *runtimePairingState) finishRemoval(ctx context.Context, expected uint64
 			return err
 		}
 		delete(d.Peers, key)
+		if len(d.Peers) == 0 && d.Pending == nil && d.Key != "" {
+			// Unpairing the last computer removes the stored key: the
+			// state takes a new identity of its own.
+			private, cert, err := newPairingIdentity()
+			if err != nil {
+				return err
+			}
+			forgotten = d.KeyRevision
+			d.ForgottenKeyRevisions = append(d.ForgottenKeyRevisions, forgotten)
+			s.storedKey = nil
+			d.PrivateKey, d.Certificate, d.Key, d.KeyRevision = private, cert, "", ""
+		}
 		active := false
 		for _, peer := range d.Peers {
 			active = active || peer.State == "active"
@@ -780,6 +950,11 @@ func (s *runtimePairingState) finishRemoval(ctx context.Context, expected uint64
 		}
 		return nil
 	})
+	if err != nil || forgotten == "" {
+		return revision, err
+	}
+	s.moveKeyIntoStore(ctx, currentPairingKeyStore(filepath.Dir(s.root)))
+	return s.currentRevision(ctx, revision), nil
 }
 
 func pairingAdmissionKey(peer remote.Peer) (string, error) {

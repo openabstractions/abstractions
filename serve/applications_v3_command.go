@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"strings"
@@ -59,7 +60,7 @@ type applicationCallOutput struct {
 // applicationsV3Command runs `applications commands` and `applications call`.
 func applicationsV3Command(args []string, output, diagnostics io.Writer) error {
 	command := "applications " + args[0]
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, applicationsUsage)
 		return err
 	}
@@ -145,7 +146,7 @@ func applicationsV3Command(args []string, output, diagnostics io.Writer) error {
 
 // v3Transport is a transport failure of an applications@3 call.
 func v3Transport(command string, err error) error {
-	return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+	return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 }
 
 // onlyLiveInstance reads the application through Describe, with the
@@ -178,11 +179,11 @@ func onlyLiveInstance(command string, gateway *applications.ApplicationsClient, 
 	}
 	switch len(live) {
 	case 0:
-		return "", &exitError{exitUnavailable, fmt.Errorf("%s: %s has no live instance; start it, or name one with --instance", command, name)}
+		return "", &oasetup.ExitError{Code: oasetup.ExitUnavailable, Err: fmt.Errorf("%s: %s has no live instance; start it, or name one with --instance", command, name)}
 	case 1:
 		return live[0], nil
 	}
-	return "", &exitError{exitRefusedCall, fmt.Errorf("%s: %s has %d live instances; name one with --instance: %s", command, name, len(live), strings.Join(live, ", "))}
+	return "", &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: %s has %d live instances; name one with --instance: %s", command, name, len(live), strings.Join(live, ", "))}
 }
 
 func applicationsCommands(command string, gateway *applications.ApplicationsClient, name, instance string, output io.Writer, asJSON bool) error {
@@ -264,7 +265,7 @@ func applicationsCall(command string, gateway *applications.ApplicationsClient, 
 	switch result.Outcome {
 	case appmodel.CommandOutcomeApplied, appmodel.CommandOutcomeProposed, appmodel.CommandOutcomeAccepted:
 	case appmodel.CommandOutcomeFailed:
-		return &exitError{exitEnded, fmt.Errorf("%s: failed: %s", command, result.Reason)}
+		return &oasetup.ExitError{Code: oasetup.ExitEnded, Err: fmt.Errorf("%s: failed: %s", command, result.Reason)}
 	case appmodel.CommandOutcomeExhausted:
 		return refusal(command, "unavailable", "exhausted "+result.Reason)
 	default:

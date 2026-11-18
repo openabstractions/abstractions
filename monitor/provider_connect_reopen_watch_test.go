@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"sync/atomic"
 	"testing"
@@ -20,7 +22,7 @@ type providerWatchReader struct {
 	release   chan struct{}
 }
 
-func (r *providerWatchReader) ReadQuestionContentContext(ctx context.Context, id string) (askclient.QuestionContent, error) {
+func (r *providerWatchReader) ReadQuestionContentContext(ctx context.Context, id string) (asksapi.QuestionContent, error) {
 	out, err := r.fakeOperator.ReadQuestionContentContext(ctx, id)
 	if r.displayed.Load() {
 		select {
@@ -42,7 +44,7 @@ func TestProviderRetryWatchKeepsValidationAcrossObservedChanges(t *testing.T) {
 			record := firstUseFixture("provider-watch", nativePresenterProgram("requester.exe"), "abstraction.credentials/apply", "credential:deepseek")
 			record.Option = "allow"
 			details := providerPresenterDetails(t, record, askclient.PermissionTarget{Account: "S-1-5-21-test", Program: record.About, Action: "abstraction.credentials/apply", Resource: "credential:deepseek"})
-			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
+			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]asksapi.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
 			reader := &providerWatchReader{fakeOperator: operator, reads: make(chan struct{}), release: make(chan struct{})}
 			session := unlockedSession()
 			surface := &providerTestSurface{fakeSurface: &fakeSurface{block: true, dismissed: make(chan struct{})}, supported: true}
@@ -57,7 +59,7 @@ func TestProviderRetryWatchKeepsValidationAcrossObservedChanges(t *testing.T) {
 				// enforcement of its rule, observed twice. The second re-read
 				// stays held while the change below is made.
 				for i := range 2 {
-					operator.note(record.ID, askclient.OccurrenceStateEnforced)
+					operator.note(record.ID, asksapi.OccurrenceStateEnforced)
 					select {
 					case <-reader.reads:
 					case <-surface.dismissed:
@@ -84,7 +86,7 @@ func TestProviderRetryWatchKeepsValidationAcrossObservedChanges(t *testing.T) {
 					current.Text += " changed"
 					content.Question.Details.Question.Question.Record = &current
 				case "deleted":
-					content = askclient.QuestionContent{Question: askclient.QuestionAsker{Details: askclient.QuestionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeUnknown}}}}}
+					content = asksapi.QuestionContent{Question: askclient.QuestionAsker{Details: askclient.QuestionDetails{Question: askclient.AttributedQuestion{Question: askclient.OperatorQuestion{Outcome: askclient.OperatorQuestionOutcomeUnknown}}}}}
 				case "answer":
 					current.Option = "refuse"
 					content.Question.Details.Question.Question.Record = &current
@@ -104,7 +106,7 @@ func TestProviderRetryWatchKeepsValidationAcrossObservedChanges(t *testing.T) {
 				if change == "session" || change == "locked" {
 					session.notify()
 				} else {
-					operator.note(record.ID, askclient.OccurrenceStatePending)
+					operator.note(record.ID, asksapi.OccurrenceStatePending)
 				}
 				reader.displayed.Store(false)
 				reader.release <- struct{}{}

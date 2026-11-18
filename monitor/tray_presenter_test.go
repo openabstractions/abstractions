@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"os"
@@ -85,19 +87,19 @@ func (s *fakeSurface) Dismiss() {
 // and wakes observations; a cursor is a position among the noted changes.
 type fakeFeed struct {
 	feedMu   sync.Mutex
-	noted    []askclient.OccurrenceChange
+	noted    []asksapi.OccurrenceChange
 	wake     chan struct{}
 	observes atomic.Int64
 }
 
-func (f *fakeFeed) note(id string, state askclient.OccurrenceState) {
-	f.noteKind(id, askclient.OccurrenceKindQuestion, state)
+func (f *fakeFeed) note(id string, state asksapi.OccurrenceState) {
+	f.noteKind(id, asksapi.OccurrenceKindQuestion, state)
 }
 
-func (f *fakeFeed) noteKind(id string, kind askclient.OccurrenceKind, state askclient.OccurrenceState) {
+func (f *fakeFeed) noteKind(id string, kind asksapi.OccurrenceKind, state asksapi.OccurrenceState) {
 	f.feedMu.Lock()
 	defer f.feedMu.Unlock()
-	f.noted = append(f.noted, askclient.OccurrenceChange{ID: id, Kind: kind, State: state})
+	f.noted = append(f.noted, asksapi.OccurrenceChange{ID: id, Kind: kind, State: state})
 	if f.wake != nil {
 		close(f.wake)
 	}
@@ -106,7 +108,7 @@ func (f *fakeFeed) noteKind(id string, kind askclient.OccurrenceKind, state askc
 
 // ObserveContext follows ASK-O18 over the noted changes. The present carries
 // no changes; its cursor follows every change noted so far.
-func (f *fakeFeed) ObserveContext(ctx context.Context, cursor string, waitMS int64) (askclient.OccurrenceChangePage, error) {
+func (f *fakeFeed) ObserveContext(ctx context.Context, cursor string, waitMS int64) (asksapi.OccurrenceChangePage, error) {
 	f.observes.Add(1)
 	timer := time.NewTimer(time.Duration(waitMS) * time.Millisecond)
 	defer timer.Stop()
@@ -116,24 +118,24 @@ func (f *fakeFeed) ObserveContext(ctx context.Context, cursor string, waitMS int
 			f.wake = make(chan struct{})
 		}
 		wake, at := f.wake, len(f.noted)
-		var changes []askclient.OccurrenceChange
+		var changes []asksapi.OccurrenceChange
 		if cursor != "" {
 			from, err := strconv.Atoi(cursor)
 			if err != nil || from > at {
 				f.feedMu.Unlock()
-				return askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomeGap, Changes: []askclient.OccurrenceChange{}}, nil
+				return asksapi.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomeGap, Changes: []asksapi.OccurrenceChange{}}, nil
 			}
 			changes = slices.Clone(f.noted[from:])
 		}
 		f.feedMu.Unlock()
 		if cursor == "" || len(changes) > 0 {
-			return askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Changes: changes, Next: strconv.Itoa(at)}, nil
+			return asksapi.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Changes: changes, Next: strconv.Itoa(at)}, nil
 		}
 		select {
 		case <-ctx.Done():
-			return askclient.OccurrenceChangePage{}, ctx.Err()
+			return asksapi.OccurrenceChangePage{}, ctx.Err()
 		case <-timer.C:
-			return askclient.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Changes: []askclient.OccurrenceChange{}, Next: cursor}, nil
+			return asksapi.OccurrenceChangePage{Outcome: askclient.OperatorPageOutcomePage, Changes: []asksapi.OccurrenceChange{}, Next: cursor}, nil
 		case <-wake:
 		}
 	}
@@ -150,7 +152,7 @@ type fakeOperator struct {
 	answers      []string
 	publishers   map[string]askclient.OperatorQuestion
 	details      map[string]askclient.QuestionDetails
-	contents     map[string]askclient.QuestionContent
+	contents     map[string]asksapi.QuestionContent
 	detailsErr   error
 	afterDetails func()
 	// beforeAnswer runs as an answer call arrives, before it is applied: an
@@ -158,13 +160,13 @@ type fakeOperator struct {
 	beforeAnswer func()
 }
 
-func (o *fakeOperator) ReadQuestionContentContext(_ context.Context, id string) (askclient.QuestionContent, error) {
+func (o *fakeOperator) ReadQuestionContentContext(_ context.Context, id string) (asksapi.QuestionContent, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if content, ok := o.contents[id]; ok {
 		return content, nil
 	}
-	return askclient.QuestionContent{}, &askclient.ServiceError{Code: askclient.ServiceErrorCodeUnknownMethod}
+	return asksapi.QuestionContent{}, &askclient.ServiceError{Code: askclient.ServiceErrorCodeUnknownMethod}
 }
 
 func (o *fakeOperator) ReadQuestionAskerContext(_ context.Context, id string) (askclient.QuestionAsker, error) {
@@ -205,7 +207,7 @@ func TestPresenterUsesFullStructuredTargetsAndRejectsChanges(t *testing.T) {
 		t.Run(changed, func(t *testing.T) {
 			details := typedPresenterDetails(t, record, target)
 			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details},
-				contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
+				contents: map[string]asksapi.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
 			surface := &fakeSurface{option: "refuse"}
 			if changed != "" {
 				surface.during = func() {
@@ -285,7 +287,7 @@ func TestPresenterDismissesChangedStructuredTargetsWhileShown(t *testing.T) {
 		operator.mu.Lock()
 		details.Permission.Targets[0].Resource = "replacement-registry"
 		operator.mu.Unlock()
-		operator.note(record.ID, askclient.OccurrenceStatePending)
+		operator.note(record.ID, asksapi.OccurrenceStatePending)
 	}}
 	presenter := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
 	result := presenter.present(context.Background(), record)
@@ -516,14 +518,24 @@ func TestPresenterDefersWhileLocked(t *testing.T) {
 type unappliedRules struct {
 	grants.RuleOperator
 	err error
+	// failed, when set, runs on each write that returns err.
+	failed func()
 }
 
 func (r unappliedRules) SetRuleForContext(context.Context, string, rightsclient.PolicyRule, time.Duration, string) (rightsclient.PolicyEdit, error) {
+	r.fail()
 	return rightsclient.PolicyEdit{Outcome: rightsclient.PolicyEditOutcomeConflict}, r.err
 }
 
 func (r unappliedRules) ApplyFirstUseAllowContext(context.Context, string, string) (rightsclient.PolicyEdit, error) {
+	r.fail()
 	return rightsclient.PolicyEdit{Outcome: rightsclient.PolicyEditOutcomeConflict}, r.err
+}
+
+func (r unappliedRules) fail() {
+	if r.err != nil && r.failed != nil {
+		r.failed()
+	}
 }
 
 func TestPresenterCompletesPermissionWithoutSuccessModal(t *testing.T) {
@@ -544,9 +556,14 @@ func TestPresenterCompletesPermissionWithoutSuccessModal(t *testing.T) {
 			operator := &fakeOperator{records: []askclient.RecordMetadata{record}}
 			rules := &fakeRules{}
 			surface := &fakeSurface{option: tc.option}
-			p := testPresenter(unlockedSession(), surface, operator, rules)
+			// A rule write that fails with no outcome ends unconfirmed only
+			// when the presenter stops before it tries again.
+			ctx, session := newStoppingSession(t)
+			p := testPresenter(session, surface, operator, rules)
 			if tc.failure {
-				p.rules = func() grants.RuleOperator { return unappliedRules{RuleOperator: rules, err: tc.err} }
+				p.rules = func() grants.RuleOperator {
+					return unappliedRules{RuleOperator: rules, err: tc.err, failed: session.arm}
+				}
 			}
 			var result presentResult
 			var notices []presenterNotice
@@ -554,11 +571,15 @@ func TestPresenterCompletesPermissionWithoutSuccessModal(t *testing.T) {
 			postPresenterNotice = func(_ context.Context, n presenterNotice) error { notices = append(notices, n); return nil }
 			t.Cleanup(func() { postPresenterNotice = saved })
 			opened := 0
-			ok := presentFresh(context.Background(), []askclient.RecordMetadata{record},
+			ok := presentFresh(ctx, []askclient.RecordMetadata{record},
 				func(ctx context.Context, current askclient.RecordMetadata) presentResult {
 					result = p.present(ctx, current)
 					return result
 				}, newTrayAnnouncer(), func() { opened++ })
+			if tc.err != nil {
+				// presentFresh reports false once its context ended.
+				ok = true
+			}
 			if !ok || len(surface.shown) != 1 || surface.shown[0].Instruction != "Allow opencode to look up models at Hugging Face?" {
 				t.Fatalf("ok=%v prompt shown = %+v", ok, surface.shown)
 			}
@@ -586,7 +607,7 @@ func TestPresenterCompletesPermissionWithoutSuccessModal(t *testing.T) {
 				wantNotices = 1
 			}
 			if opened != 0 || len(notices) != wantNotices ||
-				wantNotices == 1 && (notices[0].Title != "Couldn't save that permission" || notices[0].Body != "Choose Retry saving permission on the Questions page.") {
+				wantNotices == 1 && (notices[0].Title != "Couldn't save that permission" || notices[0].Body != "Choose Try saving permission again on the Questions page.") {
 				t.Fatalf("answer reports: opened=%d notices=%+v", opened, notices)
 			}
 		})
@@ -737,12 +758,16 @@ func TestPresenterAnswerCannotReplayADelegatedAnswer(t *testing.T) {
 func TestPresenterUnavailableRereadSendsNothing(t *testing.T) {
 	record := pendingFixture()
 	operator := &fakeOperator{records: []askclient.RecordMetadata{record}}
+	// The question cannot be read again, and the presenter stops while it
+	// waits to try again.
+	ctx, session := newStoppingSession(t)
 	surface := &fakeSurface{option: "refuse", during: func() {
 		operator.mu.Lock()
 		operator.listErr = errors.New("pipe closed")
 		operator.mu.Unlock()
+		session.arm()
 	}}
-	result := testPresenter(unlockedSession(), surface, operator, &fakeRules{}).present(context.Background(), record)
+	result := testPresenter(session, surface, operator, &fakeRules{}).present(ctx, record)
 	if result.Outcome != presentUnavailable || len(operator.sent()) != 0 {
 		t.Fatalf("an unreadable question must not be answered: %+v sent=%v", result, operator.sent())
 	}
@@ -755,7 +780,7 @@ func TestPresenterClosesPromptAnsweredElsewhere(t *testing.T) {
 	answered.Option = "allow"
 	surface := &fakeSurface{block: true, dismissed: make(chan struct{}), during: func() {
 		operator.set(answered)
-		operator.note(record.ID, askclient.OccurrenceStateAnswered)
+		operator.note(record.ID, asksapi.OccurrenceStateAnswered)
 	}}
 	p := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
 	result := p.present(context.Background(), record)
@@ -784,7 +809,7 @@ func TestPresenterWithdrawnQuestionClosesSilentlyThroughDismissOption(t *testing
 	operator := &fakeOperator{records: []askclient.RecordMetadata{record}}
 	surface := &fakeSurface{block: true, cancelAnswers: true, dismissed: make(chan struct{}), during: func() {
 		operator.set()
-		operator.note(record.ID, askclient.OccurrenceStateWithdrawn)
+		operator.note(record.ID, asksapi.OccurrenceStateWithdrawn)
 	}}
 	p := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
 	result := p.present(context.Background(), record)
@@ -844,7 +869,7 @@ func TestPresenterReportKeepsRecordedAnswerDistinctFromRule(t *testing.T) {
 	// Architect popup ruling 2026-11-10, row 31: an Allow whose rule was not
 	// written is the one "Couldn't save that permission" notification.
 	report := presenterResultReport(presentResult{Outcome: presentAnswered, Answered: answered, Requester: "OpenCode"})
-	if report.OpenQuestions || report.Notice == nil || report.Notice.Title != "Couldn't save that permission" || report.Notice.Body != "Choose Retry saving permission on the Questions page." {
+	if report.OpenQuestions || report.Notice == nil || report.Notice.Title != "Couldn't save that permission" || report.Notice.Body != "Choose Try saving permission again on the Questions page." {
 		t.Fatalf("incomplete rule report = %+v", report)
 	}
 	refused := presenterResultReport(presentResult{Outcome: presentAnswered, Answered: grants.Answered{Decision: askclient.OperatorDecision{Outcome: askclient.OperatorDecisionOutcomeForbidden}}})

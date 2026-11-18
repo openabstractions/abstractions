@@ -1,0 +1,517 @@
+//! Application callbacks on the facade's shared native application-model core.
+//!
+//! The core in abstraction_facade_appmodel owns records, revisions, admission,
+//! proposals and undo. This crate owns the handler references, the buffers and
+//! the scheduling: a call submits its request and drains the core's events on
+//! the calling thread, running each command handler there and completing it.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// The C declarations of the abi block, one per function.
+pub mod ffi {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Bytes {
+        pub data: *const u8,
+        pub size: usize,
+    }
+    #[repr(C)]
+    pub struct Buffer {
+        pub data: *mut u8,
+        pub capacity: usize,
+        pub size: usize,
+    }
+    #[repr(C)]
+    pub struct Error {
+        pub word: *const std::os::raw::c_char,
+        pub offset: usize,
+    }
+    impl Default for Error {
+        fn default() -> Self {
+            Error { word: std::ptr::null(), offset: 0 }
+        }
+    }
+    impl Bytes {
+        pub fn of(value: &[u8]) -> Bytes {
+            Bytes { data: value.as_ptr(), size: value.len() }
+        }
+    }
+{{ffi}}
+}
+
+/// A refusal from the core or a handler fault.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppModelError {
+    /// The core refused the operation with this word at this byte.
+    Refused { status: i32, word: String, offset: usize },
+    /// The handler of the call failed; the core answered the call with a fault.
+    Fault,
+}
+
+impl fmt::Display for AppModelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AppModelError::Refused { word, offset, .. } => write!(f, "{} at byte {}", word, offset),
+            AppModelError::Fault => write!(f, "native AppModel callback failed"),
+        }
+    }
+}
+
+impl std::error::Error for AppModelError {}
+
+pub type Result<T> = std::result::Result<T, AppModelError>;
+
+fn checked(status: i32, error: &ffi::Error) -> Result<()> {
+    if status == {{Status.ok}} {
+        return Ok(());
+    }
+    let word = if error.word.is_null() {
+        "AppModel native operation refused".to_string()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(error.word) }.to_string_lossy().into_owned()
+    };
+    Err(AppModelError::Refused { status, word, offset: error.offset })
+}
+
+/// Calls a function that writes one buffer, growing it once to the size the
+/// core reports.
+fn buffered(mut write: impl FnMut(*mut ffi::Buffer, *mut ffi::Error) -> i32) -> Result<Option<Vec<u8>>> {
+    let mut storage = vec![0u8; 1 << 20];
+    loop {
+        let mut out = ffi::Buffer { data: storage.as_mut_ptr(), capacity: storage.len(), size: 0 };
+        let mut error = ffi::Error::default();
+        let status = write(&mut out, &mut error);
+        if status == {{Status.buffer}} && out.size > storage.len() {
+            storage.resize(out.size, 0);
+            continue;
+        }
+        if status == {{Status.empty}} {
+            return Ok(None);
+        }
+        checked(status, &error)?;
+        storage.truncate(out.size);
+        return Ok(Some(storage));
+    }
+}
+
+fn quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The raw JSON value of a top-level member of a JSON object.
+pub(crate) fn member<'a>(json: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = json.as_bytes();
+    let mut i = json.find('{')? + 1;
+    let skip_ws = |mut i: usize| {
+        while i < bytes.len() && (bytes[i] as char).is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    let value_end = |mut i: usize| -> usize {
+        let (mut depth, mut text, mut escaped) = (0i32, false, false);
+        while i < bytes.len() {
+            let c = bytes[i];
+            if text {
+                if escaped {
+                    escaped = false;
+                } else if c == b'\\' {
+                    escaped = true;
+                } else if c == b'"' {
+                    text = false;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+            } else {
+                match c {
+                    b'"' => text = true,
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' if depth == 0 => return i,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return i + 1;
+                        }
+                    }
+                    b',' if depth == 0 => return i,
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        i
+    };
+    loop {
+        i = skip_ws(i);
+        if i >= bytes.len() || bytes[i] != b'"' {
+            return None;
+        }
+        let key_end = value_end(i);
+        let key = &json[i + 1..key_end - 1];
+        i = skip_ws(key_end);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(i + 1);
+        let end = value_end(i);
+        if key == name {
+            return Some(json[i..end].trim_end());
+        }
+        i = skip_ws(end);
+        if bytes.get(i) != Some(&b',') {
+            return None;
+        }
+        i += 1;
+    }
+}
+
+/// The text of a top-level string member of a JSON object.
+pub fn text(json: &str, name: &str) -> Option<String> {
+    let raw = member(json, name)?;
+    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'u' => {
+                let code: String = chars.by_ref().take(4).collect();
+                out.push(char::from_u32(u32::from_str_radix(&code, 16).ok()?)?);
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
+/// What a command handler answers: an empty outcome applies, and an outcome
+/// with a reason refuses.
+#[derive(Debug, Clone, Default)]
+pub struct Answer {
+    pub outcome: String,
+    pub reason: String,
+    pub summary: String,
+    /// The observed effects as a JSON object; empty reads {}.
+    pub effects: String,
+    pub detail: String,
+}
+
+/// One running command call, handed to its handler.
+pub struct Call {
+    model: *mut ffi::Model,
+    closed: Rc<Cell<bool>>,
+    pub handle: u64,
+    /// The call's arguments as their JSON object.
+    pub arguments: String,
+}
+
+impl Call {
+    /// Closes the instance from inside the handler; the call still answers.
+    pub fn close(&self) -> Result<()> {
+        let mut error = ffi::Error::default();
+        checked(unsafe { ffi::oa_appmodel_close(self.model, &mut error) }, &error)?;
+        self.closed.set(true);
+        Ok(())
+    }
+
+    /// True when the gateway marked this call as the person's.
+    pub fn by_person(&self) -> Result<bool> {
+        let (mut marked, mut error) = (0, ffi::Error::default());
+        checked(unsafe { ffi::oa_appmodel_call_by_person(self.model, self.handle, &mut marked, &mut error) }, &error)?;
+        Ok(marked == 1)
+    }
+}
+
+type Handler = Box<dyn FnMut(&Call) -> std::result::Result<Answer, Box<dyn std::error::Error>>>;
+type Reader = Box<dyn Fn() -> (String, String)>;
+
+/// One open context: its handle and the projection reader.
+pub struct Context {
+    pub name: String,
+    pub handle: u64,
+}
+
+/// One application instance on the core.
+pub struct Registry {
+    model: *mut ffi::Model,
+    handlers: HashMap<u64, Handler>,
+    readers: HashMap<u64, Reader>,
+    replies: HashMap<u64, Result<String>>,
+    next_callback: u64,
+    closed: Rc<Cell<bool>>,
+}
+
+impl Registry {
+    /// The ABI version the loaded core reports; this binding reads {{version}}.
+    pub fn abi_version() -> u32 {
+        unsafe { ffi::oa_appmodel_abi_version() }
+    }
+
+    pub fn new(instance: &str, extensions: &[&str]) -> Result<Registry> {
+        if Self::abi_version() != {{version}} {
+            return Err(AppModelError::Refused { status: {{Status.invalid}}, word: "unsupported AppModel ABI".into(), offset: 0 });
+        }
+        let bounds = buffered(|out, _| unsafe { ffi::oa_appmodel_default_bounds(out) })?.unwrap_or_default();
+        let list = format!("[{}]", extensions.iter().map(|e| quote(e)).collect::<Vec<_>>().join(","));
+        let mut model = std::ptr::null_mut();
+        let mut error = ffi::Error::default();
+        checked(
+            unsafe {
+                ffi::oa_appmodel_create(ffi::Bytes::of(instance.as_bytes()), ffi::Bytes::of(&bounds), ffi::Bytes::of(list.as_bytes()), &mut model, &mut error)
+            },
+            &error,
+        )?;
+        Ok(Registry { model, handlers: HashMap::new(), readers: HashMap::new(), replies: HashMap::new(), next_callback: 1, closed: Rc::new(Cell::new(false)) })
+    }
+
+    /// Declares a kind; schema is a JSON Schema object.
+    pub fn kind(&mut self, name: &str, schema: &str) -> Result<()> {
+        let value = format!("{{\"name\":{},\"title\":{},\"schema\":{},\"fields\":[]}}", quote(name), quote(name), schema);
+        let mut error = ffi::Error::default();
+        checked(unsafe { ffi::oa_appmodel_kind(self.model, ffi::Bytes::of(value.as_bytes()), &mut error) }, &error)?;
+        self.pump()
+    }
+
+    /// Declares a command of class cls whose calls run handler.
+    pub fn command(
+        &mut self,
+        name: &str,
+        cls: &str,
+        handler: impl FnMut(&Call) -> std::result::Result<Answer, Box<dyn std::error::Error>> + 'static,
+    ) -> Result<()> {
+        let mut error = ffi::Error::default();
+        checked(
+            unsafe { ffi::oa_appmodel_declaration_prefix(self.model, ffi::Bytes::of(name.as_bytes()), ffi::Bytes::of(cls.as_bytes()), &mut error) },
+            &error,
+        )?;
+        let spec = format!(
+            "{{\"name\":{},\"title\":{},\"description\":\"\",\"class\":{},\"input_schema\":{{\"type\":\"object\"}},\"output_schema\":{{\"type\":\"object\"}},\"targets\":[],\"proposable\":false,\"undoable\":false,\"idempotent\":false,\"long_running\":false}}",
+            quote(name),
+            quote(name),
+            quote(cls)
+        );
+        let token = self.next_callback;
+        self.next_callback += 1;
+        self.handlers.insert(token, Box::new(handler));
+        let mut error = ffi::Error::default();
+        if let Err(refusal) = checked(unsafe { ffi::oa_appmodel_command(self.model, ffi::Bytes::of(spec.as_bytes()), token, &mut error) }, &error) {
+            self.handlers.remove(&token);
+            return Err(refusal);
+        }
+        self.pump()
+    }
+
+    /// Opens a context whose projection read answers (entities, collections),
+    /// two JSON arrays.
+    pub fn context(&mut self, name: &str, read: impl Fn() -> (String, String) + 'static) -> Result<Context> {
+        let (entities, collections) = read();
+        let projection = ffi::Projection { entities: ffi::Bytes::of(entities.as_bytes()), collections: ffi::Bytes::of(collections.as_bytes()) };
+        let (mut handle, mut error) = (0u64, ffi::Error::default());
+        checked(
+            unsafe { ffi::oa_appmodel_context_open(self.model, ffi::Bytes::of(name.as_bytes()), ffi::Bytes::of(b""), projection, &mut handle, &mut error) },
+            &error,
+        )?;
+        self.readers.insert(handle, Box::new(read));
+        self.pump()?;
+        Ok(Context { name: name.to_string(), handle })
+    }
+
+    /// The context's ContextRef as JSON.
+    pub fn context_ref(&self, context: &Context) -> Result<String> {
+        let raw = buffered(|out, e| unsafe { ffi::oa_appmodel_context_ref(self.model, context.handle, out, e) })?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&raw).into_owned())
+    }
+
+    /// The context's current revision.
+    pub fn revision(&self, context: &Context) -> Result<String> {
+        let raw = buffered(|out, e| unsafe { ffi::oa_appmodel_context_entry(self.model, context.handle, out, e) })?.unwrap_or_default();
+        Ok(text(&String::from_utf8_lossy(&raw), "revision").unwrap_or_default())
+    }
+
+    /// The Invocation JSON that applies a command with these arguments now.
+    pub fn invocation(&self, context: &Context, arguments: &str, key: &str) -> Result<String> {
+        Ok(format!(
+            "{{\"context\":{},\"arguments\":{},\"mode\":\"apply\",\"expected_revision\":{},\"idempotency_key\":{}}}",
+            self.context_ref(context)?,
+            arguments,
+            quote(&self.revision(context)?),
+            quote(key)
+        ))
+    }
+
+    pub fn close_context(&mut self, context: Context) -> Result<()> {
+        let mut error = ffi::Error::default();
+        checked(unsafe { ffi::oa_appmodel_context_close(self.model, context.handle, &mut error) }, &error)?;
+        self.readers.remove(&context.handle);
+        self.pump()
+    }
+
+    /// The DescriptionResult JSON.
+    pub fn describe(&mut self) -> Result<String> {
+        self.request("app_describe", "{}")
+    }
+
+    /// Calls a command or binding tool with its request JSON and answers the
+    /// result JSON.
+    pub fn call(&mut self, command: &str, invocation: &str) -> Result<String> {
+        self.request(command, invocation)
+    }
+
+    fn request(&mut self, method: &str, raw: &str) -> Result<String> {
+        let request = unsafe { ffi::oa_appmodel_request_id(self.model) };
+        let mut error = ffi::Error::default();
+        checked(
+            unsafe { ffi::oa_appmodel_submit(self.model, request, ffi::Bytes::of(method.as_bytes()), ffi::Bytes::of(raw.as_bytes()), &mut error) },
+            &error,
+        )?;
+        loop {
+            self.pump()?;
+            if let Some(answer) = self.replies.remove(&request) {
+                return answer;
+            }
+            self.wait()?;
+        }
+    }
+
+    fn wait(&self) -> Result<()> {
+        let mut handle = 0u64;
+        checked(unsafe { ffi::oa_appmodel_wait_handle(self.model, &mut handle) }, &ffi::Error::default())?;
+        wait_ready(handle);
+        Ok(())
+    }
+
+    /// Drains the core's events, running each command handler.
+    fn pump(&mut self) -> Result<()> {
+        loop {
+            let mut event = ffi::Event { kind: 0, context: 0, call: 0, request: 0, callback: 0 };
+            let model = self.model;
+            let Some(body) = buffered(|out, e| unsafe { ffi::oa_appmodel_next(model, &mut event, out, e) })? else {
+                return Ok(());
+            };
+            match event.kind {
+                {{EventKind.reply}} => {
+                    self.replies.insert(event.request, Ok(String::from_utf8_lossy(&body).into_owned()));
+                }
+                {{EventKind.fault}} => {
+                    self.replies.insert(event.request, Err(AppModelError::Fault));
+                }
+                {{EventKind.release}} => {
+                    self.handlers.remove(&event.callback);
+                }
+                {{EventKind.context_retired}} => {
+                    self.readers.remove(&event.context);
+                }
+                {{EventKind.command}} => self.dispatch(&event, &body)?,
+                _ => {}
+            }
+        }
+    }
+
+    fn dispatch(&mut self, event: &ffi::Event, body: &[u8]) -> Result<()> {
+        let invocation = String::from_utf8_lossy(body);
+        let call = Call { model: self.model, closed: self.closed.clone(), handle: event.call, arguments: member(&invocation, "arguments").unwrap_or("{}").to_string() };
+        let answered = match self.handlers.get_mut(&event.callback) {
+            Some(handler) => catch_unwind(AssertUnwindSafe(|| handler(&call))).ok().and_then(|r| r.ok()),
+            None => None,
+        };
+        let mut error = ffi::Error::default();
+        let Some(answer) = answered else {
+            return checked(unsafe { ffi::oa_appmodel_callback_fault(self.model, event.call, &mut error) }, &error);
+        };
+        let (entities, collections) = self.readers.get(&event.context).map(|read| read()).unwrap_or_else(|| ("[]".into(), "[]".into()));
+        let effects = if answer.effects.is_empty() { "{}".to_string() } else { answer.effects.clone() };
+        let completion = ffi::Completion {
+            outcome: ffi::Bytes::of(answer.outcome.as_bytes()),
+            reason: ffi::Bytes::of(answer.reason.as_bytes()),
+            summary: ffi::Bytes::of(answer.summary.as_bytes()),
+            effects: ffi::Bytes::of(effects.as_bytes()),
+            undo: 0,
+            job: 0,
+            projection: ffi::Projection { entities: ffi::Bytes::of(entities.as_bytes()), collections: ffi::Bytes::of(collections.as_bytes()) },
+            detail: ffi::Bytes::of(answer.detail.as_bytes()),
+        };
+        checked(unsafe { ffi::oa_appmodel_complete(self.model, event.call, &completion, &mut error) }, &error)
+    }
+
+    /// Closes the instance; calls already running still answer.
+    pub fn close(&mut self) -> Result<()> {
+        let mut error = ffi::Error::default();
+        checked(unsafe { ffi::oa_appmodel_close(self.model, &mut error) }, &error)?;
+        self.closed.set(true);
+        self.pump()
+    }
+
+    /// True once the instance or one of its handlers closed it.
+    pub fn is_closed(&self) -> bool {
+        self.closed.get()
+    }
+
+    /// Destroys the instance once no call or job remains.
+    pub fn dispose(mut self) -> Result<()> {
+        self.pump()?;
+        let status = unsafe { ffi::oa_appmodel_destroy(self.model) };
+        checked(status, &ffi::Error::default())?;
+        self.model = std::ptr::null_mut();
+        Ok(())
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        if !self.model.is_null() {
+            unsafe { ffi::oa_appmodel_destroy(self.model) };
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wait_ready(handle: u64) {
+    extern "system" {
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+    }
+    unsafe { WaitForSingleObject(handle as usize as *mut std::ffi::c_void, 0xFFFF_FFFF) };
+}
+
+#[cfg(unix)]
+fn wait_ready(handle: u64) {
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    extern "C" {
+        fn poll(fds: *mut PollFd, count: u64, timeout: i32) -> i32;
+    }
+    let mut fd = PollFd { fd: handle as i32, events: 1, revents: 0 };
+    unsafe { poll(&mut fd, 1, -1) };
+}
+
+// The shared binding cases run against the private JSON readers.
+#[cfg(test)]
+#[path = "../tests/binding_cases.rs"]
+mod binding_cases;

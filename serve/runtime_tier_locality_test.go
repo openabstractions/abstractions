@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"testing"
 
@@ -9,16 +10,16 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // ASK-R6: complete is routine only on a model server OpenAbstractions runs,
 // a native provider whose declaration has product standing. A loopback HTTP
 // listener can forward to a paid hosted service.
 func TestAnswererRoutineTierRequiresOnMachineEndpoint(t *testing.T) {
+	exampleShippedEngine(t)
 	machine := installedPerMachine(t)
 	signedByRuntimeSigner(t)
-	p := &runtimeProviders{installation: filepath.Join(machine, installationDeclarationsDir), supervisors: map[string]*providerSupervisor{}}
+	p := &runtimeProviders{installation: filepath.Join(machine, oasetup.InstallationDeclarationsDir), supervisors: map[string]*providerSupervisor{}}
 	unshipped := filepath.Join(t.TempDir(), "engine.exe")
 	native := func(name, source, program string) *router.Host {
 		t.Helper()
@@ -31,8 +32,8 @@ func TestAnswererRoutineTierRequiresOnMachineEndpoint(t *testing.T) {
 		h.BindingID = f.bindingID()
 		return h
 	}
-	installedProgram := filepath.Join(machine, shippedFixtureProgram("modelhostd.exe"))
-	installed := native(product.ModelHost, declarationSourceInstallation, installedProgram)
+	installedProgram := filepath.Join(machine, shippedFixtureProgram("example-provider.exe"))
+	installed := native("example-image", declarationSourceInstallation, installedProgram)
 	// A shipped program under a name it does not ship (A-SEC6, ruling
 	// 2026-11-22 (1)).
 	localai := native("localai", declarationSourceOperator, installedProgram)
@@ -60,7 +61,7 @@ func TestAnswererRoutineTierRequiresOnMachineEndpoint(t *testing.T) {
 			t.Errorf("%s was classified as a server OpenAbstractions runs", name)
 		}
 	}
-	if !a.tierFacts.LocalServer(product.ModelHost) {
+	if !a.tierFacts.LocalServer("example-image") {
 		t.Error("a native installation provider with standing was not routine")
 	}
 }

@@ -68,7 +68,7 @@
       "id": "linux-systemd-user",
       "name": "Linux amd64 with a systemd user manager",
       "status": "supported",
-      "runtime": "Per-user tarball; install.sh registers abstraction-runtime.service with the user manager.",
+      "runtime": "Per-user tarball; install.sh registers abstraction-runtime.service with the user manager. Chat models need OpenAbstractions-for-llama.cpp-<version>-linux-x64.tar.gz beside the core tarball, which install.sh places in the same run.",
       "limits": [
         "Trusted selection needs clone3 and waitid P_PIDFD (Linux 5.4 or newer); a sandbox denying them returns PROOF_UNAVAILABLE.",
         "The release's appended Signatures section states the signing outcome for its tarballs.",

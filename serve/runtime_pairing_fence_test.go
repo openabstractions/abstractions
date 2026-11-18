@@ -32,6 +32,7 @@ type fencePairing struct {
 func fenceRights(t *testing.T, options runtimeFlags, actions []string, defaults ...rights.AccountDefault) *runtimeRights {
 	t.Helper()
 	r, err := composeRights(options)
+	closeRightsAtCleanup(t, r)
 	if err != nil {
 		t.Fatal(err)
 	}

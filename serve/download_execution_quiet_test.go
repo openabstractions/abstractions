@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -62,7 +63,7 @@ func TestDownloadExecutionDecidesUseQuietly(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, q := range records {
-			if samePrograms(q.About, program) {
+			if oasetup.SamePrograms(q.About, program) {
 				all = append(all, q.ID)
 				if q.Pending() {
 					pending = append(pending, q.ID)
@@ -92,7 +93,7 @@ func TestDownloadExecutionDecidesUseQuietly(t *testing.T) {
 					return saved.Outcome, err
 				}
 				for _, rule := range snapshot.Rules {
-					if rule.Subject.Account == r.owner && samePrograms(rule.Subject.Program, program) {
+					if rule.Subject.Account == r.owner && oasetup.SamePrograms(rule.Subject.Program, program) {
 						if err := r.policy.Revoke(rule.Subject, rule.Action, rule.Resource); err != nil {
 							return 0, err
 						}

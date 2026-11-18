@@ -125,11 +125,11 @@ func TestMessagesNativePrepareUngrantedRegistrationHidesAllInboxMetadata(t *test
 	if out, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:unregistered-agent", Body: "ping"}); err != nil || out.Outcome != msg.OutcomeUnavailable || out.Reason != "not_found" || len(out.Choices) != 0 || out.SendRequest != nil {
 		t.Fatal(out, err)
 	}
-	observed, err := permission.RequestContext(f.run.ctx, messagePermissionIntent("other-agent", "prepare-first-use"))
+	observed, err := permission.WithContext(f.run.ctx).Request(messagePermissionIntent("other-agent", "prepare-first-use"))
 	if err != nil || observed.Outcome != askswire.PermissionOutcomePending || observed.Answer == nil {
 		t.Fatal(observed, err)
 	}
-	if same, err := permission.RequestContext(f.run.ctx, messagePermissionIntent("other-agent", "prepare-first-use")); err != nil || same.Answer == nil || same.Answer.ID != observed.Answer.ID {
+	if same, err := permission.WithContext(f.run.ctx).Request(messagePermissionIntent("other-agent", "prepare-first-use")); err != nil || same.Answer == nil || same.Answer.ID != observed.Answer.ID {
 		t.Fatal("duplicate permission question", same, err)
 	}
 	if _, err := operator.AnswerPermissionIfPendingContext(f.run.ctx, observed.Answer.ID, "allow"); err != nil {

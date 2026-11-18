@@ -22,6 +22,7 @@ import (
 type wakePolicy struct {
 	tested          *registration.TestedVersions
 	limitsHostTools bool
+	statesTurnStart bool
 	// signer is the publisher every turn's program must be signed by.
 	signer string
 }
@@ -34,6 +35,7 @@ func panelWakePolicy(panel registration.PanelManifest) wakePolicy {
 	}
 	if panel.Wake != nil {
 		p.limitsHostTools = panel.Wake.LimitsHostTools
+		p.statesTurnStart = panel.Wake.StatesTurnStart
 	}
 	return p
 }

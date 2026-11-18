@@ -22,7 +22,6 @@ type fixedPictureControllerKind int
 const (
 	noFixedPictureController fixedPictureControllerKind = iota
 	panelPictureController
-	cachedPictureController
 	livePictureController
 )
 
@@ -38,9 +37,10 @@ type starterPictureRecipe struct {
 	fixedFactory    func(Journal) (ModelController, error)
 	recordInstalled func(context.Context) error
 	removePackage   func(Runner, context.Context) error
-	// A zero rank offers a starter without selecting it as the account default.
-	defaultRank int
-	servedModel func(context.Context, Journal) (string, error)
+	// accountDefault lets the account's picture default name this engine's
+	// prepared model.
+	accountDefault bool
+	servedModel    func(context.Context, Journal) (string, error)
 
 	starterJournal      string
 	starterOfferJournal bool
@@ -52,32 +52,30 @@ type starterPictureRecipe struct {
 	catalog             catalogPictureRecipe
 }
 
-var starterPictureRecipes, defaultPictureRecipes []starterPictureRecipe
+// starterPictureRecipes are the picture engines Setup knows how to stage.
+// Their order only breaks ties between engines of equal build rank. The
+// live controller consults its own offers, so init binds the recipes after
+// the package variables are set.
+var starterPictureRecipes []starterPictureRecipe
 
 func init() {
-	// The live controller consults its own offers, so bind these factories
-	// after package variables are initialized.
-	runtimeRecipes := map[AppID]starterPictureRecipe{}
-	for _, recipe := range []starterPictureRecipe{portablePictureRuntime(), stagedPictureRecipe(PyTorch), cpuPictureRuntime()} {
-		runtimeRecipes[recipe.engine] = recipe
-	}
+	starterPictureRecipes = []starterPictureRecipe{stagedPictureRecipe(PyTorch), portablePictureRuntime()}
+}
 
-	for _, facts := range product.PictureSetupRecipes() {
-		engine := AppID(facts.Engine)
-		recipe, ok := runtimeRecipes[engine]
-		if !ok {
-			panic("missing picture recipe runtime for " + facts.Engine)
-		}
-		recipe.defaultRank = facts.DefaultRank
-		recipe.standalone, recipe.installedFallback = facts.Standalone, facts.InstalledFallback
-		starterPictureRecipes = append(starterPictureRecipes, recipe)
-		if recipe.defaultRank > 0 {
-			defaultPictureRecipes = append(defaultPictureRecipes, recipe)
+// defaultPictureRecipes are the recipes the account's picture default may
+// name, ordered by the rank of each engine's installed package build for
+// this PC (product.EngineRank).
+func defaultPictureRecipes() []starterPictureRecipe {
+	var recipes []starterPictureRecipe
+	for _, recipe := range starterPictureRecipes {
+		if recipe.accountDefault {
+			recipes = append(recipes, recipe)
 		}
 	}
-	slices.SortStableFunc(defaultPictureRecipes, func(a, b starterPictureRecipe) int {
-		return cmp.Compare(a.defaultRank, b.defaultRank)
+	slices.SortStableFunc(recipes, func(a, b starterPictureRecipe) int {
+		return cmp.Compare(product.EngineRank(string(a.engine)), product.EngineRank(string(b.engine)))
 	})
+	return recipes
 }
 
 // ReconcileInstalledPictureProviderRecords asks the installed-record owners
@@ -161,8 +159,8 @@ func pictureRecipeFor(engine AppID) (starterPictureRecipe, bool) {
 }
 
 // StarterPictureModel is the reviewed starter picture-model plan of engine:
-// the FLUX.2 Klein files in the format that engine's controller stages; the
-// PyTorch engine's is the compact set.
+// the recommended offer's files in the format that engine's controller
+// stages.
 func StarterPictureModel(journal Journal, engine AppID) (ModelPlan, bool) {
 	recipe, ok := pictureRecipeFor(engine)
 	if !ok {
@@ -173,8 +171,7 @@ func StarterPictureModel(journal Journal, engine AppID) (ModelPlan, bool) {
 
 // StarterPictureEngine is the engine that offers the plan with id, or "":
 // its starter or another offered toggle, so an Install record that names
-// the full-precision Klein, the PyTorch starter up to 2026-11-09, keeps its
-// engine.
+// an earlier starter keeps its engine.
 func StarterPictureEngine(journal Journal, id string) AppID {
 	for _, recipe := range starterPictureRecipes {
 		if _, ok := PictureOfferNamed(journal, recipe.engine, id); ok {
@@ -245,7 +242,7 @@ type PictureOffer struct {
 // ReviewCaption gives the reason the reviewed offer is shown on its toggle.
 func (offer PictureOffer) ReviewCaption() string {
 	if offer.Recommended {
-		return "Recommended for this computer"
+		return "Recommended for this PC"
 	}
 	if offer.caption != "" {
 		return offer.caption
@@ -372,25 +369,19 @@ func PictureEngineHasModel(ctx context.Context, journal Journal, engine AppID) (
 	return false, nil
 }
 
-// pyTorchKleinPlans are the Setup plans of the Klein sets the PyTorch
-// engine serves, the full-precision one first.
-func pyTorchKleinPlans(journal Journal) []ModelPlan {
-	full, _ := PictureOfferPlan(journal, PyTorch, "flux2-klein-4b")
-	compact, _ := PictureOfferPlan(journal, PyTorch, "flux2-klein-4b-compact")
-	return []ModelPlan{full, compact}
-}
-
 // PictureDefaultDue reports whether Setup writes the account's picture
-// default for plan, a prepared PyTorch Klein plan whose own journal records
-// no written default, when the engine serves served. The default is the
-// account's, written once: when plan's set is the one now served (the
-// served set changed to it), or when no other Klein journal records a
-// written default. Otherwise the person's earlier default stays.
+// default for plan, a prepared plan of an engine with separate offers whose
+// own journal records no written default, when the engine serves served.
+// The default is the account's, written once: when plan's set is the one now
+// served (the served set changed to it), or when no other offer of the
+// engine records a written default in its journal. Otherwise the person's
+// earlier default stays.
 func PictureDefaultDue(ctx context.Context, journal Journal, plan ModelPlan, served string) (bool, error) {
 	if served == plan.Model {
 		return true, nil
 	}
-	for _, other := range pyTorchKleinPlans(journal) {
+	for _, offer := range PictureModelOffers(journal, plan.PictureEngine()) {
+		other := offer.Plan
 		if other.ID == plan.ID {
 			continue
 		}
@@ -406,7 +397,7 @@ func PictureDefaultDue(ctx context.Context, journal Journal, plan ModelPlan, ser
 	return true, nil
 }
 
-// PictureDefaultPending reports a prepared PyTorch Klein plan whose journal
+// PictureDefaultPending reports a prepared offered plan whose journal
 // records no written picture default.
 func PictureDefaultPending(ctx context.Context, journal Journal, plan ModelPlan) (bool, error) {
 	c := ModelController{Plan: &plan, JournalPath: PictureModelJournal(journal, plan)}

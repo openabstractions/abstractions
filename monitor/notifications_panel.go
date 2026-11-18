@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
@@ -67,21 +68,16 @@ type notificationRuleEditor interface {
 	RevokeRuleContext(ctx context.Context, expected string, subject rightsclient.Subject, action, resource string) (rightsclient.PolicyEdit, error)
 }
 
-type notificationOperatorReader interface {
-	notificationOperator
-	ListNotifiersContext(ctx context.Context, cursor string, limit int64) (askclient.NotifierPage, error)
-}
-
 // panelNotifications reaches the runtime's services; tests supply fakes.
 type panelNotifications struct {
-	operator func(context.Context) (notificationOperatorReader, error)
+	operator func(context.Context) (*asksapi.NotificationOperatorClient, error)
 	rules    func(context.Context) (notificationRuleEditor, string, error)
 	names    func(context.Context) *programTitler
 }
 
 func defaultPanelNotifications(p *servicePanel) panelNotifications {
 	return panelNotifications{
-		operator: func(ctx context.Context) (notificationOperatorReader, error) {
+		operator: func(ctx context.Context) (*asksapi.NotificationOperatorClient, error) {
 			return panelMachine().ResolveAsksNotificationOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 		},
 		rules: func(ctx context.Context) (notificationRuleEditor, string, error) {
@@ -139,7 +135,7 @@ func (n panelNotifications) read(ctx context.Context) (notificationsView, error)
 		return view, err
 	}
 	names := n.names(ctx)
-	page, err := operator.ListNotifiersContext(ctx, "", 64)
+	page, err := operator.WithContext(ctx).ListNotifiers("", 64)
 	if err != nil {
 		return view, err
 	}
@@ -160,7 +156,7 @@ func (n panelNotifications) read(ctx context.Context) (notificationsView, error)
 		view.Notifiers = append(view.Notifiers, v)
 	}
 	sort.Slice(view.Notifiers, func(i, j int) bool { return view.Notifiers[i].LastMs > view.Notifiers[j].LastMs })
-	records, err := operator.ListAllNotificationsContext(ctx)
+	records, err := operator.WithContext(ctx).ListNotificationsAll(64)
 	if err != nil {
 		return view, err
 	}
@@ -178,11 +174,11 @@ func (n panelNotifications) read(ctx context.Context) (notificationsView, error)
 				}
 			}
 		}
-		if record.State == askclient.NotificationStatePosted && record.Presentation != "" {
+		if record.State == asksapi.NotificationStatePosted && record.Presentation != "" {
 			v.Body, v.Token = record.Request.Body, record.Presentation
 			for _, a := range record.Request.Actions {
 				v.Actions = append(v.Actions, notificationActionView{ID: a.ID, Title: a.Title,
-					Activity: a.Activation == askclient.NotificationActivationOpenActivity})
+					Activity: a.Activation == asksapi.NotificationActivationOpenActivity})
 			}
 		}
 		view.Notifications = append(view.Notifications, v)
@@ -245,7 +241,7 @@ func (p *servicePanel) notificationsAct(w http.ResponseWriter, r *http.Request) 
 func (n panelNotifications) act(ctx context.Context, id, action, token string) (notificationActReply, error) {
 	operation := ""
 	clicks := notificationClicks{
-		operator: func(ctx context.Context) (notificationOperator, error) { return n.operator(ctx) },
+		operator: n.operator,
 		rules: func(ctx context.Context) (notificationRules, string, error) {
 			rules, account, err := n.rules(ctx)
 			return rules, account, err
@@ -260,7 +256,7 @@ func (n panelNotifications) act(ctx context.Context, id, action, token string) (
 	if err != nil {
 		return notificationActReply{}, err
 	}
-	read, err := operator.ReadNotificationContext(ctx, id)
+	read, err := operator.WithContext(ctx).ReadNotification(id)
 	if err != nil {
 		return notificationActReply{}, err
 	}
@@ -276,7 +272,7 @@ func (n panelNotifications) act(ctx context.Context, id, action, token string) (
 	}
 	reply := notificationActReply{Outcome: record.State.String()}
 	switch record.State {
-	case askclient.NotificationStateActed:
+	case asksapi.NotificationStateActed:
 		chose := ""
 		if record.Result != nil {
 			chose = record.Result.Action
@@ -288,9 +284,9 @@ func (n panelNotifications) act(ctx context.Context, id, action, token string) (
 		// The app performs the action's effect when it next runs (ASK-N2).
 		reply.Operation = operation
 		reply.Message = "Chose " + title + "."
-	case askclient.NotificationStateExpired:
+	case asksapi.NotificationStateExpired:
 		reply.Message = "This notification expired; nothing was sent."
-	case askclient.NotificationStatePosted:
+	case asksapi.NotificationStatePosted:
 		if handleErr != nil {
 			return notificationActReply{}, handleErr
 		}

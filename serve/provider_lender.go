@@ -42,6 +42,9 @@ func (p *runtimeProviders) lenderStarting(endpoint string) bool {
 	}
 	lender.mu.Lock()
 	defer lender.mu.Unlock()
+	if lender.imageWhy != "" || lender.imageActivationWait {
+		return false
+	}
 	return lender.started && (lender.readiness == wire.DeclarationReadinessStarting ||
 		lender.readiness == wire.DeclarationReadinessIdle && lender.why != "stopped")
 }
@@ -50,6 +53,9 @@ func (p *runtimeProviders) lenderStarting(endpoint string) bool {
 // false when supervision stopped meanwhile.
 func (s *providerSupervisor) awaitLender() bool {
 	endpoint := lenderOf(s.file.Declaration.Arguments)
+	if endpoint == "" {
+		endpoint = s.p.awaitedLender(s.file.Declaration)
+	}
 	if endpoint == "" {
 		return true
 	}

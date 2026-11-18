@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"sort"
@@ -22,8 +23,15 @@ type messageObserver struct {
 	subject   rights.Subject
 	process   identity.Process
 	admission applicationAgentAdmission
+	// holder is the app whose chat this process holds as its moved helper;
+	// the observer is then judged as that chat's holder.
+	holder string
 	// nextHeaderChange is the earliest timed change in the current snapshot.
 	nextHeaderChange time.Time
+	// programs is the record of program files the latest read took
+	// (identity.WithCallPrograms); the recheck that confirms that read
+	// before it is answered decides on the same readings.
+	programs context.Context
 	// discovery is this observation's one read of each agent's discovered
 	// conversations: a listing's two snapshots see the same ones, so a
 	// refresh that lands between them never turns the listing into a gap.
@@ -36,6 +44,9 @@ type messageObserver struct {
 	// discoverable names the agents this sender may message; discovery
 	// runs for no other agent.
 	discoverable map[string]bool
+	// agents are the enrolled agent applications the latest snapshot found
+	// this caller may message now or may ask the person to message.
+	agents []msg.AgentApplication
 }
 
 // discovered returns the agent's discovered conversations once per
@@ -109,6 +120,12 @@ func (r *messagesReceiver) messageObserver(contextName string) (*messageObserver
 		return nil, msg.OutcomeForbidden
 	}
 	admission, allowed, err := r.host.directory.captureApplicationAgent(r.ctx, peer, "")
+	holder := ""
+	if err == nil && !allowed && contextName != "" {
+		if holder = r.host.directory.movedHelperChatApplication(r.ctx, process, contextName); holder != "" {
+			admission, allowed, err = r.host.directory.captureChatHolder(r.ctx, peer, holder)
+		}
+	}
 	if err != nil {
 		pin.Close()
 		return nil, msg.OutcomeUnavailable
@@ -117,7 +134,27 @@ func (r *messagesReceiver) messageObserver(contextName string) (*messageObserver
 		pin.Close()
 		return nil, msg.OutcomeForbidden
 	}
-	return &messageObserver{r: r, pin: pin, subject: subject, process: process, admission: admission, actor: messageActor{Account: subject.Account, Program: admission.Image.Program, ObservedProgram: subject.Program, Application: admission.Enrollment.Application, Context: contextName}}, msg.OutcomePage
+	return &messageObserver{r: r, pin: pin, subject: subject, process: process, admission: admission, holder: holder, actor: messageActor{Account: subject.Account, Program: admission.Image.Program, ObservedProgram: subject.Program, Application: admission.Enrollment.Application, Context: contextName}}, msg.OutcomePage
+}
+
+// movedHelperChatApplication is the app of the chat contextName that process
+// holds as a live moved helper, or "".
+func (d *applicationDirectory) movedHelperChatApplication(ctx context.Context, process identity.Process, contextName string) string {
+	if !d.lockRead(ctx) {
+		return ""
+	}
+	defer d.mu.RUnlock()
+	if d.nativeInboxes == nil || d.movedHelperLocked(process) == nil {
+		return ""
+	}
+	for _, row := range d.nativeInboxes.rows {
+		if row.context == contextName && sameInboxProcess(row.process, process) {
+			if h := d.movedHelperLocked(row.process); h != nil && h.application == row.application {
+				return row.application
+			}
+		}
+	}
+	return ""
 }
 
 func (o *messageObserver) check() error {
@@ -145,7 +182,13 @@ func (o *messageObserver) check() error {
 		}
 		return forbidden(errors.New("messages: observer native occurrence ended"))
 	}
-	info, allowed, err := o.r.host.directory.captureApplicationAgent(o.r.ctx, peer, "")
+	var info applicationAgentAdmission
+	var allowed bool
+	if o.holder != "" {
+		info, allowed, err = o.r.host.directory.captureChatHolder(o.r.ctx, peer, o.holder)
+	} else {
+		info, allowed, err = o.r.host.directory.captureApplicationAgent(o.r.ctx, peer, "")
+	}
 	if err != nil {
 		return unavailable(err)
 	}
@@ -221,6 +264,7 @@ func (r *messagesReceiver) waitOnHeaders(observer *messageObserver, revision str
 	}
 	waitOutcome, err := store.gate.Wait(waiting, wait, watch.Probe{
 		Read: func() (bool, error) {
+			observer.programs = identity.WithCallPrograms(r.ctx)
 			next, e := observer.headerSnapshot()
 			if e != nil {
 				return false, e
@@ -311,8 +355,17 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 	seen := store.seenByLiveTurn(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context, func(process string) bool {
 		return r.host.directory.chatProcessLive(o.actor.Account, o.actor.Context, process)
 	})
-	// A wake already covered up to this key is not offered again.
-	woken := store.chatWoken(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context)
+	// A wake already covered up to this key, at the message's level, is not
+	// offered again. A woken turn's level is the level of the earliest
+	// waiting message the chat can hold; a chat whose program keeps its own
+	// tools holds full level only.
+	wokenFull, wokenReply := store.chatWoken(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context)
+	holdsReply := r.host.holdsReplyOnly(r.ctx, o.actor.Application)
+	var candidates []messageWakeCandidate
+	var reportKeys []string
+	var unheld []messageUnheldWake
+	levels := messageLevelMemo{}
+	offeredTo, binding := messageOwnerProcess(o.process), messageWakeBinding(o.actor)
 	headers := map[string]msg.Header{}
 	incoming := map[string]bool{}
 	var pendingUntil, replyUntil, awaitedReplies int64
@@ -336,6 +389,9 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 	// agents; reading them per message made one snapshot dozens of enrollment
 	// reads, each under the directory lock.
 	pass := newMessageProgressPass()
+	if o.programs != nil {
+		pass.parent, pass.calls = r.ctx, o.programs
+	}
 	for _, ref := range refs {
 		record, err := store.readRecord(r.ctx, ref.Key)
 		if err != nil {
@@ -344,7 +400,7 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 		if record == nil || record.Token != ref.Token {
 			return msg.Page{}, errors.New("messages: headers lost canonical acceptance")
 		}
-		if record.ExpiresUnixMs <= store.now().UnixMilli() || record.Acked || record.Alias || read[ref.Key+"\x00"+ref.Token+"\x00"] {
+		if record.ExpiresUnixMs <= store.now().UnixMilli() || record.Acked || record.Alias || read[messagePointerIdentity(ref)] {
 			continue
 		}
 		state, err := store.currentState(r.ctx, ref.Key, record)
@@ -393,22 +449,22 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 		// it projects no wake, so no adapter reserves a pointer for it. A
 		// shown mark an earlier runtime wrote still suppresses its wake.
 		shown := store.wakeShown(r.ctx, messageWakeBinding(o.actor), ref.Key, record.Token)
-		if (pending > 0 || reply > 0) && messageChainWakes(record) && !shown && !seen[ref.Key+"\x00"+ref.Token+"\x00"] {
+		if (pending > 0 || reply > 0) && messageChainWakes(record) && !shown && !seen[messagePointerIdentity(ref)] {
 			key, err := store.wakeForRecord(r.ctx, o.actor, ref.Key, record)
 			if err != nil {
 				return msg.Page{}, err
 			}
-			if key <= woken {
-				key = ""
-			}
-			if key != "" && reply > 0 && store.awaitedReply(r.ctx, o.actor, ref.Key, record, h.ReplyTo, observed) {
-				awaitedReplies++
-			}
-			if key > wake {
-				wake = key
-			}
-			if key != "" && (oldestWake == "" || key < oldestWake) {
-				oldestWake = key
+			full := levels.of(r.ctx, r.host, record, o.actor)
+			switch {
+			case !full && !holdsReply:
+				// It starts no turn here and waits for a turn OA did not
+				// start, or for the person's Allow.
+				if key > wokenReply {
+					unheld = append(unheld, messageUnheldWake{key: key, message: ref.Key, record: record})
+				}
+			case key > wokenFull && full || key > wokenReply && !full:
+				candidates = append(candidates, messageWakeCandidate{key: key, at: record.AcceptedAt, full: full,
+					awaited: reply > 0 && store.awaitedReply(r.ctx, o.actor, ref.Key, record, h.ReplyTo, observed)})
 			}
 		}
 		if pending > pendingUntil {
@@ -424,7 +480,7 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 	}
 	for _, ref := range events {
 		if ref.DeliveryReport != "" {
-			if read[ref.Key+"\x00"+ref.Token+"\x00"+ref.DeliveryReport] {
+			if read[messagePointerIdentity(messageEventPointer(ref))] {
 				continue
 			}
 			header, err := decodeRetainedMessageHeader([]byte(ref.DeliveryReport))
@@ -436,21 +492,12 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 			unread++
 			// An undelivered report wakes its sender until its live body page
 			// holds it. An answer notice wakes the chat that asked the same way.
-			_, _, answer := permissionAnswerNotice(header)
-			if (header.Delivery != nil && (*header.Delivery == msg.DeliveryUndelivered || *header.Delivery == msg.DeliveryQueued) || answer) && !store.noticeOnLivePage(r.ctx, o.actor, ref) {
+			if messageReportWakes(header) && !store.noticeOnLivePage(r.ctx, o.actor, ref) {
 				key, err := store.wakeForNotice(r.ctx, o.actor, ref)
 				if err != nil {
 					return msg.Page{}, err
 				}
-				if key <= woken {
-					key = ""
-				}
-				if key > wake {
-					wake = key
-				}
-				if key != "" && (oldestWake == "" || key < oldestWake) {
-					oldestWake = key
-				}
+				reportKeys = append(reportKeys, key)
 			}
 			if oldestUnreadAt == 0 || ref.AcceptedAt > 0 && ref.AcceptedAt < oldestUnreadAt {
 				oldestUnreadAt = ref.AcceptedAt
@@ -521,6 +568,22 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 		} else {
 			ordinary = append(ordinary, h)
 		}
+	}
+	level, wakeKeys, awaitedKeys := messageWakeLevel(candidates, reportKeys, wokenFull, wokenReply)
+	// The wake keys are offered together, so the answer does not depend
+	// on the order of the records.
+	if r.host.directory.personTurns.running(o.actor.Application, o.actor.Context) {
+		wake, oldestWake = store.wakeOffers.peek(wakeKeys)
+	} else {
+		wake, oldestWake = store.wakeOffers.offer(binding, offeredTo, wakeKeys, store.now())
+		if wake != "" {
+			// The chat's next read is the woken turn's, at the offered level.
+			store.turnLevels.offer(binding, wake, level, store.now())
+		}
+		r.host.askUnheldWakes(r.ctx, o.actor, unheld)
+	}
+	if wake != "" {
+		awaitedReplies = awaitedKeys
 	}
 	rows = make([]msg.Header, 0, len(headers))
 	for i := 0; i < len(ordinary) || i < len(reports); i++ {

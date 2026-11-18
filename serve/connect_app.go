@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -39,7 +41,7 @@ func (d *applicationDirectory) declaresConnection(ctx context.Context, name stri
 // applicationOffersCommand reports whether the kept application manifest
 // offers the command.
 func applicationOffersCommand(raw []byte, command string) bool {
-	current, _ := applicationV3RetainedManifest(raw)
+	current, _ := oasetup.ApplicationV3RetainedManifest(raw)
 	m, err := registrationwire.DecodeManifest(current)
 	if err != nil {
 		return false
@@ -60,7 +62,14 @@ type hostFacts struct {
 	Running   bool   `json:"running"`
 	Connected bool   `json:"connected"`
 	Detail    string `json:"detail"`
+	// Checked is false when the helper could not read the app's settings;
+	// a helper that does not send it checked them.
+	Checked *bool `json:"checked"`
 }
+
+// errHelperUnchecked is a helper's answer that it could not read its app's
+// settings; its cause is in the helper's log.
+var errHelperUnchecked = errors.New("the helper could not check its app's settings")
 
 // connectApp writes the app's own settings through its integration and
 // records the outcome for the app's row. An app whose manifest offers no
@@ -76,6 +85,12 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 		h.directory.connections.update(name, func(r *appConnection) { r.InProgress = false })
 		return h.ctx.Err()
 	}
+	// A Turn off that took the lock first has taken the entry out; the
+	// repair that waited for it writes nothing back.
+	if h.directory.turnedOff(context.WithoutCancel(ctx), name) {
+		h.directory.connections.update(name, func(r *appConnection) { r.InProgress = false })
+		return errTurnedOffDuringRepair
+	}
 	// A caller without a deadline of its own is served until it closes,
 	// the helper's host ends or the runtime stops.
 	d := h.directory
@@ -88,6 +103,13 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 	d.connections.update(name, func(r *appConnection) { r.InProgress, r.Failure = true, "" })
 	before, beforeErr := h.readHost(ctx, account, name)
 	result, err := h.callConnection(ctx, account, name, integrationConnectionUpdate)
+	if d.turnedOff(context.WithoutCancel(ctx), name) {
+		// The person turned the app off while the repair ran: the row keeps
+		// Turn off's state, and the removal that waits for this lock takes
+		// the entry out.
+		d.connections.update(name, func(r *appConnection) { r.InProgress = false })
+		return errTurnedOffDuringRepair
+	}
 	if h.stopping() {
 		// A stop is no answer of the app: the record keeps its last check
 		// and the next start's check connects the app.
@@ -99,6 +121,7 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 		d.connections.update(name, func(r *appConnection) {
 			r.InProgress, r.Checked, r.CheckReason = false, false, "Its OpenAbstractions helper did not answer."
 		})
+		h.awaitAnswer(name)
 		return err
 	}
 	if result.Outcome != appmodel.CommandOutcomeApplied {
@@ -117,7 +140,8 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 		r.InProgress, r.Failure, r.UpdatedAt, r.By, r.HasBy = false, "", now, by, true
 		r.RunningAtUpd = beforeErr == nil && before.Running
 		if err != nil {
-			r.Checked, r.Connected, r.CheckReason = false, true, "Its OpenAbstractions helper did not answer."
+			r.Checked, r.Connected = false, true
+			r.CheckReason, r.Unread = uncheckedReason(name, err)
 			return
 		}
 		r.apply(after)
@@ -125,6 +149,11 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 			r.Failure = after.Detail
 		}
 	})
+	if err != nil {
+		h.awaitAnswer(name)
+	} else {
+		h.answered(name)
+	}
 	if err == nil && !after.Connected {
 		slog.Warn("applications: its settings still do not start the helper after connecting", "app", name, "detail", after.Detail)
 		return errors.New(after.Detail)
@@ -142,12 +171,21 @@ func (h *applicationsHost) checkApp(ctx context.Context, account, name string) {
 	runtimeCtx := ctx
 	ctx, cancel := budget.Within(ctx, startCheckBudget, startCheckBudget)
 	defer cancel()
+	checkBudget(ctx)
 	defer func() {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			slog.Warn("applications: the start check ran out of its budget", "app", name, "budget", startCheckBudget)
+			slog.Warn("applications: the start check ran out of its budget", "app", name, "step", currentCheckStep(ctx), "budget", startCheckBudget)
 		}
 	}()
 	d := h.directory
+	// A running repair writes the row at its end; a check meanwhile reads
+	// nothing and writes nothing.
+	if h.repairing(name) {
+		slog.Info("applications: the start check leaves a running repair alone", "app", name)
+		h.forgetCheck(name)
+		return
+	}
+	checkStep(ctx, "read whether the app is on")
 	if !d.declaresConnection(ctx, name) || d.turnedOff(ctx, name) {
 		return
 	}
@@ -167,22 +205,23 @@ func (h *applicationsHost) checkApp(ctx context.Context, account, name string) {
 		return
 	}
 	before := h.helperFile(ctx, name)
+	checkStep(ctx, "start the helper and read the app's settings")
 	facts, err := h.readHost(ctx, account, name)
 	if err != nil {
 		slog.Warn("applications: the start check got no answer", "app", name, "error", err)
 		h.forgetCheck(name)
 		d.connections.update(name, func(r *appConnection) {
-			r.Checked, r.CheckReason = false, "Its OpenAbstractions helper did not answer."
+			r.Checked = false
+			r.CheckReason, r.Unread = uncheckedReason(name, err)
 			if !r.HasBy {
 				r.Connected = true
 			}
 		})
+		h.awaitAnswer(name)
 		h.checkAgainAfter(runtimeCtx, name, before)
 		return
 	}
-	h.connectionChecks.Lock()
-	delete(h.connectionUnanswered, name)
-	h.connectionChecks.Unlock()
+	h.answered(name)
 	if !facts.Installed || facts.Connected {
 		d.connections.update(name, func(r *appConnection) { r.apply(facts) })
 		if facts.Installed {
@@ -212,7 +251,31 @@ func (h *applicationsHost) checkApp(ctx context.Context, account, name string) {
 	if r, ok := records[name]; ok && r.HasBy {
 		by = r.By
 	}
-	if err := h.connectApp(ctx, account, name, by); err != nil {
+	// The repair outlives the check's budget: a cut would cut the helper's
+	// work and write a false row. It lasts the helper's declared readiness
+	// deadline, its row reads in progress, and its own end writes the
+	// answer. A check that meets a running repair leaves it and the row
+	// alone.
+	if !h.startRepair(name) {
+		slog.Info("applications: the start check leaves a running repair alone", "app", name)
+		h.forgetCheck(name)
+		return
+	}
+	repairCtx, endRepair := h.repairWithin(runtimeCtx, ctx, name)
+	defer endRepair()
+	checkStep(ctx, "repair the app's settings")
+	err = h.connectApp(repairCtx, account, name, by)
+	h.endRepair(name)
+	if ctx.Err() != nil {
+		// The steps after a repair that outlasted the budget run within the
+		// repair's own deadline.
+		ctx = repairCtx
+	}
+	if errors.Is(err, errTurnedOffDuringRepair) {
+		h.forgetCheck(name)
+		return
+	}
+	if err != nil {
 		// The settings keep starting what they started; the next discovery
 		// pass tries the repair again.
 		log.Printf("applications: %s: the repair did not finish; the next check tries it again: %v", name, err)
@@ -222,12 +285,19 @@ func (h *applicationsHost) checkApp(ctx context.Context, account, name string) {
 	}
 	// The copy moves aside only once the settings read back start the
 	// installed helper.
+	checkStep(ctx, "read the repaired settings back")
 	if after, err := h.readHost(ctx, account, name); err == nil && after.Installed && after.Connected {
 		h.retirePlacedCopy(ctx, name)
 	} else {
 		h.forgetCheck(name)
+		if err != nil {
+			// The repair is written and its read-back got no answer within
+			// this check's budget: the next check follows at once, with a
+			// budget of its own, and the row takes its answer.
+			h.checkAgainNow(name)
+		}
 	}
-	if h.v3 != nil && h.v3.policy != nil {
+	if h.v3 != nil && h.v3.policy != nil && !d.turnedOff(context.WithoutCancel(ctx), name) {
 		title := name
 		if rows, _, err := d.connectionsSnapshot(ctx); err == nil {
 			for _, row := range rows {
@@ -236,8 +306,26 @@ func (h *applicationsHost) checkApp(ctx context.Context, account, name string) {
 				}
 			}
 		}
-		h.v3.policy.writeActivity("application.connection.repaired", "OpenAbstractions repaired its settings in "+title+".", map[string]string{"app": name})
+		h.v3.policy.writeActivity("application.connection.repaired", connectedAgainLine(title), map[string]string{"app": name})
 	}
+}
+
+// uncheckedReason is the second sentence of a row whose check got no
+// facts. A helper that answered it could not read its app's settings has
+// none and is marked unread: the row says only that it couldn't check, and the cause goes to the
+// log.
+func uncheckedReason(name string, err error) (string, bool) {
+	if errors.Is(err, errHelperUnchecked) {
+		slog.Warn("applications: the helper could not read its app's settings", "app", name)
+		return "", true
+	}
+	return "Its OpenAbstractions helper did not answer.", false
+}
+
+// connectedAgainLine is the Activity line of a start check that repaired
+// the settings of the app titled title.
+func connectedAgainLine(title string) string {
+	return "Connected " + title + " again. Its settings no longer started OpenAbstractions. To keep it off, turn it off on the Apps page."
 }
 
 // agentOn reports whether name is on in this account as far as message
@@ -273,7 +361,7 @@ func (d *applicationDirectory) turnedOff(ctx context.Context, name string) bool 
 // apply records a host entity answer. Settings that start the helper end
 // an earlier failure.
 func (r *appConnection) apply(f hostFacts) {
-	r.Checked, r.CheckReason = true, ""
+	r.Checked, r.CheckReason, r.Unread = true, "", false
 	if f.Connected {
 		r.Failure = ""
 	}
@@ -335,8 +423,9 @@ func (h *applicationsHost) callConnection(ctx context.Context, account, name, to
 }
 
 // startCheckBudget bounds the runtime's own start check of an app, which
-// no caller waits on: the helper's start, one read and one repair.
-const startCheckBudget = 30 * time.Second
+// no caller waits on: the helper's start, one read and one repair. Tests
+// shorten it.
+var startCheckBudget = 30 * time.Second
 
 // lockConnection holds name's connection changes until the returned unlock.
 func (h *applicationsHost) lockConnection(name string) func() {
@@ -398,6 +487,9 @@ func (h *applicationsHost) readHost(ctx context.Context, account, name string) (
 			if err := json.Unmarshal([]byte(e.Properties), &f); err != nil {
 				return hostFacts{}, err
 			}
+			if f.Checked != nil && !*f.Checked {
+				return hostFacts{}, errHelperUnchecked
+			}
 			return f, nil
 		}
 	}
@@ -427,7 +519,7 @@ func (h *applicationsHost) checkInstalledIntegrations(ctx context.Context) {
 		all.Add(1)
 		go func() {
 			defer all.Done()
-			h.checkApp(ctx, d.owner, name)
+			h.checkWithin(ctx, name)
 		}()
 		checked++
 	}
@@ -435,6 +527,83 @@ func (h *applicationsHost) checkInstalledIntegrations(ctx context.Context) {
 	if checked > 0 {
 		log.Printf("applications: connection check of %d installed integrations took %s", checked, time.Since(started).Round(time.Millisecond))
 	}
+}
+
+// checkWithin runs name's start check and waits for it while the check's
+// budget lasts. A check still running when its budget ends is left to finish
+// alone: the pass ends without it, name counts as not checked, and the next
+// request starts a fresh pass that checks name again.
+func (h *applicationsHost) checkWithin(ctx context.Context, name string) {
+	steps := &checkStepName{budget: make(chan context.Context, 1)}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		h.checkApp(context.WithValue(ctx, checkStepKey{}, steps), h.directory.owner, name)
+	}()
+	var check context.Context
+	select {
+	case <-ended:
+		return
+	case check = <-steps.budget:
+	}
+	select {
+	case <-ended:
+		return
+	case <-check.Done():
+	}
+	select {
+	case <-ended:
+		return
+	default:
+	}
+	if ctx.Err() != nil || h.stopping() {
+		return
+	}
+	if h.repairing(name) {
+		slog.Info("applications: a connection check's repair outlasts its budget; its end writes the app's row", "app", name, "budget", startCheckBudget)
+		return
+	}
+	slog.Warn("applications: a connection check did not end within its budget; the pass goes on without it and the next request checks the app again",
+		"app", name, "step", currentCheckStep(check), "budget", startCheckBudget)
+	h.awaitAnswer(name)
+}
+
+// checkStepName is the step an app's start check stands in, for the line a
+// check that outlasts its budget writes. budget receives the check's own
+// context once the check has made it.
+type checkStepName struct {
+	step   atomic.Pointer[string]
+	budget chan context.Context
+}
+
+// checkBudget hands the check's own context to the pass that waits for it.
+func checkBudget(ctx context.Context) {
+	if s, ok := ctx.Value(checkStepKey{}).(*checkStepName); ok && s.budget != nil {
+		select {
+		case s.budget <- ctx:
+		default:
+		}
+	}
+}
+
+type checkStepKey struct{}
+
+// checkStep records that the check of ctx begins step.
+func checkStep(ctx context.Context, step string) {
+	if s, ok := ctx.Value(checkStepKey{}).(*checkStepName); ok {
+		s.step.Store(&step)
+	}
+}
+
+// currentCheckStep is the step the check of ctx stands in, or "" for a
+// check that records none.
+func currentCheckStep(ctx context.Context) string {
+	if s, ok := ctx.Value(checkStepKey{}).(*checkStepName); ok {
+		if step := s.step.Load(); step != nil {
+			return *step
+		}
+	}
+	return ""
 }
 
 // checkAgainAfter asks for the next check of name after a check without an
@@ -477,6 +646,16 @@ func (h *applicationsHost) checkAgainAfter(runtimeCtx context.Context, name stri
 	}
 }
 
+// checkAgainNow asks for the next discovery pass at once, which checks name
+// again; a pass that runs now is followed by one more.
+func (h *applicationsHost) checkAgainNow(name string) {
+	if h.directory == nil || h.directory.integrationRecheck == nil {
+		return
+	}
+	slog.Info("applications: the repaired settings were not read back within the check's budget; the next check follows at once", "app", name)
+	h.directory.integrationRecheck()
+}
+
 // pageOpened asks for one new check of the apps whose last check got no
 // answer. Each app is asked for once by the page until a real event: an
 // installer's end, a change of its helper's file, an announcement of a
@@ -517,13 +696,86 @@ func (h *applicationsHost) pageOpened(ctx context.Context) {
 	}
 }
 
-// connectionEvent lets the next opening of the Apps page ask again for each
-// app whose last check got no answer.
+// connectionEvent asks for one new check of the apps whose last check got
+// no answer.
 func (h *applicationsHost) connectionEvent() {
 	h.connectionChecks.Lock()
-	defer h.connectionChecks.Unlock()
+	ask := len(h.connectionUnanswered) > 0 && h.directory != nil && h.directory.integrationRecheck != nil
 	for name := range h.connectionUnanswered {
+		// The event's own pass spends its ask; without one, the next
+		// opening of the Apps page asks.
+		h.connectionUnanswered[name] = !ask
+	}
+	h.connectionChecks.Unlock()
+	if ask {
+		h.directory.integrationRecheck()
+	}
+}
+
+// answered records an answer of name's helper: no further check is asked
+// for, and the next silence starts from the first pause.
+func (h *applicationsHost) answered(name string) {
+	h.connectionChecks.Lock()
+	defer h.connectionChecks.Unlock()
+	delete(h.connectionUnanswered, name)
+	delete(h.connectionRecheckPause, name)
+}
+
+// connectionRecheckFirst is the first pause before a check without an
+// answer is made again; each later pause doubles while the helper stays
+// silent, and after connectionRecheckMost no pass is asked for until a real
+// event. An answer resets the pause.
+var (
+	connectionRecheckFirst = 15 * time.Second
+	connectionRecheckMost  = 8 * time.Minute
+)
+
+// awaitAnswer records a check of name without an answer from its helper.
+// The next discovery pass checks name again; the helper's announcement, an
+// opening of the Apps page or the end of the next pause asks for that pass.
+func (h *applicationsHost) awaitAnswer(name string) {
+	h.forgetCheck(name)
+	h.connectionChecks.Lock()
+	if h.connectionUnanswered == nil {
+		h.connectionUnanswered = map[string]bool{}
+	}
+	if _, known := h.connectionUnanswered[name]; !known {
 		h.connectionUnanswered[name] = true
+	}
+	if h.connectionRecheckPause == nil {
+		h.connectionRecheckPause = map[string]time.Duration{}
+	}
+	pause := h.connectionRecheckPause[name]
+	switch {
+	case pause == 0:
+		pause = connectionRecheckFirst
+	case pause <= connectionRecheckMost:
+		pause *= 2
+	}
+	h.connectionRecheckPause[name] = pause
+	pending := h.connectionRecheckTimer[name]
+	h.connectionChecks.Unlock()
+	if pause > connectionRecheckMost || pending || h.directory == nil || h.directory.integrationRecheck == nil {
+		return
+	}
+	recheck := h.directory.integrationRecheck
+	h.connectionChecks.Lock()
+	if h.connectionRecheckTimer == nil {
+		h.connectionRecheckTimer = map[string]bool{}
+	}
+	h.connectionRecheckTimer[name] = true
+	h.connectionChecks.Unlock()
+	timer := time.AfterFunc(pause, func() {
+		h.connectionChecks.Lock()
+		delete(h.connectionRecheckTimer, name)
+		_, open := h.connectionUnanswered[name]
+		h.connectionChecks.Unlock()
+		if open && !h.stopping() {
+			recheck()
+		}
+	})
+	if h.ctx != nil {
+		context.AfterFunc(h.ctx, func() { timer.Stop() })
 	}
 }
 
@@ -543,6 +795,58 @@ func (h *applicationsHost) helperFile(ctx context.Context, name string) string {
 		return ""
 	}
 	return key
+}
+
+// errTurnedOffDuringRepair ends a repair whose app was turned off while it
+// ran.
+var errTurnedOffDuringRepair = errors.New("applications: the app was turned off during the repair")
+
+// repairWithin is the context of name's repair: the helper's declared
+// readiness deadline from the runtime's context, or the check's own
+// context when the helper declares none.
+func (h *applicationsHost) repairWithin(runtimeCtx, check context.Context, name string) (context.Context, context.CancelFunc) {
+	var readiness time.Duration
+	switch {
+	case h.repairReadiness != nil:
+		readiness = h.repairReadiness(name)
+	case h.v3 != nil:
+		if k, err := h.v3.load(check, nil, name); err == nil {
+			readiness = time.Duration(k.manifest.Host.ReadinessDeadlineMs) * time.Millisecond
+		}
+	}
+	if readiness <= 0 {
+		return check, func() {}
+	}
+	return context.WithTimeout(runtimeCtx, readiness)
+}
+
+// startRepair marks name's repair as running and reports false when one
+// already runs.
+func (h *applicationsHost) startRepair(name string) bool {
+	h.connectionChecks.Lock()
+	defer h.connectionChecks.Unlock()
+	if h.connectionRepairing[name] {
+		return false
+	}
+	if h.connectionRepairing == nil {
+		h.connectionRepairing = map[string]bool{}
+	}
+	h.connectionRepairing[name] = true
+	return true
+}
+
+// endRepair marks name's repair as ended.
+func (h *applicationsHost) endRepair(name string) {
+	h.connectionChecks.Lock()
+	defer h.connectionChecks.Unlock()
+	delete(h.connectionRepairing, name)
+}
+
+// repairing reports whether name's repair runs.
+func (h *applicationsHost) repairing(name string) bool {
+	h.connectionChecks.Lock()
+	defer h.connectionChecks.Unlock()
+	return h.connectionRepairing[name]
 }
 
 // forgetCheck lets the next discovery pass check name again.
@@ -581,7 +885,7 @@ func connectionWords(by applications.ConnectedBy, title string) string {
 	case applications.ConnectedByTurnOn:
 		return "You turned on " + title + " on the Apps page."
 	case applications.ConnectedByYourInstall, applications.ConnectedByInstall:
-		return title + " was connected because OpenAbstractions for " + title + " is on this computer."
+		return title + " was connected because OpenAbstractions for " + title + " is on this PC."
 	}
 	return ""
 }

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -113,7 +113,7 @@ func (p *servicePanel) activityMemory(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	records, labels, err := memoryLines.read(ctx)
 	if err != nil {
-		log.Printf("activity: memory lines unavailable: %v", err)
+		slog.Warn("memory lines unavailable: {cause}", "component", "activity", "cause", err)
 		panelJSON(w, out)
 		return
 	}
@@ -318,13 +318,13 @@ func foreignMemorySentence(name string, amount int64) string {
 		gb = 1
 	}
 	if name == "" || name == unknownProgramWords {
-		return fmt.Sprintf("A program on this computer holds %d GB that OpenAbstractions doesn't manage.", gb)
+		return fmt.Sprintf("A program on this PC holds %d GB that OpenAbstractions doesn't manage.", gb)
 	}
 	return fmt.Sprintf("%s holds %d GB that OpenAbstractions doesn't manage. Unload it in %s, or close %s.", name, gb, name, name)
 }
 
 // unknownProgramWords names a program a record gives no path for.
-const unknownProgramWords = "a program on this computer"
+const unknownProgramWords = "a program on this PC"
 
 // memoryProgramName names a program in a Memory line by the Device page's
 // rule (programTitler.deviceName, architect ruling R35 item 5): its
@@ -384,11 +384,11 @@ func logNameFallback(program string) {
 		clear(namedByFile)
 	}
 	namedByFile[program] = true
-	log.Printf("memory: %s has no registered title or file description; named by its file", program)
+	slog.Info("{program} has no registered title or file description; named by its file", "component", "memory", "program", program)
 }
 
 // personActSentence is one act in the owner's Activity words: who, what,
-// and on which item, as in "<app> freed 22.6 GB: Qwen4 35B Heretic".
+// and on which item, as in "<app> freed 22.6 GB: Tiny 35B".
 // An unknown amount is left out; an unknown item ends the sentence.
 func personActSentence(names *programTitler, program, verb string, amount int64, item string) string {
 	what := actorName(names, program) + " " + verb

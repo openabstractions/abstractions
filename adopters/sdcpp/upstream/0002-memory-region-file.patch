@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenAbstractions <noreply@openabstractions.invalid>
+Date: Tue, 29 Dec 2026 12:00:00 +0200
+Subject: [PATCH 2/4] model : load a model file from a memory region the caller
+ holds
+
+sd_set_memory_file(name, data, size) registers a read-only memory region
+under a file name. Opening that name for a model reads the region instead
+of the file system: the GGUF and safetensors readers take a stream over it,
+GGUF metadata is parsed with gguf_init_from_buffer, and the loader maps the
+region in place as a CPU buffer, or copies from it when the model wants
+writable bytes. The caller keeps the region mapped while any context loaded
+from it lives.
+
+mmap_tensors skips a tensor whose offset and size fall outside its mapping;
+load_tensors reads it through copy_data, which refuses it.
+---
+ include/stable-diffusion.h      |   5 ++
+ src/core/util.cpp               | 100 ++++++++++++++++++++++++++++++++
+ src/core/util.h                 |  11 ++++
+ src/model_io/gguf_io.cpp        |  17 +++++-
+ src/model_io/safetensors_io.cpp |  12 ++--
+ src/model_loader.cpp            |  22 ++++++-
+ 6 files changed, 158 insertions(+), 9 deletions(-)
+
+diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
+index ff4e30637f8e52233853ede49b181830f0282409..7361810784f5cfa4e00d001e8b93f0bf5b87229c 100644
+--- a/include/stable-diffusion.h
++++ b/include/stable-diffusion.h
+@@ -590,6 +590,11 @@ SD_API void save_imatrix(const char* imatrix_path);
+ SD_API void enable_imatrix_collection(void);
+ SD_API void disable_imatrix_collection(void);
+ 
++// OA (adopters/sdcpp): name stands for a model file whose bytes are the
++// read-only region data..data+size, which the caller keeps mapped while any
++// context loaded from it lives.
++SD_API void sd_set_memory_file(const char* name, const void* data, size_t size);
++
+ SD_API const char* sd_commit(void);
+ SD_API const char* sd_version(void);
+ 
+diff --git a/src/core/util.cpp b/src/core/util.cpp
+index ff53c65fc4ce89fd64b2ce475db879ab6b99c4dc..b0b99eda256621dfa82666a1e882279b77f91c1b 100644
+--- a/src/core/util.cpp
++++ b/src/core/util.cpp
+@@ -28,6 +28,106 @@
+ #endif
+ 
+ #include "ggml-backend.h"
++
++#include <map>
++#include <mutex>
++
++namespace {
++
++struct sd_oa_region {
++    const uint8_t* data;
++    size_t size;
++};
++
++std::mutex& sd_oa_regions_mutex() {
++    static std::mutex m;
++    return m;
++}
++
++std::map<std::string, sd_oa_region>& sd_oa_regions() {
++    static auto* regions = new std::map<std::string, sd_oa_region>();
++    return *regions;
++}
++
++// A read-only stream over a region, seekable both ways.
++class sd_oa_region_buf : public std::streambuf {
++public:
++    sd_oa_region_buf(const uint8_t* data, size_t size) {
++        char* p = const_cast<char*>(reinterpret_cast<const char*>(data));
++        setg(p, p, p + size);
++    }
++
++protected:
++    pos_type seekoff(off_type off, std::ios_base::seekdir dir, std::ios_base::openmode which) override {
++        if (!(which & std::ios_base::in)) {
++            return pos_type(off_type(-1));
++        }
++        off_type base = dir == std::ios_base::beg ? 0 : dir == std::ios_base::cur ? gptr() - eback() : egptr() - eback();
++        off_type to   = base + off;
++        if (to < 0 || to > egptr() - eback()) {
++            return pos_type(off_type(-1));
++        }
++        setg(eback(), eback() + to, egptr());
++        return pos_type(to);
++    }
++    pos_type seekpos(pos_type pos, std::ios_base::openmode which) override {
++        return seekoff(off_type(pos), std::ios_base::beg, which);
++    }
++};
++
++class sd_oa_region_stream : public std::istream {
++public:
++    sd_oa_region_stream(const uint8_t* data, size_t size)
++        : std::istream(nullptr), buf_(data, size) { rdbuf(&buf_); }
++
++private:
++    sd_oa_region_buf buf_;
++};
++
++class sd_oa_region_wrapper : public MmapWrapper {
++public:
++    sd_oa_region_wrapper(const void* data, size_t size)
++        : MmapWrapper(const_cast<void*>(data), size) {}
++};
++
++}  // namespace
++
++void sd_oa_memory_file_set(const std::string& name, const void* data, size_t size) {
++    std::lock_guard<std::mutex> lock(sd_oa_regions_mutex());
++    sd_oa_regions()[name] = {static_cast<const uint8_t*>(data), size};
++}
++
++bool sd_oa_memory_file(const std::string& name, const uint8_t** data, size_t* size) {
++    std::lock_guard<std::mutex> lock(sd_oa_regions_mutex());
++    auto it = sd_oa_regions().find(name);
++    if (it == sd_oa_regions().end()) {
++        return false;
++    }
++    *data = it->second.data;
++    *size = it->second.size;
++    return true;
++}
++
++std::unique_ptr<std::istream> sd_oa_open_model_stream(const std::string& name) {
++    const uint8_t* data = nullptr;
++    size_t size         = 0;
++    if (sd_oa_memory_file(name, &data, &size)) {
++        return std::make_unique<sd_oa_region_stream>(data, size);
++    }
++    auto file = std::make_unique<std::ifstream>(name, std::ios::binary);
++    if (!file->is_open()) {
++        file->setstate(std::ios::failbit);
++    }
++    return file;
++}
++
++std::unique_ptr<MmapWrapper> MmapWrapper::from_region(const void* data, size_t size) {
++    return std::make_unique<sd_oa_region_wrapper>(data, size);
++}
++
++void sd_set_memory_file(const char* name, const void* data, size_t size) {
++    sd_oa_memory_file_set(name, data, size);
++}
+ #include "ggml.h"
+ #include "stable-diffusion.h"
+ 
+diff --git a/src/core/util.h b/src/core/util.h
+index 35b52061be9c7179301d65c2c46bc01f37f245a8..b91209bf25d0d506c3de4479142fc95110e11998 100644
+--- a/src/core/util.h
++++ b/src/core/util.h
+@@ -3,6 +3,8 @@
+ 
+ #include <cstdint>
+ #include <memory>
++#include <istream>
++#include <memory>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -44,6 +46,8 @@ sd::Tensor<float> clip_preprocess(const sd::Tensor<float>& image, int target_wid
+ class MmapWrapper {
+ public:
+     static std::unique_ptr<MmapWrapper> create(const std::string& filename, bool writable = false);
++    // OA: a wrapper over a read-only region the caller keeps mapped.
++    static std::unique_ptr<MmapWrapper> from_region(const void* data, size_t size);
+ 
+     virtual ~MmapWrapper() = default;
+ 
+@@ -64,6 +68,13 @@ protected:
+     size_t size_ = 0;
+ };
+ 
++// OA (adopters/sdcpp): a read-only memory region registered under a name
++// stands in for the model file of that name. The region outlives the model.
++void sd_oa_memory_file_set(const std::string& name, const void* data, size_t size);
++bool sd_oa_memory_file(const std::string& name, const uint8_t** data, size_t* size);
++// The named model file's bytes as a stream: its region, or the file.
++std::unique_ptr<std::istream> sd_oa_open_model_stream(const std::string& name);
++
+ std::string path_join(const std::string& p1, const std::string& p2);
+ std::vector<std::string> split_string(const std::string& str, char delimiter);
+ 
+diff --git a/src/model_io/gguf_io.cpp b/src/model_io/gguf_io.cpp
+index cd22312d5f80a99d083ce3568f67525481805797..26dfe12480094dcf66e2aa6963c3ab6f6ce42f9e 100644
+--- a/src/model_io/gguf_io.cpp
++++ b/src/model_io/gguf_io.cpp
+@@ -19,8 +19,9 @@ static void set_error(std::string* error, const std::string& message) {
+ }
+ 
+ bool is_gguf_file(const std::string& file_path) {
+-    std::ifstream file(file_path, std::ios::binary);
+-    if (!file.is_open()) {
++    std::unique_ptr<std::istream> stream = sd_oa_open_model_stream(file_path);
++    std::istream& file                   = *stream;
++    if (!file) {
+         return false;
+     }
+ 
+@@ -47,7 +48,17 @@ bool read_gguf_file(const std::string& file_path,
+     gguf_context* ctx_gguf_ = nullptr;
+     ggml_context* ctx_meta_ = nullptr;
+ 
+-    ctx_gguf_ = gguf_init_from_file(file_path.c_str(), {true, &ctx_meta_});
++    const uint8_t* region = nullptr;
++    size_t region_size    = 0;
++    if (sd_oa_memory_file(file_path, &region, &region_size)) {
++        ctx_gguf_ = gguf_init_from_buffer(region, region_size, {true, &ctx_meta_});
++        if (!ctx_gguf_) {
++            set_error(error, "the lent part '" + file_path + "' is not a GGUF model");
++            return false;
++        }
++    } else {
++        ctx_gguf_ = gguf_init_from_file(file_path.c_str(), {true, &ctx_meta_});
++    }
+     if (!ctx_gguf_) {
+         GGUFReader gguf_reader;
+         if (!gguf_reader.load(file_path)) {
+diff --git a/src/model_io/safetensors_io.cpp b/src/model_io/safetensors_io.cpp
+index 1d126948890b9b768fd182c6446c158ac0ad4bea..78032a127d26ffd33ca2a81d51196d19f78255ad 100644
+--- a/src/model_io/safetensors_io.cpp
++++ b/src/model_io/safetensors_io.cpp
+@@ -34,8 +34,9 @@ static std::string resolve_index_shard_path(const std::string& index_path, const
+ }
+ 
+ bool is_safetensors_file(const std::string& file_path) {
+-    std::ifstream file(file_path, std::ios::binary);
+-    if (!file.is_open()) {
++    std::unique_ptr<std::istream> stream = sd_oa_open_model_stream(file_path);
++    std::istream& file                   = *stream;
++    if (!file) {
+         return false;
+     }
+ 
+@@ -106,7 +107,7 @@ struct ComfyQuantConfig {
+     int group_size = 0;
+ };
+ 
+-static bool read_comfy_quant_config(std::ifstream& file,
++static bool read_comfy_quant_config(std::istream& file,
+                                     const std::string& file_path,
+                                     const std::string& tensor_name,
+                                     size_t offset,
+@@ -145,8 +146,9 @@ bool read_safetensors_file(const std::string& file_path,
+                            std::vector<TensorStorage>& tensor_storages,
+                            std::string* error,
+                            std::map<std::string, std::string>* metadata) {
+-    std::ifstream file(file_path, std::ios::binary);
+-    if (!file.is_open()) {
++    std::unique_ptr<std::istream> stream = sd_oa_open_model_stream(file_path);
++    std::istream& file                   = *stream;
++    if (!file) {
+         set_error(error, "failed to open '" + file_path + "'");
+         return false;
+     }
+diff --git a/src/model_loader.cpp b/src/model_loader.cpp
+index dc2bb4bf03afdf94748434e1edd135da7e23e28e..cf209ad2554fd703714aa353fcbd4abd10ed1905 100644
+--- a/src/model_loader.cpp
++++ b/src/model_loader.cpp
+@@ -802,7 +802,21 @@ void ModelLoader::process_model_files(bool enable_mmap, bool writable_mmap) {
+         fdata.is_zip        = is_zip;
+         fdata.tensors       = std::move(file_tensors);
+ 
+-        if (enable_mmap && !is_zip) {
++        const uint8_t* region = nullptr;
++        size_t region_size    = 0;
++        if (!is_zip && sd_oa_memory_file(file_path, &region, &region_size)) {
++            // OA: a lent part is a read-only region already mapped. Its
++            // tensors are read from it in place, or copied when the model
++            // wants writable bytes.
++            fdata.mmapped = std::shared_ptr<MmapWrapper>(MmapWrapper::from_region(region, region_size));
++            if (!writable_mmap) {
++                ggml_backend_buffer_t buf = ggml_backend_cpu_buffer_from_ptr(const_cast<uint8_t*>(region), region_size);
++                if (buf) {
++                    fdata.mmbuffer = std::shared_ptr<struct ggml_backend_buffer>(buf, ggml_backend_buffer_free);
++                }
++            }
++            LOG_INFO("using the lent region for '%s'", file_path.c_str());
++        } else if (enable_mmap && !is_zip) {
+             LOG_DEBUG("using mmap for I/O");
+             std::unique_ptr<MmapWrapper> mmapped = MmapWrapper::create(file_path, writable_mmap);
+             if (mmapped) {
+@@ -888,6 +902,12 @@ std::vector<MmapTensorStore> ModelLoader::mmap_tensors(std::map<std::string, ggm
+             }
+ 
+             ggml_backend_buffer_t buf_mmap = fdata.mmbuffer.get();
++            const size_t mapped_size       = ggml_backend_buffer_get_size(buf_mmap);
++            if (tensor_offset > mapped_size || tensor_size > mapped_size - tensor_offset) {
++                // OA: a tensor outside its mapping, or its lent region, is never
++                // pointed at; load_tensors reads it through copy_data, which refuses it.
++                continue;
++            }
+             uint8_t* mmap_data             = static_cast<uint8_t*>(ggml_backend_buffer_get_base(buf_mmap));
+             dst_tensor->buffer             = buf_mmap;
+             dst_tensor->data               = mmap_data + tensor_offset;

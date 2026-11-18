@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -422,7 +424,7 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 	if selectionResult.Read == nil || selectionResult.Read.Outcome != iwire.SelectionReadOutcomeFound || selectionResult.Read.Revision != "selection-v1:7" || selectionResult.Read.Policy == nil || selectionResult.Read.Policy.Name != "work" || selectionResult.Read.Policy.Candidates[0].Provider != "native-runtime" {
 		t.Fatalf("V2 Read result %+v", selectionResult)
 	}
-	directRead, err := directSelection.Read(context.Background(), targetProgram, "work")
+	directRead, err := directSelection.Read(targetProgram, "work")
 	if err != nil || !reflect.DeepEqual(*selectionResult.Read, directRead) {
 		t.Fatalf("Panel and direct target-scoped V2 Read diverged: Panel=%+v direct=%+v err=%v", selectionResult.Read, directRead, err)
 	}
@@ -436,7 +438,7 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 	if got := panelRequest(t, h, "/registry/selection", selectionPut); got.Code != 200 {
 		t.Fatalf("SelectionOperatorV2 Put: %d %s", got.Code, got.Body.String())
 	}
-	directPut, err := directSelection.Put(context.Background(), targetProgram, selectionPut.Revision, iwire.SelectionPolicyV2{Name: "work", Candidates: []iwire.SelectionCandidateV2{
+	directPut, err := directSelection.Put(targetProgram, selectionPut.Revision, iwire.SelectionPolicyV2{Name: "work", Candidates: []iwire.SelectionCandidateV2{
 		{Model: "qwen/tiny", Placement: iwire.CandidatePlacementLocal, Provider: "native-runtime"},
 		{Model: "cloud/model", Placement: iwire.CandidatePlacementHosted, Credential: "cloudcred"}}})
 	if err != nil || directPut.Outcome != iwire.EditOutcomeApplied || directPut.Revision != "selection-v1:8" {
@@ -458,7 +460,7 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 	if deleted.Change == nil || deleted.Change.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("V2 Delete result %+v", deleted)
 	}
-	directDelete, err := directSelection.DeletePolicy(context.Background(), targetProgram, selectionDelete.Revision, selectionDelete.Name)
+	directDelete, err := directSelection.DeletePolicy(targetProgram, selectionDelete.Revision, selectionDelete.Name)
 	if err != nil || !reflect.DeepEqual(*deleted.Change, directDelete) {
 		t.Fatalf("Panel and direct V2 Delete diverged: Panel=%+v direct=%+v err=%v", deleted.Change, directDelete, err)
 	}
@@ -476,7 +478,7 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 	if deniedSelection.Read == nil || deniedSelection.Read.Outcome != iwire.SelectionReadOutcomeForbidden {
 		t.Fatalf("SelectionOperatorV2 refusal was obscured: %+v", deniedSelection)
 	}
-	directDenied, err := directSelection.Read(context.Background(), targetProgram, "work")
+	directDenied, err := directSelection.Read(targetProgram, "work")
 	if err != nil || !reflect.DeepEqual(*deniedSelection.Read, directDenied) {
 		t.Fatalf("Panel and direct V2 Read refusal diverged: Panel=%+v direct=%+v err=%v", deniedSelection.Read, directDenied, err)
 	}
@@ -486,13 +488,13 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 	selection.mu.Unlock()
 	stalePutResponse := panelRequest(t, h, "/registry/selection", selectionPut)
 	stalePanelPut := decodeRegistrySelection(t, stalePutResponse.Code, stalePutResponse.Body.Bytes())
-	staleDirectPut, err := directSelection.Put(context.Background(), targetProgram, selectionPut.Revision, iwire.SelectionPolicyV2{Name: "work", Candidates: []iwire.SelectionCandidateV2{{Model: "qwen/tiny", Placement: iwire.CandidatePlacementLocal, Provider: "native-runtime"}}})
+	staleDirectPut, err := directSelection.Put(targetProgram, selectionPut.Revision, iwire.SelectionPolicyV2{Name: "work", Candidates: []iwire.SelectionCandidateV2{{Model: "qwen/tiny", Placement: iwire.CandidatePlacementLocal, Provider: "native-runtime"}}})
 	if err != nil || stalePanelPut.Change == nil || stalePanelPut.Change.Outcome != iwire.EditOutcomeConflict || stalePanelPut.Change.Revision != staleDirectPut.Revision || staleDirectPut.Outcome != stalePanelPut.Change.Outcome {
 		t.Fatalf("stale V2 Put diverged: Panel=%+v direct=%+v err=%v", stalePanelPut, staleDirectPut, err)
 	}
 	staleDeleteResponse := panelRequest(t, h, "/registry/selection", selectionDelete)
 	stalePanelDelete := decodeRegistrySelection(t, staleDeleteResponse.Code, staleDeleteResponse.Body.Bytes())
-	staleDirectDelete, err := directSelection.DeletePolicy(context.Background(), targetProgram, selectionDelete.Revision, selectionDelete.Name)
+	staleDirectDelete, err := directSelection.DeletePolicy(targetProgram, selectionDelete.Revision, selectionDelete.Name)
 	if err != nil || stalePanelDelete.Change == nil || !reflect.DeepEqual(*stalePanelDelete.Change, staleDirectDelete) {
 		t.Fatalf("stale V2 Delete diverged: Panel=%+v direct=%+v err=%v", stalePanelDelete, staleDirectDelete, err)
 	}
@@ -502,19 +504,19 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 	selection.mu.Unlock()
 	otherReadResponse := panelRequest(t, h, "/registry/selection", selectionRead)
 	otherDeniedPanel := decodeRegistrySelection(t, otherReadResponse.Code, otherReadResponse.Body.Bytes())
-	otherDeniedDirect, err := directSelection.Read(context.Background(), targetProgram, "work")
+	otherDeniedDirect, err := directSelection.Read(targetProgram, "work")
 	if err != nil || otherDeniedPanel.Read == nil || otherDeniedPanel.Read.Outcome != iwire.SelectionReadOutcomeForbidden || otherDeniedDirect.Outcome != otherDeniedPanel.Read.Outcome {
 		t.Fatalf("other-program V2 Read refusal diverged: Panel=%+v direct=%+v err=%v", otherDeniedPanel, otherDeniedDirect, err)
 	}
 	otherPutResponse := panelRequest(t, h, "/registry/selection", selectionPut)
 	otherPutPanel := decodeRegistrySelection(t, otherPutResponse.Code, otherPutResponse.Body.Bytes())
-	otherPutDirect, err := directSelection.Put(context.Background(), targetProgram, selectionPut.Revision, iwire.SelectionPolicyV2{Name: "work", Candidates: []iwire.SelectionCandidateV2{{Model: "qwen/tiny", Placement: iwire.CandidatePlacementLocal, Provider: "native-runtime"}}})
+	otherPutDirect, err := directSelection.Put(targetProgram, selectionPut.Revision, iwire.SelectionPolicyV2{Name: "work", Candidates: []iwire.SelectionCandidateV2{{Model: "qwen/tiny", Placement: iwire.CandidatePlacementLocal, Provider: "native-runtime"}}})
 	if err != nil || otherPutPanel.Change == nil || otherPutPanel.Change.Outcome != iwire.EditOutcomeForbidden || otherPutDirect.Outcome != otherPutPanel.Change.Outcome {
 		t.Fatalf("other-program V2 Put refusal diverged: Panel=%+v direct=%+v err=%v", otherPutPanel, otherPutDirect, err)
 	}
 	otherDeleteResponse := panelRequest(t, h, "/registry/selection", selectionDelete)
 	otherDeletePanel := decodeRegistrySelection(t, otherDeleteResponse.Code, otherDeleteResponse.Body.Bytes())
-	otherDeleteDirect, err := directSelection.DeletePolicy(context.Background(), targetProgram, selectionDelete.Revision, selectionDelete.Name)
+	otherDeleteDirect, err := directSelection.DeletePolicy(targetProgram, selectionDelete.Revision, selectionDelete.Name)
 	if err != nil || otherDeletePanel.Change == nil || otherDeletePanel.Change.Outcome != iwire.EditOutcomeForbidden || otherDeleteDirect.Outcome != otherDeletePanel.Change.Outcome {
 		t.Fatalf("other-program V2 Delete refusal diverged: Panel=%+v direct=%+v err=%v", otherDeletePanel, otherDeleteDirect, err)
 	}
@@ -522,7 +524,7 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 	selfRead.TargetProgram = ""
 	selfReadResponse := panelRequest(t, h, "/registry/selection", selfRead)
 	selfPanel := decodeRegistrySelection(t, selfReadResponse.Code, selfReadResponse.Body.Bytes())
-	selfDirect, err := directSelection.Read(context.Background(), "", "work")
+	selfDirect, err := directSelection.Read("", "work")
 	if err != nil || selfPanel.Read == nil || selfPanel.Read.Outcome != iwire.SelectionReadOutcomeFound || !reflect.DeepEqual(*selfPanel.Read, selfDirect) {
 		t.Fatalf("self V2 Read affected by other-program refusal: Panel=%+v direct=%+v err=%v", selfPanel, selfDirect, err)
 	}
@@ -641,13 +643,21 @@ func TestPanelRegistryReadsModelsOverRouterIPC(t *testing.T) {
 	// The Models page's rows read the router over its IPC; the storage
 	// inventory here lists no file, so the rows are the router's alone.
 	resolve := stepResolveInventory
-	stepResolveInventory = func(context.Context) (stepInventory, error) {
-		return &libraryInventory{page: content.InventoryPage{Outcome: content.InventoryOutcomePage, Complete: true}}, nil
+	stepResolveInventory = func(context.Context) (stepInventoryAt, error) {
+		return (&libraryInventory{page: content.InventoryPage{Outcome: content.InventoryOutcomePage, Complete: true}}).at, nil
 	}
 	t.Cleanup(func() { stepResolveInventory = resolve })
 	h := newTestPanel(t).handler("test-key")
-	libraryResponse := panelRequest(t, h, "/inference/library", nil)
-	library := decodePanel[libraryView](t, libraryResponse.Code, libraryResponse.Body.Bytes())
+	// On a busy computer one page read can end before the router answers; the
+	// page reads again, as an open Models page does.
+	var library libraryView
+	for deadline := time.Now().Add(testWait(t)); ; {
+		libraryResponse := panelRequest(t, h, "/inference/library", nil)
+		library = decodePanel[libraryView](t, libraryResponse.Code, libraryResponse.Body.Bytes())
+		if library.CatalogKnown || !strings.Contains(library.CatalogError, context.DeadlineExceeded.Error()) || time.Now().After(deadline) {
+			break
+		}
+	}
 	if !library.CatalogKnown || library.CatalogError != "" || len(library.Models) < 2 {
 		t.Fatalf("models page rows %+v", library)
 	}
@@ -656,13 +666,13 @@ func TestPanelRegistryReadsModelsOverRouterIPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directModels, err := direct.ModelsContext(ctx, true)
+	directModels, err := direct.WithContext(ctx).Models(true)
 	if err != nil || len(directModels.Models) != len(library.Models) {
 		t.Fatalf("Panel rows and the direct fresh model inventory diverged: Panel=%+v direct=%+v err=%v", library.Models, directModels.Models, err)
 	}
 	viewResponse := panelRequest(t, h, "/registry/view", nil)
 	view := decodePanel[registryView](t, viewResponse.Code, viewResponse.Body.Bytes())
-	directHosts, err := direct.HostsContext(ctx, false)
+	directHosts, err := direct.WithContext(ctx).Hosts(false)
 	if err != nil || len(directHosts.Hosts) == 0 || len(view.Remote) != 0 || view.RemoteError != "" {
 		t.Fatalf("direct hosts and Panel's local-only remote projection: direct=%+v Panel=%+v err=%v", directHosts, view.Remote, err)
 	}
@@ -684,10 +694,10 @@ func TestPanelRegistryReadsModelsOverRouterIPC(t *testing.T) {
 	inventoryAllowed.Store(false)
 	deniedResponse := panelRequest(t, h, "/registry/view", nil)
 	denied := decodePanel[registryView](t, deniedResponse.Code, deniedResponse.Body.Bytes())
-	if _, err := direct.ModelsContext(ctx, true); err == nil {
+	if _, err := direct.WithContext(ctx).Models(true); err == nil {
 		t.Fatal("direct public router client read inventory after the same caller was denied")
 	}
-	if _, err := direct.HostsContext(ctx, false); err == nil {
+	if _, err := direct.WithContext(ctx).Hosts(false); err == nil {
 		t.Fatal("direct public router client read hosts after the same caller was denied")
 	}
 	if denied.RemoteError == "" || denied.HostsError != "" || denied.ProviderError != "" || len(denied.EnginePackages) != 0 {

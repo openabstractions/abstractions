@@ -18,6 +18,10 @@ enum BoxChatsOutcome
   Exhausted
   Unknown
 object BoxChatsService {wireName, Client}
+enum ChatActivity
+  Idle
+  Busy
+  WaitingForPerson
 enum ChatMode
   Plan
   ReadOnly
@@ -105,6 +109,9 @@ class MessagesClient
   turnWake(instance, sourceContext, wake)
   turnWakeWithBlocked(instance, sourceContext, wake, blocked)
   personTurn(instance, sourceContext)
+  turnActivity(instance, sourceContext, activity)
+  interruptTurn(instance, sourceContext, messageId)
+  agentApplicationsList()
 object MessagesService {wireName, Client}
 enum Outcome
   Sent
@@ -156,6 +163,7 @@ enum WakeBlocked
   WakeUnsupported
   AppClosed
   HopLimit
+  WorkNotAllowed
 enum WakeOutcome
   Accepted
   Unsupported
@@ -166,6 +174,7 @@ enum WakeOutcome
 string boxChatsContract
 function decode(data)
 function decodeAgentApplication(data)
+function decodeAgentApplications(data)
 function decodeBoxChat(data)
 function decodeBoxChatCall(data)
 function decodeBoxChatReply(data)
@@ -200,12 +209,14 @@ function decodeProgramChats(data)
 function decodeRemoteOrigin(data)
 function decodeSendRequest(data)
 function decodeSendResult(data)
+function decodeServiceEvent(data)
 function decodeStopResult(data)
 function decodeTurnWakeResult(data)
 function decodeWakeRequest(data)
 function decodeWakeResult(data)
 function encode(v)
 function encodeAgentApplication(v)
+function encodeAgentApplications(v)
 function encodeBoxChat(v)
 function encodeBoxChatCall(v)
 function encodeBoxChatReply(v)
@@ -240,6 +251,7 @@ function encodeProgramChats(v)
 function encodeRemoteOrigin(v)
 function encodeSendRequest(v)
 function encodeSendResult(v)
+function encodeServiceEvent(v)
 function encodeStopResult(v)
 function encodeTurnWakeResult(v)
 function encodeWakeRequest(v)
@@ -249,6 +261,10 @@ string messagesContract
 function newAgentApplication()
   program
   title
+function newAgentApplications()
+  outcome
+  agentApplications
+  reason
 function newBoxChat()
   chatId
   title
@@ -350,6 +366,7 @@ function newHeader()
   delivery
   undelivered
   count
+  event
 function newIdempotencyKey()
 function newInbox()
   program
@@ -364,6 +381,7 @@ function newInbox()
   hints
   lastExchangedUnixMs
   wakeBlocked
+  activity
 function newInboxChange()
   outcome
   revision
@@ -492,6 +510,11 @@ function newSendResult()
   chatTitle
   loopReplies
   wakeBlocked
+  receiverActivity
+function newServiceEvent()
+  service
+  subject
+  state
 function newStopResult()
   outcome
   reason

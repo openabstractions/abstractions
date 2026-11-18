@@ -290,12 +290,13 @@ fn delivery_error<E: std::fmt::Debug + 'static>(error: logging::CallError<E>) ->
 }
 
 /// Whether the native transport refused a frame before sending it because it
-/// exceeds the frame limit. Another connector's errors are retried.
+/// exceeds what the call can carry. Another connector's errors are retried.
 #[cfg(feature = "native")]
 fn frame_refused<E: 'static>(error: &E) -> bool {
     (error as &dyn std::any::Any)
         .downcast_ref::<abstraction_facade_native::TransportError>()
-        .is_some_and(|native| native.status == abstraction_ipc::INVALID_ARGUMENT && native.transferred == 0)
+        .is_some_and(|native| matches!(native.status, abstraction_ipc::INVALID_ARGUMENT | abstraction_ipc::TOO_LARGE)
+            && native.transferred == 0)
 }
 
 /// Without the native connector no transport error is known to be a refused frame.

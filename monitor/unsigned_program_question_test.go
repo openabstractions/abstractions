@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"strings"
 	"testing"
 
@@ -10,13 +12,13 @@ import (
 
 const unsignedFixtureProgram = `C:\Users\person\OAComfy\launch-helper.exe`
 
-func unsignedKeepFixture() (askclient.RecordMetadata, *askclient.CatalogueContent) {
+func unsignedKeepFixture() (askclient.RecordMetadata, *asksapi.CatalogueContent) {
 	record := askclient.RecordMetadata{ID: "keep-q", Key: asks.SelfRegisteredKey, About: unsignedFixtureProgram,
 		Text: unsignedFixtureProgram + " was added to OpenAbstractions as ComfyUI. Keep it?", Options: []string{"keep", "remove"}}
-	return record, &askclient.CatalogueContent{Slots: map[string]string{"program": unsignedFixtureProgram, "title": "ComfyUI"}}
+	return record, &asksapi.CatalogueContent{Slots: map[string]string{"program": unsignedFixtureProgram, "title": "ComfyUI"}}
 }
 
-func unsignedReviewFixture(t *testing.T) (askclient.RecordMetadata, *askclient.CatalogueContent) {
+func unsignedReviewFixture(t *testing.T) (askclient.RecordMetadata, *asksapi.CatalogueContent) {
 	t.Helper()
 	slots, err := asks.ProgramReviewSlots(asks.ProgramReviewFacts{Targets: []asks.ProgramReviewTarget{{Program: unsignedFixtureProgram, Revision: "current",
 		FileKey: "native-file", Image: strings.Repeat("a", 64), Spec: strings.Repeat("b", 64), Cause: asks.ProgramReviewUnsignedChanged, Supported: true, Title: "ComfyUI"}}})
@@ -28,7 +30,7 @@ func unsignedReviewFixture(t *testing.T) (askclient.RecordMetadata, *askclient.C
 		t.Fatal(err)
 	}
 	return askclient.RecordMetadata{ID: "review-q", Key: asks.ProgramReviewKey, About: slots["occurrence"], Text: instruction, Options: asks.ProgramReviewOptions(slots)},
-		&askclient.CatalogueContent{Slots: slots}
+		&asksapi.CatalogueContent{Slots: slots}
 }
 
 func choiceLabels(view trayQuestionPresentation) string {
@@ -98,7 +100,7 @@ func TestUnsignedProgramAnswerNotices(t *testing.T) {
 	review, reviewContent := unsignedReviewFixture(t)
 	for _, test := range []struct {
 		record  askclient.RecordMetadata
-		content *askclient.CatalogueContent
+		content *asksapi.CatalogueContent
 		option  string
 		want    string
 	}{
@@ -114,7 +116,7 @@ func TestUnsignedProgramAnswerNotices(t *testing.T) {
 	if _, ok := unsignedAnswerNotice(keep, trayPublisher{Trusted: true}, keepContent, "keep"); ok {
 		t.Fatal("a signed program's Keep posted the unsigned notice")
 	}
-	if _, ok := unsignedAnswerNotice(askclient.RecordMetadata{Key: asks.FirstUseKey}, trayPublisher{}, &askclient.CatalogueContent{}, "allow"); ok {
+	if _, ok := unsignedAnswerNotice(askclient.RecordMetadata{Key: asks.FirstUseKey}, trayPublisher{}, &asksapi.CatalogueContent{}, "allow"); ok {
 		t.Fatal("a first-use answer posted an unsigned notice")
 	}
 }

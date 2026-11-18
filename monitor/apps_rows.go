@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log"
+	cas "github.com/openabstractions/abstraction-cas/go"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +16,8 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
@@ -24,15 +25,11 @@ import (
 )
 
 // The Apps page's two lists: Your apps, each with the state the runtime
-// computes for it, and Add more, the list of things to add (apps.json).
+// computes for it, and Add more, the list of things to add.
 // The Panel draws both and holds no app name.
 
-// errAppStatesNotServed says the runtime serves no app states yet.
-var errAppStatesNotServed = errors.New("the runtime serves no app states")
-
 // appStates reads this account's apps and their states from the runtime's
-// applications operator. A runtime from before ObserveConnections answers
-// unknown_method, and the page then keeps its older rows.
+// applications operator.
 var appStates = func(ctx context.Context) ([]applications.ApplicationConnection, error) {
 	observe, err := appStatesObserver(ctx)
 	if err != nil {
@@ -58,6 +55,25 @@ const appStatesWaitMs = 30000
 // the runtime no longer connects the app named name, or any app when name is
 // empty. A page that is gone ends the wait through ctx.
 func appConnectionSettled(ctx context.Context, name string) ([]applications.ApplicationConnection, error) {
+	return appStatesWhen(ctx, func(rows []applications.ApplicationConnection) bool {
+		return !slices.ContainsFunc(rows, func(r applications.ApplicationConnection) bool {
+			return r.State == applications.ConnectionStateConnecting && (name == "" || r.Application == name)
+		})
+	})
+}
+
+// appConnectionShown returns the app states of the first snapshot that holds
+// a row for the app named name. The runtime reports each change of its
+// snapshot; the wait ends with the page through ctx.
+func appConnectionShown(ctx context.Context, name string) ([]applications.ApplicationConnection, error) {
+	return appStatesWhen(ctx, func(rows []applications.ApplicationConnection) bool {
+		return slices.ContainsFunc(rows, func(r applications.ApplicationConnection) bool { return r.Application == name })
+	})
+}
+
+// appStatesWhen returns the first snapshot for which done is true, waiting on
+// the runtime's report of each new snapshot.
+func appStatesWhen(ctx context.Context, done func([]applications.ApplicationConnection) bool) ([]applications.ApplicationConnection, error) {
 	observe, err := appStatesObserver(ctx)
 	if err != nil {
 		return nil, err
@@ -68,10 +84,11 @@ func appConnectionSettled(ctx context.Context, name string) ([]applications.Appl
 		if err != nil {
 			return nil, err
 		}
-		if !slices.ContainsFunc(rows, func(r applications.ApplicationConnection) bool {
-			return r.State == applications.ConnectionStateConnecting && (name == "" || r.Application == name)
-		}) {
+		if done(rows) {
 			return rows, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		cursor, waitMs = snapshot, appStatesWaitMs
 	}
@@ -96,10 +113,6 @@ func readAppStateSnapshot(observe observeAppStates, cursor string, waitMs int64)
 		page, err := observe(cursor, waitMs)
 		waitMs = 0
 		if err != nil {
-			var service *applications.ServiceError
-			if errors.As(err, &service) && service.Code == applications.ServiceErrorCodeUnknownMethod {
-				return nil, "", errAppStatesNotServed
-			}
 			return nil, "", err
 		}
 		if page.Outcome != applications.OutcomePage {
@@ -130,6 +143,9 @@ type appsRow struct {
 	Href        string `json:"href,omitempty"`
 	Page        bool   `json:"page,omitempty"`
 	Since       string `json:"since,omitempty"`
+	// Group is the Catalog group of a row that can be added: agent, app or
+	// engine.
+	Group string `json:"group,omitempty"`
 	// The app page's About group: the integration's version and install
 	// day, and the app's own version. Each is empty when unknown.
 	IntegrationVersion string `json:"integration_version,omitempty"`
@@ -177,8 +193,10 @@ func appWords(r applications.ApplicationConnection) (line, tone, act string) {
 		return "Not turned on yet" + publisher, "", "turn_on"
 	case applications.ConnectionStateAppMissing:
 		return integratedApp(r.Title) + " isn't installed", "", "get"
+	case applications.ConnectionStateWaitingForYou:
+		return r.Title + " was changed · Waiting for your answer", "warn", "turn_on"
 	default:
-		log.Printf("apps: %s has no known state %q", r.Application, r.State)
+		slog.Info("{app} has no known state {state}", "component", "apps", "app", r.Application, "state", r.State)
 	}
 	return "Something went wrong with " + r.Title, "bad", "retry"
 }
@@ -245,7 +263,8 @@ func yourAppRow(r applications.ApplicationConnection, appDownload string) appsRo
 	return row
 }
 
-// appCatalog is the list of things to add, apps.json.
+// appCatalog is the list of things to add, the "catalog" member of the
+// releases table.
 type appCatalog struct {
 	Serial  int64             `json:"serial"`
 	Entries []appCatalogEntry `json:"entries"`
@@ -263,13 +282,32 @@ type appCatalogEntry struct {
 	MinimumCore  string `json:"minimum_core"`
 	AppDownload  string `json:"app_download"`
 	Needs        string `json:"needs"`
+	// AgentHost is how the integration's agent is found on a computer, a
+	// copy of its Panel manifest's agent_host; nil when the list has none.
+	AgentHost *appAgentHost `json:"agent_host,omitempty"`
 	// AppMissing is set by the list's reader when the entry's own app is
-	// not on this computer.
+	// not on this PC.
 	AppMissing bool `json:"-"`
 }
 
-// appCatalogPath is where Setup installs the list: the catalog folder of
-// the install root, the parent of the Panel's tools folder.
+// appAgentHost are the finding fields of an agent_host.
+type appAgentHost struct {
+	Program       string   `json:"program,omitempty"`
+	UninstallKey  string   `json:"uninstall_key,omitempty"`
+	PackageFamily string   `json:"package_family,omitempty"`
+	BundleID      string   `json:"bundle_id,omitempty"`
+	Programs      []string `json:"programs,omitempty"`
+}
+
+// declaration is h as the registration's AgentHost.
+func (h *appAgentHost) declaration() *registration.AgentHost {
+	return &registration.AgentHost{Program: h.Program, UninstallKey: h.UninstallKey, PackageFamily: h.PackageFamily,
+		BundleID: h.BundleID, Programs: h.Programs}
+}
+
+// appCatalogPath is where Setup installs the releases table that carries
+// the list: the catalog folder of the install root, the parent of the
+// Panel's tools folder.
 var appCatalogPath = func() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -278,31 +316,42 @@ var appCatalogPath = func() (string, error) {
 	return appCatalogFor(exe), nil
 }
 
-// appCatalogFor is the list's path for a Panel program at exe.
+// appCatalogFor is the releases table's path for a Panel program at exe.
 func appCatalogFor(exe string) string {
-	return filepath.Join(releases.CatalogFolder(exe), "apps.json")
+	return filepath.Join(releases.CatalogFolder(exe), releases.InstalledTableName)
 }
 
-// readAppCatalog reads the list and its time. A missing or damaged list is
-// an error the page reports in one line.
+// readAppCatalog reads the list and its time: the list in the last checked
+// copy of the package feed, else the one the installation's releases table
+// carries. A missing or damaged list is an error the page reports in one
+// line.
 func readAppCatalog() (appCatalog, time.Time, error) {
-	path, err := appCatalogPath()
+	installed, at, err := installedAppCatalog()
+	// The kept feed counts while its list is at least as new as the
+	// installation's; an update brings a newer list without the network.
+	if list, checked, ok := feedAppCatalog(); ok && (err != nil || list.Serial >= installed.Serial) {
+		return list, checked, nil
+	}
+	return installed, at, err
+}
+
+// installedAppCatalog is the list the installation's releases table carries.
+func installedAppCatalog() (appCatalog, time.Time, error) {
+	table, err := appCatalogPath()
 	if err != nil {
 		return appCatalog{}, time.Time{}, err
 	}
-	f, err := os.Open(path)
+	doc, err := cas.ReadLimit(table, releases.FeedLimit)
 	if err != nil {
 		return appCatalog{}, time.Time{}, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
+	list, ok := releasesCatalog(doc)
+	if !ok {
+		return appCatalog{}, time.Time{}, errors.New("the list is damaged")
+	}
+	info, err := os.Stat(table)
 	if err != nil {
 		return appCatalog{}, time.Time{}, err
-	}
-	var list appCatalog
-	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
-	if err := decoder.Decode(&list); err != nil {
-		return appCatalog{}, time.Time{}, fmt.Errorf("the list is damaged: %w", err)
 	}
 	return list, info.ModTime(), nil
 }
@@ -325,12 +374,12 @@ const notReleasedYet = "Not released yet"
 var appIntegrationUpdates = func(p *servicePanel, ctx context.Context) []setup.IntegrationMaintenance {
 	catalog, err := p.panelIntegrationCatalog(ctx)
 	if err != nil {
-		log.Printf("apps: integration check: %v", err)
+		slog.Warn("integration check: {cause}", "component", "apps", "cause", err)
 		return nil
 	}
 	core, err := setup.ReleaseVersion()
 	if err != nil {
-		log.Printf("apps: integration check: core version: %v", err)
+		slog.Warn("integration check: core version: {cause}", "component", "apps", "cause", err)
 		return nil
 	}
 	return catalog.PendingIntegrationUpdates(ctx, core)
@@ -338,36 +387,55 @@ var appIntegrationUpdates = func(p *servicePanel, ctx context.Context) []setup.I
 
 // withIntegrationUpdate words a row whose integration waits for an update.
 // Integration updates run by themselves; while the app runs, the update
-// waits for the app to close. An update that could not run says so, with
-// Try again when the catalog holds the release.
-func withIntegrationUpdate(row appsRow, s applications.ApplicationConnection, updates []setup.IntegrationMaintenance) appsRow {
+// waits for the app to close. An update the catalog holds is available,
+// with Update; it reads as failed only after a try of that release failed,
+// with the reason and Try again. An installed release with no newer one on
+// this PC keeps the row's own line: its helper works on with this core.
+func withIntegrationUpdate(row appsRow, s applications.ApplicationConnection, updates []setup.IntegrationMaintenance,
+	tries map[string]integrationUpdateTry) appsRow {
 	app := integratedApp(s.Title)
 	for _, u := range updates {
-		if !u.NeedsUpdate || string(u.App) != s.Application && string(u.App) != listedApplication(s.Application) {
+		if !u.NeedsUpdate && !u.Rebuild || string(u.App) != s.Application && string(u.App) != listedApplication(s.Application) {
 			continue
 		}
+		reason, failed := failedTry(tries, u.Target)
 		switch {
 		case u.Ready() && s.Running:
 			row.Note = "Updates when you close " + app + "."
-		case u.Ready():
+		case u.Ready() && failed:
 			row.Line, row.Tone, row.Button, row.Act, row.Href = "Couldn't update OpenAbstractions for "+app+".", "bad", "Try again", "update", ""
-			row.Note = "The update did not finish."
-			if u.Err != nil {
-				log.Printf("apps: integration update of %s: %v", s.Title, u.Err)
-			}
+			row.Note = updateFailureNote(reason)
+		case u.Ready():
+			row.Button, row.Act, row.Href = "Update", "update", ""
+			row.Note = "An update of OpenAbstractions for " + app + " is available."
 		default:
-			row.Line, row.Tone, row.Button, row.Act, row.Href = "Couldn't update OpenAbstractions for "+app+".", "bad", "", "", ""
-			row.Note = "No release of it works with this OpenAbstractions yet."
+			row.Note = "OpenAbstractions for " + app + " has no newer release on this PC yet."
+		}
+		if u.Err != nil {
+			slog.Warn("integration update of {app}: {cause}", "component", "apps", "app", s.Title, "cause", u.Err)
 		}
 		return row
 	}
 	return row
 }
 
+// updateFailureNote is the row's details of a failed update: the reason
+// the pass recorded, or a plain sentence when it recorded none.
+func updateFailureNote(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "The update did not finish."
+	}
+	if len(reason) > 300 {
+		reason = reason[:300] + "…"
+	}
+	return "The update did not finish: " + reason
+}
+
 // addMoreRow words one list entry. An entry with nothing to install for
 // this core, or one that names what it needs, has no button.
 func addMoreRow(e appCatalogEntry) appsRow {
-	row := appsRow{Application: e.Application, Title: e.Title}
+	row := appsRow{Application: e.Application, Title: e.Title, Group: catalogGroup(e)}
 	adds := "Adds OpenAbstractions to " + e.Title
 	if e.Size > 0 {
 		adds += " · " + appsBytes(e.Size)
@@ -388,23 +456,26 @@ func addMoreRow(e appCatalogEntry) appsRow {
 	return row
 }
 
+// catalogGroup is the Catalog group of an entry: an engine package, an
+// agent integration (its entry says how its agent is found), or an app
+// integration.
+func catalogGroup(e appCatalogEntry) string {
+	if _, ok := product.EngineInstallerOf(e.Application); ok {
+		return "engine"
+	}
+	if e.AgentHost != nil {
+		return "agent"
+	}
+	return "app"
+}
+
 // appsBytes is a size in whole megabytes, or gigabytes from 1000 MB.
 func appsBytes(n int64) string {
-	mb := (n + 1<<19) >> 20
-	if mb < 1 {
-		mb = 1
-	}
-	if mb < 1000 {
-		return fmt.Sprintf("%d MB", mb)
-	}
-	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/(1<<30)), ".0") + " GB"
+	return setup.AppsBytes(n)
 }
 
 // appsRowsPage is GET /apps/rows.
 type appsRowsPage struct {
-	// Served is false while the runtime serves no app states; the page
-	// then keeps its older Your apps rows.
-	Served  bool      `json:"served"`
 	Yours   []appsRow `json:"yours"`
 	More    []appsRow `json:"more"`
 	Listed  int64     `json:"listed,omitempty"`
@@ -413,8 +484,8 @@ type appsRowsPage struct {
 }
 
 // engineInstalled reports whether the engine listed as id is on this
-// computer: its installer places the engine's program in the Panel's own
-// tools folder.
+// computer: its package places the engine's program in its own root,
+// tools\engines\<id>, or a core that carried it left it in the tools folder.
 func engineInstalled(id string) bool {
 	engine, ok := product.EngineInstallerOf(id)
 	if !ok {
@@ -424,8 +495,13 @@ func engineInstalled(id string) bool {
 	if err != nil {
 		return false
 	}
-	info, err := os.Lstat(filepath.Join(filepath.Dir(filepath.Dir(list)), "tools", engine.Program))
-	return err == nil && info.Mode().IsRegular()
+	tools := filepath.Join(filepath.Dir(filepath.Dir(list)), "tools")
+	for _, program := range []string{filepath.Join(tools, "engines", id, engine.Program), filepath.Join(tools, engine.Program)} {
+		if info, err := os.Lstat(program); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 // listedApplication is the id under which the list of things to add names a
@@ -442,7 +518,9 @@ func listedApplication(registered string) string {
 // reply waits until the question that application's Turn on put to the person
 // is over. With ?settled=<application> it waits until the runtime no longer
 // connects that application, and with an empty ?settled= any application;
-// the rows are those of that moment, so none of them says Connecting.
+// the rows are those of that moment, so none of them says Connecting. With
+// ?shows=<application> it waits until the runtime's states hold that
+// application.
 func (p *servicePanel) appsRows(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "GET required", http.StatusMethodNotAllowed)
@@ -454,11 +532,16 @@ func (p *servicePanel) appsRows(w http.ResponseWriter, r *http.Request) {
 		appConnectAnswered(ctx, name)
 	}
 	readStates := appStates
-	if q := r.URL.Query(); q.Has("settled") {
-		settled, err := appConnectionSettled(ctx, q.Get("settled"))
+	q := r.URL.Query()
+	wait, waitFor := appConnectionSettled, q.Get("settled")
+	if q.Has("shows") {
+		wait, waitFor = appConnectionShown, q.Get("shows")
+	}
+	if q.Has("settled") || q.Has("shows") {
+		settled, err := wait(ctx, waitFor)
 		if err != nil {
 			if ctx.Err() == nil {
-				log.Printf("apps: waiting for a connection to finish: %v", err)
+				slog.Warn("waiting for the app states: {cause}", "component", "apps", "cause", err)
 			}
 			panelError(w, err)
 			return
@@ -466,6 +549,7 @@ func (p *servicePanel) appsRows(w http.ResponseWriter, r *http.Request) {
 		readStates = func(context.Context) ([]applications.ApplicationConnection, error) { return settled, nil }
 	}
 	page := appsRowsPage{Yours: []appsRow{}, More: []appsRow{}}
+	startAppFeedRead()
 	list, at, listErr := readAppCatalog()
 	appDownloads := map[string]string{}
 	for _, e := range list.Entries {
@@ -474,32 +558,33 @@ func (p *servicePanel) appsRows(w http.ResponseWriter, r *http.Request) {
 	installed := map[string]bool{}
 	states, err := readStates(ctx)
 	switch {
-	case errors.Is(err, errAppStatesNotServed):
 	case err != nil:
-		log.Printf("apps: the app states are unreadable: %v", err)
-		page.Served = true
+		slog.Warn("the app states are unreadable: {cause}", "component", "apps", "cause", err)
 	default:
-		page.Served = true
-		updates := appIntegrationUpdates(p, ctx)
+		updates, tries := appIntegrationUpdates(p, ctx), integrationUpdateTries(p, ctx)
 		for _, s := range states {
 			if s.Application == "" || s.Title == "" {
-				log.Printf("apps: a state record without a name or title is left out")
+				slog.Warn("a state record without a name or title is left out", "component", "apps")
 				continue
 			}
 			listed := listedApplication(s.Application)
 			if installed[listed] || installed[s.Application] {
-				log.Printf("apps: %s is listed once; its second record %s is left out", s.Title, s.Application)
+				slog.Warn("{app} is listed once; its second record {app2} is left out", "component", "apps", "app", s.Title, "app2", s.Application)
 				continue
 			}
 			installed[listed], installed[s.Application] = true, true
-			page.Yours = append(page.Yours, withIntegrationUpdate(yourAppRow(s, appDownloads[listed]), s, updates))
+			page.Yours = append(page.Yours, withIntegrationUpdate(yourAppRow(s, appDownloads[listed]), s, updates, tries))
 		}
+		removedPublisherNotes(states, page.Yours)
 	}
 	if err := listErr; err != nil {
-		log.Printf("apps: the list of things to add is unreadable: %v", err)
+		slog.Warn("the list of things to add is unreadable: {cause}", "component", "apps", "cause", err)
 		page.Unread = true
 	} else {
 		page.Listed = at.UnixMilli()
+		if checked, offline := appFeedOffline(); offline {
+			page.Offline, page.Listed = true, checked.UnixMilli()
+		}
 		ready, waiting := []appsRow{}, []appsRow{}
 		for _, e := range list.Entries {
 			if e.Application == "" || e.Title == "" || installed[e.Application] || engineInstalled(e.Application) {
@@ -523,4 +608,53 @@ func (p *servicePanel) appsRows(w http.ResponseWriter, r *http.Request) {
 		page.More = append(ready, waiting...)
 	}
 	panelJSON(w, page)
+}
+
+// removedPublisherNotes marks each app not yet turned on whose publisher also
+// signed an app the person removed: "From <publisher>, whose <title> you
+// removed." The removed app's row is the runtime's turned-off row with its
+// publisher subject; a row without a publisher subject is never marked.
+func removedPublisherNotes(states []applications.ApplicationConnection, rows []appsRow) {
+	removed := map[string]applications.ApplicationConnection{}
+	for _, s := range states {
+		if signer, _, ok := publisherSigner(s.Publisher); ok && s.State == applications.ConnectionStateTurnedOff {
+			removed[signer] = s
+		}
+	}
+	if len(removed) == 0 {
+		return
+	}
+	for _, s := range states {
+		if s.State != applications.ConnectionStateNotTurnedOn {
+			continue
+		}
+		signer, name, ok := publisherSigner(s.Publisher)
+		r, found := removed[signer]
+		if !ok || !found || r.Application == s.Application {
+			continue
+		}
+		for i := range rows {
+			if rows[i].Application == s.Application && rows[i].Note == "" {
+				rows[i].Note = "From " + name + ", whose " + r.Title + " you removed."
+			}
+		}
+	}
+}
+
+// publisherSigner is the signer part of a publisher subject and the
+// publisher's name a person reads.
+func publisherSigner(subject string) (signer, name string, ok bool) {
+	p, ok := identity.ParsePublisherSubject(subject)
+	if !ok {
+		return "", "", false
+	}
+	signer, _, _ = strings.Cut(subject, "/")
+	name = p.Organization
+	if name == "" {
+		name = p.CommonName
+	}
+	if name == "" {
+		name = p.Team
+	}
+	return signer, name, name != ""
 }

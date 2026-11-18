@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,30 +52,6 @@ type discoveryRoots struct {
 type discoveryRecord struct {
 	path             string
 	installed, cloud bool
-}
-
-func parseDiscoveryDescriptor(raw json.RawMessage) (discoveryDescriptor, error) {
-	var d discoveryDescriptor
-	if err := decodeDiscoveryDeclaration(raw, &d); err != nil {
-		return d, err
-	}
-	return d, nil
-}
-
-func validateDiscoveryArray(d discoveryDescriptor) error {
-	if err := validateDiscoveryLocation(d.Root, d.Record); err != nil {
-		return err
-	}
-	if d.Status.Installed == "" || len(d.Status.Installed) > 64 ||
-		(d.Cloud.Equals != nil && (*d.Cloud.Equals == "" || len(*d.Cloud.Equals) > 64)) {
-		return errors.New("invalid discovery comparison value")
-	}
-	if !validDiscoveryPointer(d.Entries, true) || !validDiscoveryPointer(d.InstallPath, false) ||
-		!validDiscoveryPointer(d.Status.Pointer, false) || !validDiscoveryPointer(d.Cloud.Pointer, false) ||
-		!validDiscoveryPointer(d.RemoteAddress, true) {
-		return errors.New("invalid discovery JSON pointer")
-	}
-	return nil
 }
 
 func decodeDiscoveryDeclaration(raw json.RawMessage, dst any) error {
@@ -190,33 +166,6 @@ func (d discoveryDescriptor) decode(raw json.RawMessage) (discoveryRecord, error
 	return r, nil
 }
 
-func readDiscovery(ctx context.Context, d discoveryDescriptor, roots discoveryRoots, visit func(int, discoveryRecord, error)) error {
-	if err := validateDiscoveryArray(d); err != nil {
-		return err
-	}
-	root := roots.lookup(d.Root)
-	if root == "" {
-		return nil
-	}
-	raw, err := readDiscoveryFile(ctx, root, d.Record)
-	if err != nil {
-		return err
-	}
-	array, err := discoveryPointer(raw, d.Entries)
-	if err != nil {
-		return err
-	}
-	var entries []json.RawMessage
-	if err := json.Unmarshal(array, &entries); err != nil {
-		return err
-	}
-	for i, entry := range entries {
-		r, err := d.decode(entry)
-		visit(i, r, err)
-	}
-	return nil
-}
-
 func (r discoveryRoots) lookup(name string) string {
 	var root string
 	switch name {
@@ -284,7 +233,7 @@ var discoveryDiagnostics sync.Map
 func logDiscoveryOnce(format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	if _, seen := discoveryDiagnostics.LoadOrStore(line, true); !seen {
-		log.Print(line)
+		slog.Info(line, "component", "discovery")
 	}
 }
 

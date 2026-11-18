@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -59,7 +60,7 @@ func (p applicationLegacyPin) valid() bool {
 	if p.file().Source.signed() {
 		return p.Image == "" && p.ImageSize == 0
 	}
-	return applicationImageUnsigned(p.Code, p.Proof) && applicationImageDigest(p.Image) && p.ImageSize > 0
+	return oasetup.ApplicationImageUnsigned(p.Code, p.Proof) && applicationImageDigest(p.Image) && p.ImageSize > 0
 }
 
 // sameApplicationLegacyContinuity reports that incoming carries recorded's
@@ -73,7 +74,7 @@ func sameApplicationLegacyContinuity(recorded, incoming applicationLegacyPin) bo
 // image's SHA-256 and size. A platform that cannot hold the image pins
 // nothing.
 func applicationLegacyImagePin(ctx context.Context, program string) (_ applicationLegacyPin, err error) {
-	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		return applicationLegacyPin{}, err
 	}
@@ -83,17 +84,17 @@ func applicationLegacyImagePin(ctx context.Context, program string) (_ applicati
 
 // applicationLegacyHeldPin reads the pin of the image held holds, and
 // rechecks the hold after it.
-func applicationLegacyHeldPin(ctx context.Context, held *heldApplicationManifest, program string) (applicationLegacyPin, error) {
+func applicationLegacyHeldPin(ctx context.Context, held *oasetup.HeldApplicationManifest, program string) (applicationLegacyPin, error) {
 	code, proof, err := identity.VerifyFile(applicationV3HeldProgram(held), nil)
 	if err != nil {
 		return applicationLegacyPin{}, err
 	}
 	pin := applicationLegacyPin{Program: identity.NormalizeSubjectProgram(program), Code: code, Proof: proof}
 	if !pin.file().Source.signed() {
-		if !applicationImageUnsigned(code, proof) {
+		if !oasetup.ApplicationImageUnsigned(code, proof) {
 			return applicationLegacyPin{}, errors.New("applications: unsupported signature verdict")
 		}
-		if pin.Image, pin.ImageSize, err = applicationHeldPin(ctx, held); err != nil {
+		if pin.Image, pin.ImageSize, err = oasetup.ApplicationHeldPin(ctx, held); err != nil {
 			return applicationLegacyPin{}, err
 		}
 	}
@@ -121,7 +122,7 @@ func (d *applicationDirectory) observeLegacyPinAdmitted(ctx context.Context, pro
 		}
 		return d.observeLegacyPin(ctx, program), nil
 	}
-	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		if !protectedName(name) {
 			return nil, nil
@@ -137,7 +138,7 @@ func (d *applicationDirectory) observeLegacyPinAdmitted(ctx context.Context, pro
 		if decided, placed := placementDecides(program, name); decided {
 			return nil, placed
 		}
-		return nil, fmt.Errorf("trust of %s %w: the image could not be held: %v", program, errTrustNotRead, err)
+		return nil, fmt.Errorf("trust of %s %w: the image could not be held: %v", program, oasetup.ErrTrustNotRead, err)
 	}
 	defer func() { _ = held.Close() }()
 	if err := d.protectedNameAdmits(ctx, held, program, name); err != nil {
@@ -147,7 +148,7 @@ func (d *applicationDirectory) observeLegacyPinAdmitted(ctx context.Context, pro
 	if err != nil || !pin.valid() {
 		if protectedName(name) {
 			if recheck := held.Recheck(ctx); recheck != nil {
-				return nil, fmt.Errorf("trust of %s %w: the image changed while read: %v", program, errTrustNotRead, recheck)
+				return nil, fmt.Errorf("trust of %s %w: the image changed while read: %v", program, oasetup.ErrTrustNotRead, recheck)
 			}
 		}
 		return nil, nil

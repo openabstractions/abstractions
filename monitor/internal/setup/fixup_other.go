@@ -4,17 +4,12 @@ package setup
 
 import (
 	"context"
-	"errors"
 
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
-// Fix-ups repair a Windows Installer package; elsewhere none is installed.
+// Windows Installer packages exist only on Windows.
 func installedPackage(string) (bool, error) { return false, nil }
-
-func repairPackage(context.Context, string) error {
-	return errors.New("repair needs Windows Installer")
-}
 
 func folderProgramRunning(string) (bool, error) { return false, nil }
 

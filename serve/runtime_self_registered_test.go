@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/openabstractions/abstraction-asks/go/catalogue"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -99,7 +104,7 @@ func TestProgramSelfRegistrationKeepsProviderOnlyWithCapturedPublisher(t *testin
 			run := newSelfRegisteredRun(t)
 			candidate := pendingProgramRegistration(t, run, "provider", source)
 			q := programKeepQuestion(t, run, candidate.Key)
-			if q.Key != asks.SelfRegisteredNoRequestsKey || q.About != selfRegisteredSlot(candidate.Spec.Program) || q.AskerProgram != "" ||
+			if q.Key != asks.ConnectKey || q.About != selfRegisteredSlot(candidate.Spec.Program) || q.AskerProgram != "" ||
 				q.Text != "Let Captured provider use OpenAbstractions? You can turn it off on the Apps page in OpenAbstractions." ||
 				q.Publisher != "synthetic test provenance" || !q.PublisherTrusted || !slices.Equal(q.Options, []string{"keep", "not_now"}) {
 				t.Fatalf("PROGRAM question lost captured source/person semantics: %+v", q)
@@ -158,8 +163,10 @@ func TestAnEarlierWaitingProgramQuestionIsAskedAgainInTheNewForm(t *testing.T) {
 	run.cancel()
 	waitUnfollowed(t, run.k, earlier.ID)
 	asEarlierQuestion(t, run.f.bookPath, earlier, earlier.Content.Slots["title"])
-	if read, _, err := run.f.a.book.ApplicationRecord(earlier.ID); err != nil || !slices.Equal(read.Options, []string{"keep", "remove"}) {
-		t.Fatal("the fixture is not the 0.9.0 question", read.Options, err)
+	// The Book withdraws a waiting record of a retired question as it reads
+	// it; one it still holds has the 0.9.0 options.
+	if read, found, err := run.f.a.book.ApplicationRecord(earlier.ID); err != nil || found && !slices.Equal(read.Options, []string{"keep", "remove"}) {
+		t.Fatalf("the fixture is not the 0.9.0 question %+v %v", read, err)
 	}
 	run.start(t)
 	if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
@@ -514,8 +521,15 @@ func answerEarlierRemove(t *testing.T, run *selfRegisteredRun, id string, deferR
 	run.cancel()
 	waitUnfollowed(t, run.k, id)
 	run.k.work.Wait()
+	// The Book withdraws a waiting record of a retired question as it reads
+	// it. The record 0.9.0 left is answered: the answer is recorded first,
+	// then the record takes the 0.9.0 form with its Remove.
+	answer(t, run.f, id, "keep")
 	asEarlierQuestion(t, run.f.bookPath, record, record.Content.Slots["title"])
-	answer(t, run.f, id, "remove")
+	asEarlierOption(t, run.f.bookPath, id, "keep", "remove")
+	if read, found, err := run.f.a.book.ApplicationRecord(id); err != nil || !found || read.Option != "remove" || read.Key != asks.SelfRegisteredKey {
+		t.Fatalf("the fixture is not the answered 0.9.0 Remove: %+v %t %v", read, found, err)
+	}
 	f := run.f
 	d, err := openTestApplications(run.state, f.answerer.Account, func(ctx context.Context, s rwire.Subject, action, resource string) (bool, error) {
 		return fixtureDecision(f.a.rights.decide(ctx, s, action, resource).Outcome)
@@ -544,6 +558,54 @@ func answerEarlierRemove(t *testing.T, run *selfRegisteredRun, id string, deferR
 	})
 }
 
+// asEarlierOption rewrites the answered record id in the Book at path as
+// 0.9.0 and .48 wrote it: its option from option to earlier, an option that
+// form offered, no yes for a Remove, and its content with the program and
+// title slots alone, as the 0.9.0 account history in
+// testdata/account-history-090 holds them. The Book's own encoding stays.
+func asEarlierOption(t *testing.T, path, id, option, earlier string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := bytes.Index(raw, []byte(`"id":"`+id+`"`))
+	if start < 0 {
+		t.Fatal("the Book does not hold the question")
+	}
+	end := len(raw)
+	if next := bytes.Index(raw[start+1:], []byte(`"id":"`)); next >= 0 {
+		end = start + 1 + next
+	}
+	span := bytes.Clone(raw[start:end])
+	from := []byte(`"option":"` + option + `"`)
+	if !bytes.Contains(span, from) {
+		t.Fatalf("the record is not answered %s", option)
+	}
+	span = bytes.Replace(span, from, []byte(`"option":"`+earlier+`"`), 1)
+	if earlier == "remove" {
+		span = bytes.Replace(span, []byte(`"yes":true,`), nil, 1)
+	}
+	slots := regexp.MustCompile(`"Slots":\{[^}]*\}`)
+	found := slots.Find(span)
+	if found == nil {
+		t.Fatal("the record has no slots")
+	}
+	var read map[string]string
+	if err := json.Unmarshal(bytes.TrimPrefix(found, []byte(`"Slots":`)), &read); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := json.Marshal(map[string]string{"program": read["program"], "title": read["title"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	span = bytes.Replace(span, found, append([]byte(`"Slots":`), kept...), 1)
+	raw = append(append(append([]byte{}, raw[:start]...), span...), raw[end:]...)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A title that reads as OpenAbstractions is refused whether the app registers
 // itself or an operator registers it (appservice.ReservedApplicationTitle).
 func TestReservedTitlesAreRefusedOnBothRegistrationPaths(t *testing.T) {
@@ -554,6 +616,29 @@ func TestReservedTitlesAreRefusedOnBothRegistrationPaths(t *testing.T) {
 	}
 	if r := d.register(ctx, f.panel, helper); r.Outcome != wire.ApplicationOutcomeInvalid || r.Reason != "title" {
 		t.Fatal("Register took a reserved title", r)
+	}
+	// An integration's product title belongs to its own name and image only.
+	for _, stranger := range []wire.ApplicationDescriptor{
+		{Name: "stranger", Program: f.comfy.Program, Title: "OpenAbstractions for Claude", StartGuidance: "Open"},
+		{Name: "oa-claude-integration", Program: f.comfy.Program, Title: "OpenAbstractions for Claude", StartGuidance: "Open"},
+	} {
+		if r := d.register(ctx, f.panel, stranger); r.Outcome != wire.ApplicationOutcomeInvalid || r.Reason != "title" {
+			t.Fatal("a stranger took an integration's title", stranger.Name, r)
+		}
+	}
+}
+
+// An integration's product title shows only for a helper image the Panel's
+// vouched-image test admits.
+func TestIntegrationTitleNeedsAVouchedImage(t *testing.T) {
+	f, d, ctx := selfRegisteredFixture(t)
+	saved := integrationImageVouched
+	integrationImageVouched = func(string) bool { return false }
+	t.Cleanup(func() { integrationImageVouched = saved })
+	leaf := "oa-claude-integration" + filepath.Ext(f.comfy.Program)
+	helper := wire.ApplicationDescriptor{Name: "oa-claude-integration", Program: filepath.Join(filepath.Dir(f.comfy.Program), leaf), Title: "OpenAbstractions for Claude", StartGuidance: "Open"}
+	if r := d.register(ctx, f.panel, helper); r.Outcome != wire.ApplicationOutcomeInvalid || r.Reason != "title" {
+		t.Fatal("an image nothing vouches for took the integration's title", r)
 	}
 }
 

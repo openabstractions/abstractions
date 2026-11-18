@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The steps an engine package's installer takes for a provider program that
+     a running OpenAbstractions started from it (actions/package_actions.c,
+     helper_aside.h). The program moves aside before the earlier package is
+     removed and before the new files are written, and goes on serving its
+     open calls from there; the runtime starts the new program for the next
+     call. A rollback puts the old program back. The commit deletes the aside
+     file, or, while it still runs, leaves it for the next update or removal
+     of the package to delete. Nothing is closed and nothing waits for a
+     restart. With rollback turned off nothing is set aside, since no
+     rollback could put it back. An installation in the account's own
+     folder whose program runs stops first, with nothing changed, and asks
+     the person to restart the computer and install before using a model.
+
+     The including package defines AsidePath, the program's path under the
+     core's tools folder, ActionsDll, the built package_actions.dll, and
+     InUseTitle, the package's name as the person knows it.
+     Everyone's installation runs the actions elevated and reads the core's
+     tools folder from HKLM; the account's runs them as the account and reads
+     it from HKCU. -->
+<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+  <Property Id="REBOOT" Value="ReallySuppress" />
+  <Binary Id="OaPackageActions" SourceFile="$(var.ActionsDll)" />
+  <?define FilesInUseDll = $(var.ActionsDll) ?>
+  <?include files_in_use.wxi ?>
+  <!-- An account installation whose provider program runs stops before any
+       file is touched, with one sentence naming the package: the runtime
+       holds that program against replacement while it serves. -->
+  <Property Id="OaPackageInUseData" Value="account|$(var.AsidePath)" />
+  <Property Id="OaPackageTitle" Value="$(var.InUseTitle)" />
+  <CustomAction Id="RefusePackageInUse" BinaryRef="OaPackageActions" DllEntry="RefusePackageInUse" Execute="immediate" Return="check" />
+  <SetProperty Action="SetMoveMachineAside" Id="MoveMachineAside" Value="machine|$(var.AsidePath)" Before="InstallInitialize" Sequence="execute"
+               Condition="ALLUSERS=1 AND ((NOT Installed) OR REINSTALL OR (REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE)) AND NOT DISABLEROLLBACK" />
+  <SetProperty Action="SetRestoreMachineAside" Id="RestoreMachineAside" Value="machine|$(var.AsidePath)" Before="InstallInitialize" Sequence="execute"
+               Condition="ALLUSERS=1 AND ((NOT Installed) OR REINSTALL OR (REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE)) AND NOT DISABLEROLLBACK" />
+  <SetProperty Action="SetDeleteMachineAside" Id="DeleteMachineAside" Value="machine|$(var.AsidePath)" Before="InstallInitialize" Sequence="execute"
+               Condition="ALLUSERS=1 AND ((NOT Installed) OR REINSTALL OR (REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE)) AND NOT DISABLEROLLBACK" />
+  <SetProperty Action="SetMoveAccountAside" Id="MoveAccountAside" Value="account|$(var.AsidePath)" Before="InstallInitialize" Sequence="execute"
+               Condition="ALLUSERS&lt;&gt;1 AND ((NOT Installed) OR REINSTALL OR (REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE)) AND NOT DISABLEROLLBACK" />
+  <SetProperty Action="SetRestoreAccountAside" Id="RestoreAccountAside" Value="account|$(var.AsidePath)" Before="InstallInitialize" Sequence="execute"
+               Condition="ALLUSERS&lt;&gt;1 AND ((NOT Installed) OR REINSTALL OR (REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE)) AND NOT DISABLEROLLBACK" />
+  <SetProperty Action="SetDeleteAccountAside" Id="DeleteAccountAside" Value="account|$(var.AsidePath)" Before="InstallInitialize" Sequence="execute"
+               Condition="ALLUSERS&lt;&gt;1 AND ((NOT Installed) OR REINSTALL OR (REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE)) AND NOT DISABLEROLLBACK" />
+  <CustomAction Id="RestoreMachineAside" BinaryRef="OaPackageActions" DllEntry="RestorePackageAside" Execute="rollback" Impersonate="no" Return="ignore" />
+  <CustomAction Id="MoveMachineAside" BinaryRef="OaPackageActions" DllEntry="MovePackageAside" Execute="deferred" Impersonate="no" Return="check" />
+  <CustomAction Id="DeleteMachineAside" BinaryRef="OaPackageActions" DllEntry="DeletePackageAside" Execute="commit" Impersonate="no" Return="ignore" />
+  <CustomAction Id="RestoreAccountAside" BinaryRef="OaPackageActions" DllEntry="RestorePackageAside" Execute="rollback" Impersonate="yes" Return="ignore" />
+  <CustomAction Id="MoveAccountAside" BinaryRef="OaPackageActions" DllEntry="MovePackageAside" Execute="deferred" Impersonate="yes" Return="check" />
+  <CustomAction Id="DeleteAccountAside" BinaryRef="OaPackageActions" DllEntry="DeletePackageAside" Execute="commit" Impersonate="yes" Return="ignore" />
+  <InstallExecuteSequence>
+    <Custom Action="RefusePackageInUse" Before="InstallInitialize" Condition="ALLUSERS&lt;&gt;1" />
+    <Custom Action="RestoreMachineAside" Before="MoveMachineAside" Condition="MoveMachineAside" />
+    <Custom Action="MoveMachineAside" Before="RemoveExistingProducts" Condition="MoveMachineAside" />
+    <Custom Action="DeleteMachineAside" After="MoveMachineAside" Condition="MoveMachineAside" />
+    <Custom Action="RestoreAccountAside" Before="MoveAccountAside" Condition="MoveAccountAside" />
+    <Custom Action="MoveAccountAside" Before="RemoveExistingProducts" Condition="MoveAccountAside" />
+    <Custom Action="DeleteAccountAside" After="MoveAccountAside" Condition="MoveAccountAside" />
+    <!-- Windows Installer refuses RemoveExistingProducts (error 2613) while
+         steps written after InstallInitialize still wait: run them first. -->
+    <InstallExecute After="DeleteAccountAside" />
+  </InstallExecuteSequence>
+
+  <!-- Opening the package again after it is installed shows one window that
+       says so, with Close, in place of Windows Installer's Change, Repair and
+       Remove page. Removing stays in Windows Settings, whose removal names
+       REMOVE and so never shows this window. Close ends with no further page:
+       the interrupted page stays for every other cancel. -->
+  <UI>
+    <Dialog Id="OaAlreadyInstalledDlg" Width="370" Height="270" Title="[ProductName]">
+      <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.ProgressDlgBannerBitmap)" />
+      <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+      <Control Id="Title" Type="Text" X="15" Y="12" Width="300" Height="20" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}[ProductName]" />
+      <Control Id="Text" Type="Text" X="25" Y="64" Width="320" Height="40" NoPrefix="yes" Text="[ProductName] is already installed." />
+      <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+      <Control Id="Close" Type="PushButton" X="304" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="Close">
+        <Publish Property="OAALREADYINSTALLED" Value="1" />
+        <Publish Event="EndDialog" Value="Exit" />
+      </Control>
+    </Dialog>
+    <InstallUISequence>
+      <Show Dialog="override MaintenanceWelcomeDlg" Before="ProgressDlg" Condition="0" />
+      <Show Dialog="OaAlreadyInstalledDlg" Before="ProgressDlg" Condition="Installed AND NOT RESUME AND NOT Preselected" />
+      <Show Dialog="override UserExit" OnExit="cancel" Condition="NOT OAALREADYINSTALLED" />
+    </InstallUISequence>
+  </UI>
+</Include>

@@ -6,7 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
-	model "github.com/openabstractions/abstraction-model/go/client"
+	model "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 )
 
 // SetupBackend reads abstraction.model/catalog@1 Fit for one use under this
@@ -47,11 +47,18 @@ type SetupFitEntry struct {
 // SetupFitOutput is Fit's answer: fitted carries the catalogue version, the
 // pool the rule compared against and every entry in rank order.
 type SetupFitOutput struct {
-	Outcome        string          `json:"outcome"`
-	CatalogVersion string          `json:"catalog_version,omitempty"`
-	PoolBytes      int64           `json:"pool_bytes"`
-	Entries        []SetupFitEntry `json:"entries"`
+	Outcome        string `json:"outcome"`
+	CatalogVersion string `json:"catalog_version,omitempty"`
+	PoolBytes      int64  `json:"pool_bytes"`
+	// PoolEvidence is measured or estimated; an estimated pool is an upper
+	// bound and PoolNote says so in words.
+	PoolEvidence string          `json:"pool_evidence,omitempty"`
+	PoolNote     string          `json:"pool_note,omitempty"`
+	Entries      []SetupFitEntry `json:"entries"`
 }
+
+// estimatedPoolNote is said beside an estimated pool_bytes.
+const estimatedPoolNote = "Estimated: this computer does not report how much memory each app uses."
 
 func setupUse(word string) (model.CatalogUse, bool) {
 	for _, use := range model.CatalogUseValues() {
@@ -72,7 +79,7 @@ func (o *OA) SetupFit(ctx context.Context, in SetupFitInput) (SetupFitOutput, er
 	if err != nil {
 		return SetupFitOutput{}, err
 	}
-	result, err := catalog.FitContext(ctx, use)
+	result, err := catalog.WithContext(ctx).Fit(use)
 	if err != nil {
 		return SetupFitOutput{}, err
 	}
@@ -83,6 +90,12 @@ func (o *OA) SetupFit(ctx context.Context, in SetupFitInput) (SetupFitOutput, er
 // that fits or is served.
 func setupFitFrom(result model.FitResult) SetupFitOutput {
 	out := SetupFitOutput{Outcome: result.Outcome.String(), CatalogVersion: result.CatalogVersion, PoolBytes: result.PoolBytes, Entries: []SetupFitEntry{}}
+	if result.PoolEvidence != nil {
+		out.PoolEvidence = string(*result.PoolEvidence)
+		if *result.PoolEvidence == model.PoolEvidenceEstimated {
+			out.PoolNote = estimatedPoolNote
+		}
+	}
 	// The catalogue marks the pick (FitResult.pick); a paired machine's entry
 	// is never this computer's pick.
 	pick := -1
@@ -97,7 +110,7 @@ func setupFitFrom(result model.FitResult) SetupFitOutput {
 }
 
 func addSetupTools(s *mcp.Server, backend SetupBackend, bounded func(context.Context, func(context.Context) error) error, read *mcp.ToolAnnotations) {
-	mcp.AddTool(s, &mcp.Tool{Name: ToolSetupFit, Description: "Rank OA's model catalogue for one use against this computer and what paired runtimes already serve. Read-only: it downloads, selects and hosts nothing. The person approves any setup in OA's own question.", Annotations: read},
+	mcp.AddTool(s, &mcp.Tool{Name: ToolSetupFit, Description: "Rank OpenAbstractions' model list for one use against this computer and what paired computers already serve. Read-only: it downloads, selects and runs nothing. The person approves any setup in OpenAbstractions' own question.", Annotations: read},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in SetupFitInput) (*mcp.CallToolResult, SetupFitOutput, error) {
 			var out SetupFitOutput
 			err := bounded(ctx, func(ctx context.Context) (err error) { out, err = backend.SetupFit(ctx, in); return err })

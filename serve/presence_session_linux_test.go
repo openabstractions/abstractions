@@ -91,10 +91,7 @@ func TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	cmd := exec.Command(self, "-test.run=^TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram$", "-test.v")
 	cmd.Env = append(os.Environ(), mountNamespaceCaller+"="+endpoint)
 	var out bytes.Buffer
@@ -184,22 +181,6 @@ func TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram(t *testing.T) {
 	}
 	if party := applicationV3PartyOf(applicationV3Caller{peer: peer}); party.known {
 		t.Fatalf("a job reader admits the ended sandboxed caller: %+v", party)
-	}
-}
-
-// Opening a window on Linux needs the runtime's own display; a runtime
-// without one starts nothing, whatever place the caller is in.
-func TestLinuxActivationWithoutADisplayStartsNothing(t *testing.T) {
-	for _, name := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_ID"} {
-		t.Setenv(name, "")
-		os.Unsetenv(name)
-	}
-	marker := filepath.Join(t.TempDir(), "started")
-	if err := launchApplication("/bin/sh", []string{"-c", "touch " + marker}); err == nil {
-		t.Fatal("activation without a display started a program")
-	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("the program ran")
 	}
 }
 

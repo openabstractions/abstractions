@@ -30,7 +30,7 @@ type pairFixture struct {
 	j         Journal
 	a         Artifact
 	before    fwire.DeclarationWithExtensions
-	registry  *theNoiseRegistryFake
+	registry  *engineRegistryFake
 	events    *[]string
 	installed []string
 	read      bool
@@ -67,7 +67,7 @@ func newPairFixture(t *testing.T) *pairFixture {
 	}
 	events := []string{}
 	f := &pairFixture{j: j, a: a, before: before, events: &events,
-		registry: &theNoiseRegistryFake{declaration: &before, readiness: fwire.DeclarationReadinessIdle,
+		registry: &engineRegistryFake{declaration: &before, readiness: fwire.DeclarationReadinessIdle,
 			withdrawOutcome: fwire.DeclarationEditOutcomeApplied, declareOutcome: fwire.DeclarationEditOutcomeApplied, events: &events}}
 	home, err := CurrentHome()
 	if err != nil {
@@ -359,12 +359,12 @@ func TestFirstPyTorchRegistrationIsTheCurrentOne(t *testing.T) {
 }
 
 type pyTorchLostReplaceRegistry struct {
-	*theNoiseRegistryFake
+	*engineRegistryFake
 	lost error
 }
 
 func (r pyTorchLostReplaceRegistry) ReplacePinned(ctx context.Context, revision string, d fwire.PinnedDeclaration) (fwire.DeclarationChange, error) {
-	change, err := r.theNoiseRegistryFake.ReplacePinned(ctx, revision, d)
+	change, err := r.engineRegistryFake.ReplacePinned(ctx, revision, d)
 	if err != nil {
 		return change, err
 	}
@@ -376,7 +376,7 @@ func TestPyTorchReplacementLostReplySurvivesReopening(t *testing.T) {
 	f := newPairFixture(t)
 	f.installed, f.read = []string{kleinCompact, kleinFull}, true
 	lost := errors.New("replacement reply lost")
-	registry := pyTorchLostReplaceRegistry{theNoiseRegistryFake: f.registry, lost: lost}
+	registry := pyTorchLostReplaceRegistry{engineRegistryFake: f.registry, lost: lost}
 	setupEngineRegistry = func(context.Context) (engineRegistry, error) { return registry, nil }
 
 	if err := reconcilePyTorchRegistration(ctx, f.j, 0, true); !errors.Is(err, lost) || !slices.Equal(*f.events, []string{"replace"}) {

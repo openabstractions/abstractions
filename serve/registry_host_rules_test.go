@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -28,7 +29,6 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 type hostRuleCommandService struct{ *inferenceservice.Host }
@@ -40,6 +40,7 @@ func bindFixtureHostRights(t *testing.T, p *runtimeProviders, r *runtimeRights) 
 	p.hostBindings = &runtimeHostBindings{rights: r}
 	r.policy.CurrentHostBinding = p.hostBindings.currentHostBinding
 	r.policy.HostDamaged = p.hostBindings.hostDamaged
+	r.policy.HostBindingComing = p.hostBindings.hostBindingComing
 	if err := p.reconcileHostBindings(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func hostRuleCommandEndpoint(t *testing.T, operator *inferenceOperator) []string
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { provider.Close() })
-	service, err := inferenceservice.ListenForPlacement(endpoint, provider, inference.ExecutionLocal)
+	service, err := inferenceservice.ListenForPlacement(endpoint, provider, inference.ExecutionThisComputer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +87,7 @@ func hostRuleCommandEndpoint(t *testing.T, operator *inferenceOperator) []string
 			t.Error(err)
 		}
 	})
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	return []string{"--endpoint", options.endpoint, "--runtime-program", self, "--timeout", "10s"}
 }
 
@@ -403,14 +401,12 @@ func TestDeclaredHostRulesRequireTheCommittedBinding(t *testing.T) {
 	}
 }
 
-// An Allow answered while the host view is withdrawn waits for the next
-// publication within the caller's deadline. One that still cannot save is
-// released (the owner's rule of 2026-11-09), so the app's next request asks
-// afresh. Preview 0.9.0-preview.20261206.5 held it instead: OpenCode's Allow,
-// answered while the Presenter re-registered the model host, was neither
-// saved nor asked again, and every call read rights:not_granted with no
-// question waiting.
-func TestHostBoundAllowWaitsForPublicationOrIsAskedAgain(t *testing.T) {
+// An Allow answered while the host view is withdrawn is completed by the
+// runtime: a caller whose deadline ends first reads unavailable, and the
+// Allow saves once the view publishes, so the app's next request is allowed
+// with no second question. OpenCode's Allow, answered while the Presenter
+// re-registered the model host, once was neither saved nor asked again.
+func TestHostBoundAllowSavesAfterPublication(t *testing.T) {
 	ctx := t.Context()
 	const action = inference.ActionComplete
 	f := newOperatorAllowFixture(t, []string{action})
@@ -436,47 +432,21 @@ func TestHostBoundAllowWaitsForPublicationOrIsAskedAgain(t *testing.T) {
 	if _, outcome, err := f.a.book.AnswerApplication(q.ID, "allow"); err != nil || outcome != "answered" {
 		t.Fatal(outcome, err)
 	}
-	// Adoption stays held past the caller's short fixture deadline.
-	const callerDeadline = 100 * time.Millisecond
-	waiting, cancel := context.WithTimeout(ctx, callerDeadline)
+	// Adoption stays held past a caller deadline that has already passed.
+	waiting, cancel := context.WithDeadline(ctx, time.Now())
 	defer cancel()
-	if got, err := f.a.applyOperatorAllow(waiting, f.panel, f.revision(t), q.ID, ctx.Err); err != nil || got.Outcome != rwire.PolicyEditOutcomeUnavailable {
+	if got, err := f.a.applyOperatorAllow(waiting, f.panel, f.revision(t), q.ID, ctx.Err); got.Outcome != rwire.PolicyEditOutcomeUnavailable || err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("host Allow at caller deadline: %+v %v", got, err)
 	}
-	if applied, err := r.policy.AppliedFirstUseAllowContext(ctx, q.ID); err != nil || applied {
-		t.Fatalf("an expired waiter wrote an effect receipt: %t %v", applied, err)
-	}
-	if _, found, err := f.a.book.ApplicationRecord(q.ID); err != nil || found {
-		t.Fatalf("the unsaved Allow stayed answered, so no question can be asked again: %t %v", found, err)
+	if got := r.policy.Decide(f.target, action, resource); got.Outcome == rwire.DecisionOutcomePermitted {
+		t.Fatalf("the Allow saved before the host view published: %+v", got)
 	}
 	b.current.Store(&hostBindingPublication{})
 	if err := p.reconcileHostBindings(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	// The app's next request asks again. The person answers while a host
-	// authority edit holds the view; the Allow saves once it publishes.
-	again := f.question(t, action, resource)
-	if again.ID == q.ID || !again.Pending() {
-		t.Fatalf("no fresh question after the release: %+v", again)
-	}
-	if _, outcome, err := f.a.book.AnswerApplication(again.ID, "allow"); err != nil || outcome != "answered" {
-		t.Fatal(outcome, err)
-	}
-	finish := p.startHostBindingEdit()
-	if finish == nil {
-		t.Fatal("host edit refused")
-	}
-	saved := make(chan rwire.PolicyEdit, 1)
-	go func() {
-		got, err := f.a.applyOperatorAllow(ctx, f.panel, f.revision(t), again.ID, ctx.Err)
-		if err != nil {
-			t.Error(err)
-		}
-		saved <- got
-	}()
-	finish(ctx)
-	if got := <-saved; got.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatalf("the Allow answered during a host edit: %+v", got)
+	if got, err := f.a.applyOperatorAllow(ctx, f.panel, f.revision(t), q.ID, ctx.Err); err != nil || got.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("the Allow after the publication: %+v %v", got, err)
 	}
 	if got := r.policy.Decide(f.target, action, resource); got.Outcome != rwire.DecisionOutcomePermitted {
 		t.Fatalf("the published host did not receive the person's Allow: %+v", got)
@@ -492,8 +462,22 @@ func TestHostPermissionAdoptionJoinWithoutStartupSignal(t *testing.T) {
 	}
 	finish()
 	b.current.Store(&hostBindingPublication{adopting: true})
-	if release, err := p.joinStartupHostMutation(t.Context(), true); release != nil || !errors.Is(err, errHostAdoptionActive) {
+	waiting, stop := context.WithCancel(t.Context())
+	stop()
+	if release, err := p.joinStartupHostMutation(waiting, true); release != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("an active adoption without a join signal was bypassed: %v", err)
+	}
+	joined := make(chan error, 1)
+	go func() {
+		finish, err := p.joinStartupHostMutation(t.Context(), true)
+		if finish != nil {
+			finish()
+		}
+		joined <- err
+	}()
+	b.swapCurrent(b.current.Load(), &hostBindingPublication{})
+	if err := <-joined; err != nil {
+		t.Fatalf("the join after the adoption: %v", err)
 	}
 }
 
@@ -904,12 +888,14 @@ func TestHostBlockStaysInForceThroughDamageRepairAndNewDeclarer(t *testing.T) {
 }
 
 func TestRuntimeHostRightsFailClosedWithoutARegistry(t *testing.T) {
+	skipWithoutScreenSession(t)
 	options, _ := isolatedRuntime(t)
 	options.engineCheck = true // no platform store or installation manifests
 	if err := os.WriteFile(filepath.Join(options.stateDir, providersDir), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r, err := composeRights(options)
+	closeRightsAtCleanup(t, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -955,6 +941,7 @@ func TestRuntimeHostRightsFailClosedWithoutARegistry(t *testing.T) {
 // for a later checked read. Paired hosts are a separate listing: their
 // outage leaves the local binding published.
 func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
+	skipWithoutScreenSession(t)
 	upstream, sends := fakeOllama(t)
 	options, _ := isolatedRuntime(t)
 	saved := declarationEnv
@@ -970,6 +957,7 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 	const action = inference.ActionComplete
 	resource := inference.ResourceHost("ollama")
 	r, err := composeRights(options)
+	closeRightsAtCleanup(t, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1567,13 +1555,13 @@ func TestRuntimeSetupProductUpgradeKeepsHostAllowWithoutAsking(t *testing.T) {
 	}
 	bindFixtureHostRights(t, f.p, f.r)
 	panel := f.program("Abstraction Panel.exe")
-	d := setupDeclaration(product.ModelHost, f.program("modelhostd.exe"), t.TempDir())
+	d := setupDeclaration("example-image", f.program("example-provider.exe"), t.TempDir())
 	d.Contracts, d.Resources, d.Models = []string{inference.Contract}, []string{"profile:chat"}, []string{"fixture-chat"}
 	f.declare(t, panel, d)
 	assertProduct := func() string {
 		t.Helper()
-		standing, file := f.listed(t, product.ModelHost)
-		binding, known := f.p.hostBindings.currentHostBinding(product.ModelHost)
+		standing, file := f.listed(t, "example-image")
+		binding, known := f.p.hostBindings.currentHostBinding("example-image")
 		if standing != wire.ProductStandingProduct || !known || binding == "" || binding != file.bindingID() {
 			t.Fatalf("model host standing %v, binding %q, known %t", standing, binding, known)
 		}
@@ -1581,7 +1569,7 @@ func TestRuntimeSetupProductUpgradeKeepsHostAllowWithoutAsking(t *testing.T) {
 	}
 	before := assertProduct()
 	subject := rwire.Subject{Account: f.r.owner, Program: f.program("openabstractions.exe")}
-	resource := inference.ResourceHost(product.ModelHost)
+	resource := inference.ResourceHost("example-image")
 	rule := rwire.PolicyRule{Subject: subject, Action: action, Resource: resource, Permit: true}
 	if err := f.r.ensureAutomaticPermissions(ctx, []rwire.PolicyRule{rule}, rights.RuleEdit{By: f.r.self(), Why: providerAddWhy}); err != nil {
 		t.Fatal(err)
@@ -1596,6 +1584,57 @@ func TestRuntimeSetupProductUpgradeKeepsHostAllowWithoutAsking(t *testing.T) {
 	}
 	if records, _, err := questions.book.ApplicationHistory(); err != nil || len(records) != 0 {
 		t.Fatalf("a permitted upgrade made a question: %+v, %v", records, err)
+	}
+}
+
+// Another OA component replaces a product host's declaration. The record
+// refuses the carry because the declarer changed; the chain step carries the
+// Allow between the two product hosts.
+func TestAnotherOAComponentsReplaceKeepsTheProductHostAllow(t *testing.T) {
+	ctx := t.Context()
+	const action = inference.ActionComplete
+	f := newDeclarerFixture(t)
+	t.Cleanup(f.r.close)
+	if err := f.r.install([]string{action}, nil); err != nil {
+		t.Fatal(err)
+	}
+	presenter := f.program("OpenAbstractions Presenter.exe")
+	if err := os.WriteFile(presenter, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The component table lists the Presenter beside the Panel for this host.
+	lists := standingListsDeclarer
+	t.Cleanup(func() { standingListsDeclarer = lists })
+	standingListsDeclarer = func(program, name, component string) bool {
+		return lists(program, name, component) || name == "example-image" && component == "oa:presenter"
+	}
+	bindFixtureHostRights(t, f.p, f.r)
+	d := setupDeclaration("example-image", f.program("example-provider.exe"), t.TempDir())
+	d.Contracts, d.Resources, d.Models = []string{inference.Contract}, []string{"profile:chat"}, []string{"fixture-chat"}
+	f.declare(t, f.program("Abstraction Panel.exe"), d)
+	product := func() string {
+		t.Helper()
+		standing, file := f.listed(t, "example-image")
+		binding, known := f.p.hostBindings.currentHostBinding("example-image")
+		if standing != wire.ProductStandingProduct || !known || binding == "" || binding != file.bindingID() {
+			t.Fatalf("model host standing %v, binding %q, known %t", standing, binding, known)
+		}
+		return binding
+	}
+	before := product()
+	subject := rwire.Subject{Account: f.r.owner, Program: f.program("openabstractions.exe")}
+	resource := inference.ResourceHost("example-image")
+	rule := rwire.PolicyRule{Subject: subject, Action: action, Resource: resource, Permit: true}
+	if err := f.r.ensureAutomaticPermissions(ctx, []rwire.PolicyRule{rule}, rights.RuleEdit{By: f.r.self(), Why: providerAddWhy}); err != nil {
+		t.Fatal(err)
+	}
+	d.Arguments = append(d.Arguments, "--idle", "10m")
+	f.declare(t, presenter, d)
+	if after := product(); after == before {
+		t.Fatal("the replacement did not change the binding")
+	}
+	if got := f.r.policy.Decide(subject, action, resource); got.Outcome != rwire.DecisionOutcomePermitted {
+		t.Fatalf("the Allow after another component's replace: %+v", got)
 	}
 }
 
@@ -1862,8 +1901,23 @@ func TestHostPermissionAdoptionHasTheExactRegistryPublication(t *testing.T) {
 	var inSave bool
 	r.policy.Audit = &hostCarryAudit{AuditLog: r.policy.Audit, before: func() {
 		inSave = true
+		// An add from another caller waits for the adoption; its caller's
+		// deadline ends while it waits, and the add answers unavailable.
 		entry := iwire.HostEntry{Name: "later", Hosted: true, Kind: router.WireOpenAICompatible, Base: "https://fixture.invalid"}
-		if out := p.add(revision, newHostFile(entry, declaredByOperator)); out.Outcome != wire.DeclarationEditOutcomeUnavailable {
+		waiting := make(chan struct{})
+		signal := sync.OnceFunc(func() { close(waiting) })
+		p.hostBindings.adoptionWaits.Store(&signal)
+		addCtx, cancelAdd := context.WithCancel(ctx)
+		added := make(chan wire.DeclarationChange, 1)
+		go func() { added <- p.addAdmitted(addCtx, revision, newHostFile(entry, declaredByOperator), nil) }()
+		select {
+		case out := <-added:
+			t.Errorf("an add answered during adoption without waiting: %+v", out)
+		case <-waiting:
+		}
+		p.hostBindings.adoptionWaits.Store(nil)
+		cancelAdd()
+		if out := <-added; out.Outcome != wire.DeclarationEditOutcomeUnavailable {
 			t.Errorf("declaration entered during adoption: %+v", out)
 		}
 		if !directory.lock(ctx) {
@@ -2148,8 +2202,9 @@ func TestHostPermissionAdoptionRetriesTheFirstViableRefresh(t *testing.T) {
 	p.hostBindings = &runtimeHostBindings{rights: r, startedView: make(chan struct{})}
 	r.policy.CurrentHostBinding = p.hostBindings.currentHostBinding
 	d.hostBindingOwner.Store(p)
-	item, err := setAsideItem(setAsideFolder(d.v3.dir), setAsideMeta{Kind: "file", Name: "fixture"}, nil, nil)
-	if err != nil {
+	// A set-aside folder that cannot be read holds what nobody can tell.
+	item := setAsideFolder(d.v3.dir)
+	if err := os.WriteFile(item, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.reconcileHostBindings(ctx, true); err == nil || !d.v3.holds.incomplete {
@@ -2160,9 +2215,8 @@ func TestHostPermissionAdoptionRetriesTheFirstViableRefresh(t *testing.T) {
 		t.Fatal("startup published the incomplete Registry view")
 	default:
 	}
-	closeSetAsideItem(item)
-	if _, err := os.Stat(item); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the repaired fixture still has an unresolved record: %v", err)
+	if err := os.Remove(item); err != nil {
+		t.Fatal(err)
 	}
 	var observations, saves atomic.Int32
 	orphans := []string{
@@ -2243,14 +2297,17 @@ func TestHostPermissionAdoptionOwnsTheFirstSaveWithRuntimeContext(t *testing.T) 
 			p.hostBindings = &runtimeHostBindings{rights: r, startedView: make(chan struct{})}
 			r.policy.CurrentHostBinding = p.hostBindings.currentHostBinding
 			d.hostBindingOwner.Store(p)
-			item, err := setAsideItem(setAsideFolder(d.v3.dir), setAsideMeta{Kind: "file", Name: "fixture"}, nil, nil)
-			if err != nil {
+			// A set-aside folder that cannot be read holds what nobody can tell.
+			item := setAsideFolder(d.v3.dir)
+			if err := os.WriteFile(item, []byte("{"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := p.reconcileHostBindings(ctx, true); err == nil || !d.v3.holds.incomplete {
 				t.Fatalf("expected incomplete startup Registry evidence: %v", err)
 			}
-			closeSetAsideItem(item)
+			if err := os.Remove(item); err != nil {
+				t.Fatal(err)
+			}
 			prior, err := os.ReadFile(r.path)
 			if err != nil {
 				t.Fatal(err)
@@ -2733,5 +2790,45 @@ func TestDamagedHigherDeclarationDoesNotAdoptLowerServer(t *testing.T) {
 			check("future", rwire.DecisionOutcomeNotGranted)
 			check("healthy", rwire.DecisionOutcomePermitted)
 		})
+	}
+}
+
+// A host added while the start adopts host permissions waits for the
+// adoption and is applied after it, within its caller's time.
+func TestHostAddWaitsForStartupAdoption(t *testing.T) {
+	f := newOperatorAllowFixture(t, []string{inference.ActionComplete})
+	r := f.a.rights
+	t.Cleanup(r.close)
+	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"),
+		supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{}),
+		report: func(err error) { t.Log(err) }}
+	bindFixtureHostRights(t, p, r)
+	_, revision, err := p.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := p.hostBindings
+	published := b.current.Load()
+	adopting := *published
+	adopting.adopting = true
+	b.swapCurrent(published, &adopting)
+	waiting := make(chan struct{})
+	signal := func() { close(waiting) }
+	b.adoptionWaits.Store(&signal)
+	entry := iwire.HostEntry{Name: "busy-start-host", Hosted: true, Kind: router.WireOpenAICompatible, Base: "https://fixture.invalid"}
+	added := make(chan wire.DeclarationChange, 1)
+	go func() {
+		change, _ := p.declareAdmitted(t.Context(), revision, newHostFile(entry, filepath.Join(t.TempDir(), "declarer.exe")), nil, false)
+		added <- change
+	}()
+	select {
+	case change := <-added:
+		t.Fatalf("the add answered during the adoption: %+v", change)
+	case <-waiting:
+	}
+	b.adoptionWaits.Store(nil)
+	b.swapCurrent(b.current.Load(), published)
+	if change := <-added; change.Outcome != wire.DeclarationEditOutcomeApplied {
+		t.Fatalf("the add after the adoption: %+v", change)
 	}
 }

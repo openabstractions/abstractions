@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net"
 	"net/http"
@@ -180,7 +181,7 @@ func TestFoundingUseThroughTheRuntimesDecisionPoint(t *testing.T) {
 	}
 	asked := 0
 	for _, q := range records {
-		if samePrograms(q.About, jan.Program) {
+		if oasetup.SamePrograms(q.About, jan.Program) {
 			asked++
 		}
 	}

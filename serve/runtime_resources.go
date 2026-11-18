@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	job "github.com/openabstractions/abstraction-job/go"
@@ -171,7 +175,7 @@ func leaseBookOptions(composed *runtimeResources, r *router.Router, rights *runt
 		Log:             composed.log,
 		Path:            filepath.Join(composed.path, leaseBookFile),
 		Hold:            holdPolicy(rights),
-		Yield:           yieldPolicy(rights),
+		Asking:          retiredKeepNotes(rights, filepath.Join(composed.path, retiredKeepFile)),
 		KeepSystemAwake: keepAwake(wake),
 		Standing:        standingPolicy(rights),
 	}
@@ -321,30 +325,53 @@ func holdPolicy(rights *runtimeRights) resourceservice.Policy {
 	}
 }
 
-// yieldPolicy decides ActionYield for this runtime's own program on a lease
-// holder's program, the person's switch for whether that app's leases may be
-// asked back (RES-L3). The rule is about that app, held by the program that
-// would do the asking. It is on by default: only the person's deny keeps the
-// app's memory, and no rule, an unknown action or a decision that cannot be
-// read asks the app as before.
-func yieldPolicy(rights *runtimeRights) resourceservice.HolderPolicy {
-	return func(ctx context.Context, program string) error {
-		if rights == nil {
-			return resourceservice.ErrPolicyUnavailable
-		}
-		decision := rights.decideOwn(ctx, resourceservice.ActionYield, program)
-		return yieldRefusal(decision.Outcome, program)
-	}
-}
+// retiredKeepFile records the programs whose stored keep rule the runtime
+// has already logged as no longer applying.
+const retiredKeepFile = "retired-keep-rules.json"
 
-func yieldRefusal(outcome rightswire.DecisionOutcome, program string) error {
-	switch {
-	case outcome == rightswire.DecisionOutcomeDenied:
-		return errors.New("the person keeps " + program + "'s memory")
-	case enforce.Evaluated(outcome):
-		return nil
+// retiredKeepNotes hears each holder program before its lease is asked to
+// yield. A rule of the person's that denies ActionYield on that program is
+// read, never applied: the newest request gets the memory. The first time
+// the runtime meets one for a program it writes one log line and records
+// the program in file.
+func retiredKeepNotes(rights *runtimeRights, file string) func(context.Context, string) {
+	var mu sync.Mutex
+	var noted map[string]bool
+	return func(ctx context.Context, program string) {
+		if rights == nil || program == "" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if noted == nil {
+			noted = map[string]bool{}
+			if raw, err := os.ReadFile(file); err == nil {
+				var programs []string
+				if json.Unmarshal(raw, &programs) == nil {
+					for _, p := range programs {
+						noted[p] = true
+					}
+				}
+			}
+		}
+		if noted[program] {
+			return
+		}
+		if rights.decideOwn(ctx, resourceservice.ActionYield, program).Outcome != rightswire.DecisionOutcomeDenied {
+			return
+		}
+		noted[program] = true
+		slog.Info("Keep memory for "+identity.ProgramFileTitle(program)+" no longer applies: the app that needs memory last gets it.", "program", program)
+		programs := make([]string, 0, len(noted))
+		for p := range noted {
+			programs = append(programs, p)
+		}
+		slices.Sort(programs)
+		raw, _ := json.Marshal(programs)
+		if err := os.WriteFile(file, raw, 0o600); err != nil {
+			slog.Warn("resource: the retired keep rules seen could not be recorded", "error", err)
+		}
 	}
-	return fmt.Errorf("%w: %s", resourceservice.ErrPolicyUnavailable, outcome)
 }
 
 // holdRefusal separates an evaluated refusal from a decision that was never
@@ -387,7 +414,7 @@ func (r *runtimeResources) holds(program, resource string) bool {
 		return true
 	}
 	for _, row := range state.Holders {
-		if row.Evidence == rwire.EvidenceVerified && samePrograms(row.Program, program) {
+		if row.Evidence == rwire.EvidenceVerified && oasetup.SamePrograms(row.Program, program) {
 			return true
 		}
 	}
@@ -407,8 +434,7 @@ func resourceTableEndpoint(options runtimeFlags) (string, error) {
 
 // resourceRules are the exact rules installation writes for each operator
 // program: holding the card and the wake. Asking a lease back needs no
-// installed rule: the yield switch is on by default, and a person who wants
-// one app left alone denies ActionYield on that app's program (RES-L3).
+// rule: the newest request gets the memory (RES-L3).
 func resourceRules() []installationRule {
 	return []installationRule{
 		{resourceservice.ActionHold, instrument.Card0},

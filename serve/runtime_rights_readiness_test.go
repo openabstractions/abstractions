@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
@@ -108,3 +108,36 @@ func TestACommandWaitsWhileTheRightsOperatorIsNotReady(t *testing.T) {
 		t.Fatalf("after %d not_ready answers: %v", answers, err)
 	}
 }
+
+// `rights read` started while the permission service is not ready answers
+// once the policy file reads again.
+func TestARightsCommandWaitsWhileThePermissionServiceIsNotReady(t *testing.T) {
+	options := gatedRuntime(t)
+	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
+	policy := filepath.Join(options.stateDir, "rights", "decisions.json")
+	if err := os.Rename(policy, policy+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := machine.ResolveRightsOperator(testContext(t), client.Requirements{}); err != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	back := time.AfterFunc(rightsOutage, func() {
+		if err := os.Rename(policy+".moved", policy); err != nil {
+			t.Error(err)
+		}
+	})
+	defer back.Stop()
+	program := testProgram(t)
+	read, err := runRightsCommand(t, "read", "--program", program, "--action", "abstraction.job/submit", "--resource", "job:download",
+		"--timeout", testWaitFlag(t), "--endpoint", options.endpoint)
+	if read.Outcome != "unknown" && read.Outcome != "found" {
+		t.Fatalf("read: %v %+v", err, read)
+	}
+}
+
+// rightsOutage is how long the policy file stays away while the command runs:
+// longer than several of the command's first questions.
+const rightsOutage = 400 * time.Millisecond

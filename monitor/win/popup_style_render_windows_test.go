@@ -1,8 +1,9 @@
-//go:build windows
+//go:build windows && !panel
 
 package win
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -23,8 +24,11 @@ import (
 // <folder>/fixtures-<set>/*.json (written by the monitor package's
 // TestPopupStyleFixtures) through the production ShowQuestion path on a
 // private, invisible desktop of this test process, in the light and dark
-// app themes at 100% and 150% scale, collapsed and with Show details
-// pressed. Each render is captured with PrintWindow to
+// app themes at 100%, 150% and 200% scale, collapsed and with Show details
+// pressed. A fixture's "Render" member asks for what JSON cannot carry: a
+// credential form ("Credential"), the window after an answer was committed
+// with its result sentence ("Answered"), and a second picture with the
+// keyboard focus mark shown ("Keyboard"), after "Tabs" presses of Tab. Each render is captured with PrintWindow to
 // <folder>/<set>/<name>-<theme>-<dpi>[-details].png, with its measured
 // window size, controls, tab order and default button in
 // <folder>/<set>/metrics.json. Nothing appears on the person's desktop, the
@@ -63,20 +67,30 @@ func TestPopupStyleRender(t *testing.T) {
 			if err := json.Unmarshal(raw, &prompt); err != nil {
 				t.Fatalf("%s: %v", file, err)
 			}
+			var extra struct{ Render renderOptions }
+			if err := json.Unmarshal(raw, &extra); err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			if extra.Render.Credential {
+				prompt.CredentialForm = &CredentialForm{Label: "DeepSeek", BudgetUnit: "money", NeedsKey: true, DefaultBudget: 1_000_000,
+					GetKey: func() {}, Allow: func(context.Context, []byte, int64) error { return nil }}
+			}
 			kind := strings.TrimSuffix(filepath.Base(file), ".json")
 			for _, theme := range []string{"light", "dark"} {
 				dark := theme == "dark"
 				permissionDarkMode = func() bool { return dark }
-				for _, dpi := range []int{96, 144} {
-					for _, expand := range []bool{false, true} {
-						if expand && (dpi != 96 || prompt.Details == "") {
+				for _, dpi := range []int{96, 144, 192} {
+					for _, variant := range []string{"", "details", "keyboard"} {
+						if variant == "details" && (dpi != 96 || prompt.Details == "") || variant == "keyboard" && !extra.Render.Keyboard {
 							continue
 						}
 						suffix := fmt.Sprintf("%s-%s-%d", kind, theme, dpi*100/96)
-						if expand {
-							suffix += "-details"
+						if variant != "" {
+							suffix += "-" + variant
 						}
-						m, img := renderPrompt(t, desktop, prompt, dpi, expand)
+						options := extra.Render
+						options.Keyboard = variant == "keyboard"
+						m, img := renderPrompt(t, desktop, prompt, dpi, variant == "details", options)
 						metrics[suffix] = m
 						path := filepath.Join(out, suffix+".png")
 						f, err := os.Create(path)
@@ -97,6 +111,21 @@ func TestPopupStyleRender(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// renderSettle is the wait for a repaint after a click, key or state change;
+// the result sentence follows a 100 ms timer.
+const renderSettle = 500 * time.Millisecond
+
+// renderResultHold keeps the answered state open until the capture closes it.
+const renderResultHold = time.Minute
+
+type renderOptions struct {
+	Credential, Keyboard bool
+	Answered             string
+	Tabs                 int
+	// AgentAnswer turns the shown window into the answered state.
+	AgentAnswer *AnsweredPrompt
 }
 
 type renderControl struct {
@@ -160,7 +189,7 @@ func onRenderDesktop(t *testing.T, desktop uintptr, f func()) chan struct{} {
 	return done
 }
 
-func renderPrompt(t *testing.T, desktop uintptr, prompt QuestionPrompt, dpi int, expand bool) (renderMetrics, image.Image) {
+func renderPrompt(t *testing.T, desktop uintptr, prompt QuestionPrompt, dpi int, expand bool, options renderOptions) (renderMetrics, image.Image) {
 	t.Helper()
 	activePermissionDialog.Store(0)
 	activeTaskDialogHwnd.Store(0)
@@ -169,6 +198,24 @@ func renderPrompt(t *testing.T, desktop uintptr, prompt QuestionPrompt, dpi int,
 		defer withPanelManifest(t)()
 		if permissionThreadDPI.Find() == nil {
 			permissionThreadDPI.Call(^uintptr(3)) // per-monitor aware v2, as the shipped presenter
+		}
+		if options.Answered != "" {
+			prompt.Commit = func(string) <-chan string {
+				sentence := make(chan string, 1)
+				sentence <- options.Answered
+				return sentence
+			}
+			prompt.ResultWait, prompt.ResultHold = renderResultHold, renderResultHold
+		}
+		if options.AgentAnswer != nil {
+			views := make(chan AnsweredPrompt, 1)
+			view := *options.AgentAnswer
+			if view.Undo {
+				// The picture never clicks Undo; a commit lets the button draw.
+				view.UndoCommit = func() <-chan string { return nil }
+			}
+			views <- view
+			prompt.Answered, prompt.AnsweredHold = views, renderResultHold
 		}
 		_, err := ShowQuestion(Occurrence{ID: "fixture-popup-style", Prompt: prompt})
 		shown <- err
@@ -209,6 +256,36 @@ func renderPrompt(t *testing.T, desktop uintptr, prompt QuestionPrompt, dpi int,
 				getWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
 				sendMessage.Call(hwnd, permissionWMDPI, uintptr(dpi|dpi<<16), uintptr(unsafe.Pointer(&r)))
 				time.Sleep(300 * time.Millisecond)
+			}
+			if options.Answered != "" {
+				def, _, _ := sendMessage.Call(hwnd, permissionDMGetDefID, 0, 0)
+				if button, _, _ := permissionGetItem.Call(hwnd, def&0xffff); button != 0 {
+					sendMessage.Call(button, 0x00F5, 0, 0) // BM_CLICK
+					time.Sleep(renderSettle)
+				}
+			}
+			if !options.Keyboard {
+				// The picture never depends on the person's last input.
+				sendMessage.Call(hwnd, permissionWMChangeUIState, permissionHideFocusCues, 0)
+				time.Sleep(renderSettle)
+			}
+			if options.Keyboard {
+				post := user32.NewProc("PostMessageW")
+				for range options.Tabs {
+					info := struct {
+						Size, Flags                               uint32
+						Active, Focus, Capture, Menu, Move, Caret uintptr
+						CaretRect                                 rect
+					}{}
+					info.Size = uint32(unsafe.Sizeof(info))
+					thread, _, _ := user32.NewProc("GetWindowThreadProcessId").Call(hwnd, 0)
+					renderGetFocusOf.Call(thread, uintptr(unsafe.Pointer(&info)))
+					post.Call(info.Focus, 0x0100, 0x09, 0) // WM_KEYDOWN, VK_TAB
+					post.Call(info.Focus, 0x0101, 0x09, 0) // WM_KEYUP
+					time.Sleep(renderSettle)
+				}
+				sendMessage.Call(hwnd, 0x0127, 0x00010002, 0) // WM_CHANGEUISTATE, UIS_CLEAR, UISF_HIDEFOCUS
+				time.Sleep(renderSettle)
 			}
 			if expand {
 				label, _ := syscall.UTF16PtrFromString("Show details")

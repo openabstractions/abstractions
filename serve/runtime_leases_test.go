@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,9 +21,7 @@ import (
 )
 
 // Installation writes the rules leases need: holding the card and the wake.
-// Asking a lease back needs no installed rule: the yield switch is on by
-// default and the person's deny on one app's program is the off switch
-// (RES-L3). No stock engine and no host: name gets a yield rule.
+// Asking a lease back needs no rule (RES-L3); nothing gets a yield rule.
 func TestInstallationWritesTheLeaseRules(t *testing.T) {
 	rules := resourceRules()
 	want := map[string]string{
@@ -39,87 +39,141 @@ func TestInstallationWritesTheLeaseRules(t *testing.T) {
 	}
 }
 
-// The person's off switch for one app's memory is enforced by the runtime's
-// own lease book: the book the runtime composes (leaseBookOptions) decides
-// abstraction.resource/yield through the runtime's rights for its own program
-// on the holder's program. A deny on X keeps X's lease and the book asks Y
-// instead; with no rule the book asks X, the first planned lease, as before.
-func TestTheYieldSwitchKeepsADeniedAppsMemory(t *testing.T) {
+// The newest request gets the memory: the runtime's own lease book
+// (leaseBookOptions over the runtime's rights) asks the least recently used
+// idle lease back, and a person's stored deny of abstraction.resource/yield
+// on that app is read, logged once and never applied. Apps A and C hold
+// equal models with no request running; C loaded first, then A, then C
+// answered a request. B's load fits only if one of them leaves: A is asked
+// and yields, C stays, and A's next request loads its model again. The
+// rights store is byte for byte the same afterwards.
+func TestTheNewestRequestTakesTheLeastRecentlyUsedIdleModel(t *testing.T) {
 	const gib = int64(1) << 30
-	x := resourceservice.Subject{Program: filepath.Join(t.TempDir(), "comfyui.exe"), Account: "S-1-5-21-7-1001"}
-	y := resourceservice.Subject{Program: filepath.Join(t.TempDir(), "modelhostd.exe"), Account: "S-1-5-21-7-1001"}
-	asker := resourceservice.Subject{Program: filepath.Join(t.TempDir(), "krita.exe"), Account: "S-1-5-21-7-1001"}
-	for _, deny := range []bool{true, false} {
-		state := t.TempDir()
-		rights := testRights(t, state)
-		if err := rights.policy.RegisterAction(resourceservice.ActionYield); err != nil {
-			t.Fatal(err)
+	dir := t.TempDir()
+	app := func(name string) resourceservice.Subject {
+		return resourceservice.Subject{Program: filepath.Join(dir, name+".exe"), Account: "S-1-5-21-7-1001"}
+	}
+	a, b, c := app("appa"), app("appb"), app("appc")
+	state := t.TempDir()
+	rights := testRights(t, state)
+	if err := rights.policy.RegisterAction(resourceservice.ActionYield); err != nil {
+		t.Fatal(err)
+	}
+	if err := rights.policy.Set(rights.self(), resourceservice.ActionYield, a.Program, false); err != nil {
+		t.Fatal(err)
+	}
+	rightsBefore := filesUnder(t, state, "resources")
+	in := instrument.NewFixed()
+	var mu sync.Mutex
+	samples := map[string]instrument.Sample{}
+	measure := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		var rows []instrument.Sample
+		for _, sample := range samples {
+			rows = append(rows, sample)
 		}
-		if deny {
-			if err := rights.policy.Set(rights.self(), resourceservice.ActionYield, x.Program, false); err != nil {
-				t.Fatal(err)
-			}
+		in.Set(instrument.Card0, instrument.FixedResource{Capacity: 48 * gib, Samples: rows})
+	}
+	measure()
+	composed := &runtimeResources{table: resourceservice.NewTable(in, nil, time.Nanosecond), path: filepath.Join(state, "resources")}
+	if err := os.MkdirAll(composed.path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	options := leaseBookOptions(composed, nil, rights, job.Platform)
+	// Holding is not under test; asking back is the production path.
+	options.Hold = func(context.Context, *identity.Peer, string, string) error { return nil }
+	options.Standing = func(context.Context, resourceservice.Subject, string, string) error { return nil }
+	options.KeepSystemAwake = nil
+	book, err := resourceservice.OpenBook(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var asked sync.Map
+	load := func(holder resourceservice.Subject, wait int64) rwire.AcquireResult {
+		out := book.Acquire(ctx, holder, &identity.Peer{}, instrument.Card0, 20*gib, wait)
+		if out.Lease == nil {
+			return out
 		}
-		in := instrument.NewFixed()
-		samples := map[string]instrument.Sample{
-			x.Program: {PID: 11, Program: x.Program, Account: x.Account, Amount: 20 * gib},
-			y.Program: {PID: 12, Program: y.Program, Account: y.Account, Amount: 20 * gib},
-		}
-		var mu sync.Mutex
-		measure := func() {
-			mu.Lock()
-			defer mu.Unlock()
-			var rows []instrument.Sample
-			for _, sample := range samples {
-				rows = append(rows, sample)
-			}
-			in.Set(instrument.Card0, instrument.FixedResource{Capacity: 48 * gib, Samples: rows})
-		}
-		in.Set(instrument.Card0, instrument.FixedResource{Capacity: 48 * gib})
-		composed := &runtimeResources{table: resourceservice.NewTable(in, nil, time.Nanosecond), path: filepath.Join(state, "resources")}
-		options := leaseBookOptions(composed, nil, rights, job.Platform)
-		// Holding is not under test; the yield switch is the production one.
-		options.Hold = func(context.Context, *identity.Peer, string, string) error { return nil }
-		options.KeepSystemAwake = nil
-		book, err := resourceservice.OpenBook(options)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, holder := range []resourceservice.Subject{x, y} {
-			if out := book.Acquire(context.Background(), holder, &identity.Peer{}, instrument.Card0, 20*gib, 0); out.Lease == nil {
-				t.Fatalf("%s: lease read %s", holder.Program, out.Outcome)
-			}
-			time.Sleep(time.Millisecond) // x's lease is the older one
-		}
+		mu.Lock()
+		samples[holder.Program] = instrument.Sample{PID: len(samples) + 11, Program: holder.Program, Account: holder.Account, Amount: 20 * gib}
+		mu.Unlock()
 		measure()
-		ctx, cancel := context.WithCancel(context.Background())
-		var asked sync.Map
-		for _, holder := range []resourceservice.Subject{x, y} {
-			go func(holder resourceservice.Subject) {
-				page, err := book.Observe(ctx, holder, "", 30000)
-				if err != nil || len(page.Requests) == 0 {
+		lease := out.Lease.ID
+		go func() {
+			var page rwire.YieldPage
+			for cursor := ""; len(page.Requests) == 0; cursor = page.Next {
+				var err error
+				if page, err = book.Observe(ctx, holder, cursor, resourceservice.MaxObserveWait.Milliseconds()); err != nil {
 					return
 				}
-				asked.Store(holder.Program, true)
-				mu.Lock()
-				delete(samples, holder.Program)
-				mu.Unlock()
-				measure()
-				book.Answer(holder, page.Requests[0].ID, rwire.YieldAnswerYielded, "")
-			}(holder)
-		}
-		out := book.Acquire(context.Background(), asker, &identity.Peer{}, instrument.Card0, 20*gib, 20000)
-		cancel()
-		_, askedX := asked.Load(x.Program)
-		_, askedY := asked.Load(y.Program)
-		if out.Lease == nil || askedX == deny || askedY != deny {
-			t.Fatalf("deny=%v: %s, asked x=%v y=%v, records %+v", deny, out.Outcome, askedX, askedY, out.Asked)
-		}
-		if deny && (len(out.Asked) != 2 || out.Asked[0].Holder != x.Program ||
-			out.Asked[0].Answer != "refused: the person keeps Comfyui's memory" || out.Asked[1].Answer != resourceservice.AnswerYielded) {
-			t.Fatalf("a kept holder reads %+v", out.Asked)
-		}
+			}
+			asked.Store(holder.Program, true)
+			mu.Lock()
+			delete(samples, holder.Program)
+			mu.Unlock()
+			measure()
+			book.Answer(holder, page.Requests[0].ID, rwire.YieldAnswerYielded, "")
+			book.Release(holder, lease)
+		}()
+		return out
 	}
+	var cID string
+	for _, holder := range []resourceservice.Subject{c, a} {
+		out := load(holder, 0)
+		if out.Lease == nil {
+			t.Fatalf("%s: %s", holder.Program, out.Outcome)
+		}
+		if holder == c {
+			cID = out.Lease.ID
+		}
+		time.Sleep(time.Millisecond) // the leases' since differ
+	}
+	if change := book.RenewUsed(t.Context(), c, cID); !change.Applied {
+		t.Fatal("C's request did not mark its lease used")
+	}
+	out := load(b, resourceservice.MaxAcquireWait.Milliseconds())
+	_, askedA := asked.Load(a.Program)
+	_, askedC := asked.Load(c.Program)
+	if out.Lease == nil || !askedA || askedC || len(out.Asked) != 1 || out.Asked[0].Holder != a.Program || out.Asked[0].Answer != resourceservice.AnswerYielded {
+		t.Fatalf("B's load: %s, asked A=%v C=%v, records %+v", out.Outcome, askedA, askedC, out.Asked)
+	}
+	if again := load(a, resourceservice.MaxAcquireWait.Milliseconds()); again.Lease == nil {
+		t.Fatalf("A's next request: %s, records %+v", again.Outcome, again.Asked)
+	}
+	if after := filesUnder(t, state, "resources"); !maps.Equal(rightsBefore, after) {
+		t.Fatal("the rights store changed")
+	}
+	raw, err := os.ReadFile(filepath.Join(composed.path, retiredKeepFile))
+	if err != nil || string(raw) != `[`+strconv.Quote(a.Program)+`]` {
+		t.Fatalf("the retired keep rule record reads %s, %v", raw, err)
+	}
+}
+
+// filesUnder is every file below root but the folder skip, by its contents.
+func filesUnder(t *testing.T, root, skip string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == skip {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		out[path] = string(raw)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // Without a state directory there is no lease book: a lease that does not

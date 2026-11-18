@@ -18,7 +18,7 @@ import (
 // this call answers unavailable, which grants nothing and decides nothing: a
 // fresh call may read it. An established fact the runtime does not accept
 // answers forbidden. F53: one forbidden answer from a failed session lookup
-// parked a Codex helper for 5.4 hours.
+// parked a chat's helper for 5.4 hours.
 
 // Caller facts the runtime may fail to read for one call. They name the log
 // line, never a path or a value.
@@ -64,7 +64,7 @@ const (
 	callerNoAccount      = "caller:no_account"
 	callerNoBinding      = "caller:no_binding"
 	callerSandboxed      = "caller:sandboxed"
-	// appNotTurnedOn: the caller's app is on this computer and not turned on
+	// appNotTurnedOn: the caller's app is on this PC and not turned on
 	// in this account.
 	appNotTurnedOn = "app:not_turned_on"
 )

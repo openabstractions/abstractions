@@ -1,0 +1,61 @@
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
+class DispatchError(ValueError)
+  __init__(code)
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
+enum Outcome
+  PAGE = 'page'
+  GAP = 'gap'
+  INVALID = 'invalid'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+class Refusal(ValueError)
+  __init__(word, offset)
+class ResponderWait
+  list_waiting(cursor: str, limit: int) -> WaitingPage
+  observe(cursor: str, wait_ms: int) -> WaitingChange
+class ResponderWaitClient(ResponderWait)
+  __init__(transport)
+  list_waiting(cursor: str, limit: int) -> WaitingPage
+  list_waiting_pages(limit: int)
+  list_waiting_items(limit: int)
+  list_waiting_all(limit: int) -> list[str]
+  observe(cursor: str, wait_ms: int) -> WaitingChange
+  observe_pages(cursor: str, wait_ms: int)
+class ResponderWaitDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+class ServiceError(Exception)
+  __init__(code, message)
+enum ServiceErrorCode
+  HANDLER_ERROR = 'handler_error'
+  INVALID_RESULT = 'invalid_result'
+  UNKNOWN_VERSION = 'unknown_version'
+  UNKNOWN_SERVICE = 'unknown_service'
+  UNKNOWN_METHOD = 'unknown_method'
+  WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
+dataclass WaitingChange
+  outcome: Outcome | None
+  next: str
+dataclass WaitingPage
+  outcome: Outcome | None
+  ids: list[str]
+  next: str
+  complete: bool
+def call_context()
+def decode(data)
+def encode(v)
+def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
+def to_json(value)

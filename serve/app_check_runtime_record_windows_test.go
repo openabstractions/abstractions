@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"net"
 	"os"
 	"path/filepath"
@@ -193,10 +194,7 @@ func TestTheRuntimeRecordsAServedUndeclaredCommandOnceAndAppCheckListsIt(t *test
 	if len(records) != 1 || records[0].Level != logwire.LevelWarn || records[0].Attrs["command"] != "note.secret" || records[0].Attrs["application"] != "fixture" {
 		t.Fatalf("one WARN record names the command and the application: %+v", records)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	t.Logf("runtime record: %s %s %v", records[0].Time, records[0].Msg, records[0].Attrs)
 
 	manifest := filepath.Join(t.TempDir(), "application-manifest.json")
@@ -205,7 +203,7 @@ func TestTheRuntimeRecordsAServedUndeclaredCommandOnceAndAppCheckListsIt(t *test
 	}
 	var out, diagnostics strings.Builder
 	err = appCommand([]string{"check", manifest, "--endpoint", f.options.endpoint, "--runtime-program", program, "--timeout", "30s"}, &out, &diagnostics)
-	assertExit(t, err, exitRefusedCall, "app check of a mismatched application")
+	assertExit(t, err, oasetup.ExitRefusedCall, "app check of a mismatched application")
 	want := "not served: note.write (edit)\nnot declared: note.secret (record at " + records[0].Time + ")\n"
 	if out.String() != want {
 		t.Fatalf("app check report:\n%s\nwant:\n%s\ndiagnostics: %s", out.String(), want, diagnostics.String())
@@ -224,7 +222,7 @@ func TestTheRuntimeRecordsAServedUndeclaredCommandOnceAndAppCheckListsIt(t *test
 	// report carries the rest.
 	out.Reset()
 	err = appCommand([]string{"check", manifest, "--endpoint", f.options.endpoint, "--timeout", "30s"}, &out, &diagnostics)
-	assertExit(t, err, exitRefusedCall, "app check without the runtime's program")
+	assertExit(t, err, oasetup.ExitRefusedCall, "app check without the runtime's program")
 	if !strings.HasPrefix(out.String(), "not served: note.write (edit)\nrecords: not read: ") || strings.Contains(out.String(), "not declared") {
 		t.Fatalf("app check without the records:\n%s", out.String())
 	}

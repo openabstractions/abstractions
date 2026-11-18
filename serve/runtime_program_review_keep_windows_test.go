@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"sync"
@@ -39,10 +40,7 @@ func TestGroupedProgramKeepWritesOnlyAfterConfigPreflight(t *testing.T) {
 			if lateReceipt {
 				registration1459Publish(t, run.d, "role-read-witness", run.f.comfy.Program, "Fixture role", "operator", "")
 			}
-			self, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			self := testProgram(t)
 			temp, err := os.CreateTemp(filepath.Dir(self), "grouped-kept-image-*.exe")
 			if err != nil {
 				t.Fatal(err)
@@ -61,7 +59,7 @@ func TestGroupedProgramKeepWritesOnlyAfterConfigPreflight(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			digest, digestErr := registryHeldImageSHA256(run.ctx, held)
+			digest, digestErr := oasetup.RegistryHeldImageSHA256(run.ctx, held)
 			prior := applicationV3Source{Program: key, FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof, ImageSHA256: digest}
 			if err := errors.Join(digestErr, held.Close()); err != nil {
 				t.Fatal(err)

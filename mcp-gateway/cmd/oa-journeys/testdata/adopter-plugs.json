@@ -1,0 +1,10 @@
+{
+  "oa-claude-integration": {
+    "image": "oa-claude-integration.test.exe",
+    "env": {"OA_TEST_CLAUDE_CONTRACT": "program", "OA_TEST_CLAUDE_HOLD": "dir"}
+  },
+  "oa-codex-integration": {
+    "image": "oa-codex-integration.test.exe",
+    "env": {"OA_TEST_CODEX_CONTRACT": "dir"}
+  }
+}

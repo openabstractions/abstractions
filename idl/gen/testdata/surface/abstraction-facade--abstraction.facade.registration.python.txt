@@ -13,8 +13,11 @@ dataclass AgentHost
   package_family: str
   bundle_id: str
   programs: list[str]
+  other_names: list[str]
 dataclass AgentWake
   limits_host_tools: bool
+  states_turn_start: bool
+  stops_turn: bool
 dataclass ApplicationFacet
   name: str
   manifest: Manifest
@@ -26,6 +29,7 @@ dataclass ApplicationReading
 dataclass BoxDeclaration
   widenings: list[BoxWidening]
   host: AgentHost | None
+  host_download: ProgramDownload | None
 dataclass BoxWidening
   kind: str
   reason: str
@@ -100,6 +104,10 @@ enum IdentityEvidence
   NONE = 'none'
   PROGRAM = 'program'
   REMOTE = 'remote'
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 dataclass Manifest
   version: str
   name: str
@@ -133,6 +141,9 @@ dataclass ModelOffer
   sizes: list[str]
   resources: OfferResources | None
   options: list[OfferOption]
+  max_context: int | None
+  base_model: str
+  timings: list[OfferTiming]
 dataclass ModelOffers
   offers: list[ModelOffer]
 dataclass ModelRecipe
@@ -157,6 +168,12 @@ dataclass OfferOption
 dataclass OfferResources
   base: int | None
   peak: int | None
+  kv_bytes_per_token: int | None
+  conversation_slots: int | None
+dataclass OfferTiming
+  size: str
+  frames: int
+  seconds: int
 dataclass OffersPage
   outcome: Outcome | None
   providers: list[ProviderOffers]
@@ -233,6 +250,11 @@ enum ProducerCheckState
   STALE = 'stale'
   REFUSED = 'refused'
   UNVERIFIED = 'unverified'
+dataclass ProgramDownload
+  url: str
+  sha256: str
+  size: int
+  member: str
 dataclass ProviderFacet
   name: str
   arguments: list[str]
@@ -305,6 +327,9 @@ class RegistryV3Client(RegistryV3)
   observe(cursor: str, wait_ms: int) -> Page
   declare_offers(provider: str, offers: list[ModelOffer]) -> Change
   list_offers(cursor: str) -> OffersPage
+  list_offers_pages()
+  list_offers_items()
+  list_offers_all() -> list[ProviderOffers]
 class RegistryV3Dispatcher
   __init__(handler)
   service_contract()
@@ -423,6 +448,7 @@ def decode_network_requirement(data)
 def decode_offer_file(data)
 def decode_offer_option(data)
 def decode_offer_resources(data)
+def decode_offer_timing(data)
 def decode_offers_page(data)
 def decode_page(data)
 def decode_panel_declaration(data)
@@ -431,6 +457,7 @@ def decode_panel_manifest(data)
 def decode_panel_pane(data)
 def decode_panel_section(data)
 def decode_producer_check(data)
+def decode_program_download(data)
 def decode_provider_facet(data)
 def decode_provider_offers(data)
 def decode_publisher(data)
@@ -472,6 +499,7 @@ def encode_network_requirement(v)
 def encode_offer_file(v)
 def encode_offer_option(v)
 def encode_offer_resources(v)
+def encode_offer_timing(v)
 def encode_offers_page(v)
 def encode_page(v)
 def encode_panel_declaration(v)
@@ -480,6 +508,7 @@ def encode_panel_manifest(v)
 def encode_panel_pane(v)
 def encode_panel_section(v)
 def encode_producer_check(v)
+def encode_program_download(v)
 def encode_provider_facet(v)
 def encode_provider_offers(v)
 def encode_publisher(v)

@@ -45,7 +45,7 @@ func (b *nativeAsksBridge) postNotification(n shownNotification) error {
 	defer cancel()
 	deadline, _ = ctx.Deadline()
 	deadlineMS := deadline.UnixMilli()
-	current := func() bool { return ctx.Err() == nil && time.Now().UnixMilli() < deadlineMS }
+	current := func() bool { return ctx.Err() == nil && time.Now().Before(deadline) }
 	if !current() {
 		return errNotificationSurfaceUnavailable
 	}

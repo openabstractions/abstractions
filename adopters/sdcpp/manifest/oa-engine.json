@@ -1,0 +1,323 @@
+{
+  "name": "stable-diffusion.cpp-oa-ipc-vulkan",
+  "version": "master-843-462d675-oa.2",
+  "publisher": "OpenAbstractions",
+  "serves": [
+    "abstraction.inference/image@1",
+    "abstraction.inference/video@1"
+  ],
+  "binding": {
+    "kind": "oa-ipc",
+    "kit": "sdcpp"
+  },
+  "builds": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "vulkan",
+      "program": "sd-oa-engine.exe",
+      "files": [
+        {
+          "path": "ggml-base.dll",
+          "size": 668672,
+          "sha256": "3dece4e96c2e13aba3fe6779f1b2e5080f038395b983ab418c1197d726594a19"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "size": 833024,
+          "sha256": "f89389d606393d02a7da30816b1c5d54b9c5ed48f69072204b5c98f1f8c30c72"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "size": 877568,
+          "sha256": "27d27b226a92238dcd81638b3da749f57edc70f24583d3bef5e7fdc27541b03b"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "size": 875008,
+          "sha256": "8cfc34a974091d941b133f99ed8b10f982c922083fe6d7f895472d84a258b679"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "size": 834048,
+          "sha256": "90a516a4b1a46a4b9f3b132ca78cf877b2f399cbddf41b418416cd44d3055df0"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "size": 875008,
+          "sha256": "9c42c6c46ca1a42c88b0c959772c4c4bfbb0c6334553b0b18c4c184a135945c2"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "size": 826368,
+          "sha256": "9e34a959b0f190303d2281515b5ac2be36286d9f49453dd75ed11353d2100eaa"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "size": 877568,
+          "sha256": "b9f33980974927bcc5f6bb1001d4c01d37b0ae407b265dba9c61b9689eed5f11"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "size": 813056,
+          "sha256": "567a779a026303292c05ee23221cc31aedb43d0491bf2341075fbedda2d3245a"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "size": 817664,
+          "sha256": "85de7dc2ffa4797c3fbb119c75dacc2c1bd42138d934f71bdb0f23ae5bb70b91"
+        },
+        {
+          "path": "ggml-vulkan.dll",
+          "size": 52116992,
+          "sha256": "9eb5e22b68960e34d4d3721c91b1e04b354b62428875b4fd18d5db90a06d7bab"
+        },
+        {
+          "path": "ggml.dll",
+          "size": 65536,
+          "sha256": "63571d66d75a5a12ab426fac37fe3df98bd46f1bc30dcbdc5862be77c47a8b16"
+        },
+        {
+          "path": "ggml.txt",
+          "size": 1078,
+          "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+        },
+        {
+          "path": "sd-oa-engine.exe",
+          "size": 677888,
+          "sha256": "46264c3ad42a0fb2ccf0858831743e72d82998f9b43e47dc9dc46fb839f48578"
+        },
+        {
+          "path": "stable-diffusion.cpp.txt",
+          "size": 1062,
+          "sha256": "b53fa08f515cb5a6fff7b9fd8fcd0961a4b80df29d74372d25e1f9171aa042ee"
+        },
+        {
+          "path": "stable-diffusion.dll",
+          "size": 52680704,
+          "sha256": "f0f19c4b011d7ffcc9881375f78e9590c9fb9287327bcdcb88bc3a27bcf08e0a"
+        }
+      ],
+      "archive": {
+        "name": "sd-master-462d675-oa.2-win-vulkan-x64.zip",
+        "size": 114841568,
+        "sha256": "b64be6cef3f0783dbe18a51159e70403016fbbf7473b14a7332c5481fab40f10",
+        "source_commit": "462d675018dee398881ab50a86df58aaaa5aab40"
+      },
+      "excluded": [
+        "sd-server.exe"
+      ],
+      "review": "research/security-reviews/stable-diffusion.cpp-master-843-462d675-oa.2.md"
+    }
+  ],
+  "arguments": [
+    {
+      "words": [
+        "--oa-endpoint",
+        "{endpoint}"
+      ]
+    },
+    {
+      "words": [
+        "--diffusion-model",
+        "{part:diffusion_model}"
+      ]
+    },
+    {
+      "words": [
+        "--text-encoder",
+        "{part:text_encoder}"
+      ]
+    },
+    {
+      "words": [
+        "--vae",
+        "{part:vae}"
+      ]
+    },
+    {
+      "words": [
+        "--audio-vae",
+        "{part:audio_vae}"
+      ]
+    },
+    {
+      "words": [
+        "--upscaler",
+        "{part:upscaler}"
+      ]
+    },
+    {
+      "words": [
+        "--steps",
+        "{option:steps}"
+      ]
+    },
+    {
+      "words": [
+        "--cfg-scale",
+        "{option:cfg-scale}"
+      ]
+    },
+    {
+      "words": [
+        "--guidance",
+        "{option:guidance}"
+      ]
+    },
+    {
+      "words": [
+        "--flow-shift",
+        "{option:flow-shift}"
+      ]
+    },
+    {
+      "words": [
+        "--sampling-method",
+        "{option:sampling-method}"
+      ]
+    },
+    {
+      "words": [
+        "--scheduler",
+        "{option:scheduler}"
+      ]
+    },
+    {
+      "words": [
+        "--image-size",
+        "{option:image-size}"
+      ]
+    },
+    {
+      "words": [
+        "--video-size",
+        "{option:video-size}"
+      ]
+    },
+    {
+      "words": [
+        "--fps",
+        "{option:fps}"
+      ]
+    },
+    {
+      "words": [
+        "--frame-step",
+        "{option:frame-step}"
+      ]
+    },
+    {
+      "words": [
+        "--max-frames",
+        "{option:max-frames}"
+      ]
+    },
+    {
+      "words": [
+        "--max-vram",
+        "{option:max-vram}"
+      ]
+    },
+    {
+      "words": [
+        "--threads",
+        "{option:threads}"
+      ]
+    },
+    {
+      "words": [
+        "--diffusion-fa{option:diffusion-fa}"
+      ]
+    },
+    {
+      "words": [
+        "--vae-tiling{option:vae-tiling}"
+      ]
+    },
+    {
+      "words": [
+        "--temporal-tiling{option:temporal-tiling}"
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "role": "diffusion_model",
+      "formats": [
+        "gguf",
+        "safetensors"
+      ],
+      "required": true,
+      "loans": [
+        "mapping",
+        "path"
+      ]
+    },
+    {
+      "role": "text_encoder",
+      "formats": [
+        "gguf",
+        "safetensors"
+      ],
+      "required": true,
+      "loans": [
+        "mapping",
+        "path"
+      ]
+    },
+    {
+      "role": "vae",
+      "formats": [
+        "safetensors"
+      ],
+      "required": true,
+      "loans": [
+        "mapping",
+        "path"
+      ]
+    },
+    {
+      "role": "audio_vae",
+      "formats": [
+        "safetensors"
+      ],
+      "required": false,
+      "loans": [
+        "mapping",
+        "path"
+      ]
+    },
+    {
+      "role": "upscaler",
+      "formats": [
+        "safetensors"
+      ],
+      "required": false,
+      "loans": [
+        "mapping",
+        "path"
+      ]
+    }
+  ],
+  "resources": {
+    "device": "gpu",
+    "costs": {
+      "weight_byte": 1
+    }
+  },
+  "title": "OpenAbstractions for stable-diffusion.cpp",
+  "package_files": {
+    "declaration.json": "6963ed82d64bed5c67c85d8b1ec6e436dd4250a2784ea0103206b2077928b1c4",
+    "models.json": "7dd1983f4dba8aab77ad2e77dd900920c73f28cada12af371e91d21b1e3a8747"
+  },
+  "uses": [
+    "abstraction.config/observer@2",
+    "abstraction.config/reader@2",
+    "abstraction.logging/crash@1",
+    "abstraction.logging/sink@1",
+    "abstraction.resource/leases@1",
+    "abstraction.storage/content-reader@1",
+    "abstraction.storage/lend@2"
+  ]
+}

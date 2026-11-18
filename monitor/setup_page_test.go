@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -162,8 +161,8 @@ func TestGetStartedPageIsRoutedAndOffersFixedGoals(t *testing.T) {
 		t.Fatalf("GET /setup: %d %s", got.Code, got.Body.String())
 	}
 	for _, text := range []string{
-		"Set up engines", "Install the engines that run AI models on this computer.", "<h2>Apps</h2>", "<h2>Models</h2>", "Chat and coding", "Pictures", "Engines",
-		"Coding assistant", "Chosen for this computer: llama.cpp for chat.",
+		"Install the engines that run AI models on this PC.", "<h2>Apps</h2>", "<h2>Models</h2>", "Chat and coding", "Pictures", "Engines",
+		"Chosen for this PC: llama.cpp for chat.",
 		"Checking what is installed…", `class="oa-primary"`, "Tick to install. Clear a tick to remove.",
 	} {
 		if !strings.Contains(got.Body.String(), text) {
@@ -217,7 +216,7 @@ func TestGetStartedStatesUseTheSharedComponents(t *testing.T) {
 	if strings.Count(setupPage, "<button") != 1 || strings.Count(setupPage, "oa-primary") != 1 {
 		t.Error("the page markup holds more than the one button")
 	}
-	for _, gone := range []string{"<select", "setup-engine-pick", "Picture engine", "setup-device", "This device", "setup-maintenance", "App setup", "Review app setup",
+	for _, gone := range []string{"<select", "setup-engine-pick", "Picture engine", "setup-device", "This PC", "setup-maintenance", "App setup", "Review app setup",
 		"OpenAbstractions installer\u003c", "setup-coding-consent", "setup-model-approve", "Show details", "Open the picture workspace", "Local picture support",
 		"earlier catalog", "from an earlier build", "Coming in a later preview", "Licences: "} {
 		if strings.Contains(setupPage, gone) {
@@ -227,11 +226,8 @@ func TestGetStartedStatesUseTheSharedComponents(t *testing.T) {
 }
 
 func TestSetupDiscoveryFromApps(t *testing.T) {
-	if !strings.Contains(servicePage, `id="apps-setup"`) || !strings.Contains(servicePage, "Install apps") {
-		t.Fatal("Apps must offer Install apps before registration")
-	}
-	if strings.Index(servicePage, `id="apps-setup"`) > strings.Index(servicePage, `id="apps"`) {
-		t.Fatal("Setup must be visible before the apps list")
+	if !strings.Contains(servicePage, "No apps use OpenAbstractions yet") || !strings.Contains(servicePage, `href="/catalog"`) {
+		t.Fatal("an empty Apps page must open Catalog")
 	}
 	if !strings.Contains(setupPage, `<section id="setup-choices" class="oa-group" hidden><h2>Apps</h2>`) {
 		t.Fatal("Setup must lead with the apps Apps links to")
@@ -408,25 +404,6 @@ func TestSetupComponentActionPhasesAreConstrained(t *testing.T) {
 			}
 		})
 	}
-
-	if setupActionTimeout(setup.Checked, false) != 90*time.Minute || setupActionTimeout(setup.Installed, false) != 90*time.Minute {
-		t.Fatal("activation and the installed-state recheck use the long deadline")
-	}
-}
-
-func TestSetupActionDeadlinesMatchLongStages(t *testing.T) {
-	if got := setupActionTimeout(setup.Requested, false); got != 30*time.Minute {
-		t.Fatalf("completed download staging deadline = %s, want 30m", got)
-	}
-	if got := setupActionTimeout(setup.Verified, false); got != 90*time.Minute {
-		t.Fatalf("archive installation deadline = %s, want 90m", got)
-	}
-	if got := setupActionTimeout(setup.Installing, true); got != 90*time.Minute {
-		t.Fatalf("interrupted installation recovery deadline = %s, want 90m", got)
-	}
-	if got := setupActionTimeout(setup.Pending, false); got != 2*time.Minute {
-		t.Fatalf("short submit deadline = %s, want 2m", got)
-	}
 }
 
 func TestSetupFeatureMaintenanceNeedsAnApprovedPlanAndExplicitConfirmation(t *testing.T) {
@@ -459,7 +436,7 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 		handler.ServeHTTP(got, req)
 		return got
 	}
-	preview := post("/setup/plan", `{"selected":["lemonade","opencode"]}`)
+	preview := post("/setup/plan", `{"selected":["lemonade"]}`)
 	if preview.Code != 200 {
 		t.Fatalf("plan preview: %d %s", preview.Code, preview.Body.String())
 	}
@@ -471,7 +448,7 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	// The apps are pending until the embedded pins document lists them, and
 	// on every platform it does not pin (setup_adopter_assets_test.go covers
 	// the pinned review).
-	embedded, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine, setup.OpenCode})
+	embedded, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,16 +462,9 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	if picturePreview.Code != 200 || json.Unmarshal(picturePreview.Body.Bytes(), &pictureReview) != nil || pictureReview.PictureModel == nil || pictureReview.PictureModel.ID != model.ID || pictureReview.PictureModel.DownloadBytes != model.DownloadBytes || pictureReview.PictureModel.PeakBytes != model.PeakBytes || !slices.Equal(pictureReview.PictureModel.Licenses, model.Licenses) {
 		t.Fatalf("explicit picture preview did not expose the canonical separate model requirement: %+v", pictureReview.PictureModel)
 	}
-	assistantPreview := post("/setup/plan", `{"selected":["opencode"]}`)
-	var assistantReview setupPlanReview
-	if assistantPreview.Code != 200 || json.Unmarshal(assistantPreview.Body.Bytes(), &assistantReview) != nil || assistantReview.PictureModel != nil {
-		t.Fatalf("assistant-only review should not include picture-model requirements: %d %+v", assistantPreview.Code, assistantReview.PictureModel)
-	}
-	// The Get started OpenCode row plans the official-installer seam, which
-	// stays pending until Setup runs that route; OA ships no OpenCode build.
-	if len(assistantReview.Components) != 1 || assistantReview.Components[0].ID != setup.OpenCodeOfficialComponent ||
-		assistantReview.Components[0].Artifact != nil || assistantReview.Preparable {
-		t.Fatalf("the OpenCode row does not plan the pending official-installer component: %+v", assistantReview.Components)
+	// Apps install from the Catalog list; Setup plans no app.
+	if got := post("/setup/plan", `{"selected":["opencode"]}`); got.Code == 200 {
+		t.Fatalf("an app's Setup plan was reviewed: %s", got.Body.String())
 	}
 	if _, err := os.Stat(journal.Path); !os.IsNotExist(err) {
 		t.Fatalf("reviewing a plan wrote the intent journal: stat error=%v", err)

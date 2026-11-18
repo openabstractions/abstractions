@@ -99,8 +99,8 @@ func TestMessageBindingLegacyRetiresAnsweredOccurrenceAndExactPermits(t *testing
 			}
 			beforeRights := messageRegistrationFile(t, r.path)
 			beforeMarker := messageRegistrationFile(t, r.marker)
-			pending := f.a.admit(f.answerer, nil, ActionApplicationMessage, "app:receiver")
-			answered := f.a.admit(f.cli, nil, ActionApplicationMessage, "app:receiver")
+			pending := f.a.admit(t.Context(), f.answerer, nil, ActionApplicationMessage, "app:receiver")
+			answered := f.a.admit(t.Context(), f.cli, nil, ActionApplicationMessage, "app:receiver")
 			if pending == "" || answered == "" {
 				t.Fatal("question admission", pending, answered)
 			}
@@ -129,6 +129,7 @@ func TestMessageBindingLegacyRetiresAnsweredOccurrenceAndExactPermits(t *testing
 					t.Fatal(err)
 				}
 				policy, err := rights.LoadDecisionPolicy(filepath.Join(filepath.Dir(f.panel.Program), "decisions.json"), snapshot.Catalog)
+				closePolicyAtCleanup(t, policy)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -193,8 +194,8 @@ func TestMessageBindingLegacyRemovesOnlyQuestionsWithoutMatchingPermits(t *testi
 	if err := r.policy.Set(f.answerer, ActionApplicationMessage, "app:unrelated", true); err != nil {
 		t.Fatal(err)
 	}
-	matching := f.a.admit(f.answerer, nil, ActionApplicationMessage, "app:receiver")
-	other := f.a.admit(f.cli, nil, ActionApplicationMessage, "app:unrelated")
+	matching := f.a.admit(t.Context(), f.answerer, nil, ActionApplicationMessage, "app:receiver")
+	other := f.a.admit(t.Context(), f.cli, nil, ActionApplicationMessage, "app:unrelated")
 	if matching == "" || other == "" || matching == other {
 		t.Fatal("separate question fixtures were not admitted")
 	}
@@ -314,7 +315,7 @@ func TestFirstUseAllowRetriesOneOldMessageFactBeforeSaving(t *testing.T) {
 	if err := r.configureMessagePermits(run.d); err != nil {
 		t.Fatal(err)
 	}
-	id := f.a.admit(f.answerer, nil, ActionApplicationMessage, "app:receiver")
+	id := f.a.admit(t.Context(), f.answerer, nil, ActionApplicationMessage, "app:receiver")
 	if id == "" {
 		t.Fatal("question unavailable")
 	}
@@ -376,7 +377,7 @@ func TestMessageBindingPersonAllowPreparesBeforeBookAndCannotReplayAfterRemoval(
 	if err := r.configureMessagePermits(run.d); err != nil {
 		t.Fatal(err)
 	}
-	id := f.a.admit(f.answerer, nil, ActionApplicationMessage, "app:receiver")
+	id := f.a.admit(t.Context(), f.answerer, nil, ActionApplicationMessage, "app:receiver")
 	if id == "" {
 		t.Fatal("question unavailable")
 	}

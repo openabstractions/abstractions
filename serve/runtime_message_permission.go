@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"slices"
 	"strings"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -149,13 +151,13 @@ func (a *runtimeAsks) messagePermissionGuard(ctx context.Context, effect rwire.P
 // registered name and the same image.
 func messageSameAppEligible(sender applicationAgentAdmission, target applications.AgentEnrollmentResult, receiver applicationAgentImage) bool {
 	return messageSameAppReceivers && target.Outcome == applications.OutcomePage && target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled &&
-		target.Enrollment.Application == sender.Enrollment.Application && receiver.Program != "" && receiver.Key == sender.Image.Key && samePrograms(sender.Image.Program, receiver.Program)
+		target.Enrollment.Application == sender.Enrollment.Application && receiver.Program != "" && receiver.Key == sender.Image.Key && oasetup.SamePrograms(sender.Image.Program, receiver.Program)
 }
 
 // messageReceiverEligible is a current enrolled receiver other than the sender.
 func messageReceiverEligible(sender applicationAgentAdmission, target applications.AgentEnrollmentResult, receiver applicationAgentImage) bool {
 	return target.Outcome == applications.OutcomePage && target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled &&
-		receiver.Program != "" && receiver.Key != sender.Image.Key && !samePrograms(sender.Image.Program, receiver.Program)
+		receiver.Program != "" && receiver.Key != sender.Image.Key && !oasetup.SamePrograms(sender.Image.Program, receiver.Program)
 }
 
 // otherMessageReceivers is every current enrolled agent other than the sender
@@ -306,9 +308,6 @@ func (a *runtimeAsks) prepareMessagePermission(ctx context.Context, peer *identi
 			decision = completed
 		}
 	}
-	if permissionDisposition(decision, pairs) == askswire.PermissionOutcomePending && unsavedReasks.held(unsavedTargetKey(p.Effect)) {
-		return refuse(askswire.PermissionOutcomeUnavailable)
-	}
 	prepared := asksservice.PreparedPermission{Permission: p, Outcome: permissionDisposition(decision, pairs), Revision: decision.Revision}
 	prepared.Recheck = func() error {
 		if err := guard(ctx); err != nil {
@@ -335,14 +334,11 @@ const (
 	retainedAllowFailed
 )
 
-// completeRetainedMessageAllow saves a person's recorded Allow whose rule
-// commit never landed (architect ruling A, 2026-11-08). For each pair this
-// request names, the person's latest decision on that exact sender→receiver
-// pair decides: only an Allow that is still the latest decision for every
-// pair it covers, and has no completion receipt, is written. A later Don't
-// allow wins, and Undo or Remove keep the receipt, so neither is re-granted.
-// The rule records that Allow's ID as its consent through the guarded path.
-// A proved-unsaved Allow can be released and the person asked afresh.
+// completeRetainedMessageAllow joins the runtime's completion of each
+// recorded operator Allow on a pair this request names (asks ASK-R17), within
+// the request's lifetime. It reports saved when one was saved, failed while
+// one still waits, and none when nothing was recorded or a later decision
+// replaced it; the request then asks afresh.
 func (a *runtimeAsks) completeRetainedMessageAllow(ctx context.Context, p asks.TypedPermission) (rwire.BatchDecision, retainedAllowState) {
 	wanted, ok := grants.AgentMessageReceivers(p.Effect)
 	if !ok {
@@ -350,84 +346,37 @@ func (a *runtimeAsks) completeRetainedMessageAllow(ctx context.Context, p asks.T
 	}
 	history, _, err := a.book.ApplicationHistory()
 	if err != nil {
-		return rwire.BatchDecision{}, retainedAllowNone
+		return rwire.BatchDecision{}, retainedAllowFailed
 	}
-	type decided struct {
-		record asks.Record
-		pairs  []string
-	}
-	var decisions []decided
-	latest := map[string]int{} // receiver -> index into decisions
+	state := retainedAllowNone
 	for _, r := range history {
-		if r.Key != asks.TypedPermissionKey || r.TypedPermission == nil || r.Pending() || r.AnsweredBy != asks.AnsweredByOperator || r.TypedPermission.Origin != "application" {
+		if !recordedOperatorAllow(r) || r.TypedPermission == nil || r.TypedPermission.Origin != "application" {
 			continue
 		}
 		subject := r.TypedPermission.Effect.Subject
-		if subject.Account != p.Effect.Subject.Account || !samePrograms(subject.Program, p.Effect.Subject.Program) {
+		if subject.Account != p.Effect.Subject.Account || !oasetup.SamePrograms(subject.Program, p.Effect.Subject.Program) {
 			continue
 		}
 		pairs, ok := grants.AgentMessageReceivers(r.TypedPermission.Effect)
-		if !ok {
+		if !ok || !slices.ContainsFunc(pairs, func(receiver string) bool { return slices.Contains(wanted, receiver) }) {
 			continue
 		}
-		decisions = append(decisions, decided{r, pairs})
-		i := len(decisions) - 1
-		for _, receiver := range pairs {
-			if j, seen := latest[receiver]; !seen || r.Answered.After(decisions[j].record.Answered) {
-				latest[receiver] = i
+		if applied, err := a.allowReceipt(ctx, r.ID); err == nil && applied {
+			continue
+		}
+		flight := a.completeAllow(r.ID, rwire.Subject{})
+		select {
+		case <-flight.done:
+		case <-ctx.Done():
+			return rwire.BatchDecision{}, retainedAllowFailed
+		}
+		switch flight.outcome {
+		case allowSaved:
+			if state == retainedAllowNone {
+				state = retainedAllowSaved
 			}
-		}
-	}
-	candidates := map[int]bool{}
-	for _, receiver := range wanted {
-		if i, seen := latest[receiver]; seen && decisions[i].record.Option == "allow" {
-			candidates[i] = true
-		}
-	}
-	state := retainedAllowNone
-	for i := range candidates {
-		c := decisions[i]
-		stillLatest := true
-		for _, receiver := range c.pairs {
-			if latest[receiver] != i {
-				stillLatest = false
-			}
-		}
-		if !stillLatest {
-			continue
-		}
-		if applied, err := a.rights.policy.AppliedFirstUseAllow(c.record.ID); err != nil || applied {
-			continue
-		}
-		// An Allow given to parties that have since changed, as after an OA
-		// connector update, is no decision about the current parties: the
-		// person is asked afresh instead of being told it cannot be saved.
-		if _, err := a.messagePermissionGuard(ctx, c.record.TypedPermission.Effect); messageConsentChanged(err) {
-			continue
-		}
-		revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
-		if err != nil {
+		case allowWaiting:
 			state = retainedAllowFailed
-			continue
-		}
-		edit, releaseCandidate, err := a.saveRecheckedMessagePermissionEffect(ctx, revision, c.record.ID)
-		if messageConsentChanged(err) {
-			continue
-		}
-		if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
-			if edit.Outcome == rwire.PolicyEditOutcomeApplied {
-				a.reportPermission(fmt.Errorf("recorded message Allow %s on recheck: outcome=%s: %v", c.record.ID, edit.Outcome, err))
-			} else {
-				a.reportPermission(fmt.Errorf("recorded message Allow %s not saved on recheck: outcome=%s: %v", c.record.ID, edit.Outcome, err))
-			}
-			// The released Allow no longer stands: this request asks afresh.
-			if !releaseCandidate || !allowNotSaved(edit.Outcome, err) || !a.releaseUnsavedAllow(c.record.ID, a.rights.self(), edit.Outcome.String(), err, func() error { return nil }) {
-				state = retainedAllowFailed
-			}
-			continue
-		}
-		if state == retainedAllowNone {
-			state = retainedAllowSaved
 		}
 	}
 	if state == retainedAllowNone {

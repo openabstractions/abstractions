@@ -16,13 +16,13 @@ import (
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	config "github.com/openabstractions/abstraction-config/go"
 	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
-	configclient "github.com/openabstractions/abstraction-config/go/client"
 	configservice "github.com/openabstractions/abstraction-config/go/service"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	"github.com/openabstractions/abstraction-provider-kit/go/configwatch"
 	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -157,7 +157,7 @@ func startKeptModelHostConfig(t *testing.T) keptModelHostConfig {
 // model host.
 func TestModelHostContextWatchAnswersWithinItsWait(t *testing.T) {
 	c := startKeptModelHostConfig(t)
-	client := configclient.NewWithTransport(listen.FrameClient{Endpoint: c.endpoint})
+	client := configwatch.New(listen.FrameClient{Endpoint: c.endpoint})
 	// Every wait below ends a twentieth before the test's own deadline.
 	ctx := t.Context()
 	if end, ok := t.Deadline(); ok {

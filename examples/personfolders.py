@@ -1,8 +1,8 @@
 """Keep a Python test module away from the person's own per-user folders.
 
-The Python twin of monitor/internal/personfolders (Go). A test module that
-can reach a per-user folder, directly, through a module it imports, or in a
-process it starts, imports the module fixtures:
+The Python twin of abstraction-identity/testisolation/personfolders (Go). A
+test module that can reach a per-user folder, directly, through a module it
+imports, or in a process it starts, imports the module fixtures:
 
     from personfolders import setUpModule, tearDownModule  # noqa: F401
 
@@ -15,9 +15,10 @@ GOCACHE and GOENV, RUSTUP_HOME and CARGO_HOME where they exist, so a test
 that builds keeps its caches. Git's global configuration (the person's
 identity among it) moves with HOME; a test that commits names its author.
 
-A folder outside scripts/ keeps an identical copy of this file;
-scripts/user_folders.py --check refuses a copy that differs and a test module
-that can reach a per-user folder without the fixtures. It is a library that
+An adapter imports it as abstraction.identity.testisolation.personfolders
+from abstraction-identity; another folder outside scripts/ keeps an identical
+copy of this file. scripts/user_folders.py --check refuses a copy that differs
+and a test module that can reach a per-user folder without the fixtures. It is a library that
 tests import, with no command line.
 """
 import os

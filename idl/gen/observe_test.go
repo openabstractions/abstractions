@@ -214,6 +214,13 @@ func configReply(outcome string) string {
 // continuation remains at the last successfully decoded page; no retry is hidden.
 func TestGeneratedConfigObserveIteratorsResumeAfterDisconnect(t *testing.T) {
 	d := observedConfig(t)
+	// The pager without observe_on gives every answer, gap included; the
+	// follower with it reads testdata/observe/scenarios.json (list_test.go).
+	for i := range d.Services {
+		for j := range d.Services[i].Methods {
+			d.Services[i].Methods[j].ObserveOn, d.Services[i].Methods[j].ObserveGap = nil, ""
+		}
+	}
 	// This fixture exercises the published observer alone. The whole current
 	// definition also carries imported @2 settings types emitted by its normal
 	// multi-schema generation owner.

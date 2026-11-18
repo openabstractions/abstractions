@@ -330,6 +330,12 @@ type OfferFile struct
 type OfferResources struct
   Base *int64
   Peak *int64
+  KvBytesPerToken *int64
+  ConversationSlots *int32
+type OfferTiming struct
+  Size string
+  Frames int32
+  Seconds int64
 type OfferOption struct
   Name string
   Values []string
@@ -346,6 +352,9 @@ type ModelOffer struct
   Sizes []string
   Resources *OfferResources
   Options []OfferOption
+  MaxContext *int64
+  BaseModel string
+  Timings []OfferTiming
 type ModelOffers struct
   Offers []ModelOffer
 type ScopedModel struct
@@ -452,14 +461,23 @@ type AgentHost struct
   PackageFamily string
   BundleID string
   Programs []string
+  OtherNames []string
 type BoxWidening struct
   Kind string
   Reason string
+type ProgramDownload struct
+  URL string
+  SHA256 string
+  Size int64
+  Member string
 type BoxDeclaration struct
   Widenings []BoxWidening
   Host *AgentHost
+  HostDownload *ProgramDownload
 type AgentWake struct
   LimitsHostTools bool
+  StatesTurnStart bool
+  StopsTurn bool
 type PanelManifest struct
   Name string
   Settings []SettingDeclaration
@@ -622,6 +640,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type EndpointV2 interface
   Describe() (Description, error)
 type EndpointV2Transport interface
@@ -667,6 +695,9 @@ func (RegistryV3Client) SetEnabled(expectedRevision string, facet FacetReference
 func (RegistryV3Client) Observe(cursor string, waitMs int64) (result Page, err error)
 func (RegistryV3Client) DeclareOffers(provider string, offers []ModelOffer) (result Change, err error)
 func (RegistryV3Client) ListOffers(cursor string) (result OffersPage, err error)
+func (RegistryV3Client) ListOffersPages() func(func(OffersPage, error) bool)
+func (RegistryV3Client) ListOffersItems() func(func(ProviderOffers, error) bool)
+func (RegistryV3Client) ListOffersAll() ([]ProviderOffers, error)
 func (RegistryV3Dispatcher) DescribeService() (contract string, ready bool, why string)
 func (RegistryV3Dispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (RegistryV3Dispatcher) ServiceContract() string
@@ -706,6 +737,10 @@ func DecodeOfferResourcesAt(in []byte, depth, limit int) (*OfferResources, int, 
 func EncodeOfferResourcesAt(v *OfferResources, depth int) []byte
 func EncodeOfferResources(v *OfferResources) []byte
 func DecodeOfferResources(in []byte) (*OfferResources, error)
+func DecodeOfferTimingAt(in []byte, depth, limit int) (*OfferTiming, int, error)
+func EncodeOfferTimingAt(v *OfferTiming, depth int) []byte
+func EncodeOfferTiming(v *OfferTiming) []byte
+func DecodeOfferTiming(in []byte) (*OfferTiming, error)
 func DecodeOfferOptionAt(in []byte, depth, limit int) (*OfferOption, int, error)
 func EncodeOfferOptionAt(v *OfferOption, depth int) []byte
 func EncodeOfferOption(v *OfferOption) []byte
@@ -802,6 +837,10 @@ func DecodeBoxWideningAt(in []byte, depth, limit int) (*BoxWidening, int, error)
 func EncodeBoxWideningAt(v *BoxWidening, depth int) []byte
 func EncodeBoxWidening(v *BoxWidening) []byte
 func DecodeBoxWidening(in []byte) (*BoxWidening, error)
+func DecodeProgramDownloadAt(in []byte, depth, limit int) (*ProgramDownload, int, error)
+func EncodeProgramDownloadAt(v *ProgramDownload, depth int) []byte
+func EncodeProgramDownload(v *ProgramDownload) []byte
+func DecodeProgramDownload(in []byte) (*ProgramDownload, error)
 func DecodeBoxDeclarationAt(in []byte, depth, limit int) (*BoxDeclaration, int, error)
 func EncodeBoxDeclarationAt(v *BoxDeclaration, depth int) []byte
 func EncodeBoxDeclaration(v *BoxDeclaration) []byte

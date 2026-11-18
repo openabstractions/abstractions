@@ -17,7 +17,7 @@ func TestToolsCallRefusesTheRelayBindingTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := newGatewayServer(backend, false)
+	server, err := newGatewayServer(t.Context(), backend, false)
 	if err != nil {
 		t.Fatal(err)
 	}

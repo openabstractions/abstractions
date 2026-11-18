@@ -1,6 +1,10 @@
+//go:build !panel
+
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,7 +52,7 @@ func TestPopupPlainWordingCapture(t *testing.T) {
 				t.Fatal(err)
 			}
 			record := askclient.RecordMetadata{ID: "q-" + c.key, Key: c.key, Asker: c.asker, Asked: "2026-11-24T15:25:00Z", Text: text, Options: q.OptionNames()}
-			view := trayQuestionViewForContent(record, trayPublisher{}, nil, c.askerProgram, &askclient.CatalogueContent{Slots: c.slots})
+			view := trayQuestionViewForContent(record, trayPublisher{}, nil, c.askerProgram, &asksapi.CatalogueContent{Slots: c.slots})
 			t.Logf("heading=%q body=%q details=%q", view.Instruction, view.Content, view.Details)
 			capturePopup(t, view, filepath.Join(dir, c.key+".png"))
 			capturePopupExpanded(t, view, filepath.Join(dir, c.key+"-details.png"))

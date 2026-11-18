@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	"path/filepath"
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -32,7 +32,7 @@ func ProgramRunning(ctx context.Context, program string) (bool, error) {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), image) {
+		if !fileid.SamePathName(windows.UTF16ToString(entry.ExeFile[:]), image) {
 			continue
 		}
 		var s uint32

@@ -13,7 +13,12 @@ import zipfile
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from personfolders import setUpModule, tearDownModule  # noqa: F401
+from pathlib import Path as _Path  # noqa: E402
+for _root in _Path(__file__).resolve().parents:  # the repository's identity package; else an installed one
+    if (_root / "openabstractions-flat/abstraction-identity/py").is_dir():
+        sys.path.insert(1, str(_root / "openabstractions-flat/abstraction-identity/py"))
+        break
+from abstraction.identity.testisolation.personfolders import setUpModule, tearDownModule  # noqa: F401
 
 SPEC = importlib.util.spec_from_file_location('native_recipe', Path(__file__).with_name('build_native.py'))
 recipe = importlib.util.module_from_spec(SPEC)
@@ -33,11 +38,12 @@ class NativeProducerTest(unittest.TestCase):
         section = patch.split('diff --git a/src/cpp/server/openabstractions.cpp ', 1)[1].split('\ndiff --git ', 1)[0]
         actual = '\n'.join(line[1:] for line in section.splitlines() if line.startswith('+') and not line.startswith('+++'))
         adapter = actual[actual.index('std::int64_t oa_level'):actual.index('} // namespace\n\nstd::shared_ptr<AixLog::Sink> make_log_sink', actual.index('class OpenAbstractionsLogSink'))]
-        include = root / 'include/abstraction/logging'
+        include = root / 'include/abstraction/ipc'
         include.mkdir(parents=True)
-        # This fixture replaces only the service writer; the policy handler and
-        # generated Record are the actual owning source, not a copied algorithm.
-        (include / 'client.hpp').write_text(r'''
+        # This fixture replaces only the transport and the bound sink client;
+        # the policy handler and generated Record are the actual owning source,
+        # not a copied algorithm.
+        (include / 'frame.hpp').write_text(r'''
 #pragma once
 #include <abstraction/logging/rec.h>
 #include <atomic>
@@ -49,20 +55,38 @@ namespace fixed_transport {inline std::atomic<bool> blocked{false},entered{false
 namespace abstraction::ipc {
 using CancellationToken=std::shared_ptr<std::atomic<bool>>;
 class CancellationSource {CancellationToken token_=std::make_shared<std::atomic<bool>>(false);public:CancellationToken token()const{return token_;}void cancel()const{token_->store(true);}};
-enum class Status{Timeout,Cancelled};
+enum class Status{Timeout,Cancelled,InvalidArgument,TooLarge};
 class FrameError:public std::runtime_error{public:Status status;FrameError(const char* text,Status s):std::runtime_error(text),status(s){}};
+namespace detail{class PreSendFrameError:public FrameError{public:using FrameError::FrameError;};}
+// The real transport's pre-send refusal of a frame over its limit, as the
+// shared outage cases raise it; it never connects.
+constexpr std::uint32_t kDefaultMaxFrame=1u<<20;
+class FrameTransport{std::uint32_t limit_;public:
+ FrameTransport(const char*,std::uint32_t,std::uint32_t limit=kDefaultMaxFrame):limit_(limit){}
+ FrameTransport with_sessions(bool)const{return *this;}
+ void write_frame(const std::string& frame)const{
+  if(frame.size()>limit_)throw detail::PreSendFrameError(limit_==kDefaultMaxFrame?"request too large":"frame too large",limit_==kDefaultMaxFrame?Status::TooLarge:Status::InvalidArgument);
+  throw FrameError("never connected",Status::Timeout);}};
 }
 namespace abstraction::logging {
-class Logger {
+class FixedSink {
  std::function<void(const Record&)> writer_;ipc::CancellationToken token_;
 public:
- Logger(std::function<void(const Record&)> writer,ipc::CancellationToken token):writer_(std::move(writer)),token_(std::move(token)){}
+ FixedSink(std::function<void(const Record&)> writer,ipc::CancellationToken token):writer_(std::move(writer)),token_(std::move(token)){}
  void write(const Record& record)const{
   struct Active{Active(){++fixed_transport::active;}~Active(){--fixed_transport::active;}}active;
   if(fixed_transport::blocked){fixed_transport::entered=true;while(fixed_transport::blocked&&!(token_&&token_->load()))std::this_thread::yield();}
   if(token_&&token_->load())throw ipc::FrameError("cancelled fixed sink",ipc::Status::Cancelled);writer_(record);
  }
  void log(std::int64_t level,const std::string& text,const std::map<std::string,std::string>& attrs)const{Record r;r.level=level;r.msg=text;r.attrs=attrs;write(r);}
+};
+// Move-only, as the facade's bound client is.
+class BoundSink {
+ std::unique_ptr<FixedSink> sink_;
+public:
+ BoundSink(std::function<void(const Record&)> writer,ipc::CancellationToken token):sink_(std::make_unique<FixedSink>(std::move(writer),std::move(token))){}
+ BoundSink(BoundSink&&)=default;BoundSink& operator=(BoundSink&&)=default;
+ FixedSink* operator->(){return sink_.get();}
 };
 }
 ''', encoding='utf-8')
@@ -88,10 +112,10 @@ std::atomic<int> resolves{0};
 }
 namespace oa {
 class ResolutionClient{public:abstraction::ipc::CancellationToken token;ResolutionClient with_cancellation(abstraction::ipc::CancellationToken value)const{auto copy=*this;copy.token=std::move(value);return copy;}};
-logging::Logger resolve_logging_sink(const ResolutionClient& resolver){
+logging::BoundSink resolve_logging_sink(const ResolutionClient& resolver){
  ++fixed::resolves;
  auto writer=fixed::first?(fixed::first=false,fixed::initial):fixed::rebind();
- return logging::Logger(std::move(writer),resolver.token);
+ return logging::BoundSink(std::move(writer),resolver.token);
 }
 }
 oa::ResolutionClient make_resolver(){return {};}

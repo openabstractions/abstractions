@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"errors"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -26,6 +28,9 @@ type bookOccurrence struct {
 	// show its result; nil leaves the answer to the presenter after the
 	// window closes.
 	commit *answerCommit
+	// answered carries the answered state to a window that is open, and
+	// shown is set once the window is displayed; nil for neither.
+	answered *answeredDelivery
 }
 
 // withCommit is the occurrence whose window records the answer with commit
@@ -34,6 +39,16 @@ func (o bookOccurrence) withCommit(commit *answerCommit) bookOccurrence {
 	o.commit = commit
 	return o
 }
+
+// withAnswered is the occurrence whose open window can turn into the
+// answered state.
+func (o bookOccurrence) withAnswered(delivery *answeredDelivery) bookOccurrence {
+	o.answered = delivery
+	return o
+}
+
+// Answered is the occurrence's answered-state delivery, or nil.
+func (o bookOccurrence) Answered() *answeredDelivery { return o.answered }
 
 // Commit is the occurrence's in-window answer, or nil.
 func (o bookOccurrence) Commit() *answerCommit { return o.commit }
@@ -77,7 +92,7 @@ func authorityGranting(key string) bool {
 
 // choiceOccurrence binds an application choice read from the Book to its
 // view, which keeps the application-choice family.
-func choiceOccurrence(record askclient.ChoiceRecord, view trayQuestionPresentation) (bookOccurrence, error) {
+func choiceOccurrence(record asksapi.ChoiceRecord, view trayQuestionPresentation) (bookOccurrence, error) {
 	if !questionWord(record.ID) || view.presentation != nativeQuestionAppChoice {
 		return bookOccurrence{}, errNotBookOccurrence
 	}

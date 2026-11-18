@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"path/filepath"
 	"strconv"
@@ -117,7 +118,7 @@ func (h *applicationsHost) removeEntry(ctx context.Context, name string) error {
 	if !ok {
 		return errNoConnectionRemove
 	}
-	for _, program := range found.programs {
+	for _, program := range found.Programs {
 		held, next := d.admitInstalledIntegration(ctx, found, program)
 		if held == nil {
 			if next {
@@ -142,13 +143,13 @@ func (h *applicationsHost) removeEntry(ctx context.Context, name string) error {
 			_ = held.Close()
 			return err
 		}
-		image := held.ownedImage()
+		image := held.OwnedImage()
 		// An unsigned image in an administrator-only integrations folder
 		// registers on that folder's trust (admitIntegrationImage); its
 		// removal starts on the same trust, from the image held here.
-		image.pinned = image.pinned || found.machine && !found.signed
-		image.env = d.ownedApplicationEnvironment()
-		slog.Info("applications: Turn off's removal starts the installed image", "app", name, "program", image.program, "signed", held.Signed, "signer", held.Code.Subject, "sha256", held.ImageSHA256)
+		image.Pinned = image.Pinned || found.Machine && !found.Signed
+		image.Env = d.ownedApplicationEnvironment()
+		slog.Info("applications: Turn off's removal starts the installed image", "app", name, "program", image.Program, "signed", held.Signed, "signer", held.Code.Subject, "sha256", held.ImageSHA256)
 		// runConnectionRemove closes the held image.
 		return connectionRemoveRun(run, image, ownedApplicationBinding{application: name, account: d.owner, desktop: desktop}, []string{integrationConnectionRemoveArgument})
 	}
@@ -164,7 +165,7 @@ var errRemovalNotAdmitted = errors.New("integration: the installed image does no
 
 // integrationImageManifest decodes an installed image's manifest.
 func integrationImageManifest(raw []byte) (*registrationwire.Manifest, error) {
-	current, _ := applicationV3RetainedManifest(raw)
+	current, _ := oasetup.ApplicationV3RetainedManifest(raw)
 	m, err := registrationwire.DecodeManifest(current)
 	if err != nil {
 		return nil, err

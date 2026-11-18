@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"reflect"
 	"time"
@@ -15,7 +16,7 @@ import (
 
 type groupedProgramKeep struct {
 	reading  programReviewReading
-	image    *heldApplicationManifest
+	image    *oasetup.HeldApplicationManifest
 	source   applicationV3Source
 	config   []string
 	verified string
@@ -35,7 +36,7 @@ type groupedKeepWake struct {
 	settleHolds    bool
 }
 
-func (d *applicationDirectory) prepareGroupedProgramKeep(ctx context.Context, reading programReviewReading, image *heldApplicationManifest, digest string) (groupedProgramKeep, error) {
+func (d *applicationDirectory) prepareGroupedProgramKeep(ctx context.Context, reading programReviewReading, image *oasetup.HeldApplicationManifest, digest string) (groupedProgramKeep, error) {
 	proof := groupedProgramKeep{reading: reading, image: image, verified: registrationTime(d.now())}
 	key := applicationV3HeldKey(image)
 	if reading.record.IdentityEvidence != registration.IdentityEvidenceProgram || key == "" || digest == "" ||
@@ -63,7 +64,7 @@ func (d *applicationDirectory) prepareGroupedProgramKeep(ctx context.Context, re
 // keepCaptured runs while follow owns the exact answered occurrence. It
 // preflights the complete snapshot before committing any supported member.
 func (g *shippedProgramReview) keepCaptured(ctx context.Context, question string, members []programReviewMember) error {
-	holds := make([]*heldApplicationManifest, 0, len(members))
+	holds := make([]*oasetup.HeldApplicationManifest, 0, len(members))
 	defer func() {
 		for _, held := range holds {
 			held.Close()

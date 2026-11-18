@@ -12,8 +12,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-
-	"github.com/openabstractions/abstraction-facade/go/client"
 )
 
 // LocalPackageFolder names a folder of OpenAbstractions release assets on this
@@ -116,7 +114,7 @@ func releaseAssetName(raw string) (string, bool) {
 }
 
 func localPackageWork(key, file string) WorkIdentity {
-	binding := client.JobsBinding{Provider: localPackageOwner, Endpoint: file, LogicalOwner: localPackageOwner}
+	binding := JobBinding{Provider: localPackageOwner, Endpoint: file, LogicalOwner: localPackageOwner}
 	return WorkIdentity{Key: key, HistoryEpoch: localPackageOwner, Binding: binding, OperationsBinding: binding}
 }
 

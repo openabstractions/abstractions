@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"runtime"
 
@@ -17,11 +18,11 @@ var errAccountStateOverlap = layout.ErrAccountStateOverlap
 
 // The caller supplies account metadata and its existing shared/exclusive lock
 // owner. Private state never opens that lock or an account store.
-func runtimeStateGuard(ctx context.Context, options runtimeFlags, account func() (resetRoots, error), lock func(context.Context, resetRoots, bool) (func(), error)) (func(), error) {
+func runtimeStateGuard(ctx context.Context, options runtimeFlags, account func() (oasetup.ResetRoots, error), lock func(context.Context, oasetup.ResetRoots, bool) (func(), error)) (func(), error) {
 	return runtimeStateGuardWithDefaults(ctx, options, account, lock, nil)
 }
 
-func runtimeStateGuardWithDefaults(ctx context.Context, options runtimeFlags, account func() (resetRoots, error), lock func(context.Context, resetRoots, bool) (func(), error), defaults func() ([]string, error)) (func(), error) {
+func runtimeStateGuardWithDefaults(ctx context.Context, options runtimeFlags, account func() (oasetup.ResetRoots, error), lock func(context.Context, oasetup.ResetRoots, bool) (func(), error), defaults func() ([]string, error)) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -88,10 +89,10 @@ func selectedStateGuard(ctx context.Context, state string) (func(), error) {
 	if state == "" {
 		return runtimeSettingsGuard(ctx, runtimeFlags{})
 	}
-	return selectedStateGuardWithRoots(ctx, state, settingsAccountRoots, resetGuard)
+	return selectedStateGuardWithRoots(ctx, state, settingsAccountRoots, oasetup.ResetGuard)
 }
 
-func selectedStateGuardWithRoots(ctx context.Context, state string, account func() (resetRoots, error), lock func(context.Context, resetRoots, bool) (func(), error)) (func(), error) {
+func selectedStateGuardWithRoots(ctx context.Context, state string, account func() (oasetup.ResetRoots, error), lock func(context.Context, oasetup.ResetRoots, bool) (func(), error)) (func(), error) {
 	r, err := account()
 	if err != nil {
 		return nil, err

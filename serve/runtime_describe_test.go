@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -165,6 +166,7 @@ func TestEveryRuntimeEndpointDescribesTheServicesItHosts(t *testing.T) {
 func seedPriorRuntimeApplication(t *testing.T, options runtimeFlags) (string, []byte) {
 	t.Helper()
 	policy, err := composeRights(options)
+	closeRightsAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +180,7 @@ func seedPriorRuntimeApplication(t *testing.T, options runtimeFlags) (string, []
 		t.Fatal(err)
 	}
 	g := &applicationV3Gateway{directory: d, policy: policy}
-	if err := d.attachApplicationV3(t.Context(), func(raw []byte, program string, _ *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+	if err := d.attachApplicationV3(t.Context(), func(raw []byte, program string, _ *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
 		return wire.ApplicationDescriptor{Name: "prior-app", Title: "Prior App", Program: program}, applicationV3Hash(raw), nil
 	}); err != nil {
 		t.Fatal(err)
@@ -197,7 +199,7 @@ func seedPriorRuntimeApplication(t *testing.T, options runtimeFlags) (string, []
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := g.decoder(raw, program, &heldApplicationManifest{}); err == nil {
+	if _, _, err := g.decoder(raw, program, &oasetup.HeldApplicationManifest{}); err == nil {
 		t.Fatal("old source acquired current native admission")
 	}
 	if _, err := registration.DecodeManifest(raw); err == nil {

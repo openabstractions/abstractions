@@ -493,9 +493,11 @@ func TestProductionResultPostconditionAllLanguages(t *testing.T) {
 						extraHandlers = strings.NewReplacer("ApplicationQuestion", "PermissionIntent", "QuestionObservation", "PermissionObservation", "Ask(", "Request(", "ask(", "request(").Replace(extraHandlers)
 						if language == "go" {
 							extraHandlers += "\nfunc(handler)ObserveQuestion(string,int64)(r.PendingQuestion,error){return r.PendingQuestion{},nil}"
+							extraHandlers += "\nfunc(handler)ObserveOwnQuestions(string,int64,string)(r.OwnQuestionPage,error){return r.OwnQuestionPage{},nil}"
 						}
 						if language == "cpp" {
 							extraHandlers += "\nr::PendingQuestion observe_question(const std::string&,const std::int64_t&)override{return {};}"
+							extraHandlers += "\nr::OwnQuestionPage observe_own_questions(const std::string&,const std::int64_t&,const std::string&)override{return {};}"
 						}
 					}
 				}

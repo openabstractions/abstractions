@@ -64,7 +64,8 @@ func TestModelHostDeclareWritesThePlanThroughThePanelsRegistry(t *testing.T) {
 		return stem
 	}
 	pinned := func(name string) string {
-		program := map[string]string{"modelhost": filepath.Join(tools, exe("modelhostd")), "pytorch": filepath.Join(tools, exe("pytorchd"))}[name]
+		program := map[string]string{"modelhost": filepath.Join(tools, exe("modelhostd")), "pytorch": filepath.Join(tools, exe("pytorchd")),
+			"residency": filepath.Join(tools, exe("residencyd"))}[name]
 		if program == "" {
 			program = filepath.Join(tools, exe("lemonaded"))
 		}
@@ -74,9 +75,9 @@ func TestModelHostDeclareWritesThePlanThroughThePanelsRegistry(t *testing.T) {
 		return strings.TrimSuffix(string(raw), "\n")
 	}
 	plan, err := json.Marshal(modelHostPlan{Steps: []modelHostPlanStep{
-		{Op: "replace", Revision: "read-1", Pinned: pinned("pytorch")},
-		{Op: "declare", Revision: "ignored", Pinned: pinned("modelhost")},
-		{Op: "withdraw", Revision: "ignored", Name: "pytorch"},
+		{Op: "replace", Revision: "read-1", Pinned: pinned("residency")},
+		{Op: "declare", Revision: "ignored", Pinned: pinned("residency")},
+		{Op: "withdraw", Revision: "ignored", Name: "residency"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -100,26 +101,34 @@ func TestModelHostDeclareWritesThePlanThroughThePanelsRegistry(t *testing.T) {
 	if len(commands) != 2 || !slices.Contains(commands[0], "--plan") {
 		t.Fatalf("commands %v", commands)
 	}
-	want := []string{"replace:pytorch@read-1", "replace:pytorch@read-1", "declare:modelhost@replace:pytorch-done", "withdraw:pytorch@declare:modelhost-done"}
+	want := []string{"replace:residency@read-1", "replace:residency@read-1", "declare:residency@replace:residency-done", "withdraw:residency@declare:residency-done"}
 	if !slices.Equal(registry.edits, want) {
 		t.Fatalf("the Panel wrote %v, want %v", registry.edits, want)
 	}
 
-	// A plan that names another provider writes nothing.
-	registry.edits = nil
-	other, err := json.Marshal(modelHostPlan{Steps: []modelHostPlanStep{{Op: "declare", Revision: "r", Pinned: pinned("lemonade-image")}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.modelHostOA = func(context.Context, ...string) ([]byte, error) { return other, nil }
-	if err := p.modelHostDeclare(context.Background(), "models", "host", "store/object"); err == nil || len(registry.edits) != 0 {
-		t.Fatalf("a plan naming lemonade-image: %v, wrote %v", err, registry.edits)
+	// A plan that names another provider writes nothing. pytorchd lives in
+	// the Diffusers Image package root, whose declaration names it, so the
+	// Panel declares pytorch for no program of its own folder, 0.9.0's
+	// tools\pytorchd.exe included.
+	for _, other := range []modelHostPlanStep{{Op: "declare", Revision: "r", Pinned: pinned("lemonade-image")},
+		{Op: "declare", Revision: "r", Pinned: pinned("pytorch")}, {Op: "withdraw", Revision: "r", Name: "pytorch"}} {
+		registry.edits = nil
+		raw, err := json.Marshal(modelHostPlan{Steps: []modelHostPlanStep{other}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.modelHostOA = func(context.Context, ...string) ([]byte, error) { return raw, nil }
+		if err := p.modelHostDeclare(context.Background(), "models", "host", "store/object"); err == nil || len(registry.edits) != 0 {
+			t.Fatalf("a plan %+v: %v, wrote %v", other, err, registry.edits)
+		}
 	}
 	p.modelHostOA = func(context.Context, ...string) ([]byte, error) { return plan, nil }
 
 	// A plan whose program sits outside this Panel's folder, or is no
-	// program the table lists for the name, writes nothing.
-	for _, program := range []string{filepath.Join(root, "Elsewhere", exe("modelhostd")), filepath.Join(tools, exe("lemonaded"))} {
+	// program the table lists for the name, writes nothing. The llama.cpp
+	// package declares modelhost itself; the Panel declares it for no
+	// program, 0.9.0's modelhostd included.
+	for _, program := range []string{filepath.Join(root, "Elsewhere", exe("pytorchd")), filepath.Join(tools, exe("lemonaded")), filepath.Join(tools, exe("modelhostd"))} {
 		registry.edits = nil
 		raw := fwire.EncodePinnedDeclaration(&fwire.PinnedDeclaration{Declaration: fwire.Declaration{Name: "modelhost", Program: program,
 			Arguments: []string{"serve"}, Endpoint: "modelhost", Transport: fwire.DeclarationTransportNative, Contracts: []string{}, Resources: []string{},
@@ -184,19 +193,17 @@ func TestModelHostDeclareWritesResidencyFromThePanelsFolderOnly(t *testing.T) {
 		return p.modelHostDeclare(context.Background(), "models", "host", "store/object")
 	}
 
-	if err := run(modelHostPlanStep{Op: "declare", Revision: "read-1", Pinned: pinned("residency", filepath.Join(tools, exe("residencyd")))},
-		modelHostPlanStep{Op: "declare", Revision: "ignored", Pinned: pinned("modelhost", filepath.Join(tools, exe("modelhostd")))}); err != nil {
+	if err := run(modelHostPlanStep{Op: "declare", Revision: "read-1", Pinned: pinned("residency", filepath.Join(tools, exe("residencyd")))}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"declare:residency@read-1", "declare:modelhost@declare:residency-done"}; !slices.Equal(registry.edits, want) {
+	if want := []string{"declare:residency@read-1"}; !slices.Equal(registry.edits, want) {
 		t.Fatalf("the Panel wrote %v, want %v", registry.edits, want)
 	}
 	registry.edits = nil
-	if err := run(modelHostPlanStep{Op: "withdraw", Revision: "read-2", Name: "residency"},
-		modelHostPlanStep{Op: "withdraw", Revision: "ignored", Name: "modelhost"}); err != nil {
+	if err := run(modelHostPlanStep{Op: "withdraw", Revision: "read-2", Name: "residency"}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"withdraw:residency@read-2", "withdraw:modelhost@withdraw:residency-done"}; !slices.Equal(registry.edits, want) {
+	if want := []string{"withdraw:residency@read-2"}; !slices.Equal(registry.edits, want) {
 		t.Fatalf("the Panel withdrew %v, want %v", registry.edits, want)
 	}
 
@@ -206,6 +213,55 @@ func TestModelHostDeclareWritesResidencyFromThePanelsFolderOnly(t *testing.T) {
 		registry.edits = nil
 		if err := run(modelHostPlanStep{Op: "declare", Revision: "r", Pinned: pinned("residency", program)}); err == nil || len(registry.edits) != 0 {
 			t.Fatalf("a plan naming residency for %s: %v, wrote %v", program, err, registry.edits)
+		}
+	}
+}
+
+// The Panel writes the plan of an installed engine package's hosted models:
+// a replace_registration of a program in a package root of its engines
+// folder. The same edit of a program anywhere else writes nothing.
+func TestModelHostDeclareWritesAnInstalledPackagesPlan(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "OA", "tools")
+	exe := func(stem string) string {
+		if runtime.GOOS == "windows" {
+			return stem + ".exe"
+		}
+		return stem
+	}
+	savedFolder, saved := modelHostPlanFolder, modelHostPanelRegistry
+	t.Cleanup(func() { modelHostPlanFolder, modelHostPanelRegistry = savedFolder, saved })
+	modelHostPlanFolder = func() string { return tools }
+	registry := &fakeModelHostRegistry{}
+	modelHostPanelRegistry = func(context.Context) (modelHostRegistry, error) { return registry, nil }
+	p := newTestPanel(t)
+	plan := func(program string) []byte {
+		spec := registration.RegistrationSpec{Program: program, Providers: []registration.ProviderFacet{{Name: "modelhost", Arguments: []string{"serve"},
+			Endpoint: "modelhost", Services: []string{"abstraction.inference/chat@1"}, Guarantees: []string{}, Activation: registration.ActivationOnDemand,
+			Resources: []string{}, Models: []registration.ScopedModel{{Modality: "chat", Model: "qwen"}}, RequiredExtensions: []registration.RequiredExtension{},
+			Engines: []registration.EngineFact{{ID: "llamacpp", Name: "llama.cpp"}}, Recipes: []registration.ModelRecipe{{Model: "qwen", Engine: "llamacpp",
+				Modalities: []string{"chat"}, Objects: []registration.RecipeObject{{Role: "model", Store: "s", Object: "o"}}}}}},
+			Servers: []registration.ServerFacet{}, Remotes: []registration.RemoteFacet{}, Applications: []registration.ApplicationFacet{}}
+		raw, err := json.Marshal(modelHostPlan{Steps: []modelHostPlanStep{{Op: "replace_registration", Expected: "rev-1",
+			Spec: strings.TrimSuffix(string(registration.EncodeRegistrationSpec(&spec)), "\n")}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	installed := filepath.Join(tools, "engines", "llamacpp", exe("llamacpp-provider"))
+	p.modelHostOA = func(context.Context, ...string) ([]byte, error) { return plan(installed), nil }
+	if err := p.modelHostDeclare(context.Background(), "models", "host", "s/o"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"replace_registration:modelhost@rev-1"}; !slices.Equal(registry.edits, want) {
+		t.Fatalf("the Panel wrote %v, want %v", registry.edits, want)
+	}
+	for _, program := range []string{filepath.Join(tools, exe("llamacpp-provider")), filepath.Join(tools, "engines", "llamacpp", "bin", exe("llamacpp-provider")),
+		filepath.Join(t.TempDir(), "engines", "llamacpp", exe("llamacpp-provider"))} {
+		registry.edits = nil
+		p.modelHostOA = func(context.Context, ...string) ([]byte, error) { return plan(program), nil }
+		if err := p.modelHostDeclare(context.Background(), "models", "host", "s/o"); err == nil || len(registry.edits) != 0 {
+			t.Fatalf("a plan for %s: %v, wrote %v", program, err, registry.edits)
 		}
 	}
 }

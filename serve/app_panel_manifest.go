@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
+
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 )
@@ -26,29 +27,6 @@ import (
 // the app's manifest file, so Keep covers both documents and a change to
 // either is a manifest change. A kept document that a later runtime cannot
 // read is treated as none, with one log line.
-
-// parseApplicationPanel checks raw against the application manifest's name
-// and against the commands appManifest, that manifest's bytes, offers. An
-// image without the document declares nothing.
-func parseApplicationPanel(raw []byte, application string, appManifest []byte) (*registrationwire.PanelManifest, error) {
-	if raw == nil {
-		return nil, nil
-	}
-	return manifest.ParsePanelManifest(raw, application, applicationOffers(appManifest))
-}
-
-// applicationOffers is the commands an application manifest's offers
-// declare, read as keptClassDeclaredRaw reads a stored manifest. A manifest
-// that does not decode offers none, so a section input naming a command
-// refuses.
-func applicationOffers(raw []byte) []appmodel.DeclaredCommand {
-	current, _ := applicationV3RetainedManifest(raw)
-	m, err := registrationwire.DecodeManifest(current)
-	if err != nil {
-		return nil
-	}
-	return m.Offers.Commands
-}
 
 // panelManifestDigest is sha256:<hex> over the document's canonical encoding.
 func panelManifestDigest(v *registrationwire.PanelManifest) string {
@@ -78,7 +56,7 @@ func parseKeptPanel(raw []byte, name string, appManifest []byte) (*registrationw
 	}
 	// A commands section whose inputs or command list the kept offers no longer admit is
 	// hidden, and the rest of the document, its settings included, stays.
-	v, dropped, err := manifest.ParseKeptPanelManifest(bytes.Clone(raw), name, applicationOffers(appManifest))
+	v, dropped, err := manifest.ParseKeptPanelManifest(bytes.Clone(raw), name, oasetup.ApplicationOffers(appManifest))
 	if err != nil {
 		return nil, err
 	}
@@ -205,23 +183,36 @@ func panelHasAgentSection(v *registrationwire.PanelManifest) bool {
 }
 
 func (d *applicationDirectory) currentPanelAdopterProof(ctx context.Context, name string, before *panelAdopterSnapshot) bool {
+	if err := d.provePanelAdopter(ctx, name, before); err != nil {
+		log.Printf("applications: %s's Panel declarations are not proven: %v", name, err)
+		return false
+	}
+	return true
+}
+
+// provePanelAdopter proves before, name's kept Panel declaration, under the
+// runtime's trust rule. nil is proven; an error boxOwnUnread accepts means
+// the proof could not be read now; any other error is a refusal.
+func (d *applicationDirectory) provePanelAdopter(ctx context.Context, name string, before *panelAdopterSnapshot) error {
 	if d.panelProof != nil {
 		return d.panelProof(ctx, name)
 	}
 	if before == nil {
-		return false
+		return errBoxOwnUnread
 	}
 	proof, err := holdPanelAdopterImages(ctx, before.file)
 	if err != nil {
-		log.Printf("applications: %s's Panel declarations are not proven: %v", name, err)
-		return false
+		return err
 	}
 	defer proof.Close()
 	if !d.lockRead(ctx) {
-		return false
+		return errBoxOwnUnread
 	}
 	defer d.mu.RUnlock()
-	return d.panelAdopterUnchangedLocked(ctx, name, before, proof)
+	if !d.panelAdopterUnchangedLocked(ctx, name, before, proof) {
+		return errBoxOwnUnread
+	}
+	return nil
 }
 
 func (d *applicationDirectory) panelAdopterUnchangedLocked(ctx context.Context, name string, before *panelAdopterSnapshot, proof activationImageHold) bool {

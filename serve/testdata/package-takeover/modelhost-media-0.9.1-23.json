@@ -1,0 +1,113 @@
+{
+ "registration": {
+  "key": "{tools_json}\\modelhostd.exe",
+  "spec": {
+   "program": "{tools_json}\\modelhostd.exe",
+   "providers": [
+    {
+     "name": "modelhost-media",
+     "arguments": [
+      "serve",
+      "--media-package",
+      "--endpoint",
+      "modelhost-media",
+      "--model",
+      "user.Z-Image-Turbo",
+      "--state",
+      "{data}\\OpenAbstractions\\providers\\modelhost",
+      "--set",
+      "sha256:5d1f0c2a9b7e4d3c8f6a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6a",
+      "--part",
+      "diffusion_model={tools_json}\\sd\\user.Z-Image-Turbo\\z_image_turbo_bf16.safetensors",
+      "--part",
+      "text_encoder={tools_json}\\sd\\user.Z-Image-Turbo\\qwen_3_4b.safetensors",
+      "--part",
+      "vae={tools_json}\\sd\\user.Z-Image-Turbo\\ae.safetensors"
+     ],
+     "endpoint": "modelhost-media",
+     "services": [
+      "abstraction.inference/image@1",
+      "abstraction.storage/content-reader@1"
+     ],
+     "guarantees": [],
+     "activation": "on_demand",
+     "resources": [
+      "card:0"
+     ],
+     "models": [
+      {
+       "modality": "image",
+       "model": "user.Z-Image-Turbo"
+      }
+     ],
+     "required_extensions": [],
+     "engines": [
+      {
+       "id": "sdcpp",
+       "name": "stable-diffusion.cpp"
+      }
+     ],
+     "recipes": [],
+     "config_keys": []
+    }
+   ],
+   "servers": [],
+   "remotes": [],
+   "applications": []
+  },
+  "revision": "1b86f3616e4faf550b720796f41e7449e684bda9b38bb197",
+  "epoch": "1ebce35d5a6c1058e6500e69bed442cbbd152054229791ce",
+  "source": "operator",
+  "product_name": "",
+  "state": "pending_approval",
+  "identity_evidence": "program",
+  "reason": "",
+  "applications": [],
+  "described": [],
+  "accepted": "2026-12-26T14:42:52.145319Z",
+  "verification": "unverified",
+  "verification_reason": "identity:unsigned",
+  "verified": "2026-12-26T14:42:52.152776Z"
+ },
+ "image": {
+  "program": "{tools_json}\\modelhostd.exe",
+  "file_key": "0000000000000000-00000000000000000000000000000000",
+  "code": {
+   "Subject": "",
+   "Issuer": "",
+   "Trusted": false,
+   "Status": "no signature",
+   "Catalog": false,
+   "Description": "",
+   "OriginalName": "",
+   "Organization": "",
+   "CommonName": "",
+   "Country": "",
+   "SerialNumber": "",
+   "Jurisdiction": "",
+   "Product": "",
+   "TeamAnchored": false,
+   "TeamID": "",
+   "SharedInterpreter": false,
+   "RunsForeignCode": false,
+   "ForeignCode": ""
+  },
+  "proof": 3,
+  "image_sha256": "05a2c6aff6b96c123787a4a08b1256d8e160383b29a3034bc2bb5d7d18a403ae"
+ },
+ "declared_by": "{runtime_json}",
+ "facet_sources": [
+  {
+   "facet": {
+    "Kind": "provider",
+    "Name": "modelhost-media"
+   },
+   "source": "operator",
+   "pending": true
+  }
+ ],
+ "approval": {
+  "pending": true,
+  "revision": "1b86f3616e4faf550b720796f41e7449e684bda9b38bb197"
+ }
+}

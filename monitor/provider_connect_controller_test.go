@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -149,7 +151,7 @@ func TestProviderPresenterRetriesOwnAnsweredOccurrenceAndPostsOnlyAfterReadback(
 			record := firstUseFixture("provider-retry", nativePresenterProgram("opencode.exe"), credentials.ActionApply, "credential:deepseek")
 			target := askclient.PermissionTarget{Account: "S-1-5-21-test", Program: record.About, Action: credentials.ActionApply, Resource: "credential:deepseek"}
 			details := providerPresenterDetails(t, record, target)
-			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
+			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]asksapi.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
 			operator.beforeAnswer = func() {
 				details.Question.Question.Record.Option, details.Question.Question.Record.Answered = "allow", "2026-11-04T08:00:00Z"
 			}
@@ -233,7 +235,7 @@ func TestPresenterProviderMissingFormCannotDowngradeIntoPlainAllow(t *testing.T)
 			record := firstUseFixture("provider-no-form", nativePresenterProgram("opencode.exe"), credentials.ActionApply, "credential:deepseek")
 			target := askclient.PermissionTarget{Account: "S-1-5-21-test", Program: record.About, Action: credentials.ActionApply, Resource: "credential:deepseek"}
 			details := providerPresenterDetails(t, record, target)
-			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
+			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]asksapi.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
 			surface := &providerTestSurface{fakeSurface: &fakeSurface{option: "allow"}, supported: supported}
 			p := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
 			if factory {
@@ -254,7 +256,7 @@ func TestPresenterProviderFormCannotDowngradeIntoPlainAllow(t *testing.T) {
 		record := firstUseFixture("provider-form", nativePresenterProgram("opencode.exe"), credentials.ActionApply, "credential:deepseek")
 		target := askclient.PermissionTarget{Account: "S-1-5-21-test", Program: record.About, Action: credentials.ActionApply, Resource: "credential:deepseek"}
 		details := providerPresenterDetails(t, record, target)
-		operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
+		operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]asksapi.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
 		surface := &providerTestSurface{fakeSurface: &fakeSurface{option: "allow"}, supported: supported}
 		rules := &fakeRules{}
 		p := testPresenter(unlockedSession(), surface, operator, rules)
@@ -291,7 +293,7 @@ func TestProviderConnectPresenterCommitsOnlyAfterCheckedNativeAllow(t *testing.T
 		record := firstUseFixture("provider-allow", nativePresenterProgram("opencode.exe"), credentials.ActionApply, "credential:deepseek")
 		target := askclient.PermissionTarget{Account: "S-1-5-21-test", Program: record.About, Action: credentials.ActionApply, Resource: "credential:deepseek"}
 		details := providerPresenterDetails(t, record, target)
-		operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]askclient.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
+		operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}, contents: map[string]asksapi.QuestionContent{record.ID: {Question: askclient.QuestionAsker{Details: details}}}}
 		operator.beforeAnswer = func() {
 			details.Question.Question.Record.Option, details.Question.Question.Record.Answered = "allow", "2026-09-30T09:01:00Z"
 		}
@@ -445,7 +447,7 @@ type hostListFailing struct{ *presetFakeOperator }
 
 var errHostListFixture = errors.New("router: pipe closed")
 
-func (hostListFailing) Hosts(context.Context) (iclient.HostList, error) {
+func (hostListFailing) Hosts() (iclient.HostList, error) {
 	return iclient.HostList{}, errHostListFixture
 }
 

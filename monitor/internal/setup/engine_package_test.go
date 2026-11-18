@@ -8,7 +8,7 @@ import (
 // A step stopped by a missing chat engine package tells the person what chat
 // needs, in the sentence the failure carries, and where to try again.
 func TestEngineMissingStopsTheStepWithItsSentence(t *testing.T) {
-	sentence := EngineNotDownloaded("OpenAbstractions for llama.cpp", "75 MB")
+	sentence := EngineNotDownloaded(NeedChat, "OpenAbstractions for llama.cpp", "75 MB")
 	if sentence != "Chat needs OpenAbstractions for llama.cpp (75 MB), and it could not be downloaded." {
 		t.Fatalf("sentence %q", sentence)
 	}

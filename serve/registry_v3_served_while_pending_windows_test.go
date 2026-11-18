@@ -37,10 +37,7 @@ func testRegistryV3KeepCarriesServedHost(t *testing.T, grouped bool) {
 	t.Helper()
 	r, run, caller, program := registry3UnsignedPersonFixture(t)
 	if grouped {
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
+		self := testProgram(t)
 		data, err := os.ReadFile(self)
 		if err != nil {
 			t.Fatal(err)
@@ -72,7 +69,7 @@ func testRegistryV3KeepCarriesServedHost(t *testing.T, grouped bool) {
 	binding := func() string {
 		r.providers.mu.Lock()
 		defer r.providers.mu.Unlock()
-		bindings, _ := r.providers.registrationBindingsLocked()
+		bindings, _ := r.providers.registrationBindingsLockedContext(t.Context())
 		return bindings["unsigned"]
 	}
 	kept := served()
@@ -409,7 +406,7 @@ func TestRegistryV3ExpiredKeepIsAskedAgainAtTheNextNeed(t *testing.T) {
 	}
 	pending := 0
 	for _, q := range run.f.a.book.List(true) {
-		if q.Key == asks.SelfRegisteredNoRequestsKey {
+		if asks.IsSelfRegistered(q.Key) {
 			pending++
 		}
 	}
@@ -484,7 +481,7 @@ func TestRegistryV3ExpiredKeepIsAskedOnceForNeedsTogether(t *testing.T) {
 	wg.Wait()
 	pending := 0
 	for _, q := range run.f.a.book.List(true) {
-		if q.Key == asks.SelfRegisteredNoRequestsKey {
+		if asks.IsSelfRegistered(q.Key) {
 			pending++
 		}
 	}

@@ -74,14 +74,13 @@ func TestMessagesNoticeStaysFirstOnAReplyOnlyTurn(t *testing.T) {
 var (
 	othersTextTools = map[string]bool{
 		ToolMessagesRead: true, ToolMessagesWait: true, ToolMessagesInboxesList: true, ToolMessagesPrepare: true,
-		"oa_asks_list_answerable": true, "oa_asks_list_choices": true,
 	}
 	ownTextTools = map[string]bool{
 		// oa_messages_send answers a missing chat with the prepare result
 		// through othersTextContent; its other answers are OA's own.
 		ToolMessagesSend: true, ToolMessagesInboxOpen: true, ToolMessagesReply: true, "oa_messages_request_access": true,
-		ToolMessagesRequestFullTools: true, ToolMessagesWatch: true, "oa_asks_watch": true, "oa_asks_answer": true,
-		"oa_asks_answer_choice": true, "oa_asks_request_answering": true,
+		ToolMessagesRequestFullTools: true, ToolMessagesWatch: true, "oa_asks_watch": true,
+		"oa_asks_list_action_approvals": true, "oa_asks_answer_action_approval": true,
 		ToolModels: true, ToolModelsConnect: true, ToolToolsCall: true, ToolToolsMore: true, ToolVideoGenerate: true,
 		ToolImageGenerate: true, ToolComplete: true, ToolJobSubmit: true, ToolJobStatus: true, ToolJobCancel: true,
 		ToolJobDiagnose: true, ToolJobsFollow: true, ToolLogsFollow: true, ToolInferenceRequests: true,
@@ -121,10 +120,9 @@ func TestEveryToolResultWithOthersTextCarriesOAsNotice(t *testing.T) {
 		}
 	}
 	arguments := map[string]map[string]any{
-		ToolMessagesPrepare:       {"receiver": "app:receiver", "body": "b"},
-		ToolMessagesWait:          {"wait_ms": 0},
-		"oa_asks_list_answerable": {"limit": 1},
-		"oa_asks_list_choices":    {"limit": 1},
+		ToolMessagesPrepare:             {"receiver": "app:receiver", "body": "b"},
+		ToolMessagesWait:                {"wait_ms": 0},
+		"oa_asks_list_action_approvals": {"limit": 1},
 	}
 	called := 0
 	for _, tool := range tools {

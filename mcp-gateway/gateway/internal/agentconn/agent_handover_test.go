@@ -101,7 +101,7 @@ func serveFixtureComposition(ctx context.Context, runtime *chatSendRuntime, appl
 			return agentPresenceAttempt(ctx, runtime.chaosRuntime, func(context.Context) nativeMessages { return runtime }, application, contextName, ready, status, readmit, stop)
 		}, status, time.After, time.Now)
 	}, backend, func(ctx context.Context, b gateway.Backend) error {
-		server, err := newGatewayServer(b, false)
+		server, err := newGatewayServer(ctx, b, false)
 		if err != nil {
 			return err
 		}
@@ -192,7 +192,14 @@ func startAgentHandoverHost(t *testing.T, application string, old, fresh *chatSe
 // old composition as main does, with the moved-image route reading its stdio.
 func startAgentHandoverHostWith(t *testing.T, application string, old, fresh *chatSendRuntime, index int, protocol string, routed bool) *handoverHost {
 	t.Helper()
-	hostChaosApplication(t, application, handoverFixtureHost{})
+	return startAgentHandoverHostOn(t, application, handoverFixtureHost{}, old, fresh, index, protocol, routed)
+}
+
+// startAgentHandoverHostOn is startAgentHandoverHostWith for a plug whose
+// Host is host.
+func startAgentHandoverHostOn(t *testing.T, application string, host HostChat, old, fresh *chatSendRuntime, index int, protocol string, routed bool) *handoverHost {
+	t.Helper()
+	hostChaosApplication(t, application, host)
 	// Every composition's state is under base, which is removed last.
 	base := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -778,9 +785,10 @@ func TestAgentHandoverRefusingSuccessorIsNotRelaunchedOnItsExit(t *testing.T) {
 	}
 }
 
-// A successor that cannot bind the chat is stopped; the old helper keeps the
-// host until a later attempt.
-func TestAgentHandoverFailedBindingReplayStopsSuccessor(t *testing.T) {
+// A successor that cannot bind the chat keeps trying while it runs: the
+// caller's deadline ends only the caller's wait. The old helper keeps the
+// host meanwhile, and the host's end stops the successor.
+func TestAgentHandoverUnboundSuccessorRunsUntilTheHostEnds(t *testing.T) {
 	shortenAgentTiming(t)
 	t.Setenv("OA_HANDOVER_FIXTURE_CHAT", "local_failed_replay")
 	old, fresh := newChatSendRuntime(), newChatSendRuntime()
@@ -793,17 +801,33 @@ func TestAgentHandoverFailedBindingReplayStopsSuccessor(t *testing.T) {
 	// forbidding runtime never observes.
 	caller, cancel := context.WithTimeout(testCaller(t), handoverBindObservation)
 	defer cancel()
-	if err := h.stdio.HandOver(caller); err == nil || h.stdio.HandedOver() || h.launched() != 1 {
+	if err := h.stdio.HandOver(caller); !errors.Is(err, context.DeadlineExceeded) || h.stdio.HandedOver() || h.launched() != 1 {
 		t.Fatal("a successor that could not bind took the connection", err)
 	}
 	h.mu.Lock()
 	stopped := h.stopped
 	h.mu.Unlock()
-	if stopped != 1 {
-		t.Fatal("the failed successor was not stopped", stopped)
+	if stopped != 0 {
+		t.Fatal("the caller's deadline stopped the successor that still runs", stopped)
 	}
 	if out, text := h.send("still-old"); !out.IsError || strings.Contains(text, handover.MovingSentence) {
 		t.Fatal("the old helper did not keep the host", text)
+	}
+	_ = h.session.Close()
+	select {
+	case <-h.stdio.Done():
+	case <-testCaller(t).Done():
+		t.Fatal("the host's end was not seen")
+	}
+	// The running attempt is joined; after it no attempt starts again.
+	if err := h.stdio.HandOver(testCaller(t)); err == nil || h.stdio.HandedOver() || h.launched() != 1 {
+		t.Fatal("the hand-over did not end with the host", err)
+	}
+	h.mu.Lock()
+	stopped = h.stopped
+	h.mu.Unlock()
+	if stopped != 1 {
+		t.Fatal("the host's end did not stop the successor", stopped)
 	}
 }
 

@@ -42,7 +42,7 @@ try {
 } finally {
     foreach ($child in $children) {
         $native = Get-CimInstance Win32_Process -Filter "ProcessId=$($child.pid)" -ErrorAction SilentlyContinue
-        if ($native -and $native.ExecutablePath -eq $child.exe -and $native.CreationDate.ToUniversalTime().ToString('o') -eq $child.created) {
+        if ($native -and $native.ExecutablePath -ceq $child.exe -and $native.CreationDate.ToUniversalTime().ToString('o') -eq $child.created) {
             Stop-Process -Id $child.pid -Force
         }
     }

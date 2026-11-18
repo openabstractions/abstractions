@@ -112,7 +112,7 @@ def copy_sdk_source(source, destination):
     return shutil.copytree(source, destination, ignore=shutil.ignore_patterns("build", "__pycache__", "*.pyc"))
 
 
-def compose_wrapper(extension_owner, extension_path, repositories, destination, *, projected_atomic=None):
+def compose_wrapper(extension_owner, extension_path, repositories, destination):
     """Compose the published wrapper with the extension owner's exact selectors."""
     extension=extension_owner.read_extension(Path(extension_path))
     payload=extension['payload']
@@ -120,27 +120,11 @@ def compose_wrapper(extension_owner, extension_path, repositories, destination, 
     files={name:payload/Path(*name.parts) for name in selected}
     for entry in extension['include']:
         parts=Path(entry['from']).parts
-        if entry['from']=='abstraction-cas/python' and projected_atomic is not None:
-            source=Path(projected_atomic)
-            if source.name!='abstraction_cas.py' or source.is_symlink() or source.is_junction() or not source.is_file():
-                raise ValueError('public wrapper requires its fixed projected CAS source')
-            selected=extension_owner._folder_files(source.parent,'projected canonical CAS')
-            if [path.as_posix() for path in selected]!=['abstraction_cas.py']:
-                raise ValueError('public wrapper CAS projection contains unselected files')
-            adapted=dict(entry,**{'from':source.parent.name})
-            included=extension_owner.include_files([adapted],list(files),root=source.parent.parent)
-        else:
-            if parts[0] not in repositories:raise ValueError('wrapper source repository is missing: '+parts[0])
-            checkout=Path(repositories[parts[0]])
-            adapted=dict(entry,**{'from':'/'.join((checkout.name,*parts[1:]))})
-            included=extension_owner.include_files([adapted],list(files),root=checkout.parent)
+        if parts[0] not in repositories:raise ValueError('wrapper source repository is missing: '+parts[0])
+        checkout=Path(repositories[parts[0]])
+        adapted=dict(entry,**{'from':'/'.join((checkout.name,*parts[1:]))})
+        included=extension_owner.include_files([adapted],list(files),root=checkout.parent)
         files.update(included)
-    atomic_name=next((name for name in files if name.as_posix()=='oa_atomic/abstraction_cas.py'),None)
-    if atomic_name is None:raise ValueError('complete wrapper lacks its canonical CAS source')
-    helper=(payload/'oa_interpreter.py').read_text(encoding='utf-8')
-    match=re.search(r'(?m)^ATOMIC_SHA256 = "([0-9a-f]{64})"$',helper)
-    if match is None or sha256(files[atomic_name])!=match[1]:
-        raise ValueError('wrapper canonical CAS differs from its source-selected interpreter')
     destination=Path(destination)
     if destination.exists():raise ValueError('wrapper destination already exists')
     destination.mkdir(parents=True)
@@ -160,7 +144,7 @@ def compose_wrapper(extension_owner, extension_path, repositories, destination, 
 
 
 def stage_wrapper(root,source,destination,*,public_source_root=None,redist_source_root=None,public_pins=None):
-    """Use the same committed wrapper plus the packager's fixed CAS projection."""
+    """Stage the committed wrapper."""
     root=Path(root);source=Path(source)
     if public_source_root is not None:
         owner=extension_payload_owner(Path(redist_source_root)/'windows/apps/build_extension.py')
@@ -168,19 +152,11 @@ def stage_wrapper(root,source,destination,*,public_source_root=None,redist_sourc
         repositories={row['repository'].split('/')[-1]:Path(public_source_root)/row['repository'].split('/')[-1]
                       for row in public_pins.values()}
         repositories['adopter-comfyui']=source
-        atomic=root/'adopters/comfyui/oa_atomic/abstraction_cas.py'
-        license_file=root/'adopters/comfyui/_oa_atomic_file.LICENSE'
     else:
         owner=extension_payload_owner(root/'installer/apps/build_extension.py')
         extension=root/'adopters/comfyui/extension.json'
         repositories={path.name:path for path in (root/'openabstractions-flat').iterdir() if path.is_dir()}
-        atomic=None;license_file=root/'LICENSE'
-    pins=compose_wrapper(owner,extension,repositories,destination,projected_atomic=atomic)
-    if license_file.is_symlink() or license_file.is_junction() or not license_file.is_file():
-        raise ValueError('canonical CAS source license is unavailable')
-    raw=license_file.read_bytes();(Path(destination)/'_oa_atomic_file.LICENSE').write_bytes(raw)
-    pins['_oa_atomic_file.LICENSE']=dict(bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest())
-    return pins
+    return compose_wrapper(owner,extension,repositories,destination)
 
 
 def extension_payload_owner(path):
@@ -220,7 +196,7 @@ PUBLIC_DISTRIBUTIONS = {
     **LEGACY_PUBLIC_DISTRIBUTIONS,
     **{name: name.replace('-', '_') for name in (
         'abstraction-cas', 'abstraction-cas-protocol',
-        'abstraction-credentials-protocol', 'abstraction-model',
+        'abstraction-credentials-protocol',
         'abstraction-watch', 'abstraction-watch-protocol')},
 }
 
@@ -540,7 +516,7 @@ def main():
             if not re.fullmatch(r"[0-9a-f]{40}" if "commit" in label else r"[0-9a-f]{64}", value):
                 parser.error(f"invalid {label}: {value}")
         source_paths = ["openabstractions-flat/adopter-comfyui", "adopters/comfyui/node",
-                        "adopters/comfyui/extension.json", "installer/apps", "openabstractions-flat/abstraction-cas/python", *PURE_SOURCES.values()]
+                        "adopters/comfyui/extension.json", "installer/apps", *PURE_SOURCES.values()]
         if args.appmodel_wheel:
             source_paths.append('openabstractions-flat/abstraction-facade/py-native')
         untracked = untracked_source_files(root, [*source_paths, *NATIVE_SOURCES])

@@ -5,6 +5,10 @@ class CallContext
   wait(timeout)
 class DispatchError(ValueError)
   __init__(code)
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 dataclass ModelList
   outcome: ModelListOutcome | None
   models: list[ServedModel]
@@ -35,6 +39,9 @@ class Models
 class ModelsClient(Models)
   __init__(transport)
   list(cursor: str, limit: int) -> ModelList
+  list_pages(limit: int)
+  list_items(limit: int)
+  list_all(limit: int) -> list[ServedModel]
   observe(version: str, wait_ms: int) -> ModelListObservation
   observe_pages(version: str, wait_ms: int)
 class ModelsDispatcher

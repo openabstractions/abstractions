@@ -14,8 +14,7 @@ const HelloSingle
 const HelloCapabilities
 const CapabilityTimeout
 const CapabilityParkedWait
-const CapabilityRequestShift
-const CapabilityRequestMask
+const CapabilityContinued
 const ChannelOpen
 const ControlFloor
 const ControlClosing
@@ -23,6 +22,7 @@ const ControlProofRefusal
 const ControlCallCancel
 const ControlCallEnded
 const ControlCallRefused
+const ControlRequestPart
 const ChannelCallsInFlight
 type Refusal struct
   Word string

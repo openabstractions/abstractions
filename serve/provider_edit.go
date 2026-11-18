@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
+	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -23,12 +25,29 @@ func (e providerConflictError) Error() string { return string(e) }
 type providerMutation func(string, []byte, any) error
 
 // admitPairedName distinguishes a proven reservation from unavailable facts.
-// The same classification applies at entry and under the commit's CAS lock.
-func (p *runtimeProviders) admitPairedName(name string) error {
+// It waits within ctx for the pairing state, so the caller holds neither p.mu
+// nor the registration directory.
+func (p *runtimeProviders) admitPairedName(ctx context.Context, name string) error {
+	p.mu.Lock()
+	admission := p.pairedNameAdmission
+	p.mu.Unlock()
+	if admission == nil {
+		return nil
+	}
+	return pairedNameOutcome(admission(ctx, name, true))
+}
+
+// admitPairedNameLocked is admitPairedName under p.mu, inside a commit's CAS
+// lock: it reads the pairing state only when the state is free at once.
+func (p *runtimeProviders) admitPairedNameLocked(ctx context.Context, name string) error {
 	if p.pairedNameAdmission == nil {
 		return nil
 	}
-	err := p.pairedNameAdmission(name)
+	return pairedNameOutcome(p.pairedNameAdmission(ctx, name, false))
+}
+
+// pairedNameOutcome classifies the pairing state's answer for an edit.
+func pairedNameOutcome(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -127,7 +146,7 @@ func (p *runtimeProviders) commitAdmissionWithRevision(ctx context.Context, expe
 			return err
 		}
 		if paired {
-			if err := p.admitPairedName(name); err != nil {
+			if err := p.admitPairedNameLocked(ctx, name); err != nil {
 				return err
 			}
 		}
@@ -188,8 +207,15 @@ func (p *runtimeProviders) beginRetirementLocked(name string) *providerSuperviso
 }
 
 func (p *runtimeProviders) finishRetirement(name string, old, next *providerSupervisor) {
+	if old != nil && p.drainRetiring(name, old) {
+		return
+	}
 	if old != nil {
 		if err := old.halt(); err != nil {
+			if next != nil {
+				next.haltBlocked.Store(true)
+			}
+			p.notify("provider retirement did not halt")
 			return
 		}
 		p.mu.Lock()
@@ -209,6 +235,63 @@ func (p *runtimeProviders) finishRetirement(name string, old, next *providerSupe
 	}
 }
 
+// drainRetiring hands a retired supervisor whose child serves open calls
+// over to draining, and reports whether it did. The successor then starts
+// and takes every new call, and the retired child stops when the last call
+// selected from its binding ends. The callers' own deadlines bound that
+// wait; a caller that hangs up ends its call.
+func (p *runtimeProviders) drainRetiring(name string, old *providerSupervisor) bool {
+	binding := old.file.bindingID()
+	p.mu.Lock()
+	await := p.awaitBindingRuns
+	p.mu.Unlock()
+	if await == nil || old.file.Declaration.remote() || old.liveServerChild() == nil || old.unsignedPackageImageReplaced() {
+		return false
+	}
+	// A context that has already ended asks only whether runs are open now.
+	if await(stopContext(endedStop), binding) == nil {
+		return false
+	}
+	p.mu.Lock()
+	if p.retiring[name] != old || p.closingLocked() {
+		p.mu.Unlock()
+		return false
+	}
+	delete(p.retiring, name)
+	if p.draining == nil {
+		p.draining = map[*providerSupervisor]bool{}
+	}
+	if p.drainStop == nil {
+		p.drainStop = make(chan struct{})
+	}
+	p.draining[old] = true
+	stop := p.drainStop
+	next := p.supervisors[name]
+	p.mu.Unlock()
+	slog.Info("provider: a retired program finishes its open calls before it stops", "provider", name, "pid", old.pid(), "successor", next != nil)
+	p.requestProgramReview()
+	p.startCurrentSupervisor(name, next)
+	if next != nil {
+		p.notify("provider program drains to its successor")
+	} else {
+		p.notify("provider program drains with no successor")
+	}
+	go func() {
+		//unchecked: a wait Close ended halts the child as the drained one does
+		_ = await(stopContext(stop), binding)
+		if err := old.halt(); err != nil {
+			p.report(err)
+		}
+		p.mu.Lock()
+		delete(p.draining, old)
+		current := p.supervisors[name]
+		p.mu.Unlock()
+		p.forgetRetiredReading(old, current)
+		p.requestProgramReview()
+	}()
+	return true
+}
+
 func (p *runtimeProviders) startCurrentSupervisor(name string, next *providerSupervisor) {
 	if next == nil {
 		return
@@ -225,3 +308,30 @@ func (p *runtimeProviders) requestProgramReview() {
 		p.programReviewChanged()
 	}
 }
+
+// stopContext is a context that ends when its channel closes: the
+// providers' drainStop, which Close closes. It carries no deadline and no
+// values.
+type stopContext <-chan struct{}
+
+func (c stopContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+func (c stopContext) Done() <-chan struct{} { return c }
+
+func (c stopContext) Err() error {
+	select {
+	case <-c:
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func (c stopContext) Value(any) any { return nil }
+
+// endedStop is a closed channel: stopContext(endedStop) has already ended.
+var endedStop = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()

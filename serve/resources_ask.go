@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strconv"
 	"text/tabwriter"
@@ -38,7 +39,7 @@ type askOutput struct {
 }
 
 func resourcesAskCommand(args []string, output, diagnostics io.Writer) error {
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, resourcesAskUsage)
 		return err
 	}
@@ -84,16 +85,17 @@ func resourcesAskCommand(args []string, output, diagnostics io.Writer) error {
 	}
 	endpoint, _ := resolveEndpoint(options.endpoint)
 	call, done := w.call()
-	leases, err := machine.ResolveResourceLeases(call, client.Requirements{Scope: client.ScopeLocal})
+	binding, err := machine.ResolveService(call, client.ResourceLeasesContract, client.Requirements{Scope: client.ScopeLocal})
 	done()
 	if err != nil {
-		return notResolvedEndpoint(command, endpoint, source, err)
+		return notResolvedEndpoint(command, endpoint, options.runtimeProgram, source, err)
 	}
+	leases := rwire.NewLeasesClient(binding.Transport())
 	call, done = w.call()
-	result, err := leases.AcquireContext(call, named[0], amount, *wait)
+	result, err := leases.WithContext(call).Acquire(named[0], amount, wait.Milliseconds())
 	done()
 	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 	}
 	printed := askOutput{Resource: named[0], Amount: amount, Outcome: result.Outcome.String(), Asked: []askedOutput{}}
 	for _, row := range result.Asked {
@@ -103,9 +105,9 @@ func resourcesAskCommand(args []string, output, diagnostics io.Writer) error {
 		printed.Lease, printed.RenewBy = result.Lease.ID, result.Lease.RenewBy
 		if *release {
 			call, done = w.call()
-			change, err := leases.ReleaseContext(call, result.Lease.ID)
+			change, err := leases.WithContext(call).Release(result.Lease.ID)
 			done()
-			printed.Released = err == nil && change.Applied
+			printed.Released = err == nil && change.Outcome == rwire.ResourceCallOutcomeOk && change.Change != nil && change.Change.Applied
 		}
 	}
 	if options.asJSON {
@@ -124,11 +126,11 @@ func resourcesAskCommand(args []string, output, diagnostics io.Writer) error {
 // askRefusal maps an acquire outcome to its exit code, printing the word the
 // contract spells.
 func askRefusal(command string, outcome rwire.AcquireOutcome) error {
-	code := exitRefusedCall
+	code := oasetup.ExitRefusedCall
 	if outcome == rwire.AcquireOutcomeUnavailable {
-		code = exitUnavailable
+		code = oasetup.ExitUnavailable
 	}
-	return &exitError{code, fmt.Errorf("%s: %s", command, outcome)}
+	return &oasetup.ExitError{Code: code, Err: fmt.Errorf("%s: %s", command, outcome)}
 }
 
 func printAsk(output io.Writer, printed askOutput) error {

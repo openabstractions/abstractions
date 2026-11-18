@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,9 +13,9 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/probe"
 	identity "github.com/openabstractions/abstraction-identity"
-	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
-	resclient "github.com/openabstractions/abstraction-resource/go/client"
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
+	resourcewire "github.com/openabstractions/abstraction-resource/go/abstraction/resource"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -109,12 +109,16 @@ var appDefaultsReader = func(ctx context.Context) (appDefaultsRead, error) {
 // appInferenceRead is the inference operator surface the facts read. Tests
 // replace appInferenceReader.
 type appInferenceRead interface {
-	Audit(ctx context.Context, cursor, maxEntries int64) (iclient.AuditPage, error)
-	Hosts(ctx context.Context) (iclient.HostList, error)
+	Audit(cursor, maxEntries int64) (iclient.AuditPage, error)
+	Hosts() (iclient.HostList, error)
 }
 
 var appInferenceReader = func(ctx context.Context) (appInferenceRead, error) {
-	return panelMachine().ResolveInferenceOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	c, err := panelMachine().ResolveInferenceOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	if err != nil {
+		return nil, err
+	}
+	return c.WithContext(ctx), nil
 }
 
 // appAuditPages bounds the audit read: 32 pages of 64 entries.
@@ -295,7 +299,7 @@ func (p *servicePanel) appRuleFacts(ctx context.Context, mine *sameProgram, name
 			row.Expired = read.Outcome.String() == "expired"
 		}
 		stale.mark(ctx, &row)
-		if rule.Permit && !row.Expired && rule.Action == resclient.ActionHold && rule.Resource == instrument.Card0 && row.Why == integrationHoldWhy {
+		if rule.Permit && !row.Expired && rule.Action == resourcewire.ActionHold && rule.Resource == instrument.Card0 && row.Why == integrationHoldWhy {
 			facts.SharesCard = true
 		}
 		if rule.Action == asks.AnswerAction && rule.Resource == rights.MetaScopeApps {
@@ -320,7 +324,7 @@ func (p *servicePanel) appCallFacts(ctx context.Context, mine *sameProgram, regi
 	servers := appServerTitles(ctx, operator, registry, readProviderDeclarations(ctx))
 	var cursor int64
 	for range appAuditPages {
-		page, err := operator.Audit(ctx, cursor, 64)
+		page, err := operator.Audit(cursor, 64)
 		if err != nil {
 			facts.CallsOutcome = "unavailable"
 			return
@@ -366,7 +370,7 @@ func (p *servicePanel) appCallFacts(ctx context.Context, mine *sameProgram, regi
 // server".
 func appServerTitles(ctx context.Context, operator appInferenceRead, registry fwire.ApplicationPage, providers []providerState) map[string]string {
 	titles := map[string]string{}
-	hosts, err := operator.Hosts(ctx)
+	hosts, err := operator.Hosts()
 	if err != nil || hosts.Outcome != iclient.ListOutcomePage {
 		return titles
 	}
@@ -405,12 +409,12 @@ func appMessageFacts(ctx context.Context, mine *sameProgram, names *programTitle
 	facts.Messages = []appMessage{}
 	reader, target, err := messageActivityHistory(ctx)
 	if err != nil {
-		log.Printf("app page: the message history is unavailable: %v", err)
+		slog.Warn("the message history is unavailable: {cause}", "component", "app page", "cause", err)
 		return
 	}
 	page, err := reader.Read(target, "", 64, 65536)
 	if err != nil || page.Outcome != logwire.HistoryPageOutcomePage {
-		log.Printf("app page: the message history read failed: %v", err)
+		slog.Warn("the message history read failed: {cause}", "component", "app page", "cause", err)
 		return
 	}
 	var newest appMessage

@@ -186,7 +186,8 @@ func (r *runtimeRights) forgetFullToolsFrom(name string) {
 	failed := false
 	match := func(_ rwire.Subject, action, resource string) bool {
 		sender, _, chat := grants.MessageFullToolsResource(resource)
-		return action == grants.ApplicationMessageFullToolsAction && (chat && sender == name || resource == "app:"+name)
+		return action == grants.ApplicationMessageFullToolsAction && (chat && sender == name || resource == "app:"+name) ||
+			action == grants.ApplicationMessageInterruptAction && resource == "app:"+name
 	}
 	for _, rule := range snapshot.Rules {
 		if !match(rule.Subject, rule.Action, rule.Resource) {
@@ -328,7 +329,7 @@ func (r *runtimeRights) forgetFullToolsOf(program string) {
 	}
 	failed := false
 	match := func(subject rwire.Subject, action, _ string) bool {
-		return action == grants.ApplicationMessageFullToolsAction && subject.Account == r.owner && identity.SameSubjectProgram(subject.Program, program)
+		return (action == grants.ApplicationMessageFullToolsAction || action == grants.ApplicationMessageInterruptAction) && subject.Account == r.owner && identity.SameSubjectProgram(subject.Program, program)
 	}
 	for _, rule := range snapshot.Rules {
 		if !match(rule.Subject, rule.Action, rule.Resource) {

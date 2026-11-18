@@ -23,7 +23,13 @@ func buildGateway(t testing.TB, dir, name string) string {
 		t.Fatalf("go env GOEXE: %v", err)
 	}
 	path := filepath.Join(dir, name+strings.TrimSpace(string(suffix)))
-	cmd := exec.Command("go", "build", "-C", filepath.Dir(thisFile), "-buildvcs=false", "-o", path, "./internal/nativefixture")
+	// A build with -trimpath records a module path here; go test runs in the
+	// package folder, which then stands in for it.
+	source := filepath.Dir(thisFile)
+	if !filepath.IsAbs(source) {
+		source = "."
+	}
+	cmd := exec.Command("go", "build", "-C", source, "-buildvcs=false", "-o", path, "./internal/nativefixture")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gateway fixture: %v\n%s", err, out)
 	}

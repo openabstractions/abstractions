@@ -192,7 +192,7 @@ func runAgentHelperChaosFixture(dir, schedule string) int {
 			return agentPresenceAttempt(ctx, runtime, func(context.Context) nativeMessages { return runtime }, chaosApplication, contextName, ready, status, readmit, stop)
 		}, status, time.After, time.Now)
 	}, backend, func(ctx context.Context, b gateway.Backend) error {
-		server, err := newGatewayServer(b, false)
+		server, err := newGatewayServer(ctx, b, false)
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,10 @@
+wordprint-model 1
+name wordprint-en
+version 1.0.0
+dimensions 384
+word 1.0
+gram 3 0.25
+gram 4 0.3
+gram 5 0.2
+common 0.05 a an and are as at be but by for from has have i in is it its of on or that the this to was were will with you
+checksum cbaeabad44a95aaa

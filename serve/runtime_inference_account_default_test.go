@@ -15,7 +15,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 )
 
@@ -44,22 +43,22 @@ func TestAccountDefaultApplicationHelper(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	o := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	o := iwire.NewSelectionOperatorV2Client(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	name := "oa-chat-default"
-	if r, err := o.Read(ctx, "", name); err != nil || r.Outcome != iwire.SelectionReadOutcomeUnknown || r.Policy != nil {
+	if r, err := o.WithContext(ctx).Read("", name); err != nil || r.Outcome != iwire.SelectionReadOutcomeUnknown || r.Policy != nil {
 		t.Fatalf("raw own read: %+v %v", r, err)
 	}
-	if r, err := o.ReadEffective(ctx, name); err != nil || r.Outcome != iwire.SelectionReadOutcomeFound || r.Policy == nil || r.Policy.Candidates[0].Model != "account-model" || r.Revision != os.Getenv("OA_ACCOUNT_DEFAULT_TEST_REVISION") {
+	if r, err := o.WithContext(ctx).ReadEffective(name); err != nil || r.Outcome != iwire.SelectionReadOutcomeFound || r.Policy == nil || r.Policy.Candidates[0].Model != "account-model" || r.Revision != os.Getenv("OA_ACCOUNT_DEFAULT_TEST_REVISION") {
 		t.Fatalf("effective own read without management grant: %+v %v", r, err)
 	}
-	if r, err := o.ReadAccountDefault(ctx, name); err != nil || r.Outcome != iwire.SelectionReadOutcomeForbidden || r.Policy != nil {
+	if r, err := o.WithContext(ctx).ReadAccountDefault(name); err != nil || r.Outcome != iwire.SelectionReadOutcomeForbidden || r.Policy != nil {
 		t.Fatalf("default disclosure to ungranted app: %+v %v", r, err)
 	}
 	policy := iwire.SelectionPolicyV2{Name: name, Candidates: []iwire.SelectionCandidateV2{{Model: "ungranted", Placement: iwire.CandidatePlacementLocal}}}
-	if r, err := o.PutAccountDefault(ctx, "", policy); err != nil || r.Outcome != iwire.EditOutcomeForbidden {
+	if r, err := o.WithContext(ctx).PutAccountDefault("", policy); err != nil || r.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("default edit: %+v %v", r, err)
 	}
-	if r, err := o.DeleteAccountDefault(ctx, "", name); err != nil || r.Outcome != iwire.EditOutcomeForbidden {
+	if r, err := o.WithContext(ctx).DeleteAccountDefault("", name); err != nil || r.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("default delete: %+v %v", r, err)
 	}
 	decision, err := client.New(os.Getenv("OA_ACCOUNT_DEFAULT_TEST_RUNTIME")).ResolveRightsAuthorization(ctx, client.Requirements{})
@@ -74,11 +73,11 @@ func TestAccountDefaultApplicationHelper(t *testing.T) {
 	}
 	// Effective lookup requires no selection-management grant. The stored pin
 	// refuses here; a raw unknown policy would instead be selection:unknown.
-	r, err := inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).Start(ctx, iwire.RequestV2{Target: iwire.Target{SelectionPolicy: name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}})
+	r, err := iwire.NewChatV2Client(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).WithContext(ctx).Start(iwire.RequestV2{Target: iwire.Target{SelectionPolicy: name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}})
 	if err != nil || r.Outcome != iwire.StartOutcomeNoHost || r.Reason != "selection:provider_stale" {
 		t.Fatalf("effective default: %+v %v", r, err)
 	}
-	r, err = inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).StartWithGuarantees(ctx, iwire.RequestV2{Target: iwire.Target{SelectionPolicy: name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}}, []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly})
+	r, err = iwire.NewChatV2Client(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)}).WithContext(ctx).StartWithGuarantees(iwire.RequestV2{Target: iwire.Target{SelectionPolicy: name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}}, []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly})
 	if err != nil || r.Outcome != iwire.StartOutcomeNoHost || r.Reason != "selection:provider_stale" {
 		t.Fatalf("narrowed effective default without management grant: %+v %v", r, err)
 	}
@@ -96,22 +95,22 @@ func TestSelectionAccountDefaultNativePrecedenceCASRestartAndAuthority(t *testin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	o := inferenceclient.NewSelectionOperatorV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	o := iwire.NewSelectionOperatorV2Client(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	policy := iwire.SelectionPolicyV2{Name: "oa-chat-default", Candidates: []iwire.SelectionCandidateV2{{Model: "account-model", Placement: iwire.CandidatePlacementLocal, Provider: "absent-provider"}}}
-	created, err := o.PutAccountDefault(ctx, "", policy)
+	created, err := o.WithContext(ctx).PutAccountDefault("", policy)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied || created.Revision == "" {
 		t.Fatalf("create: %+v %v", created, err)
 	}
-	if r, err := o.ReadAccountDefault(ctx, policy.Name); err != nil || r.Outcome != iwire.SelectionReadOutcomeFound || r.Revision != created.Revision || r.Policy == nil || r.Policy.Candidates[0].Model != "account-model" {
+	if r, err := o.WithContext(ctx).ReadAccountDefault(policy.Name); err != nil || r.Outcome != iwire.SelectionReadOutcomeFound || r.Revision != created.Revision || r.Policy == nil || r.Policy.Candidates[0].Model != "account-model" {
 		t.Fatalf("read: %+v %v", r, err)
 	}
-	if r, err := o.PutAccountDefault(ctx, "", policy); err != nil || r.Outcome != iwire.EditOutcomeConflict || r.Revision != created.Revision {
+	if r, err := o.WithContext(ctx).PutAccountDefault("", policy); err != nil || r.Outcome != iwire.EditOutcomeConflict || r.Revision != created.Revision {
 		t.Fatalf("stale put: %+v %v", r, err)
 	}
-	if r, err := o.DeleteAccountDefault(ctx, "", policy.Name); err != nil || r.Outcome != iwire.EditOutcomeConflict || r.Revision != created.Revision {
+	if r, err := o.WithContext(ctx).DeleteAccountDefault("", policy.Name); err != nil || r.Outcome != iwire.EditOutcomeConflict || r.Revision != created.Revision {
 		t.Fatalf("stale delete: %+v %v", r, err)
 	}
-	if r, err := o.Read(ctx, "", policy.Name); err != nil || r.Outcome != iwire.SelectionReadOutcomeUnknown {
+	if r, err := o.WithContext(ctx).Read("", policy.Name); err != nil || r.Outcome != iwire.SelectionReadOutcomeUnknown {
 		t.Fatalf("raw read inherited default: %+v %v", r, err)
 	}
 	self := probeSelf()
@@ -132,7 +131,7 @@ func TestSelectionAccountDefaultNativePrecedenceCASRestartAndAuthority(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		read, err := o.ReadEffective(ctx, policy.Name)
+		read, err := o.WithContext(ctx).ReadEffective(policy.Name)
 		if err != nil || read.Outcome != iwire.SelectionReadOutcomeFound || read.Policy == nil || read.Policy.Candidates[0].Model != want || read.Revision != revision {
 			t.Fatalf("effective read: %+v %v", read, err)
 		}
@@ -156,7 +155,7 @@ func TestSelectionAccountDefaultNativePrecedenceCASRestartAndAuthority(t *testin
 		t.Fatalf("second program: %v\n%s", err, out)
 	}
 	override := iwire.SelectionPolicyV2{Name: policy.Name, Candidates: []iwire.SelectionCandidateV2{{Model: "program-model", Placement: iwire.CandidatePlacementLocal}}}
-	changed, err := o.Put(ctx, self.Program, "", override)
+	changed, err := o.WithContext(ctx).Put(self.Program, "", override)
 	if err != nil || changed.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("override: %+v %v", changed, err)
 	}
@@ -164,45 +163,45 @@ func TestSelectionAccountDefaultNativePrecedenceCASRestartAndAuthority(t *testin
 	resolve(other, "account-model")
 	readEffective("program-model", changed.Revision)
 	request := iwire.RequestV2{Target: iwire.Target{SelectionPolicy: policy.Name}, Content: iwire.RequestContent{Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "fixture"}}}}}}
-	chat := inferenceclient.NewChatV2WithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
-	if result, err := chat.Start(ctx, request); err != nil || result.Outcome != iwire.StartOutcomeNoHost || result.Reason != "selection:no_eligible_host" {
+	chat := iwire.NewChatV2Client(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
+	if result, err := chat.WithContext(ctx).Start(request); err != nil || result.Outcome != iwire.StartOutcomeNoHost || result.Reason != "selection:no_eligible_host" {
 		t.Fatalf("unavailable program policy fell through to pinned default: %+v %v", result, err)
 	}
 	override.Candidates[0].Provider = "missing-override"
-	changed, err = o.Put(ctx, self.Program, changed.Revision, override)
+	changed, err = o.WithContext(ctx).Put(self.Program, changed.Revision, override)
 	if err != nil || changed.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("pin override: %+v %v", changed, err)
 	}
 	policy.Candidates[0].Provider = ""
-	created, err = o.PutAccountDefault(ctx, created.Revision, policy)
+	created, err = o.WithContext(ctx).PutAccountDefault(created.Revision, policy)
 	if err != nil || created.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("unpin default: %+v %v", created, err)
 	}
-	if result, err := chat.Start(ctx, request); err != nil || result.Outcome != iwire.StartOutcomeNoHost || result.Reason != "selection:provider_stale" {
+	if result, err := chat.WithContext(ctx).Start(request); err != nil || result.Outcome != iwire.StartOutcomeNoHost || result.Reason != "selection:provider_stale" {
 		t.Fatalf("invalid program pin fell through to unpinned default: %+v %v", result, err)
 	}
 	stop()
 	stop = startInferenceRuntime(t, options)
 	resolve(self.Program, "program-model")
 	resolve(other, "account-model")
-	if r, err := o.ReadAccountDefault(ctx, policy.Name); err != nil || r.Revision != created.Revision || r.Outcome != iwire.SelectionReadOutcomeFound {
+	if r, err := o.WithContext(ctx).ReadAccountDefault(policy.Name); err != nil || r.Revision != created.Revision || r.Outcome != iwire.SelectionReadOutcomeFound {
 		t.Fatalf("restart default: %+v %v", r, err)
 	}
-	if r, err := o.DeletePolicy(ctx, "", changed.Revision, policy.Name); err != nil || r.Outcome != iwire.EditOutcomeApplied {
+	if r, err := o.WithContext(ctx).DeletePolicy("", changed.Revision, policy.Name); err != nil || r.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("delete override: %+v %v", r, err)
 	}
 	resolve(self.Program, "account-model")
 	readEffective("account-model", created.Revision)
-	if r, err := o.DeleteAccountDefault(ctx, created.Revision, policy.Name); err != nil || r.Outcome != iwire.EditOutcomeApplied {
+	if r, err := o.WithContext(ctx).DeleteAccountDefault(created.Revision, policy.Name); err != nil || r.Outcome != iwire.EditOutcomeApplied {
 		t.Fatalf("delete default: %+v %v", r, err)
 	}
 	if _, found, err := store.ResolveSelectionV2(ctx, inference.Subject{Account: self.Account, Program: other}, policy.Name); err != nil || found {
 		t.Fatalf("deleted default: %v %v", found, err)
 	}
-	if read, err := o.ReadEffective(ctx, policy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeUnknown || read.Policy != nil || read.Revision != "" {
+	if read, err := o.WithContext(ctx).ReadEffective(policy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeUnknown || read.Policy != nil || read.Revision != "" {
 		t.Fatalf("deleted effective read: %+v %v", read, err)
 	}
-	recreated, err := o.PutAccountDefault(ctx, "", policy)
+	recreated, err := o.WithContext(ctx).PutAccountDefault("", policy)
 	if err != nil || recreated.Outcome != iwire.EditOutcomeApplied || recreated.Revision == created.Revision {
 		t.Fatalf("recreate: %+v %v", recreated, err)
 	}
@@ -220,13 +219,13 @@ func TestSelectionAccountDefaultNativePrecedenceCASRestartAndAuthority(t *testin
 	if change, err := r.SetRuleContext(ctx, page.Revision, deny); err != nil || change.Outcome.String() != "applied" {
 		t.Fatalf("deny: %+v %v", change, err)
 	}
-	if read, err := o.ReadAccountDefault(ctx, policy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeForbidden || read.Policy != nil {
+	if read, err := o.WithContext(ctx).ReadAccountDefault(policy.Name); err != nil || read.Outcome != iwire.SelectionReadOutcomeForbidden || read.Policy != nil {
 		t.Fatalf("denied read: %+v %v", read, err)
 	}
-	if change, err := o.PutAccountDefault(ctx, recreated.Revision, policy); err != nil || change.Outcome != iwire.EditOutcomeForbidden {
+	if change, err := o.WithContext(ctx).PutAccountDefault(recreated.Revision, policy); err != nil || change.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("denied put: %+v %v", change, err)
 	}
-	if change, err := o.DeleteAccountDefault(ctx, recreated.Revision, policy.Name); err != nil || change.Outcome != iwire.EditOutcomeForbidden {
+	if change, err := o.WithContext(ctx).DeleteAccountDefault(recreated.Revision, policy.Name); err != nil || change.Outcome != iwire.EditOutcomeForbidden {
 		t.Fatalf("denied delete: %+v %v", change, err)
 	}
 	resolve(self.Program, "account-model")

@@ -1,0 +1,281 @@
+{
+  "doc": "One stand-in test/book@1 ObserveEntries(cursor, limit, wait_ms) with observe_on=\"page,unchanged\" and observe_gap=\"gap\", read through its generated pages helper in every language (idl/gen/list_test.go, beside the list scenarios). start is the cursor the caller passes. Each call names the cursor the helper must send with limit 2 and the reply the stand-in gives: an answer, or error, a service error with that code. A runner reports each answer as <outcome>:<ids>, restart for ListRestart, and ends with refused:<outcome> (refused:stalled for a gap directly after a fresh snapshot), error:<code>, end, or stopped after stop_after answers.",
+  "scenarios": [
+    {
+      "name": "observe: changed and unchanged",
+      "start": "c0",
+      "stop_after": 3,
+      "calls": [
+        {
+          "cursor": "c0",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "unchanged",
+            "entries": [],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "b"
+            ],
+            "next": "c2",
+            "complete": false
+          }
+        }
+      ],
+      "steps": [
+        "page:a",
+        "unchanged:",
+        "page:b",
+        "stopped"
+      ],
+      "steps_calls": 3
+    },
+    {
+      "name": "observe: gap restarts from a fresh snapshot",
+      "start": "c0",
+      "stop_after": 2,
+      "calls": [
+        {
+          "cursor": "c0",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a",
+              "b"
+            ],
+            "next": "c2",
+            "complete": false
+          }
+        }
+      ],
+      "steps": [
+        "page:a",
+        "restart",
+        "page:a,b",
+        "stopped"
+      ],
+      "steps_calls": 3
+    },
+    {
+      "name": "observe: gap on the first answer",
+      "start": "old",
+      "stop_after": 1,
+      "calls": [
+        {
+          "cursor": "old",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        }
+      ],
+      "steps": [
+        "page:a",
+        "stopped"
+      ],
+      "steps_calls": 2
+    },
+    {
+      "name": "observe: gap after a restart",
+      "start": "c0",
+      "calls": [
+        {
+          "cursor": "c0",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        }
+      ],
+      "steps": [
+        "page:a",
+        "restart",
+        "refused:stalled"
+      ],
+      "steps_calls": 3
+    },
+    {
+      "name": "observe: changes all the time",
+      "start": "c0",
+      "stop_after": 3,
+      "calls": [
+        {
+          "cursor": "c0",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c2",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c2",
+          "page": {
+            "outcome": "gap",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "b"
+            ],
+            "next": "c3",
+            "complete": false
+          }
+        }
+      ],
+      "steps": [
+        "page:a",
+        "restart",
+        "page:a",
+        "restart",
+        "page:b",
+        "stopped"
+      ],
+      "steps_calls": 5
+    },
+    {
+      "name": "observe: refused",
+      "start": "c0",
+      "calls": [
+        {
+          "cursor": "c0",
+          "page": {
+            "outcome": "forbidden",
+            "entries": [],
+            "next": "",
+            "complete": false
+          }
+        }
+      ],
+      "steps": [
+        "refused:forbidden"
+      ],
+      "steps_calls": 1
+    },
+    {
+      "name": "observe: error",
+      "start": "c0",
+      "calls": [
+        {
+          "cursor": "c0",
+          "page": {
+            "outcome": "page",
+            "entries": [
+              "a"
+            ],
+            "next": "c1",
+            "complete": false
+          }
+        },
+        {
+          "cursor": "c1",
+          "error": "unavailable"
+        }
+      ],
+      "steps": [
+        "page:a",
+        "error:unavailable"
+      ],
+      "steps_calls": 2
+    }
+  ]
+}

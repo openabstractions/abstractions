@@ -14,7 +14,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"log/slog"
 )
 
 // Registration facts remain separate from policy. Only the authenticated local
@@ -27,9 +27,6 @@ type appsRegistration struct {
 	State       string                  `json:"state"`
 	Provider    *fwire.DeclarationState `json:"provider,omitempty"`
 	Application *fwire.ApplicationEntry `json:"application,omitempty"`
-	// ProcessStatus is a local observation of the registered executable when
-	// no runtime instance was announced. It carries no process identity.
-	ProcessStatus string `json:"process_status,omitempty"`
 	// Title is the entry's one name (appEntryTitle).
 	Title string `json:"title,omitempty"`
 	// Does is a provider's few words for what it does (providerDisplay).
@@ -127,10 +124,13 @@ func (p *servicePanel) appsRegistrations(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if source == "applications" {
-		view.Entries = mergeAgentHostRows(view.Entries)
-	}
-	if source == "applications" && r.URL.Query().Get("process") == "true" {
-		addAppsProcessStatus(ctx, account, view.Entries)
+		agrees := func(appsRegistration, appsRegistration) bool { return true }
+		if r.URL.Query().Get("rules") == "1" {
+			agrees = func(helper, host appsRegistration) bool {
+				return account != "" && pairAgrees(ctx, account, agentPair{helper: helper.Program, host: host.Program})
+			}
+		}
+		view.Entries = mergeAgentHostRows(ctx, view.Entries, agrees)
 	}
 	if source == "applications" && r.URL.Query().Get("selection") == "true" && (view.Outcome == "page" || view.Outcome == "stale") {
 		var rows []registrationwire.Registration
@@ -234,31 +234,35 @@ func projectChoosers(view *appsRegistrationPage, rows []registrationwire.Registr
 	}
 }
 
-// mergeAgentHostRows shows an agent integration as one row: when both the
-// agent's host app (named by its integrations.json entry) and its helper are
-// registered, the host's row keeps its program and publisher details, takes
-// the agent's title, and opens the helper's page, whose Connect enrolls the
-// helper; the helper's own row is left out. Every agent follows this rule.
-func mergeAgentHostRows(entries []appsRegistration) []appsRegistration {
-	helpers := map[string]int{}
-	for i, e := range entries {
-		if _, ok := integrations.ForHelper(e.Name); ok {
-			helpers[e.Name] = i
-		}
+// mergeAgentHostRows shows an agent integration and the app it serves as
+// one row: the runtime names, on a helper's connection, the registered app
+// whose program is the helper's declared and held host. That app's row keeps
+// its program, publisher and title, and opens the helper's page, whose Connect
+// enrolls the helper; the helper's own row is left out. A connection read that
+// fails leaves every row as it is, and so does a pair agrees refuses.
+func mergeAgentHostRows(ctx context.Context, entries []appsRegistration, agrees func(helper, host appsRegistration) bool) []appsRegistration {
+	hosts := agentHostsOf(ctx)
+	if len(hosts) == 0 {
+		return entries
 	}
 	drop := map[int]bool{}
-	for i := range entries {
-		agent, ok := integrations.Named(entries[i].Name)
+	taken := map[int]bool{}
+	for at, helper := range entries {
+		if helper.Role != "application" && helper.Role != "" {
+			continue
+		}
+		host, ok := hosts[helper.Name]
 		if !ok {
 			continue
 		}
-		helper := integrations.HelperOf(agent.Name)
-		at, found := helpers[helper]
-		if !found || at == i {
-			continue
+		for i := range entries {
+			if i == at || taken[i] || drop[i] || entries[i].Name != host || (entries[i].Role != "application" && entries[i].Role != "") || !agrees(helper, entries[i]) {
+				continue
+			}
+			entries[i].Name = helper.Name
+			taken[i], drop[at] = true, true
+			break
 		}
-		entries[i].Name, entries[i].Title = helper, agent.Title
-		drop[at] = true
 	}
 	out := entries[:0]
 	for i, e := range entries {
@@ -267,4 +271,24 @@ func mergeAgentHostRows(entries []appsRegistration) []appsRegistration {
 		}
 	}
 	return out
+}
+
+// agentHostsOf maps each helper the runtime joins to its host app's
+// registered name, from the Apps page's connection read.
+var agentHostsOf = func(ctx context.Context) map[string]string {
+	observe, err := appStatesObserver(ctx)
+	if err == nil {
+		var rows []applications.ApplicationConnection
+		if rows, err = readAppStatePages(observe); err == nil {
+			hosts := map[string]string{}
+			for _, row := range rows {
+				if row.Host != "" {
+					hosts[row.Application] = row.Host
+				}
+			}
+			return hosts
+		}
+	}
+	slog.Warn("the app rows show helpers and their apps apart: {cause}", "component", "apps", "cause", err)
+	return nil
 }

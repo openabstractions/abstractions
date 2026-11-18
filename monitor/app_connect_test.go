@@ -57,7 +57,7 @@ func TestAppConnectOlderRuntimePreservesRequests(t *testing.T) {
 	t.Cleanup(func() { appPageNative = previous })
 	path := "/app/" + name
 	doc := appPageGet(t, p, path+"?k="+appPageKey).Body.String()
-	if !strings.Contains(doc, "Ask before changing a note.") || !strings.Contains(doc, `id="app-connect"`) ||
+	if !strings.Contains(doc, ">Ask before changing a note<") || !strings.Contains(doc, `id="app-connect"`) ||
 		!strings.Contains(doc, "appConnectButton.hidden=true") {
 		t.Fatal("the app page must retain the requests and hide Connect when unsupported")
 	}
@@ -115,7 +115,7 @@ func TestAppConnectFailureLogsItsCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := appPagePost(t, p, "/app/"+name+"/connect", string(raw))
-	if !strings.Contains(rec.Body.String(), "Install Notes first, then connect.") {
+	if !strings.Contains(rec.Body.String(), "OpenAbstractions could not connect this app.") {
 		t.Fatalf("reply: %d %s", rec.Code, rec.Body)
 	}
 	line := records.String()
@@ -125,7 +125,7 @@ func TestAppConnectFailureLogsItsCause(t *testing.T) {
 		}
 	}
 	lines := p.appActivity.lines()
-	if len(lines) != 1 || lines[0].App != "Notes" || lines[0].What != "Connect stopped. OpenAbstractions couldn't connect Notes." || lines[0].Outcome != "Not connected" {
+	if len(lines) != 1 || lines[0].App != "Notes" || lines[0].What != "Connect stopped. OpenAbstractions couldn't connect Notes." || lines[0].Outcome != "Couldn't connect" {
 		t.Fatalf("Activity lines after the failed Connect: %+v", lines)
 	}
 }

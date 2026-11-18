@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,7 +72,7 @@ type answeredReader interface {
 	typedpermission.DetailsReader
 	ListQuestionsContext(ctx context.Context, cursor string, limit int64) (askclient.OperatorPage, error)
 	ReadAttributedQuestionContext(ctx context.Context, id string) (askclient.AttributedQuestion, error)
-	ListAnswersContext(ctx context.Context, cursor string, limit int64) (askclient.AnswerEntryPage, error)
+	ListAnswersContext(ctx context.Context, cursor string, limit int64) (asksapi.AnswerEntryPage, error)
 }
 
 // answeredQuestionOperator resolves the asks operator per request. Tests
@@ -391,8 +393,9 @@ type answeredEntry struct {
 	Program string `json:"program,omitempty"`
 	// ProgramName titles Program (program_titles.go).
 	ProgramName string `json:"programName,omitempty"`
-	// State is in_force (Undo is offered), changed (someone changed the
-	// permission since), ended (it expired or was removed), refused, or
+	// State is in_force (Undo is offered), undone (the person took it
+	// back), changed (someone changed the permission since), ended (it
+	// expired or was removed), refused, or
 	// chosen for an app's own question, which has no Undo.
 	State string `json:"state"`
 	// Kind is "choice" for an answer to an app's shared question (asks
@@ -415,7 +418,7 @@ type answeredPage struct {
 // choiceAnswers reads the answers assistants gave to apps' shared questions
 // (asks ASK-O13), newest first, at most answeredShown.
 func choiceAnswers(ctx context.Context, operator interface {
-	ListAnswersContext(context.Context, string, int64) (askclient.AnswerEntryPage, error)
+	ListAnswersContext(context.Context, string, int64) (asksapi.AnswerEntryPage, error)
 }, names *programTitler) ([]answeredEntry, int64, string, error) {
 	var out []answeredEntry
 	var since int64
@@ -430,7 +433,7 @@ func choiceAnswers(ctx context.Context, operator interface {
 		}
 		since = page.CompleteSinceMs
 		for _, a := range page.Answers {
-			if a.Kind != askclient.AnswerKindChoice || a.AnsweredBy != askclient.AnswererResponder || len(out) == answeredShown {
+			if a.Kind != asksapi.AnswerKindChoice || a.AnsweredBy != askclient.AnswererResponder || len(out) == answeredShown {
 				continue
 			}
 			asker := a.Asker
@@ -485,10 +488,30 @@ func answeredState(ctx context.Context, rules assistantRules, account, answerer,
 	if len(reads) > 0 {
 		return "in_force", reads, nil
 	}
+	if undone, err := answerUndone(ctx, rules, account, answerer, program, action, resource); err != nil {
+		return "", nil, err
+	} else if undone {
+		return "undone", nil, nil
+	}
 	if changed {
 		return "changed", nil, nil
 	}
 	return "ended", nil, nil
+}
+
+// answerUndone reports the person's own No for answerer on the exact
+// answer target, the rule an Undo of the agent's Allow writes.
+func answerUndone(ctx context.Context, rules assistantRules, account, answerer, program, action, resource string) (bool, error) {
+	name, err := asks.FirstUseAnswerResource(program, action, resource, "allow")
+	if err != nil {
+		return false, nil
+	}
+	read, err := rules.ReadRuleContext(ctx, rightsclient.Subject{Account: account, Program: answerer}, asks.AnswerAction, name)
+	if err != nil {
+		return false, err
+	}
+	return read.Outcome.String() == "found" && read.Record != nil && !read.Record.Rule.Permit &&
+		!identity.SameSubjectProgram(read.Record.SetBy.Program, answerer), nil
 }
 
 // answeredRecord reads one record as an assistant's answer: false for any
@@ -653,7 +676,7 @@ func (p *servicePanel) answered(w http.ResponseWriter, r *http.Request) {
 						panelError(w, err)
 						return
 					}
-					if state == "in_force" || state == "changed" && entry.State == "ended" {
+					if state == "in_force" || state == "undone" && entry.State != "in_force" || state == "changed" && entry.State == "ended" {
 						entry.State = state
 					}
 				}
@@ -688,7 +711,7 @@ func (p *servicePanel) answered(w http.ResponseWriter, r *http.Request) {
 
 // The typed read validates the immutable complete effect and actor. Every
 // retained operation is shown; archival question text supplies no targets.
-func answeredApplicationRecord(details askclient.TypedPermissionDetails, names *programTitler) (answeredEntry, []rightsclient.PolicyRule, bool) {
+func answeredApplicationRecord(details asksapi.TypedPermissionDetails, names *programTitler) (answeredEntry, []rightsclient.PolicyRule, bool) {
 	q := details.Question.Question
 	if q.Outcome != askclient.OperatorQuestionOutcomeFound || q.Record == nil || q.AnsweredBy == nil || *q.AnsweredBy != askclient.AnswererResponder || details.Question.Answerer == "" || details.Effect == nil || details.Display == nil || q.Record.Option == "" {
 		return answeredEntry{}, nil, false
@@ -715,73 +738,85 @@ func answeredSortKey(e answeredEntry) string {
 	return at.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
 
-// undoAnswer removes only the exact current permit effects of this answer.
-// It captures policy revision before reading the retained question, then the
-// rights owner checks the private question identity and all paired effects
-// together under that revision. The historical answer is left intact.
-func (p *servicePanel) undoAnswer(ctx context.Context, w http.ResponseWriter, operator answeredReader, rules assistantRules, account, id string) {
-	if typed, err := permissionsOperator(ctx); err == nil {
-		details, readErr := readTypedPermissionDetails(ctx, typed, account, id)
+// errNotAgentAllow refuses an Undo of anything but an agent's lasting Allow
+// on a routine question.
+var errNotAgentAllow = errors.New("that answer was not an assistant's allow")
+
+// undoAgentAllow removes only the exact current permit effects of one
+// agent's lasting Allow. It captures policy revision before reading the
+// retained question, then the rights owner checks the private question
+// identity and all paired effects together under that revision. The
+// historical answer is left intact. typed reports a typed permission;
+// outcome is the rights edit's outcome, or "unknown" when the answer's
+// details are gone.
+func undoAgentAllow(ctx context.Context, operator answeredReader, rules assistantRules, account, id string) (outcome string, typed bool, err error) {
+	if reader, err := permissionsOperator(ctx); err == nil {
+		details, readErr := readTypedPermissionDetails(ctx, reader, account, id)
 		if readErr == nil && details.Question.Question.Outcome == askclient.OperatorQuestionOutcomeFound && details.Effect != nil {
 			q := details.Question.Question
 			targets, _, app := grants.ApplicationPermissionRules(*details.Effect)
 			if !app || !grants.FirstUseTier(targets[0].Action, targets[0].Resource, grants.TierFacts{}).Answerable() || q.Record == nil || q.Record.Option != "allow" || q.AnsweredBy == nil || *q.AnsweredBy != askclient.AnswererResponder {
-				http.Error(w, "choose an assistant's Allow for reading and suggesting changes", http.StatusBadRequest)
-				return
+				return "", true, errNotAgentAllow
 			}
 			undo, ok := permissionsRules().(grants.PermissionEffectUndoOperator)
 			if !ok {
-				panelError(w, errors.New("rights: permission Undo unavailable"))
-				return
+				return "", true, errors.New("rights: permission Undo unavailable")
 			}
-			edit, err := grants.UndoPermissionQuestion(ctx, typed, undo, account, id)
+			edit, err := grants.UndoPermissionQuestion(ctx, reader, undo, account, id)
 			if err != nil {
-				panelError(w, err)
-				return
+				return "", true, err
 			}
-			message := "Undone: the current permissions from this answer were removed. The app may ask again."
-			if edit.Outcome != rightsclient.PolicyEditOutcomeApplied {
-				message = assistantOutcomeSentence(edit.Outcome.String())
-			}
-			p.logAction(ctx, "rights.assistant_undo", map[string]string{"question.id": id})
-			panelJSON(w, assistantResult{Outcome: edit.Outcome.String(), Message: message})
-			return
+			return edit.Outcome.String(), true, nil
 		}
 	}
 	revision, _, outcome, err := listRules(ctx, rules)
 	if err != nil {
-		panelError(w, err)
-		return
+		return "", false, err
 	}
 	if outcome != "page" {
-		panelJSON(w, assistantResult{Outcome: outcome, Message: assistantOutcomeSentence(outcome)})
-		return
+		return outcome, false, nil
 	}
 	read, err := readQuestionDetails(ctx, operator, account, id)
 	if err != nil {
-		panelError(w, err)
-		return
+		return "", false, err
 	}
 	if read.Question.Question.Outcome == askclient.OperatorQuestionOutcomeUnknown {
-		panelJSON(w, assistantResult{Outcome: "unknown", Message: "The saved answer details are no longer available. Review the saved permission on Permissions."})
-		return
+		return "unknown", false, nil
 	}
 	entry, program, action, resource, ok := answeredRecord(read, nil)
 	if !ok || entry.Option != "allow" {
-		http.Error(w, "that answer was not an assistant's allow", http.StatusBadRequest)
-		return
+		return "", false, errNotAgentAllow
 	}
-	p.logAction(ctx, "rights.assistant_undo", map[string]string{"question.id": id})
 	edit, err := rules.RevokeAnswerPermitsContext(ctx, revision,
 		rightsclient.Subject{Account: account, Program: entry.Answerer},
 		rightsclient.Subject{Account: account, Program: program}, answeredRules(action, resource), resource, id)
 	if err != nil {
+		return "", false, err
+	}
+	return edit.Outcome.String(), false, nil
+}
+
+// undoAnswer is the Panel's Undo of one agent's lasting Allow.
+func (p *servicePanel) undoAnswer(ctx context.Context, w http.ResponseWriter, operator answeredReader, rules assistantRules, account, id string) {
+	p.logAction(ctx, "rights.assistant_undo", map[string]string{"question.id": id})
+	outcome, typed, err := undoAgentAllow(ctx, operator, rules, account, id)
+	switch {
+	case errors.Is(err, errNotAgentAllow):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	case err != nil:
 		panelError(w, err)
+		return
+	case outcome == "unknown":
+		panelJSON(w, assistantResult{Outcome: "unknown", Message: "The saved answer details are no longer available. Review the saved permission on Permissions."})
 		return
 	}
 	message := "Undone: the permission from this answer was removed. The app may ask again."
-	if edit.Outcome.String() != "applied" {
-		message = assistantOutcomeSentence(edit.Outcome.String())
+	if typed {
+		message = "Undone: the current permissions from this answer were removed. The app may ask again."
 	}
-	panelJSON(w, assistantResult{Outcome: edit.Outcome.String(), Message: message})
+	if outcome != "applied" {
+		message = assistantOutcomeSentence(outcome)
+	}
+	panelJSON(w, assistantResult{Outcome: outcome, Message: message})
 }

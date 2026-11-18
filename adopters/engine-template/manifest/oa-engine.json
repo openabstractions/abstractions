@@ -1,0 +1,82 @@
+{
+  "name": "engine-template",
+  "version": "0.1.0",
+  "title": "OpenAbstractions for Engine Template",
+  "publisher": "OpenAbstractions",
+  "serves": [
+    "abstraction.inference/chat@3",
+    "abstraction.inference/speech@1"
+  ],
+  "uses": [
+    "abstraction.config/observer@2",
+    "abstraction.config/reader@2",
+    "abstraction.logging/crash@1",
+    "abstraction.logging/sink@1",
+    "abstraction.resource/leases@1",
+    "abstraction.storage/content-reader@1",
+    "abstraction.storage/lend@2"
+  ],
+  "binding": {
+    "kind": "oa-ipc"
+  },
+  "builds": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "cpu",
+      "program": "engine-template.exe",
+      "files": [
+        {
+          "path": "engine-template.exe",
+          "size": 0,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "path": "engine-template-words.txt",
+          "size": 0,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ],
+  "arguments": [
+    {
+      "words": [
+        "--endpoint",
+        "{endpoint}"
+      ]
+    },
+    {
+      "words": [
+        "--model",
+        "{part:weights}"
+      ]
+    },
+    {
+      "words": [
+        "--mood",
+        "{option:mood}"
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "role": "weights",
+      "formats": [
+        "safetensors"
+      ],
+      "required": false,
+      "loans": [
+        "path"
+      ]
+    }
+  ],
+  "resources": {
+    "device": "cpu",
+    "base": 1048576
+  },
+  "package_files": {
+    "declaration.json": "4645753cf775ac5fcf24ac952fb3809f95fccbc228022d614eea30e1562d74e9",
+    "models.json": "5ef009cca675786683205fa243a4c5fe235a5ba53f96955d1df7e2fc1291810d"
+  }
+}

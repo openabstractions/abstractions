@@ -181,7 +181,8 @@ func (b *messagesBackend) wakeSender(ctx context.Context, headers []wire.Header)
 // host text. A catalogue agent's title names only Setup's connector registration: the connector's
 // routing name, with that connector's image in this connector's own folder
 // as its program. Any other registered app reads by its registered title
-// when the title is plain ASCII, names no agent and claims no OA name.
+// when the title is plain ASCII, names no agent, claims no OA name and holds
+// no platform mark.
 // Everything else gets the prompt that names no sender.
 func wakeSenderTitle(app gateway.Application) string {
 	if app.Scope != "local" {
@@ -202,7 +203,7 @@ func wakeSenderTitle(app gateway.Application) string {
 			return ""
 		}
 	}
-	if name == "" || appservice.ReservedApplicationTitle(name) {
+	if name == "" || appservice.ReservedApplicationTitle(name) && !(integrations.OwnTitle(app.Name, app.Program, name) && integrations.ImageVouched(app.Program)) || appservice.TitleHoldsMark(name) {
 		return ""
 	}
 	folded := wakeTitleFold(name)
@@ -216,7 +217,7 @@ func wakeSenderTitle(app gateway.Application) string {
 
 // wakeTitleFold is the form an ASCII title is compared in: lower case,
 // letters and digits only, with the digits and letters that read as o and l
-// mapped to them ("C1aude", "CIaude" and "Cl aude" all fold to "claude").
+// mapped to them ("He1per", "HeIper" and "He lper" all fold to "helper").
 func wakeTitleFold(title string) string {
 	var out strings.Builder
 	for _, r := range strings.ToLower(title) {
@@ -324,7 +325,7 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 	if !validMessageWake(in.ReserveWake) || in.WakeTicket != "" && (!validWakeTicket(in.WakeTicket) || in.ReserveWake == "") {
 		return out, nil
 	}
-	if in.Turn != "" && in.Turn != "ended" && in.Turn != "person" {
+	if in.Turn != "" && in.Turn != "ended" && in.Turn != "person" && in.Turn != "waiting" && in.Turn != "working" {
 		return out, nil
 	}
 	// A model calls this same listed tool. Only the host adapter's key may
@@ -375,19 +376,32 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		out.Outcome, _ = wire.ParseOutcome(failure(err, "unavailable"))
 		return out, nil
 	}
-	if in.Turn != "" {
+	if in.Turn == "waiting" || in.Turn == "working" {
+		// The chat's program asks the person, or goes on after the answer,
+		// inside the same turn: only the stated activity changes.
+		activity := wire.ChatActivityWaitingForPerson
+		if in.Turn == "working" {
+			activity = wire.ChatActivityBusy
+		}
+		b.turnActivity(c, activity)
+	} else if in.Turn != "" {
 		// The adapter's turn signal ends this inbox's woken turn chain.
 		ended := b.turnWake(c, "")
 		b.unansweredPages().endTurn(b.contextName)
 		// A person's prompt replaces the prompt-bound mark; the end of a
 		// woken turn keeps it for a retried prompt.
 		if in.Turn == "person" {
-			b.replyOnly.End()
+			b.replyOnly.End(in.PromptID)
 		} else {
 			b.replyOnly.EndTurn()
 		}
 		if agent := agentFor(b.app()); in.Turn == "person" && ended && agent != nil && agent.PersonTurn() {
 			b.personTurn(c)
+		}
+		if in.Turn == "person" {
+			b.turnActivity(c, wire.ChatActivityBusy)
+		} else {
+			b.turnActivity(c, wire.ChatActivityIdle)
 		}
 	}
 	page, err := c.Wait("", b.contextName, wire.ViewHeaders, "", in.Revision, min(in.WaitMs, headersLegacyWaitMs))
@@ -434,6 +448,7 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		if err != nil {
 			return gateway.MessagesWatchResult{Page: wire.Page{Outcome: wire.OutcomeUnavailable}, WatchMetadata: gateway.WatchMetadata{HealthSupported: true}}, nil
 		}
+		b.replyOnly.PointerIssued()
 		out.WakeTicket = ticket
 		if ticket != "" {
 			headers := b.eligibleWakeHeaders(page.Headers)
@@ -451,6 +466,9 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 					if header.To == "app:"+b.app() && header.Context == b.contextName && header.ExpiresUnixMs > time.Now().UnixMilli() {
 						b.replyOnly.ResumeAnswer(in.PromptID, header)
 					}
+				}
+				if active, _, _ := b.replyOnly.PromptState(in.PromptID); !active {
+					b.replyOnly.FreePrompt(in.PromptID)
 				}
 			}
 		}

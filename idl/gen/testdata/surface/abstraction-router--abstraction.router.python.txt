@@ -136,6 +136,10 @@ dataclass HostsSnapshot
   hosts: list[HostState]
   doubled: list[str]
   asked: list[Ask]
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 const MODELS_WIRES
 enum ModalityOutcome
   PAGE = 'page'
@@ -196,6 +200,7 @@ dataclass Offer
   unknown: list[str]
   title: str
   output: int
+  reasoning: ReasoningSupport | None
 dataclass OfferObservation
   observation: Observation
   offers: list[Offer]
@@ -296,6 +301,9 @@ class Router
 class RouterClient(Router)
   __init__(transport)
   modalities(cursor: str, limit: int) -> ModalityPage
+  modalities_pages(limit: int)
+  modalities_items(limit: int)
+  modalities_all(limit: int) -> list[str]
   models(fresh: bool) -> ModelsSnapshot
   hosts(fresh: bool) -> HostsSnapshot
   pick(request: PickRequest) -> PickResult

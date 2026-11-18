@@ -94,18 +94,18 @@ func TestVersionedReceiverDiscoveryPreservesExactTargetAndAmbiguity(t *testing.T
 }
 
 type retainedAccessAnswer struct {
-	messagePermissionClient
+	askswire.PermissionApplication
 	calls int
 }
 
-func (p *retainedAccessAnswer) RequestContext(context.Context, askswire.PermissionIntent) (askswire.PermissionObservation, error) {
+func (p *retainedAccessAnswer) Request(askswire.PermissionIntent) (askswire.PermissionObservation, error) {
 	p.calls++
 	return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomeAnswered,
 		Answer: &askswire.Answer{ID: "durable-question", Option: "allow"}}, nil
 }
 
-// ObserveContext reads the retained Allow's rule standing (ASK-A15).
-func (p *retainedAccessAnswer) ObserveContext(context.Context, string, int64) (askswire.PermissionObservation, error) {
+// Observe reads the retained Allow's rule standing (ASK-A15).
+func (p *retainedAccessAnswer) Observe(string, int64) (askswire.PermissionObservation, error) {
 	return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePermitted, PolicyRevision: "rule-stands"}, nil
 }
 
@@ -126,7 +126,7 @@ func TestMessagesAccessFriendlyReadbackPreservesDurableAnswer(t *testing.T) {
 			reads := 0
 			permission := &retainedAccessAnswer{}
 			b := &messagesBackend{contextName: "original-chat",
-				permission: func(context.Context) (messagePermissionClient, error) { return permission, nil },
+				permission: func(context.Context) (*askswire.PermissionApplicationClient, error) { return permissionClientOver(permission), nil },
 				native: func(wait context.Context) (nativeMessages, error) {
 					return accessRosterRead{read: func() (wire.InboxPage, error) {
 						reads++

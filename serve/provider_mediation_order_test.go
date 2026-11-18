@@ -1,17 +1,16 @@
-﻿package main
+package main
 
 import (
 	"context"
 	"fmt"
-	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/resolution"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -30,10 +29,7 @@ func TestProviderMediationKeepsNewestAppliedRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.adopted = true
-			program, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			program := testProgram(t)
 			const name = "mediation-order"
 			old := providerFile{Version: providerFileVersion, Generation: "first", Source: declarationSourceProduct,
 				Declaration: providerDeclaration{Name: name, Program: program, Endpoint: name,

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"testing"
 
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
@@ -47,7 +48,7 @@ func TestAppHostAddAllowedByThePersonRecordsTheAppsProgram(t *testing.T) {
 	}
 	for _, state := range hosts.Hosts {
 		if state.Entry.Name == "app-added" {
-			if !samePrograms(state.Entry.DeclaredBy, probeSelf().Program) {
+			if !oasetup.SamePrograms(state.Entry.DeclaredBy, probeSelf().Program) {
 				t.Fatalf("the allowed add is declared by %q, want the app %q", state.Entry.DeclaredBy, probeSelf().Program)
 			}
 			return

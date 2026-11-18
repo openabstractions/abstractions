@@ -10,7 +10,7 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 type catalogPictureRoute struct {
@@ -49,7 +49,7 @@ func (r *catalogPictureRoute) observeModel(ctx context.Context, engine AppID, pl
 	if err != nil {
 		return catalogPictureUnknown("The normal picture route could not be read.")
 	}
-	if err := catalogNormalPictureRoute(ctx, router.PickContext, engine, plan.Model); err != nil {
+	if err := catalogNormalPictureRoute(ctx, func(ctx context.Context, request routerclient.PickRequest) (routerclient.PickResult, error) { return router.WithContext(ctx).Pick(request) }, engine, plan.Model); err != nil {
 		return catalogPictureUnknown(err.Error())
 	}
 	state, err := r.journal.Load(ctx)

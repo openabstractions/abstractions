@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,12 +15,14 @@ import (
 // busy. Paired hosts are their own listing; a failed read of them leaves the
 // local declarations, and the binding view built from them, complete.
 func TestHostEditPublishesWhilePairedDiscoveryIsBusy(t *testing.T) {
+	skipWithoutScreenSession(t)
 	options, _ := isolatedRuntime(t)
 	saved := declarationEnv
 	declarationEnv = fixtureDeclarations(nil, nil)
 	t.Cleanup(func() { declarationEnv = saved })
 	writeStateFile(t, filepath.Join(options.stateDir, "inference", inferenceHostsFile), `{"declared":true}`)
 	rightsState, err := composeRights(options)
+	closeRightsAtCleanup(t, rightsState)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +54,7 @@ func TestHostEditPublishesWhilePairedDiscoveryIsBusy(t *testing.T) {
 	}
 	runtime.providers.setPairedHosts(func() ([]*router.Host, error) { return nil, errPairingBusy })
 
-	declarer, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	declarer := testProgram(t)
 	_, revision, err := runtime.providers.read()
 	if err != nil {
 		t.Fatal(err)

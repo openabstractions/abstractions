@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func heldInstall(t *testing.T) (*unsignedRun, string, enrollmentPlace) {
 	run, root := newIntegrationRun(t)
 	run.d.takeOverName = run.f.a.rights.takeOverName
 	folder := placeIntegration(t, run, root)
-	writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "A", InstalledBy: run.d.owner})
+	writeInstallRecord(t, folder, oasetup.IntegrationInstall{Format: 3, Program: run.program, Install: "A", InstalledBy: run.d.owner})
 	run.discover(t)
 	entry, _, ok := run.entry()
 	if !ok {
@@ -33,7 +34,7 @@ func heldInstall(t *testing.T) (*unsignedRun, string, enrollmentPlace) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
+	run.d.operator = func(program string) bool { return oasetup.SamePrograms(program, run.f.panel.Program) }
 	if off := run.d.removeForPerson(run.ctx, run.f.panel, applications.ChangeRequest{Application: "comfyui", ExpectedRevision: entry.Revision}, func() error { return nil }); off.Outcome != applications.OutcomeApplied {
 		t.Fatalf("Turn off: %+v", off)
 	}
@@ -74,7 +75,7 @@ func TestReinstallAfterTurnOffEndsIdentity(t *testing.T) {
 	})
 	t.Run("new install in this account", func(t *testing.T) {
 		run, folder, _ := heldInstall(t)
-		writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
+		writeInstallRecord(t, folder, oasetup.IntegrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
 		run.discover(t)
 		if held := heldRow(t, run); held != nil {
 			t.Fatalf("the reinstalled app's held place stays: %+v", held)
@@ -82,7 +83,7 @@ func TestReinstallAfterTurnOffEndsIdentity(t *testing.T) {
 	})
 	t.Run("Turn on of another install", func(t *testing.T) {
 		run, folder, held := heldInstall(t)
-		writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: "S-1-5-21-1-2-3-4242"})
+		writeInstallRecord(t, folder, oasetup.IntegrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: "S-1-5-21-1-2-3-4242"})
 		run.discover(t)
 		all, err := run.d.v3.readRemovals(run.ctx)
 		if err != nil || len(all.Removals) != 1 {

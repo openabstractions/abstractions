@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"os"
 	"path/filepath"
@@ -39,10 +40,12 @@ func (a boxChatCaller) same(b boxChatCaller) bool {
 
 type boxChatsBox struct {
 	caller boxChatCaller
-	mu     sync.Mutex
-	closed bool
+	// boxOwnTried is set once this box's refused retain refreshed box-own.
+	boxOwnTried atomic.Bool
+	mu          sync.Mutex
+	closed      bool
 	// image holds the exact root file verified under its native root proof.
-	image     *heldApplicationManifest
+	image     *oasetup.HeldApplicationManifest
 	proof     keptBox
 	messaging *boxChatHelpers
 	rosterMu  sync.Mutex
@@ -200,7 +203,7 @@ func (b *boxChatsBroker) serve(l listen.Listener, slots listen.CallAdmission, wo
 				defer caller.pin.Close()
 				frame, err := exchange(call.WaitContext(), caller, call.Frame)
 				if err == nil {
-					_ = call.Reply(frame)
+					_ = replyLogged(call.WaitContext(), call, frame)
 				}
 			}()
 		}
@@ -246,8 +249,8 @@ func (b *boxChatsBroker) callerPin(pin *identity.Binding, resolve func(string) (
 		account: subject.Account, session: session, proc: proc, pin: pin}, nil
 }
 
-func (b *boxChatsBroker) prove(ctx context.Context, caller boxChatCaller, current *boxChatsBox) (*heldApplicationManifest, keptBox, error) {
-	var held *heldApplicationManifest
+func (b *boxChatsBroker) prove(ctx context.Context, caller boxChatCaller, current *boxChatsBox) (*oasetup.HeldApplicationManifest, keptBox, error) {
+	var held *oasetup.HeldApplicationManifest
 	var proof keptBox
 	err := box.WithJobRoot(b.root, caller.entry, caller.proc, func(root box.JobRoot) error {
 		// The native call comes from the exact root occurrence of the box.
@@ -371,7 +374,14 @@ func (b *boxChatsBroker) authorizeRetain(ctx context.Context, entry *boxChatsBox
 func (b *boxChatsBroker) retainDecision(ctx context.Context, entry *boxChatsBox) legacy.ApplicationOutcome {
 	subject := rights.Subject{Account: entry.caller.account, Program: entry.caller.entry.Subject}
 	checked := context.WithValue(ctx, boxRetainScopeKey{}, subject)
-	return b.directory.authorized(checked, subject, grants.ApplicationMessageRetainAction, "app:"+entry.caller.app.box)
+	out := b.directory.authorized(checked, subject, grants.ApplicationMessageRetainAction, "app:"+entry.caller.app.box)
+	// A declaration that could not be read before may read now: once per
+	// box session, a box whose app is off the list refreshes it, and the
+	// decision is made once more if the app joined.
+	if out == legacy.ApplicationOutcomeForbidden && entry.boxOwnTried.CompareAndSwap(false, true) && b.directory.refreshBoxOwn(ctx, entry.caller.app.box) {
+		out = b.directory.authorized(checked, subject, grants.ApplicationMessageRetainAction, "app:"+entry.caller.app.box)
+	}
+	return out
 }
 
 func (s *boxChatsBox) markProved() { s.provedAt.Store(time.Now().UnixNano()) }

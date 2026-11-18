@@ -143,15 +143,20 @@ type DownloadRow struct
   Label string
   Failure *oaImported2
   Refusal string
-  UpdatedAt string
-  Digest string
-  PartialBytes int64
-  Source string
 type DownloadPage struct
   Outcome oaImported3
   Rows []DownloadRow
   Next string
   Complete bool
+type DownloadDetails struct
+  Head string
+  UpdatedAt string
+  Digest string
+  PartialBytes int64
+  Source string
+type DownloadDetailsPage struct
+  Outcome oaImported3
+  Details []DownloadDetails
 type RestartResult struct
   Outcome RestartOutcome
   Operation string
@@ -228,9 +233,20 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type DownloadOperator interface
   ListDownloads(cursor string, limit int64) (DownloadPage, error)
   RaiseOperation(operationID string) (oaImported4, error)
+  ReadDownloadDetails(heads []string) (DownloadDetailsPage, error)
   RestartOperation(operationID string) (RestartResult, error)
   DeletePartial(operationID string) (DeletePartialResult, error)
 type DownloadOperatorTransport interface
@@ -243,7 +259,11 @@ type DownloadOperatorDispatcher struct
 func (DownloadOperatorClient) WithContext(ctx context.Context) *DownloadOperatorClient
 func (DownloadOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (DownloadOperatorClient) ListDownloads(cursor string, limit int64) (result DownloadPage, err error)
+func (DownloadOperatorClient) ListDownloadsPages(limit int64) func(func(DownloadPage, error) bool)
+func (DownloadOperatorClient) ListDownloadsItems(limit int64) func(func(DownloadRow, error) bool)
+func (DownloadOperatorClient) ListDownloadsAll(limit int64) ([]DownloadRow, error)
 func (DownloadOperatorClient) RaiseOperation(operationID string) (result oaImported4, err error)
+func (DownloadOperatorClient) ReadDownloadDetails(heads []string) (result DownloadDetailsPage, err error)
 func (DownloadOperatorClient) RestartOperation(operationID string) (result RestartResult, err error)
 func (DownloadOperatorClient) DeletePartial(operationID string) (result DeletePartialResult, err error)
 func (DownloadOperatorDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -261,6 +281,14 @@ func DecodeDownloadPageAt(in []byte, depth, limit int) (*DownloadPage, int, erro
 func EncodeDownloadPageAt(v *DownloadPage, depth int) []byte
 func EncodeDownloadPage(v *DownloadPage) []byte
 func DecodeDownloadPage(in []byte) (*DownloadPage, error)
+func DecodeDownloadDetailsAt(in []byte, depth, limit int) (*DownloadDetails, int, error)
+func EncodeDownloadDetailsAt(v *DownloadDetails, depth int) []byte
+func EncodeDownloadDetails(v *DownloadDetails) []byte
+func DecodeDownloadDetails(in []byte) (*DownloadDetails, error)
+func DecodeDownloadDetailsPageAt(in []byte, depth, limit int) (*DownloadDetailsPage, int, error)
+func EncodeDownloadDetailsPageAt(v *DownloadDetailsPage, depth int) []byte
+func EncodeDownloadDetailsPage(v *DownloadDetailsPage) []byte
+func DecodeDownloadDetailsPage(in []byte) (*DownloadDetailsPage, error)
 func DecodeRestartResultAt(in []byte, depth, limit int) (*RestartResult, int, error)
 func EncodeRestartResultAt(v *RestartResult, depth int) []byte
 func EncodeRestartResult(v *RestartResult) []byte

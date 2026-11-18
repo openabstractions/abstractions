@@ -152,8 +152,8 @@ fn install(writer: Writer) -> Result<(), log::SetLoggerError> {
 }
 
 /// Starts logging through the installed runtime the native connector selects
-/// and installs the bridge. With no runtime the result is the facade's
-/// resolution error, and nothing is installed [LOG-S11].
+/// and installs the bridge. It returns at once and never fails for an absent
+/// runtime; ` + "`Started::check`" + ` returns the resolution error [LOG-S11].
 #[cfg(feature = "native")]
 pub fn start(program: &str) -> Result<Started, Box<Error<abstraction_facade_native::TransportError>>> {
     start_with(abstraction_facade_native::discover(), program)

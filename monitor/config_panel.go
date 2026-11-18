@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	configclient "github.com/openabstractions/abstraction-config/go/client"
+	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	facade "github.com/openabstractions/abstraction-facade/go"
 )
 
@@ -39,14 +39,13 @@ func (p *servicePanel) observeSettings(w http.ResponseWriter, r *http.Request) {
 		panelError(w, err)
 		return
 	}
-	observer.ObservePagesContext(ctx, configclient.RunOverrides{}, cursor, settingsObserveWait.Milliseconds())(func(value configclient.ConfigObservation, err error) bool {
-		if err != nil {
-			panelError(w, err)
-		} else {
-			panelJSON(w, value)
-		}
-		return false // The browser owns the next bounded HTTP observation.
-	})
+	// One bounded observation: the browser owns the next one and every outcome.
+	value, err := observer.WithContext(ctx).Observe(configwire.RunOverrides{}, cursor, settingsObserveWait.Milliseconds())
+	if err != nil {
+		panelError(w, err)
+		return
+	}
+	panelJSON(w, value)
 }
 
 // panelVersionText is the About row's Version: the module version this

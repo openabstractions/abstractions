@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,7 +23,7 @@ func TestRegistrationHandleCanConfigureRestartRecovery(t *testing.T) {
 		t.Run(fmt.Sprintf("repair=%t", repair), func(t *testing.T) {
 			var granted uint32
 			opens := 0
-			h, existed, err := registrationHandle(func(access uint32) (windows.Handle, error) {
+			h, existed, err := oasetup.RegistrationHandle(func(access uint32) (windows.Handle, error) {
 				if repair {
 					return 0, windows.ERROR_SERVICE_EXISTS
 				}
@@ -46,7 +47,7 @@ func TestRegistrationHandleCanConfigureRestartRecovery(t *testing.T) {
 func TestRegistrationHandleDoesNotHideSCMFailures(t *testing.T) {
 	for _, repair := range []bool{false, true} {
 		opens := 0
-		h, existed, err := registrationHandle(func(uint32) (windows.Handle, error) {
+		h, existed, err := oasetup.RegistrationHandle(func(uint32) (windows.Handle, error) {
 			if repair {
 				return 0, windows.ERROR_SERVICE_EXISTS
 			}
@@ -73,19 +74,19 @@ func TestHostRegistrationWithoutAdministratorIsRefusedAndRecorded(t *testing.T) 
 		t.Skip("elevated: this would create a service")
 	}
 	dir := t.TempDir()
-	twin := filepath.Join(dir, windowlessName)
+	twin := filepath.Join(dir, oasetup.WindowlessName)
 	os.WriteFile(twin, nil, 0o600)
 	var out bytes.Buffer
-	registrar := systemHostRegistrar(&out)
-	registrar.name = testTemplateName()
-	registrar.image = func() (string, error) { return twin, nil }
-	err := registrar.register()
+	registrar := oasetup.SystemHostRegistrar(&out)
+	registrar.Name = testTemplateName()
+	registrar.Image = func() (string, error) { return twin, nil }
+	err := registrar.Register()
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) || !strings.Contains(err.Error(), "administrator token") {
 		t.Fatalf("unelevated registration: %v", err)
 	}
 	actions := filepath.Join(dir, "machine", "upgrade-v1", "installer-actions.txt")
 	at := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
-	recordInstallerFailure(func(string) (string, error) { return actions, nil }, "user", "host register", err, at)
+	oasetup.RecordInstallerFailure(func(string) (string, error) { return actions, nil }, "user", "host register", err, at)
 	data, readErr := os.ReadFile(actions)
 	if readErr != nil || !strings.HasPrefix(string(data), "2026-09-16T12:00:00Z host register: registering the per-user service template needs an administrator token: Access is denied.") {
 		t.Fatalf("recorded %q err=%v", data, readErr)
@@ -96,10 +97,10 @@ func TestHostRegistrationWithoutAdministratorIsRefusedAndRecorded(t *testing.T) 
 // nothing reaches the SCM.
 func TestHostRegistrationRefusesAMissingConsoleImageBeforeTheSCM(t *testing.T) {
 	var out bytes.Buffer
-	registrar := systemHostRegistrar(&out)
-	registrar.name = testTemplateName()
-	registrar.manager = func(uint32) (windows.Handle, error) { t.Fatal("SCM opened without a console image"); return 0, nil }
-	if err := registrar.register(); err == nil || !strings.Contains(err.Error(), upgradeConsoleProgram) {
+	registrar := oasetup.SystemHostRegistrar(&out)
+	registrar.Name = testTemplateName()
+	registrar.Manager = func(uint32) (windows.Handle, error) { t.Fatal("SCM opened without a console image"); return 0, nil }
+	if err := registrar.Register(); err == nil || !strings.Contains(err.Error(), oasetup.UpgradeConsoleProgram) {
 		t.Fatalf("missing console image: %v", err)
 	}
 }
@@ -108,13 +109,13 @@ func TestHostRegistrationRefusesAMissingConsoleImageBeforeTheSCM(t *testing.T) {
 // nothing.
 func TestHostUnregisterOfAnUnknownNameRemovesNothing(t *testing.T) {
 	var out bytes.Buffer
-	registrar := systemHostRegistrar(&out)
-	registrar.name = testTemplateName()
-	registrar.budget = 20 * time.Second
-	if err := registrar.unregister(); err != nil {
+	registrar := oasetup.SystemHostRegistrar(&out)
+	registrar.Name = testTemplateName()
+	registrar.Budget = 20 * time.Second
+	if err := registrar.Unregister(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "no "+registrar.name+" registration was present") {
+	if !strings.Contains(out.String(), "no "+registrar.Name+" registration was present") {
 		t.Fatalf("output %q", out.String())
 	}
 }
@@ -123,11 +124,11 @@ func TestHostUnregisterOfAnUnknownNameRemovesNothing(t *testing.T) {
 // the upgrade; register --folder gives it the template's command, leaves a
 // current instance alone and reports one it cannot change after trying the rest.
 func TestRegisterRewritesExistingPerSessionInstances(t *testing.T) {
-	command := hostServiceCommand(`C:\OA\tools\openabstractions.exe`)
+	command := oasetup.HostServiceCommand(`C:\OA\tools\openabstractions.exe`)
 	old := `"C:\OA\tools\openabstractionsw.exe" serve supervisor --service`
 	configs := map[string]string{"S_1": old, "S_2": command, "S_3": old, "S_4": old}
 	changed := map[string]string{}
-	err := rewriteServiceCommands(command,
+	err := oasetup.RewriteServiceCommands(command,
 		func() ([]string, error) { return []string{"S_1", "S_2", "S_3", "S_4"}, nil },
 		func(name string) (string, error) {
 			if name == "S_4" {
@@ -152,12 +153,12 @@ func TestRegisterRewritesExistingPerSessionInstances(t *testing.T) {
 
 func TestHostCommandArguments(t *testing.T) {
 	var out, diagnostics bytes.Buffer
-	if err := hostCommand([]string{"--help"}, &out, &diagnostics); err != nil || !strings.Contains(out.String(), "host register|unregister") {
+	if err := oasetup.HostCommand([]string{"--help"}, &out, &diagnostics); err != nil || !strings.Contains(out.String(), "host register|unregister") {
 		t.Fatalf("help: %v %q", err, out.String())
 	}
 	for _, args := range [][]string{nil, {"install"}, {"register", "--runtime"}} {
-		var exit *exitError
-		if err := hostCommand(args, &out, &diagnostics); !errors.As(err, &exit) || exit.code != 2 {
+		var exit *oasetup.ExitError
+		if err := oasetup.HostCommand(args, &out, &diagnostics); !errors.As(err, &exit) || exit.Code != 2 {
 			t.Fatalf("%v accepted: %v", args, err)
 		}
 	}
@@ -168,28 +169,30 @@ type inertHostRegistration struct {
 	err    error
 }
 
-func (r *inertHostRegistration) register() error   { r.called = "register"; return r.err }
-func (r *inertHostRegistration) unregister() error { r.called = "unregister"; return r.err }
+func (r *inertHostRegistration) Register() error   { r.called = "register"; return r.err }
+func (r *inertHostRegistration) Unregister() error { r.called = "unregister"; return r.err }
 
 // The command owner needs only the machine registrar: account folder discovery,
 // lifecycle locks and installed images are absent from this invocation.
 func TestMachineHostCommandUsesRegistrarAndRecordsFailures(t *testing.T) {
-	previousRegistrar, previousRecord := machineHostRegistrar, recordHostRegistrationFailure
-	t.Cleanup(func() { machineHostRegistrar, recordHostRegistrationFailure = previousRegistrar, previousRecord })
+	previousRegistrar, previousRecord := oasetup.MachineHostRegistrar, oasetup.RecordHostRegistrationFailure
+	t.Cleanup(func() {
+		oasetup.MachineHostRegistrar, oasetup.RecordHostRegistrationFailure = previousRegistrar, previousRecord
+	})
 	for _, command := range []string{"register", "unregister"} {
 		for _, failure := range []error{nil, windows.ERROR_ACCESS_DENIED} {
 			t.Run(fmt.Sprintf("%s/%v", command, failure), func(t *testing.T) {
 				registrar := &inertHostRegistration{err: failure}
 				var recorded []error
 				var output, diagnostics bytes.Buffer
-				machineHostRegistrar = func(io.Writer) hostRegistration { return registrar }
-				recordHostRegistrationFailure = func(gotCommand string, err error) {
+				oasetup.MachineHostRegistrar = func(io.Writer) oasetup.HostRegistration { return registrar }
+				oasetup.RecordHostRegistrationFailure = func(gotCommand string, err error) {
 					if gotCommand != command {
 						t.Fatalf("recorded command %q; want %q", gotCommand, command)
 					}
 					recorded = append(recorded, err)
 				}
-				err := hostCommand([]string{command}, &output, &diagnostics)
+				err := oasetup.HostCommand([]string{command}, &output, &diagnostics)
 				if !errors.Is(err, failure) || registrar.called != command {
 					t.Fatalf("called=%q err=%v; want %s, %v", registrar.called, err, command, failure)
 				}
@@ -203,7 +206,7 @@ func TestMachineHostCommandUsesRegistrarAndRecordsFailures(t *testing.T) {
 
 func TestHostRegistrationDocumentsDemandStart(t *testing.T) {
 	var output, diagnostics bytes.Buffer
-	if err := hostCommand([]string{"--help"}, &output, &diagnostics); err != nil {
+	if err := oasetup.HostCommand([]string{"--help"}, &output, &diagnostics); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "demand start") || strings.Contains(output.String(), "automatic start at each sign-in") {
@@ -216,8 +219,8 @@ type shutdownProcess struct {
 	closed bool
 }
 
-func (p *shutdownProcess) exited() (bool, error) { return !p.alive, nil }
-func (p *shutdownProcess) close() error          { p.closed = true; return nil }
+func (p *shutdownProcess) Exited() (bool, error) { return !p.alive, nil }
+func (p *shutdownProcess) Close() error          { p.closed = true; return nil }
 
 func TestCheckedServiceRemoval(t *testing.T) {
 	for _, mode := range []string{"denied", "pending", "timeout", "alive-after-stopped", "changed-pid", "shared", "already-stopped", "stop-only", "unobserved-pending"} {
@@ -226,8 +229,8 @@ func TestCheckedServiceRemoval(t *testing.T) {
 			defer cancel()
 			process := &shutdownProcess{alive: mode == "alive-after-stopped"}
 			queries, stops, deletes, pins := 0, 0, 0, 0
-			ops := removalOps{
-				query: func() (windows.SERVICE_STATUS_PROCESS, error) {
+			ops := oasetup.RemovalOps{
+				Query: func() (windows.SERVICE_STATUS_PROCESS, error) {
 					queries++
 					state := uint32(windows.SERVICE_RUNNING)
 					pid := uint32(17)
@@ -259,26 +262,26 @@ func TestCheckedServiceRemoval(t *testing.T) {
 					}
 					return windows.SERVICE_STATUS_PROCESS{CurrentState: state, ProcessId: pid, ServiceType: kind}, nil
 				},
-				stop: func() error {
+				Stop: func() error {
 					stops++
 					if mode == "denied" {
 						return windows.ERROR_ACCESS_DENIED
 					}
 					return nil
 				},
-				pin: func(pid uint32) (removalProcess, error) {
+				Pin: func(pid uint32) (oasetup.RemovalProcess, error) {
 					pins++
 					if pid != 17 {
 						t.Fatal(pid)
 					}
 					return process, nil
 				},
-				remove: func() error { deletes++; return nil },
+				Remove: func() error { deletes++; return nil },
 			}
 			if mode == "stop-only" {
-				ops.remove = nil
+				ops.Remove = nil
 			}
-			removed, err := stopAndDeleteService(ctx, ops)
+			removed, err := oasetup.StopAndDeleteService(ctx, ops)
 			success := mode == "pending" || mode == "already-stopped" || mode == "stop-only"
 			if success != (err == nil) || removed != success {
 				t.Fatalf("removed=%v err=%v queries=%d", removed, err, queries)
@@ -301,7 +304,7 @@ func TestCheckedServiceRemoval(t *testing.T) {
 
 func TestServiceRemovalSharedBudgetAndEnumeration(t *testing.T) {
 	denied := errors.New("enumeration denied")
-	if _, err := removeServices(context.Background(), hostServiceName, func() ([]string, error) { return nil, denied }, func(context.Context, string) (bool, error) {
+	if _, err := oasetup.RemoveServices(context.Background(), oasetup.HostServiceName, func() ([]string, error) { return nil, denied }, func(context.Context, string) (bool, error) {
 		t.Fatal("deleted after enumeration failure")
 		return false, nil
 	}); !errors.Is(err, denied) {
@@ -310,7 +313,7 @@ func TestServiceRemovalSharedBudgetAndEnumeration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	calls := 0
-	_, err := removeServices(ctx, hostServiceName, func() ([]string, error) { return []string{"first", "second"}, nil }, func(call context.Context, name string) (bool, error) {
+	_, err := oasetup.RemoveServices(ctx, oasetup.HostServiceName, func() ([]string, error) { return []string{"first", "second"}, nil }, func(call context.Context, name string) (bool, error) {
 		calls++
 		if call != ctx {
 			t.Fatal("new per-service budget")
@@ -325,18 +328,18 @@ func TestServiceRemovalSharedBudgetAndEnumeration(t *testing.T) {
 		t.Fatal(calls, err)
 	}
 	var order []string
-	gone, err := removeServices(context.Background(), hostServiceName, func() ([]string, error) { return []string{hostServiceName + "_1a"}, nil }, func(_ context.Context, name string) (bool, error) {
+	gone, err := oasetup.RemoveServices(context.Background(), oasetup.HostServiceName, func() ([]string, error) { return []string{oasetup.HostServiceName + "_1a"}, nil }, func(_ context.Context, name string) (bool, error) {
 		order = append(order, name)
 		return true, nil
 	})
-	if err != nil || gone != 2 || strings.Join(order, ",") != hostServiceName+"_1a,"+hostServiceName {
+	if err != nil || gone != 2 || strings.Join(order, ",") != oasetup.HostServiceName+"_1a,"+oasetup.HostServiceName {
 		t.Fatalf("instances before template: %v gone=%d err=%v", order, gone, err)
 	}
 }
 
 func TestServiceRemovalRefusesNewClone(t *testing.T) {
 	lists := 0
-	_, err := removeServices(context.Background(), hostServiceName, func() ([]string, error) {
+	_, err := oasetup.RemoveServices(context.Background(), oasetup.HostServiceName, func() ([]string, error) {
 		lists++
 		if lists == 1 {
 			return []string{"existing"}, nil

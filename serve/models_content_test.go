@@ -9,15 +9,15 @@ import (
 )
 
 func TestModelsHostContentRequiresCatalogueDigestAndObjectContent(t *testing.T) {
-	entry := codeCatalogue(context.Background())[0]
-	pin, err := catalogueContent(context.Background(), entry.Digest, "")
+	entry := codeCatalogue(context.Background(), nil)[0]
+	pin, err := catalogueContent(context.Background(), nil, entry.Digest, "")
 	if err != nil || pin == "" {
 		t.Fatalf("catalogue pin: %q %v", pin, err)
 	}
 	for _, test := range []struct {
 		digest, held string
 	}{{entry.Digest, "sha256:" + strings.Repeat("b", 64)}, {"sha256:" + strings.Repeat("a", 64), ""}} {
-		if _, err := catalogueContent(context.Background(), test.digest, test.held); err == nil {
+		if _, err := catalogueContent(context.Background(), nil, test.digest, test.held); err == nil {
 			t.Fatalf("unreviewed content accepted: %+v", test)
 		}
 	}
@@ -34,8 +34,8 @@ func TestModelsHostExplicitEmptyContentRefusesBeforeRuntimeLookup(t *testing.T) 
 }
 
 func TestModelsContentSurvivesRewriteAndLeavesWithObject(t *testing.T) {
-	entry := codeCatalogue(context.Background())[0]
-	pin, err := catalogueContent(context.Background(), entry.Digest, "")
+	entry := codeCatalogue(context.Background(), nil)[0]
+	pin, err := catalogueContent(context.Background(), nil, entry.Digest, "")
 	if err != nil {
 		t.Fatal(err)
 	}

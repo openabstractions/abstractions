@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -231,31 +230,35 @@ func TestArchiveFolderReadingFollowsTheCallersDeadline(t *testing.T) {
 	}
 }
 
-// heldArchiveConfig holds a save until its caller's context ends.
+// heldArchiveConfig holds a save until it is released or its caller's
+// context ends.
 type heldArchiveConfig struct {
-	saving  chan bool
+	saving  chan context.Context
+	release chan struct{}
 	stopped chan error
 }
 
 func (heldArchiveConfig) read(context.Context) (string, string, error) { return "", "", nil }
 
 func (h heldArchiveConfig) write(ctx context.Context, _ string) error {
-	_, bounded := ctx.Deadline()
-	h.saving <- bounded
-	<-ctx.Done()
+	h.saving <- ctx
+	select {
+	case <-ctx.Done():
+	case <-h.release:
+	}
 	h.stopped <- ctx.Err()
 	return ctx.Err()
 }
 
-// A Panel handler's service call ends with the browser's request and has
-// no deadline of its own (panelCall).
-func TestPanelServiceCallFollowsTheRequest(t *testing.T) {
+// A Panel save is a click: its service call has no deadline of its own and
+// runs to its end after the browser's request ends (panelCall).
+func TestPanelServiceCallOutlivesTheRequest(t *testing.T) {
 	if err := setup.UseRuntimeState(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(setup.UseUserState)
 	useMemoryArchiveConfig(t)
-	held := heldArchiveConfig{saving: make(chan bool, 1), stopped: make(chan error, 1)}
+	held := heldArchiveConfig{saving: make(chan context.Context, 1), release: make(chan struct{}), stopped: make(chan error, 1)}
 	panelArchiveConfig = held
 	request, cancel := context.WithCancel(t.Context())
 	recorder := httptest.NewRecorder()
@@ -264,15 +267,17 @@ func TestPanelServiceCallFollowsTheRequest(t *testing.T) {
 		defer close(served)
 		(&servicePanel{}).settingsArchive(recorder, httptest.NewRequestWithContext(request, http.MethodPost, "/settings/archive", strings.NewReader(`{"folder":""}`)))
 	}()
-	if <-held.saving {
+	call := <-held.saving
+	if _, bounded := call.Deadline(); bounded {
 		t.Fatal("the service call has a deadline of its own")
 	}
 	cancel()
-	if err := <-held.stopped; !errors.Is(err, context.Canceled) {
-		t.Fatalf("the service call ended with %v, want the request's cancellation", err)
+	if err := call.Err(); err != nil {
+		t.Fatalf("the service call ended with its request: %v", err)
+	}
+	close(held.release)
+	if err := <-held.stopped; err != nil {
+		t.Fatalf("the released service call ended with %v", err)
 	}
 	<-served
-	if recorder.Code == http.StatusOK {
-		t.Fatal("a cancelled save answered OK")
-	}
 }

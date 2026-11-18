@@ -37,8 +37,29 @@ func (p *servicePanel) appCommandCallers(ctx context.Context) ([]fwire.Applicati
 	return callers, nil
 }
 
+// integrationConnectionKind is the kind of the integration contract's
+// connection commands, connection.update and connection.remove. The runtime alone calls them, so
+// another app gets no permission row for them.
+const integrationConnectionKind = "connection"
+
+// appCommandsOthersCall is the manifest's commands another app may be
+// allowed to call: every command outside the kind integrationConnectionKind.
+func appCommandsOthersCall(manifest *registration.Manifest) []appmodel.DeclaredCommand {
+	if manifest == nil {
+		return nil
+	}
+	commands := make([]appmodel.DeclaredCommand, 0, len(manifest.Offers.Commands))
+	for _, command := range manifest.Offers.Commands {
+		if kind, _, _ := strings.Cut(command.Name, "."); kind != integrationConnectionKind {
+			commands = append(commands, command)
+		}
+	}
+	return commands
+}
+
 func (p *servicePanel) appCommandRightsGroup(ctx context.Context, native *nativeApplications) string {
-	if native.manifest == nil || len(native.manifest.Offers.Commands) == 0 {
+	commands := appCommandsOthersCall(native.manifest)
+	if len(commands) == 0 {
 		return ""
 	}
 	callers, err := p.appCommandCallers(ctx)
@@ -51,9 +72,9 @@ func (p *servicePanel) appCommandRightsGroup(ctx context.Context, native *native
 	for _, caller := range callers {
 		options.WriteString(`<option value="` + e(caller.Descriptor.Name) + `">` + e(appEntryTitle(caller)) + `</option>`)
 	}
-	rows := make([]string, 0, len(native.manifest.Offers.Commands))
-	for _, command := range native.manifest.Offers.Commands {
-		words, valid := grants.ApplicationCommandSentence(command.Class.String(), native.manifest.Title)
+	rows := make([]string, 0, len(commands))
+	for _, command := range commands {
+		words, valid := grants.ApplicationCommandSentence(command.Class.String(), shownAppTitle(native.manifest.Name, native.manifest.Title, ""))
 		if !valid {
 			continue
 		}
@@ -61,6 +82,9 @@ func (p *servicePanel) appCommandRightsGroup(ctx context.Context, native *native
 			options.String() + `</select><button data-edit="allow" hidden>Allow</button><button data-edit="block" hidden>Block</button><button data-edit="remove" hidden>Remove</button>` +
 			`<a data-class-block hidden>View the class Block</a><p role="status" aria-live="polite"></p></div>`
 		rows = append(rows, oaRow("Who can use "+command.Name, words, controls, ""))
+	}
+	if len(rows) == 0 {
+		return ""
 	}
 	return oaGroup("app-command-rights", "Command permissions", "", rows...)
 }
@@ -149,7 +173,7 @@ func (p *servicePanel) appCommandRights(w http.ResponseWriter, r *http.Request, 
 	case appmodel.CommandClassDestroy:
 		view.Warning = appEntryTitle(caller) + " can delete in " + appEntryTitle(*entry) + " with " + command.Name + " without asking you."
 	case appmodel.CommandClassSend:
-		view.Warning = appEntryTitle(caller) + " can send data off this device in " + appEntryTitle(*entry) + " with " + command.Name + " without asking you."
+		view.Warning = appEntryTitle(caller) + " can send data off this PC in " + appEntryTitle(*entry) + " with " + command.Name + " without asking you."
 	}
 	need := facade.Requirements{Scope: facade.ScopeLocal}
 	op, err := panelMachine().ResolveRightsOperatorV2(ctx, need)

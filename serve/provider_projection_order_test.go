@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"testing"
 
@@ -30,10 +29,7 @@ func TestProviderProjectionVisitsEachSupervisorOnce(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			program, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			program := testProgram(t)
 			initial := make([]providerFile, 6)
 			for i := range initial {
 				name := fmt.Sprintf("projection-order-%d", i)

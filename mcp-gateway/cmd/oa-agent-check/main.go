@@ -79,6 +79,18 @@ type chatEntry struct {
 type chatState struct {
 	Schema string      `json:"schema"`
 	Chats  []chatEntry `json:"chats"`
+	// Waiting is the body the first part sent to the second helper's chat
+	// and left unread there, for the second part to find delivered once.
+	Waiting string `json:"waiting,omitempty"`
+}
+
+// waitingResult is the message left unread across an update: the first
+// part sends it, the second part counts how often the inbox delivers it.
+type waitingResult struct {
+	Body       string `json:"body"`
+	Accepted   bool   `json:"accepted,omitempty"`
+	Deliveries int    `json:"deliveries"`
+	Error      string `json:"error,omitempty"`
 }
 
 // peerRoundResult is the round trip between the third helper and its peer.
@@ -259,6 +271,7 @@ func main() {
 		facts[i] = loaded
 	}
 	var saved []chatEntry
+	var waitingBody string
 	if part == "second" {
 		raw, err := os.ReadFile(chats)
 		if err != nil {
@@ -271,6 +284,7 @@ func main() {
 			os.Exit(1)
 		}
 		saved = state.Chats
+		waitingBody = state.Waiting
 	}
 	results := make([]*agentResult, len(helpers))
 	entries := make([]chatEntry, len(helpers))
@@ -322,12 +336,24 @@ func main() {
 			defer s.Close()
 		}
 	}
-	if part == "first" {
-		state := chatState{Schema: chatStateSchema, Chats: entries}
+	saveChats := func(waiting string) {
+		state := chatState{Schema: chatStateSchema, Chats: entries, Waiting: waiting}
 		data, _ := json.MarshalIndent(state, "", "  ")
 		if err := os.WriteFile(chats, data, 0o600); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+	}
+	if part == "first" {
+		saveChats("")
+	}
+	var waiting *waitingResult
+	if part == "second" && waitingBody != "" {
+		waiting = &waitingResult{Body: waitingBody}
+		if sessions[1] == nil || !results[1].Inbox {
+			waiting.Error = "the second chat did not reopen"
+		} else {
+			waiting.Deliveries = deliveries(ctx, sessions[1], waitingBody)
 		}
 	}
 	allowAccess := part != "second"
@@ -346,6 +372,16 @@ func main() {
 			if text != "" {
 				r.Text = text
 			}
+		}
+	}
+	if part == "first" && sessions[0] != nil && sessions[1] != nil && results[0].Inbox && results[1].Inbox && results[0].Receiver != "" {
+		// One more message to the second chat, which nobody reads before the update.
+		left := &agentResult{Agent: results[0].Agent, Receiver: results[0].Receiver}
+		body := "Install check: waiting across the update for " + left.Receiver + " " + newID()[:8]
+		sendBody(ctx, sessions[0], left, body, true, part+"-waiting", "")
+		waiting = &waitingResult{Body: body, Accepted: left.Accepted, Error: left.Error}
+		if left.Accepted {
+			saveChats(body)
 		}
 	}
 	var round *peerRoundResult
@@ -369,6 +405,9 @@ func main() {
 		}
 	}
 	output := map[string]any{"agents": results, "part": part}
+	if waiting != nil {
+		output["waiting"] = waiting
+	}
 	if round != nil {
 		output[round.Agent] = round
 	}
@@ -498,6 +537,55 @@ func receive(ctx context.Context, s *session, body string) (string, string) {
 		}
 	}
 	return "", seen
+}
+
+// deliveries waits on s's inbox until a message carrying body arrives,
+// reads one more page after it, and counts the messages carrying body.
+func deliveries(ctx context.Context, s *session, body string) int {
+	ctx, stop := stepContext(ctx)
+	defer stop()
+	count, found := 0, false
+	args := map[string]any{"wait_ms": 5000}
+	for ctx.Err() == nil {
+		_, out, err := s.call(ctx, "oa_messages_wait", args)
+		if err != nil {
+			return count
+		}
+		count += countBody(out, body)
+		args = map[string]any{"wait_ms": 5000}
+		after, _ := out["cursor"].(string)
+		if after != "" {
+			args["after"] = after
+		}
+		if found || (count > 0 && after == "") {
+			return count
+		}
+		found = count > 0
+	}
+	return count
+}
+
+// countBody counts the messages in v whose body is body.
+func countBody(v any, body string) int {
+	n := 0
+	switch t := v.(type) {
+	case map[string]any:
+		b, _ := t["body"].(string)
+		if b == "" {
+			b, _ = t["Body"].(string)
+		}
+		if b == body {
+			return 1
+		}
+		for _, x := range t {
+			n += countBody(x, body)
+		}
+	case []any:
+		for _, x := range t {
+			n += countBody(x, body)
+		}
+	}
+	return n
 }
 
 // messageID is the ID of the message in v whose body is body.

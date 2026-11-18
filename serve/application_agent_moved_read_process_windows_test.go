@@ -76,11 +76,7 @@ func copyFile(t *testing.T, from, to string) {
 // refused the same read.
 func TestMovedConnectorProcessReadsItsEnrollmentOverTheRuntime(t *testing.T) {
 	run := agent1478Fixture(t)
-	run.d.agentCompanionProducer = &agentCompanionFixture{}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	root := t.TempDir()
 	source := filepath.Join(root, "installed.exe")
 	if err := os.WriteFile(source, []byte("new installed gateway"), 0o600); err != nil {

@@ -80,6 +80,9 @@ class JobInventory
 class JobInventoryClient(JobInventory)
   __init__(transport)
   list_work(cursor: str, limit: int) -> InventoryPage
+  list_work_pages(limit: int)
+  list_work_items(limit: int)
+  list_work_all(limit: int) -> list[OperationSnapshot]
   observe_inventory(after: str, wait_ms: int) -> InventoryObservation
   observe_inventory_pages(after: str, wait_ms: int)
 class JobInventoryDispatcher
@@ -100,8 +103,14 @@ class JobOperator
 class JobOperatorClient(JobOperator)
   __init__(transport)
   list_account_work(cursor: str, limit: int) -> InventoryPage
+  list_account_work_pages(limit: int)
+  list_account_work_items(limit: int)
+  list_account_work_all(limit: int) -> list[OperationSnapshot]
   cancel_operation(operation_id: str) -> OperatorCancellation
   list_account_units(cursor: str, limit: int) -> WorkUnitPage
+  list_account_units_pages(limit: int)
+  list_account_units_items(limit: int)
+  list_account_units_all(limit: int) -> list[WorkUnit]
   read_account_unit(operation_id: str) -> WorkTree
   pause_operation(operation_id: str) -> OperatorIntent
   resume_operation(operation_id: str) -> OperatorIntent
@@ -130,6 +139,10 @@ enum LinkOutcome
   OTHER_VOLUME = 'other_volume'
   NO_HARD_LINKS = 'no_hard_links'
   REMOTE = 'remote'
+class ListRefusal(Exception)
+  __init__(service, method, outcome, page)
+class ListRestart(Exception)
+  __init__(service, method)
 enum ObservationOutcome
   OBSERVED = 'observed'
   UNKNOWN = 'unknown'
@@ -156,6 +169,9 @@ class OperationControlClient(OperationControl)
   read_result(identity: RequestIdentity, offset: int, max_bytes: int) -> ResultRead
   link_result(identity: RequestIdentity, destination: str) -> ResultLink
   children(parent: RequestIdentity, cursor: str) -> InventoryPage
+  children_pages(parent: RequestIdentity)
+  children_items(parent: RequestIdentity)
+  children_all(parent: RequestIdentity) -> list[OperationSnapshot]
   tree(identity: RequestIdentity) -> WorkTree
   follow_job(identity: RequestIdentity, after: str, wait_ms: int) -> WorkObservation
   follow_job_pages(identity: RequestIdentity, after: str, wait_ms: int)

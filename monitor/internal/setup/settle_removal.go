@@ -39,12 +39,7 @@ func (r Runner) SettleRemoval(ctx context.Context, componentID string) (Status, 
 	}
 	reason := "The interrupted removal was stopped; the package stays as it was"
 	phase := effect.Phase
-	if isCheckedEngine(componentID) {
-		if _, ok := planComponent(state.Plan, componentID); !ok {
-			return r.status(ctx, state), errors.New("component is not part of the approved setup plan")
-		}
-		phase, reason = Failed, checkedSettledReason
-	} else if phase == Installed || phase == Uncertain {
+	if phase == Installed || phase == Uncertain {
 		component, ok := planComponent(state.Plan, componentID)
 		if !ok || component.Artifact == nil {
 			return r.status(ctx, state), errors.New("component has no reviewed release artifact")
@@ -76,7 +71,6 @@ func (r Runner) SettleRemoval(ctx context.Context, componentID string) (Status, 
 			return nil, err
 		}
 		if current.Plan.ID != state.Plan.ID || current.ApprovedPlanID != state.ApprovedPlanID ||
-			(isCheckedEngine(componentID) && !reflect.DeepEqual(current.Plan, state.Plan)) ||
 			!reflect.DeepEqual(current.Effects[componentID], effect) {
 			return nil, errors.New("the removal changed while it was settled; reload and try again")
 		}

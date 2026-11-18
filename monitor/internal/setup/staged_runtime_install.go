@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
+	"strings"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	identity "github.com/openabstractions/abstraction-identity"
+	engine "github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
@@ -114,10 +118,70 @@ func stagedRootMatches(effect Effect, root string) error {
 	return nil
 }
 
-// componentReady reads the component's sandbox manifest. Ready is
-// reconciliation proof, not a claim that native execution or security
-// qualification has passed.
+// componentReady is a ready sandbox at root whose build's runtime files are
+// all in place. Ready is reconciliation proof, not a claim that native
+// execution or security qualification has passed.
 func (rt stagedRuntime) componentReady(effect Effect, root string) (bool, error) {
+	ready, err := rt.sandboxReady(effect, root)
+	if err != nil || !ready {
+		return false, err
+	}
+	return len(rt.missingRuntime(root)) == 0, nil
+}
+
+// installedReady is componentReady for a package an earlier release or an
+// earlier Setup run already installed: its root and sandbox decide, and a
+// runtime file it lacks keeps it registered with a log line. The next
+// install or Retry places the file again at the same root.
+func (rt stagedRuntime) installedReady(effect Effect, root string) (bool, error) {
+	ready, err := rt.sandboxReady(effect, root)
+	if err != nil || !ready {
+		return false, err
+	}
+	if missing := rt.missingRuntime(root); len(missing) != 0 {
+		slog.Warn("setup: {package} lacks runtime files until its next install: {files}", "component", "setup", "package", rt.pkg, "files", strings.Join(missing, ", "))
+	}
+	return true, nil
+}
+
+// missingRuntime are the runtime files the package's build for this
+// computer places in its root that are absent or of another size, by
+// path below root. A manifest that can't be read names none, with a log
+// line.
+func (rt stagedRuntime) missingRuntime(root string) []string {
+	m, err := packageManifest(rt.provider, rt.pkg)
+	if err != nil {
+		slog.Warn("setup: the runtime files of {package} are not checked: {cause}", "component", "setup", "package", rt.pkg, "cause", err)
+		return nil
+	}
+	return missingBuildRuntime(m, root, runtime.GOOS, runtime.GOARCH)
+}
+
+// missingBuildRuntime is missingRuntime for m's builds of goos and goarch.
+func missingBuildRuntime(m *engine.EngineManifest, root, goos, goarch string) []string {
+	if goos == "darwin" {
+		goos = "macos"
+	}
+	if goarch == "amd64" {
+		goarch = "x64"
+	}
+	var missing []string
+	for _, b := range m.Builds {
+		if b.OS != goos || b.Arch != goarch || b.Runtime == nil {
+			continue
+		}
+		for _, f := range b.Runtime.Files {
+			info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(f.Path)))
+			if err != nil || !info.Mode().IsRegular() || info.Size() != f.Size {
+				missing = append(missing, f.Path)
+			}
+		}
+	}
+	return missing
+}
+
+// sandboxReady reads the component's sandbox manifest.
+func (rt stagedRuntime) sandboxReady(effect Effect, root string) (bool, error) {
 	if err := stagedRootMatches(effect, root); err != nil {
 		return false, err
 	}
@@ -173,7 +237,8 @@ func (rt stagedRuntime) run(ctx context.Context, args ...string) error {
 	return rt.runProgram(ctx, args...)
 }
 
-// runProgram runs the installed provider program from the tools folder.
+// runProgram runs the installed provider program from its package root,
+// or from the tools folder where a core that carried it left it.
 func (rt stagedRuntime) runProgram(ctx context.Context, args ...string) error {
 	if err := providerHomeAllowed(); err != nil {
 		return err
@@ -185,7 +250,7 @@ func (rt stagedRuntime) runProgram(ctx context.Context, args ...string) error {
 	if err != nil {
 		return err
 	}
-	command := childproc.Hidden(exec.CommandContext(ctx, filepath.Join(filepath.Dir(panel), rt.program), args...))
+	command := childproc.Hidden(exec.CommandContext(ctx, installedEngineProgram(filepath.Dir(panel), AppID(rt.pkg), rt.program), args...))
 	var failure cappedReply
 	command.Stdout, command.Stderr = &failure, &failure
 	if err := command.Run(); err != nil {
@@ -244,7 +309,7 @@ func (j Journal) allocateStagedRoot(ctx context.Context, component string, expec
 // under the package's provider operation lock.
 func (r Runner) installStagedRuntime(ctx context.Context, rt stagedRuntime, state State, a Artifact, inputs string, explicitRetry bool) (State, error) {
 	if r.crashAfter != nil {
-		if err := r.crashAfter("before-pytorch-provider-operation"); err != nil {
+		if err := r.crashAfter("before-staged-provider-operation"); err != nil {
 			return state, err
 		}
 	}
@@ -279,18 +344,31 @@ func (r Runner) installStagedRuntimeLocked(ctx context.Context, rt stagedRuntime
 		return state, errors.New("the inputs differ from the fixed approved package path")
 	}
 	effect := state.Effects[rt.component]
+	refill := false
 	if effect.ComponentRootKey != "" {
-		ready, err := rt.componentReady(effect, component)
-		if err != nil || ready {
+		ready, err := rt.sandboxReady(effect, component)
+		if err != nil {
 			return state, err
 		}
+		missing := rt.missingRuntime(component)
+		if ready && len(missing) == 0 {
+			return state, nil
+		}
+		// A ready component that lost a runtime file gets it back at the
+		// same root; the provider's install reuses everything else.
+		refill = ready
+		if refill {
+			slog.Info("setup: {package} places its missing runtime files again: {files}", "component", "setup", "package", rt.pkg, "files", strings.Join(missing, ", "))
+		}
 	}
-	if effect.ComponentRootKey != "" || explicitRetry {
+	if !refill && (effect.ComponentRootKey != "" || explicitRetry) {
 		return state, fmt.Errorf("The files in %s can't be safely reused, so nothing was changed.", component)
 	}
-	state, _, err = r.Journal.allocateStagedRoot(ctx, rt.component, state, component)
-	if err != nil {
-		return state, err
+	if !refill {
+		state, _, err = r.Journal.allocateStagedRoot(ctx, rt.component, state, component)
+		if err != nil {
+			return state, err
+		}
 	}
 	if err := rt.run(ctx, "setup", "install", "--root", component, "--python-home", filepath.Join(inputs, "python"),
 		"--wheels", filepath.Join(inputs, "wheels"), "--source", filepath.Join(inputs, "source", "infer"), "--state", providerState); err != nil {

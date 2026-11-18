@@ -100,15 +100,11 @@ func submitSetupInstall(t *testing.T, ctx context.Context, name string) []string
 	}
 	var ids []string
 	for _, w := range works {
-		jobs, err := panelMachine().RestoreJobs(ctx, w.OperationsBinding)
-		if err != nil {
-			t.Fatal(err)
-		}
-		v, err := jobs.ObserveWork(ctx, api.RequestIdentity{Key: w.Key, HistoryEpoch: w.HistoryEpoch})
-		if err != nil || v.Snapshot == nil {
+		v, err := transfer.Observe(ctx, w)
+		if err != nil || v.Operation == "" {
 			t.Fatalf("observe %s: %+v %v", w.Key, v, err)
 		}
-		ids = append(ids, v.Snapshot.Receipt.OperationID)
+		ids = append(ids, v.Operation)
 	}
 	return ids
 }
@@ -184,7 +180,7 @@ func TestActivityShowsASetupInstallAsOneUnit(t *testing.T) {
 // does not serve.
 type olderRuntime struct{ *client.JobOperatorClient }
 
-func (olderRuntime) ListAccountUnits(context.Context, string, int64) (api.WorkUnitPage, error) {
+func (olderRuntime) ListAccountUnits(string, int64) (api.WorkUnitPage, error) {
 	return api.WorkUnitPage{}, &api.ServiceError{Code: api.ServiceErrorCodeUnknownMethod, Message: "unknown method"}
 }
 
@@ -204,7 +200,7 @@ func TestActivityFallsBackToJobsOnAnOlderRuntime(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(previous) })
 	accountUnitsFallbackLogged.Store(false)
 	for range 2 {
-		page, err := accountUnits(ctx, olderRuntime{operator}, "")
+		page, err := accountUnits(olderRuntime{operator.WithContext(ctx)}, "")
 		if err != nil || page.Outcome != api.InventoryOutcomePage || len(page.Units) != len(ids) {
 			t.Fatalf("fallback page %+v %v", page, err)
 		}

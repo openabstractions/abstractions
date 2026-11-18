@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,85 +15,7 @@ import (
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	host "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
-
-// models host proves --engine against the model host's pinned llama.cpp
-// release before it reaches the runtime or writes a declaration (modelhost
-// CONTRACT.md MODELHOST-L3). An engine outside the pin is a configuration
-// mistake that names modelhostd engine install; no runtime is contacted.
-func TestModelsHostRefusesAnUnpinnedEngineBeforeDeclaring(t *testing.T) {
-	program := buildModelhostd(t)
-	name := "llama-server"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	engine := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(engine, []byte("not the pinned release"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	var output, diagnostics bytes.Buffer
-	err := modelsHostCommandOn("windows", "models host", []string{"store/object", "--engine", engine, "--program", program,
-		"--endpoint", "modelhost-engine-check-no-runtime", "--timeout", "2s"}, &output, &diagnostics)
-	if err == nil {
-		t.Fatal("an unpinned engine was accepted")
-	}
-	text := err.Error() + diagnostics.String()
-	// A platform without a pinned llama.cpp release (host.PinnedEngine)
-	// names the missing pin and no install remedy.
-	if _, pinned := host.PinnedEngine(runtime.GOOS, runtime.GOARCH); !pinned {
-		if !strings.Contains(text, "no reviewed llama.cpp release is pinned for "+runtime.GOOS+"/"+runtime.GOARCH) {
-			t.Fatalf("the refusal does not name the missing pin: %s", text)
-		}
-		return
-	}
-	if strings.Count(text, "engine:none") != strings.Count(text, "--engine") {
-		t.Fatalf("the refusal names engine:none more than once per line: %s", text)
-	}
-	if !strings.Contains(text, "modelhostd engine install") || !strings.Contains(text, "pinned") {
-		t.Fatalf("the refusal does not name the pin and modelhostd engine install: %s", text)
-	}
-}
-
-// standInModelHost builds a program that records it ran in the file
-// $STANDIN_MARKER names, prints a multi-line usage to stderr and exits 2, the
-// way a model host without engine check answers an unknown command.
-func standInModelHost(t *testing.T, dir string) string {
-	t.Helper()
-	src := t.TempDir()
-	main := `package main
-
-import (
-	"fmt"
-	"os"
-)
-
-func main() {
-	if marker := os.Getenv("STANDIN_MARKER"); marker != "" {
-		_ = os.WriteFile(marker, []byte("ran"), 0o600)
-	}
-	fmt.Fprint(os.Stderr, "modelhostd: unknown command \"engine\"\n\nUsage:\n  modelhostd serve ...\n  modelhostd help\n")
-	os.Exit(2)
-}
-`
-	if err := os.WriteFile(filepath.Join(src, "main.go"), []byte(main), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "go.mod"), []byte("module standin\n\ngo 1.26\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	name := modelHostProgram
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	target := filepath.Join(dir, name)
-	build := exec.Command("go", "-C", src, "build", "-buildvcs=false", "-o", target, ".")
-	build.Env = append(os.Environ(), "GOWORK=off")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build stand-in: %v\n%s", err, out)
-	}
-	return target
-}
 
 // recordingModelHost builds a program that answers `engine check` the way
 // modelhostd does for its arguments alone: it appends its argument list, one
@@ -161,60 +84,7 @@ func main() {
 	if out, err := build.CombinedOutput(); err != nil {
 		return fmt.Errorf("build recording stand-in: %w\n%s", err, out)
 	}
-	return nil
-}
-
-// recordedChecks reads the argument lists recordingModelHost appended.
-func recordedChecks(t *testing.T, record string) [][]string {
-	t.Helper()
-	raw, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatalf("the model host was never run: %v", err)
-	}
-	var runs [][]string
-	var current []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-		if line == "--end--" {
-			runs = append(runs, current)
-			current = nil
-			continue
-		}
-		if line != "" {
-			current = append(current, line)
-		}
-	}
-	return runs
-}
-
-// models host proves the engine with the same --state and --engine-arg list
-// the declaration carries: the state folder holds the engine record engine
-// check reads, and a refused engine argument is a configuration mistake
-// before any runtime is asked (modelhost MODELHOST-L5).
-func TestModelsHostCarriesStateAndEngineArgumentsToEngineCheck(t *testing.T) {
-	program := recordingModelHost(t, t.TempDir())
-	record := filepath.Join(t.TempDir(), "args")
-	t.Setenv("STANDIN_ARGS", record)
-	state := filepath.Join(t.TempDir(), "modelhost state")
-	engine := unpinnedEngine(t)
-	var output, diagnostics bytes.Buffer
-	//unchecked: no runtime answers this endpoint; the check below reads what engine check was given
-	modelsHostCommandOn("windows", "models host", []string{"store/object", "--engine", engine, "--program", program,
-		"--state", state, "--engine-arg", "--pooling", "--engine-arg", "mean",
-		"--endpoint", "modelhost-state-no-runtime", "--timeout", "2s"}, &output, &diagnostics)
-	runs := recordedChecks(t, record)
-	want := []string{"engine", "check", "--engine", engine, "--state", state, "--engine-arg", "--pooling", "--engine-arg", "mean"}
-	if len(runs) == 0 || strings.Join(runs[0], "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("engine check ran with %q, wanted %q", runs, want)
-	}
-
-	var refusedOut, refusedDiag bytes.Buffer
-	err := modelsHostCommandOn("windows", "models host", []string{"store/object", "--engine", engine, "--program", program,
-		"--engine-arg", "--rpc", "--engine-arg", "10.0.0.2:50052",
-		"--endpoint", "modelhost-refused-arg-no-runtime", "--timeout", "2s"}, &refusedOut, &refusedDiag)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUsage || !strings.Contains(refusedDiag.String(), "--rpc is not on the reviewed llama-server list") {
-		t.Fatalf("a refused --engine-arg: %v, diagnostics %q; wanted a flag mistake naming --rpc", err, refusedDiag.String())
-	}
+	return xpcSignProgram(target)
 }
 
 // The declaration carries --state, and reading it back gives the same folder,
@@ -297,8 +167,8 @@ func TestModelsHostDigestLabelGuard(t *testing.T) {
 	}
 	var out, diag bytes.Buffer
 	err := modelsHostCommand("models host", []string{"store/object", "--as", digest, "--endpoint", "modelhost-digest-label-no-runtime", "--timeout", "2s"}, &out, &diag)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUsage || !strings.Contains(diag.String(), "never by a file digest") {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage || !strings.Contains(diag.String(), "never by a file digest") {
 		t.Fatalf("--as a digest: %v, diagnostics %q", err, diag.String())
 	}
 }
@@ -315,49 +185,11 @@ func unpinnedEngine(t *testing.T) string {
 // A --program that is no absolute path is a flag mistake before anything
 // runs: exec would otherwise look the bare name up on PATH.
 func TestModelsHostRefusesARelativeProgramWithoutRunningIt(t *testing.T) {
-	pathDir := t.TempDir()
-	standInModelHost(t, pathDir)
-	marker := filepath.Join(t.TempDir(), "ran")
-	t.Setenv("STANDIN_MARKER", marker)
-	t.Setenv("PATH", pathDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var output, diagnostics bytes.Buffer
 	err := modelsHostCommand("models host", []string{"store/object", "--engine", unpinnedEngine(t), "--program", modelHostProgram,
 		"--endpoint", "modelhost-relative-program-no-runtime", "--timeout", "2s"}, &output, &diagnostics)
-	var exit *exitError
-	if !errors.As(err, &exit) || exit.code != exitUsage || !strings.Contains(diagnostics.String(), "--program") {
+	var exit *oasetup.ExitError
+	if !errors.As(err, &exit) || exit.Code != oasetup.ExitUsage || !strings.Contains(diagnostics.String(), "--program") {
 		t.Fatalf("a bare --program: %v, diagnostics %q; wanted a --program flag mistake", err, diagnostics.String())
-	}
-	if _, statErr := os.Stat(marker); statErr == nil {
-		t.Fatal("the bare --program was looked up on PATH and run")
-	}
-}
-
-// A model host without engine check exits 2 with its usage. The refusal
-// carries its first line and the remedy, not the whole usage.
-func TestModelsHostNamesAModelHostWithoutEngineCheck(t *testing.T) {
-	program := standInModelHost(t, t.TempDir())
-	var output, diagnostics bytes.Buffer
-	err := modelsHostCommandOn("windows", "models host", []string{"store/object", "--engine", unpinnedEngine(t), "--program", program,
-		"--endpoint", "modelhost-old-program-no-runtime", "--timeout", "2s"}, &output, &diagnostics)
-	if err == nil {
-		t.Fatal("a model host without engine check was accepted")
-	}
-	text := err.Error()
-	if !strings.Contains(text, "has no `engine check`; install the current model host provider") ||
-		!strings.Contains(text, `unknown command "engine"`) {
-		t.Fatalf("the refusal %q does not carry the first line and the remedy", text)
-	}
-	if strings.Contains(text, "Usage:") || strings.Contains(text, "modelhostd help") {
-		t.Fatalf("the refusal %q carries the whole usage", text)
-	}
-}
-
-// The help names how the engine is staged.
-func TestModelsHostHelpNamesEngineInstall(t *testing.T) {
-	if !strings.Contains(modelsUsage, "modelhostd engine install") {
-		t.Fatal("models help does not say how the pinned engine is staged")
-	}
-	if strings.Contains(modelsUsage, "llama.cpp this machine already") || strings.Contains(modelsUsage, "llama-server this machine already") {
-		t.Fatal("models help still offers any llama-server this machine has")
 	}
 }

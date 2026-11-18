@@ -6,121 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
-	askwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 )
-
-func agentReviewUndoFixture(t *testing.T) (*selfRegisteredRun, applications.AgentUpdateRequest, applications.AgentUpdateResult) {
-	t.Helper()
-	run, request := agentMaintenanceFixture(t)
-	prepared := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	publishAgentUpdateFixture(t, request)
-	run.d.agentCompanionProducer.(*agentCompanionFixture).current = true
-	parent := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent)
-	if parent.ReadyUnixMs == nil {
-		t.Fatal(parent)
-	}
-	notices, _, err := run.f.a.book.NotificationHistory()
-	if err != nil || len(notices) != 1 {
-		t.Fatal(notices, err)
-	}
-	acted, err := run.f.a.book.DecideNotification(notices[0].ID, asks.NotificationAct, "undo", run.f.panel.Program, nil)
-	if err != nil || acted.Outcome != askwire.NotificationDecisionOutcomeActed {
-		t.Fatal(acted, err)
-	}
-	child := run.d.prepareAgentUpdate(run.ctx, run.f.panel, applications.AgentUpdateRequest{UndoOf: prepared.Intent})
-	if child.Outcome != applications.OutcomeApplied {
-		t.Fatal(child)
-	}
-	for _, stage := range child.StagedImages {
-		for _, entry := range parent.Enrollments {
-			if entry.Application != stage.Application {
-				continue
-			}
-			if err := os.Rename(entry.Program, stage.Program+".previous"); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Rename(stage.Program, entry.Program); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	restored := run.d.commitAgentUpdate(run.ctx, run.f.panel, child.Intent)
-	if restored.ReadyUnixMs == nil {
-		t.Fatal(restored)
-	}
-	for i := range request.Members {
-		for _, entry := range restored.Enrollments {
-			if entry.Application == request.Members[i].Application {
-				request.Members[i].ExpectedRevision = entry.Revision
-			}
-		}
-		payload, err := os.ReadFile(request.SourceProgram)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(request.Members[i].StagedProgram, payload, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return run, request, restored
-}
-
-func TestAgentReviewAfterUndoRequiresActualPersonAndOffersCompletionUndo(t *testing.T) {
-	run, request, child := agentReviewUndoFixture(t)
-	before, _, _ := run.f.a.book.ApplicationHistory()
-	for i := 0; i < 2; i++ {
-		got := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-		if got.Reason != "not_now" || got.Intent != child.Intent || got.Question != "" {
-			t.Fatal(got)
-		}
-	}
-	request.ReviewOf = child.Intent
-	review := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if review.Reason != "permission_pending" || review.Question == "" || review.Intent == child.Intent {
-		t.Fatal(review)
-	}
-	again := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if again.Intent != review.Intent || again.Question != review.Question {
-		t.Fatal("review replay", again)
-	}
-	after, _, _ := run.f.a.book.ApplicationHistory()
-	if len(after) != len(before)+1 {
-		t.Fatal("review did not ask exactly once", len(before), len(after))
-	}
-	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, review.Intent); got.Reason != "permission_pending" {
-		t.Fatal(got)
-	}
-	answer(t, run.f, review.Question, "update")
-	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, review.Intent); got.Reason != "update_ready" {
-		t.Fatal(got)
-	}
-	publishAgentUpdateFixture(t, request)
-	run.d.agentCompanionProducer.(*agentCompanionFixture).current = true
-	final := run.d.commitAgentUpdate(run.ctx, run.f.panel, review.Intent)
-	if final.Reason != "updated" || final.ReadyUnixMs == nil {
-		t.Fatal(final)
-	}
-	notices, _, err := run.f.a.book.NotificationHistory()
-	if err != nil || len(notices) < 2 {
-		t.Fatal("completion with Undo absent", notices, err)
-	}
-	found := false
-	for _, notice := range notices {
-		if notice.Request.RequestRef.Key != agentUpdateNotificationPrefix+review.Intent {
-			continue
-		}
-		for _, action := range notice.Request.Actions {
-			if action.ID == "undo" {
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.Fatal("review completion did not offer its own Undo", notices)
-	}
-}
 
 func TestAgentReviewAfterNotNowRenewsOnlyOnExplicitReference(t *testing.T) {
 	run, request := agentMaintenanceFixture(t)
@@ -224,15 +111,5 @@ func TestAgentReviewCurrentBindingAndAccountRechecked(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestAgentReviewAllowsCurrentMemberSubset(t *testing.T) {
-	run, request, child := agentReviewUndoFixture(t)
-	request.Members = request.Members[:1]
-	request.ReviewOf = child.Intent
-	got := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
-	if got.Reason != "permission_pending" || got.Question == "" || len(got.StagedImages) != 1 {
-		t.Fatal(got)
 	}
 }

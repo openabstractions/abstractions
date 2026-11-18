@@ -698,7 +698,7 @@ var ollamaGenerateDialect = chatDialect{
 // into.
 func (w *Window) ollamaRead(rw http.ResponseWriter, r *http.Request, b Bound, wireName string, modeled map[string]bool, into any, limit int64) (model string, ok bool) {
 	var fields map[string]json.RawMessage
-	if !w.readBodyWithin(rw, r, b, &fields, limit) {
+	if !w.readBodyWithin(rw, r, b, &fields, limit, false) {
 		return "", false
 	}
 	if err := decodeFields(fields, reflect.ValueOf(into).Elem(), nil); err != nil {
@@ -734,7 +734,7 @@ func (w *Window) ollamaReadChat(rw http.ResponseWriter, r *http.Request, b Bound
 	if c.notObject != nil {
 		within := ""
 		if !c.staging() {
-			within = fmt.Sprintf(" within %d MiB", maxChatBodyBytes>>20)
+			within = fmt.Sprintf(" within %d MiB", w.bodyShare()>>20)
 		}
 		writeOllamaError(rw, http.StatusBadRequest, "the request body is not a JSON object"+within+": "+c.notObject.Error())
 		return refused()

@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"slices"
 
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
@@ -18,7 +18,7 @@ func (p *servicePanel) engineChoices(engine setup.AppID, fixed string) []setup.M
 func (p *servicePanel) pictureJournal() setup.Journal {
 	journal, err := p.setupJournalForPanel()
 	if err != nil {
-		log.Printf("setup: the plan journal could not be found for the picture offers: %v", err)
+		slog.Warn("the plan journal could not be found for the picture offers: {cause}", "component", "setup", "cause", err)
 		return setup.Journal{}
 	}
 	return journal

@@ -20,6 +20,23 @@ type HostChatAdapterKeyAtStart interface {
 	AdapterKeyAtStart() string
 }
 
+// HostChatHandsKeyAtStart is a HostChat that says whether its program hands
+// the helper its key at start. A HostChat without it hands one when it is a
+// HostChatAdapterKeyAtStart.
+type HostChatHandsKeyAtStart interface {
+	HandsAdapterKeyAtStart() bool
+}
+
+// handsKeyAtStart reports whether host's program hands the helper its key at
+// start.
+func handsKeyAtStart(host HostChat) bool {
+	if hands, ok := host.(HostChatHandsKeyAtStart); ok {
+		return hands.HandsAdapterKeyAtStart()
+	}
+	_, ok := host.(HostChatAdapterKeyAtStart)
+	return ok
+}
+
 // FormerChatStart translates an earlier start tool to oa_chat_start.
 type FormerChatStart struct {
 	Schema    map[string]any

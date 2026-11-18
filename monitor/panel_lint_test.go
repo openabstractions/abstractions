@@ -1229,13 +1229,13 @@ func TestRawValueShapesMatchInGoAndJS(t *testing.T) {
 // The shared components (oaPageHead, oaGroup, oaRow, oaRowNav, oaExpander,
 // oaStatus, oaEmpty, oaTable) pass the Panel rules on their own.
 func TestComponentsPassThePanelRules(t *testing.T) {
-	fragment := oaPageHead("card", "Device", "This device's graphics card and sleep.") +
-		oaGroup("awake", "Keeping this device awake", "Apps keeping this device from sleeping.",
+	fragment := oaPageHead("card", "Device", "This PC's graphics card and sleep.") +
+		oaGroup("awake", "Keeping this PC awake", "Apps keeping this PC from sleeping.",
 			oaRow("Keep awake while downloading", "", `<input type="checkbox" class="switch" id="keep">`, "keep-status"),
 			oaRow("Check now", "Reads the device again.", `<button id="check">Check now</button>`, "check-status"),
 			oaRowNav("Graphics card details", "Who uses it now.", "/card#holders"),
 			oaExpander("Technical details", oaStatus("tech-status")+`<button id="read">Read again</button>`),
-			oaEmpty("No app keeps this device awake."),
+			oaEmpty("No app keeps this PC awake."),
 			oaTable("awake-table", "App", "Since"),
 		)
 	doc := panelPage(httptest.NewRequest("GET", "/card?k=k", nil), "k", "card", "", fragment)

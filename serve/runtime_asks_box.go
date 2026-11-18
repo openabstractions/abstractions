@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -39,31 +39,29 @@ func questionAbout(target, program string) bool {
 	if identity.ValidOneBoxSubject(program) {
 		return target == firstUseProgram(program)
 	}
-	return samePrograms(target, program)
+	return oasetup.SamePrograms(target, program)
 }
 
 // maxBoxTitle bounds a box's app title in runes (asks BoxDisplay).
 const maxBoxTitle = product.MaxSourceTitle
 
 // boxTitleWait bounds the wait for the application directory when a box's
-// title is read: a caller that holds the directory gets the catalogue title.
+// title is read: a caller that holds the directory gets the app's name.
 const boxTitleWait = 200 * time.Millisecond
 
 // boxAppTitle is the person-facing title of a box's app: its registered
-// title, else its catalogue title, else its name.
+// title, else the name it registered with.
 func (a *runtimeAsks) boxAppTitle(ctx context.Context, app string) string {
 	title := ""
 	ctx, cancel := context.WithTimeout(ctx, boxTitleWait)
 	defer cancel()
+	a.rights.applications.refreshMarkedPublishers(ctx, func(name, _ string) bool { return name == app })
 	if d := a.rights.applications; d != nil && d.lock(ctx) {
 		descriptor, ok := d.descriptors[app]
-		d.unlock()
 		if ok {
-			title = strings.TrimSpace(descriptor.Title)
+			title = d.titledDisplayLocked(descriptor)
 		}
-	}
-	if title == "" {
-		title = product.AgentConnectionTitle(app)
+		d.unlock()
 	}
 	if title == "" || !catalogue.ValidQuestionSlot(title) {
 		title = app
@@ -140,7 +138,7 @@ func (a *runtimeAsks) resolveBox(ctx context.Context, peer *identity.Peer, subje
 func (a *runtimeAsks) ownProgram(peer *identity.Peer) error {
 	subject, err := enforce.SubjectFromPeer(peer)
 	self := a.rights.self()
-	if err != nil || subject.Account != self.Account || identity.ValidBoxSubject(subject.Program) || !samePrograms(subject.Program, self.Program) {
+	if err != nil || subject.Account != self.Account || identity.ValidBoxSubject(subject.Program) || !oasetup.SamePrograms(subject.Program, self.Program) {
 		return errors.New("asks: only OA's own launcher asks about a box")
 	}
 	return nil

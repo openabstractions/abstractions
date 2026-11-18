@@ -68,7 +68,7 @@ func readSecret(ctx context.Context, selected *facade.Machine, name string, out 
 	if err != nil {
 		return fmt.Errorf("secret reader: %w", err)
 	}
-	result, err := reader.Read(ctx, name)
+	result, err := reader.WithContext(ctx).Read(name)
 	if result.Value != nil {
 		defer clear(result.Value.Secret)
 	}

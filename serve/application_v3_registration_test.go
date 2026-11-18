@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	asks "github.com/openabstractions/abstraction-asks/go"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,7 @@ func registration1459Program(name string) string {
 	return filepath.Join(os.TempDir(), "Registration1459-fixture", name)
 }
 
-func registration1459Decoder(raw []byte, program string, _ *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+func registration1459Decoder(raw []byte, program string, _ *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
 	var v wire.ApplicationDescriptor
 	err := json.Unmarshal(raw, &v)
 	if err != nil || !validApplicationDescriptor(v) || v.Program != program {

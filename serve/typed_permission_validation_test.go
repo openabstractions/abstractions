@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"reflect"
 	"runtime"
 	"strings"
@@ -23,10 +22,7 @@ func TestPermissionIdentityValidatorComposition(t *testing.T) {
 	if v.PackagedProgramPrefix != identity.PackagedProgramPrefix {
 		t.Fatal("native spelling owner drift")
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	for _, tc := range []struct {
 		program string
 		native  bool

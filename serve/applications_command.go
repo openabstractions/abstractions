@@ -3,12 +3,15 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"strings"
 	"text/tabwriter"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 const applicationsUsage = `Usage: openabstractions applications <command>
@@ -103,12 +106,12 @@ type applicationRemovalOutput struct {
 }
 
 func applicationsCommand(args []string, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, applicationsUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "applications: a command is required", "openabstractions applications --help")
+		return oasetup.CommandMistake(diagnostics, "applications: a command is required", "openabstractions applications --help")
 	}
 	command := "applications " + args[0]
 	switch args[0] {
@@ -118,9 +121,9 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 	case "commands", "call":
 		return applicationsV3Command(args, output, diagnostics)
 	default:
-		return commandMistake(diagnostics, fmt.Sprintf("applications: no command called %q", args[0]), "openabstractions applications --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("applications: no command called %q", args[0]), "openabstractions applications --help")
 	}
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, applicationsUsage)
 		return err
 	}
@@ -159,7 +162,9 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 	if err != nil {
 		return notResolved(command, source, err)
 	}
-	transport := func(err error) error { return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)} }
+	transport := func(err error) error {
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+	}
 
 	if command == "applications list" {
 		call, done = w.call()
@@ -229,8 +234,17 @@ func applicationsCommand(args []string, output, diagnostics io.Writer) error {
 
 func projectApplications(page wire.ApplicationPage) applicationListOutput {
 	out := applicationListOutput{Outcome: page.Outcome.String(), Cursor: page.Cursor, Applications: []applicationOutput{}}
+	all := make([]wire.ApplicationDescriptor, 0, len(page.Applications))
 	for _, entry := range page.Applications {
-		app := applicationOutput{Name: entry.Descriptor.Name, Title: entry.Descriptor.Title, Scope: entry.Scope.String(), Instances: []applicationInstanceOutput{}}
+		all = append(all, entry.Descriptor)
+	}
+	var publishers appservice.PublisherCache
+	for _, entry := range page.Applications {
+		title := entry.Descriptor.Title
+		if strings.TrimSpace(title) != "" {
+			title = appservice.DisplayTitle(entry.Descriptor, integrations.TitleFactsOf(entry.Descriptor, all, publishers.Refresh))
+		}
+		app := applicationOutput{Name: entry.Descriptor.Name, Title: title, Scope: entry.Scope.String(), Instances: []applicationInstanceOutput{}}
 		for _, instance := range entry.Instances {
 			item := applicationInstanceOutput{Instance: instance.Instance, Interfaces: []applicationInterfaceOutput{}, Contexts: []applicationContextOutput{}, ExpiresUnixMs: instance.ExpiresUnixMs}
 			for _, iface := range instance.Interfaces {

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"testing"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -44,7 +45,7 @@ func TestOwnRegisteredBoxFollowsTheRegistration(t *testing.T) {
 			return nil, errors.New("the proof did not read")
 		}
 		if !proven {
-			return nil, errors.Join(errImageUntrusted, errors.New("not the release signer"))
+			return nil, errors.Join(oasetup.ErrImageUntrusted, errors.New("not the release signer"))
 		}
 		return provenOwnBox{}, nil
 	}

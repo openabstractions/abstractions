@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 
 	router "github.com/openabstractions/abstraction-router/go"
 	"github.com/openabstractions/abstraction-router/go/hostedcatalogue"
@@ -138,7 +138,7 @@ func (c *providerConnectController) allow(ctx context.Context, candidate []byte,
 		if errors.As(err, &conflict) {
 			return err
 		}
-		log.Printf("model server connect: the model server was not set up: %v", err)
+		slog.Warn("the model server was not set up: {cause}", "component", "model server connect", "cause", err)
 		if errors.Is(err, errProviderHost) {
 			return err
 		}

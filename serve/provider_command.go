@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -138,20 +139,20 @@ func providerCommand(args []string, output, diagnostics io.Writer) error {
 }
 
 func providerCommandInput(args []string, input io.Reader, output, diagnostics io.Writer) error {
-	if len(args) > 0 && isHelp(args[0]) {
+	if len(args) > 0 && oasetup.IsHelp(args[0]) {
 		_, err := io.WriteString(output, providerUsage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "provider: a command is required", "openabstractions provider --help")
+		return oasetup.CommandMistake(diagnostics, "provider: a command is required", "openabstractions provider --help")
 	}
 	command := "provider " + args[0]
 	switch args[0] {
 	case "list", "add", "remove":
 	default:
-		return commandMistake(diagnostics, fmt.Sprintf("provider: no command called %q", args[0]), "openabstractions provider --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("provider: no command called %q", args[0]), "openabstractions provider --help")
 	}
-	if containsHelp(args[1:]) {
+	if oasetup.ContainsHelp(args[1:]) {
 		_, err := io.WriteString(output, providerUsage)
 		return err
 	}
@@ -241,7 +242,7 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 		}
 		held, holdErr := holdRegistrationProgram(w.ctx, *spec)
 		if holdErr != nil {
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, holdErr)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, holdErr)}
 		}
 		if held != nil {
 			defer held.Close()
@@ -270,7 +271,7 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 		if held != nil {
 			if err := held.Recheck(w.ctx); err != nil {
 				unlend()
-				return &exitError{exitNotResolved, fmt.Errorf("%s: the registered program changed before its registration: %w", command, err)}
+				return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: the registered program changed before its registration: %w", command, err)}
 			}
 		}
 		call, done = w.call()
@@ -278,7 +279,7 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 		done()
 		if registerErr != nil {
 			unlend()
-			return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, registerErr)}
+			return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, registerErr)}
 		}
 		if change.Outcome != registration.OutcomeApplied {
 			unlend()
@@ -299,7 +300,9 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 	if err != nil {
 		return notResolved(command, source, err)
 	}
-	transport := func(err error) error { return &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)} }
+	transport := func(err error) error {
+		return &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
+	}
 	call, done = w.call()
 	var list wire.DeclarationList
 	if useV2 {
@@ -355,11 +358,24 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 			declaration.Transport, declaration.Endpoint, declaration.Contracts = wire.DeclarationTransportRemote, "tls://"+*remoteAt, append([]string{}, remoteContracts...)
 			declaration.Remote = &wire.RemoteTrust{ServerName: *serverName, Roots: absolute(*trustRoots), Certificate: absolute(*clientCert), Key: absolute(*clientKey), Credential: *credential}
 		}
-		if useV2 {
-			change, err = registryV2.WithContext(call).DeclarePinned(list.Revision, wire.PinnedDeclaration{Declaration: declaration, SupportedExtensions: supported, RemoteServerKeySHA256: *serverKeySHA256})
-		} else {
-			change, err = registry.WithContext(call).Declare(list.Revision, declaration)
+		declare := func(revision string) (wire.DeclarationChange, error) {
+			if useV2 {
+				return registryV2.WithContext(call).DeclarePinned(revision, wire.PinnedDeclaration{Declaration: declaration, SupportedExtensions: supported, RemoteServerKeySHA256: *serverKeySHA256})
+			}
+			return registry.WithContext(call).Declare(revision, declaration)
 		}
+		read := func() (wire.DeclarationList, error) {
+			if !useV2 {
+				return registry.WithContext(call).Declarations()
+			}
+			page, err := registryV2.WithContext(call).DeclarationsPinned()
+			next := wire.DeclarationList{Outcome: page.Outcome, Revision: page.Revision}
+			for _, d := range page.Declarations {
+				next.Declarations = append(next.Declarations, d.State)
+			}
+			return next, err
+		}
+		change, err = declareWhileNameFree(call, list, name, declare, read)
 	} else {
 		change, err = withdrawWhileRowHolds(call, registry, list, name)
 	}
@@ -459,7 +475,7 @@ func writeProviderRegistration(ctx context.Context, registry providerRegistratio
 				return registration.Change{Outcome: page.Outcome, Reason: page.Reason, Refusal: page.Refusal}, nil
 			}
 			for _, current := range page.Registrations {
-				if current.Spec.Program != "" && samePrograms(current.Spec.Program, spec.Program) {
+				if current.Spec.Program != "" && oasetup.SamePrograms(current.Spec.Program, spec.Program) {
 					if matched != nil {
 						return registration.Change{Outcome: registration.OutcomeInvalid, Reason: "registration:ambiguous:program"}, nil
 					}
@@ -505,6 +521,30 @@ func mergeProviderFacets[T any](current, submitted []T, name func(T) string) []T
 }
 
 // printDeclarations writes the registry listing as a table.
+// declareWhileNameFree declares at the list's revision. A revision conflict
+// reads the list again and declares at its new revision while no row holds
+// the name, within ctx: another edit moved the list, and an add of a free
+// name does not depend on it.
+func declareWhileNameFree(ctx context.Context, list wire.DeclarationList, name string, declare func(string) (wire.DeclarationChange, error), read func() (wire.DeclarationList, error)) (wire.DeclarationChange, error) {
+	for {
+		change, err := declare(list.Revision)
+		if err != nil || change.Outcome != wire.DeclarationEditOutcomeConflict || change.Reason != "revision" || ctx.Err() != nil {
+			return change, err
+		}
+		next, err := read()
+		if err != nil {
+			return change, err
+		}
+		if next.Outcome != wire.DeclarationListOutcomePage {
+			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable, Revision: change.Revision, Reason: next.Outcome.String()}, nil
+		}
+		if slices.ContainsFunc(next.Declarations, func(d wire.DeclarationState) bool { return d.Declaration.Name == name }) {
+			return change, nil
+		}
+		list = next
+	}
+}
+
 func printDeclarations(output io.Writer, list wire.DeclarationList) error {
 	table := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
 	//unchecked: table buffers in memory; the write to the underlying output surfaces at Flush, which is checked below

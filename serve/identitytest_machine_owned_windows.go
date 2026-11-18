@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 )
 
 // In a runtime built with oa_identitytest, OA_IDENTITYTEST_MACHINE_OWNED
@@ -25,8 +27,8 @@ func init() {
 		}
 		return saved(program)
 	}
-	savedHeld := heldImageMachineOwned
-	heldImageMachineOwned = func(held *os.File, path string) error {
+	savedHeld := oasetup.HeldImageMachineOwned
+	oasetup.HeldImageMachineOwned = func(held *os.File, path string) error {
 		if strings.HasPrefix(strings.ToLower(filepath.Clean(path)), root) {
 			return nil
 		}

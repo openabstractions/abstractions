@@ -24,7 +24,18 @@ import (
 // A removal goes through the catalogue under the folder lock the settle
 // pass takes, so the two never both delete one file. A model another app
 // downloaded and reads by path is that app's and is not listed.
+// A file whose digest a recipe names is a hosted model's and is not listed;
+// it is listed again once no recipe names it.
 type runtimeModelStore struct{ packing *runtimePacking }
+
+// recipeNamed is every digest a recipe names; false when the recipes could
+// not be read.
+func (m runtimeModelStore) recipeNamed(ctx context.Context) (map[string]bool, bool) {
+	if m.packing == nil || m.packing.recipes == nil {
+		return nil, true
+	}
+	return m.packing.recipes(ctx)
+}
 
 func (p *runtimePacking) modelStore() storageservice.ModelStore {
 	return runtimeModelStore{packing: p}
@@ -78,7 +89,7 @@ func modelObject(e modelpack.CatalogueEntry) (storageservice.StoredModel, bool) 
 	return storageservice.StoredModel{Digest: e.Object, Bytes: bytes, Modified: newest.UTC(), Binding: hex.EncodeToString(sum.Sum(nil)), FileName: name, Plain: plain}, true
 }
 
-func (m runtimeModelStore) List(context.Context) ([]storageservice.StoredModel, error) {
+func (m runtimeModelStore) List(ctx context.Context) ([]storageservice.StoredModel, error) {
 	c := m.catalogue()
 	if c == nil {
 		return nil, nil
@@ -93,10 +104,17 @@ func (m runtimeModelStore) List(context.Context) ([]storageservice.StoredModel, 
 			out = append(out, o)
 		}
 	}
-	return out, nil
+	named, read := m.recipeNamed(ctx)
+	if !read {
+		m.packing.logf("runtime: model packing: the recipes could not be read; no model file is offered for cleanup")
+	}
+	return unnamed(out, named, read), nil
 }
 
-func (m runtimeModelStore) Observe(_ context.Context, digest string) (storageservice.StoredModel, error) {
+func (m runtimeModelStore) Observe(ctx context.Context, digest string) (storageservice.StoredModel, error) {
+	if named, read := m.recipeNamed(ctx); !read || named[digest] {
+		return storageservice.StoredModel{}, fs.ErrNotExist
+	}
 	c := m.catalogue()
 	if c == nil {
 		return storageservice.StoredModel{}, fs.ErrNotExist

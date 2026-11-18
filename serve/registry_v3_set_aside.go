@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"maps"
 	"os"
@@ -47,6 +49,12 @@ type registryHolds struct {
 	programs   map[string]bool
 	imports    bool
 	incomplete bool
+	// unknown is true while an item's description cannot be read: the
+	// reads serve every record that reads whole, and new offers and the
+	// host binding adoption wait.
+	unknown bool
+	// setAside is true while any item is set aside.
+	setAside bool
 }
 
 const registryStoreName = "applications"
@@ -248,7 +256,7 @@ func (s *applicationV3Registrations) lenientManifestName(path string) string {
 			return v.Name
 		}
 	}
-	raw, _ := applicationV3RetainedManifest(f.Raw)
+	raw, _ := oasetup.ApplicationV3RetainedManifest(f.Raw)
 	var probe struct {
 		Name string `json:"name"`
 	}
@@ -352,8 +360,20 @@ func readBounded(path string, limit int64) ([]byte, error) {
 func (s *applicationV3Registrations) loadHoldsLocked() {
 	holds := registryHolds{names: map[string]bool{}, programs: map[string]bool{}}
 	_, metas, err := readSetAsideItems(setAsideFolder(s.dir))
-	holds.incomplete = err != nil || len(metas) != 0
+	// An item holds what its description names: other records read whole
+	// and serve. Only an unreadable folder leaves the Registry view
+	// incomplete. An item whose description cannot be read holds every
+	// import and the names its own index lists.
+	holds.incomplete = err != nil
+	holds.setAside = len(metas) != 0
+	if err != nil {
+		complain(fmt.Sprintf("%s: the set-aside folder could not be read; the Registry view is incomplete: %v", registryStoreName, err))
+	}
 	for _, m := range metas {
+		if m.Kind == "unknown" {
+			holds.unknown = true
+			complain(fmt.Sprintf("%s: a set-aside item's description could not be read; new offers and the host binding adoption wait until it is restored", registryStoreName))
+		}
 		for _, name := range m.HoldNames {
 			holds.names[name] = true
 		}
@@ -394,6 +414,7 @@ func holdSetAsideDeclarations(files, canonical []providerFile, holds registryHol
 		key, _, err := legacyRegistrationSpec(files[i])
 		if holds.imports || err != nil || holds.programs[identity.NormalizeSubjectProgram(key)] {
 			files[i].Disabled = true
+			files[i].heldAside = true
 		}
 	}
 }

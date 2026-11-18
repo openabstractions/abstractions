@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,28 +14,28 @@ func TestRemovalRetiresProviderPredecessorRecords(t *testing.T) {
 	x := newTestExclusion(t)
 	holder := holderFor(7)
 	// A removal with nothing to retire neither locks nor recreates the scope.
-	if err := retireProviderInstallPredecessors("machine", holder, x.env); err != nil || fileExists(filepath.Join(x.dir, "machine")) {
+	if err := oasetup.RetireProviderInstallPredecessors("machine", holder, x.env); err != nil || fileExists(filepath.Join(x.dir, "machine")) {
 		t.Fatalf("an empty scope: %v", err)
 	}
-	if err := x.env.begin("machine", []string{machineFolder}, holder); err != nil {
+	if err := x.env.Begin("machine", []string{machineFolder}, holder); err != nil {
 		t.Fatal(err)
 	}
-	path, err := x.env.path("machine")
+	path, err := x.env.Path("machine")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Dir(path)
-	records := []string{providerPredecessorPath(path, "pending"), providerPredecessorPath(path, providerNewProductCode)}
+	records := []string{oasetup.ProviderPredecessorPath(path, "pending"), oasetup.ProviderPredecessorPath(path, providerNewProductCode)}
 	kept := []string{filepath.Join(dir, "installer-actions.txt"), filepath.Join(dir, "provider-predecessor-other.json")}
 	for _, name := range append(append([]string(nil), records...), kept...) {
 		if err := os.WriteFile(name, []byte("fixture"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := retireProviderInstallPredecessors("machine", holderFor(8), x.env); err == nil || !fileExists(records[0]) {
+	if err := oasetup.RetireProviderInstallPredecessors("machine", holderFor(8), x.env); err == nil || !fileExists(records[0]) {
 		t.Fatalf("another installer removed the records: %v", err)
 	}
-	if err := retireProviderInstallPredecessors("machine", holder, x.env); err != nil {
+	if err := oasetup.RetireProviderInstallPredecessors("machine", holder, x.env); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range records {
@@ -52,10 +53,10 @@ func TestRemovalRetiresProviderPredecessorRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := x.env.remove(path); err != nil {
+	if err := x.env.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := pruneUpgradeScratch(dir); err != nil || fileExists(dir) || fileExists(filepath.Dir(dir)) {
+	if err := oasetup.PruneUpgradeScratch(dir); err != nil || fileExists(dir) || fileExists(filepath.Dir(dir)) {
 		t.Fatalf("the emptied upgrade folder stayed: %v", err)
 	}
 }

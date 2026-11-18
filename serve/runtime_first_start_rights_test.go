@@ -24,6 +24,7 @@ func startStopRuntime(t *testing.T, options runtimeFlags) time.Duration {
 // runtime is ready and stops the runtime after it returns.
 func startStopRuntimeAfter(t *testing.T, options runtimeFlags, whileReady func()) time.Duration {
 	t.Helper()
+	skipWithoutScreenSession(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan struct{}), make(chan error, 1)
 	started := time.Now()

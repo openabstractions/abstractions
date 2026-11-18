@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -126,7 +127,7 @@ func (w *oneWaveJobs) pending(t *testing.T) []string {
 	}
 	var ids []string
 	for _, q := range records {
-		if q.Pending() && samePrograms(q.About, w.program) {
+		if q.Pending() && oasetup.SamePrograms(q.About, w.program) {
 			ids = append(ids, q.ID)
 		}
 	}

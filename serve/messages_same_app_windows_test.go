@@ -31,7 +31,7 @@ func TestMessagePermissionSameAppGrantPath(t *testing.T) {
 	// An excluded (shared) caller is refused with the gate on, too.
 	excluded := f.run.d.agentExcluded
 	f.run.d.agentExcluded = func(context.Context, string, string) (bool, error) { return true, nil }
-	shared, err := client.RequestContext(ctx, messagePermissionIntent("native-agent", "same-app-shared"))
+	shared, err := client.WithContext(ctx).Request(messagePermissionIntent("native-agent", "same-app-shared"))
 	f.run.d.agentExcluded = excluded
 	// The swapped seam changed no file stamp; drop the verdicts it produced.
 	f.run.d.agentImages.forget()

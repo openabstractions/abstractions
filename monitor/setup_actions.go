@@ -201,16 +201,20 @@ func (p *servicePanel) beginSetupStep(componentID, kind string, ctx context.Cont
 
 // startPackageStep owns the Panel action lock after the route has admitted
 // the operation. The route supplies its package effects and failure wording.
-func (p *servicePanel) startPackageStep(component, kind, panicMessage string, timeout time.Duration, cancellable bool,
+// The step runs on the Panel process's lifetime: only the person's Cancel,
+// when the step offers one, or the end of the process ends it.
+func (p *servicePanel) startPackageStep(component, kind, panicMessage string, cancellable bool,
 	release func(), run func(context.Context, func(int, int)) error, settle func(context.Context, error, *setupOutcome)) string {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithCancel(panelLifetime)
 	var stepCancel context.CancelFunc
 	if cancellable {
 		stepCancel = cancel
 	}
 	progress, end := p.beginSetupStep(component, kind, ctx, stepCancel)
 	stepID := p.setupActionsNow()[component].StepID
+	panelClicks.Add(1)
 	go func() {
+		defer panelClicks.Done()
 		var failure error
 		defer p.setupActionMu.Unlock()
 		if release != nil {

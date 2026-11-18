@@ -1,6 +1,10 @@
 dataclass AgentApplication
   program: str
   title: str
+dataclass AgentApplications
+  outcome: Outcome | None
+  agent_applications: list[AgentApplication]
+  reason: str
 dataclass BoxChat
   chat_id: str
   title: str
@@ -55,6 +59,10 @@ class CallContext
   remaining()
   done()
   wait(timeout)
+enum ChatActivity
+  IDLE = 'idle'
+  BUSY = 'busy'
+  WAITING_FOR_PERSON = 'waiting_for_person'
 dataclass ChatBinding
   chat_id: str
   chat_title: str
@@ -196,6 +204,7 @@ dataclass Header
   delivery: Delivery | None
   undelivered: UndeliveredReason | None
   count: int | None
+  event: ServiceEvent | None
 dataclass Inbox
   program: str
   context: str
@@ -209,6 +218,7 @@ dataclass Inbox
   hints: list[str]
   last_exchanged_unix_ms: int
   wake_blocked: WakeBlocked | None
+  activity: ChatActivity | None
 dataclass InboxChange
   outcome: Outcome | None
   revision: str
@@ -287,6 +297,9 @@ class Messages
   request_full_tools(instance: str, source_context: str, request: FullToolsRequest) -> FullToolsResult
   turn_wake(instance: str, source_context: str, wake: str) -> TurnWakeResult
   person_turn(instance: str, source_context: str) -> TurnWakeResult
+  turn_activity(instance: str, source_context: str, activity: ChatActivity | str) -> TurnWakeResult
+  interrupt_turn(instance: str, source_context: str, message_id: str) -> StopResult
+  agent_applications_list() -> AgentApplications
 class MessagesClient(Messages)
   __init__(transport)
   with_description(description: EndpointDescription)
@@ -311,6 +324,9 @@ class MessagesClient(Messages)
   turn_wake(instance: str, source_context: str, wake: str) -> TurnWakeResult
   turn_wake_with_blocked(instance: str, source_context: str, wake: str, blocked: WakeBlocked | None) -> TurnWakeResult
   person_turn(instance: str, source_context: str) -> TurnWakeResult
+  turn_activity(instance: str, source_context: str, activity: ChatActivity | str) -> TurnWakeResult
+  interrupt_turn(instance: str, source_context: str, message_id: str) -> StopResult
+  agent_applications_list() -> AgentApplications
 class MessagesDispatcher
   __init__(handler)
   service_contract()
@@ -410,6 +426,7 @@ dataclass SendResult
   chat_title: str
   loop_replies: int
   wake_blocked: WakeBlocked | None
+  receiver_activity: ChatActivity | None
 class ServiceError(Exception)
   __init__(code, message)
 enum ServiceErrorCode
@@ -420,6 +437,10 @@ enum ServiceErrorCode
   UNKNOWN_METHOD = 'unknown_method'
   WRONG_MODE = 'wrong_mode'
   INTERNAL = 'internal'
+dataclass ServiceEvent
+  service: str
+  subject: str
+  state: str
 dataclass StopResult
   outcome: Outcome | None
   reason: str
@@ -453,6 +474,7 @@ enum WakeBlocked
   WAKE_UNSUPPORTED = 'wake_unsupported'
   APP_CLOSED = 'app_closed'
   HOP_LIMIT = 'hop_limit'
+  WORK_NOT_ALLOWED = 'work_not_allowed'
 enum WakeOutcome
   ACCEPTED = 'accepted'
   UNSUPPORTED = 'unsupported'
@@ -471,6 +493,7 @@ dataclass WakeResult
 def call_context()
 def decode(data)
 def decode_agent_application(data)
+def decode_agent_applications(data)
 def decode_box_chat(data)
 def decode_box_chat_call(data)
 def decode_box_chat_reply(data)
@@ -505,12 +528,14 @@ def decode_program_chats(data)
 def decode_remote_origin(data)
 def decode_send_request(data)
 def decode_send_result(data)
+def decode_service_event(data)
 def decode_stop_result(data)
 def decode_turn_wake_result(data)
 def decode_wake_request(data)
 def decode_wake_result(data)
 def encode(v)
 def encode_agent_application(v)
+def encode_agent_applications(v)
 def encode_box_chat(v)
 def encode_box_chat_call(v)
 def encode_box_chat_reply(v)
@@ -545,6 +570,7 @@ def encode_program_chats(v)
 def encode_remote_origin(v)
 def encode_send_request(v)
 def encode_send_result(v)
+def encode_service_event(v)
 def encode_stop_result(v)
 def encode_turn_wake_result(v)
 def encode_wake_request(v)

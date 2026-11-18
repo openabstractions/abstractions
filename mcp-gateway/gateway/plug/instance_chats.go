@@ -38,6 +38,7 @@ func (i *plugInstance) chats(ctx context.Context, arguments json.RawMessage) ([]
 	if err != nil {
 		return nil, errChatsRequest
 	}
+	i.chatsNoticed.Store(false)
 	result := messages.ChatsResult{Chats: []messages.ListedChat{}}
 	lister, ok := i.host.(HostChats)
 	if !ok {
@@ -143,4 +144,25 @@ func tryEncodeListedChat(chat *messages.ListedChat) (encoded []byte, err error) 
 		}
 	}()
 	return messages.EncodeListedChatAt(chat, 1), nil
+}
+
+// watchChats runs the Host's chat watch for the life of the instance, once,
+// when the Host has one. After each change it sends the runtime one
+// notifications/resources/list_changed, carrying no chat fact, and no other
+// until the runtime's next chats call.
+func (i *plugInstance) watchChats(ctx context.Context, write func(any) error) {
+	watcher, ok := i.host.(HostChatsWatch)
+	if !ok || !i.watching.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		err := watcher.WatchChats(ctx, func() {
+			if ctx.Err() == nil && i.chatsNoticed.CompareAndSwap(false, true) {
+				_ = write(map[string]any{"jsonrpc": "2.0", "method": "notifications/resources/list_changed"})
+			}
+		})
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("plug: chats are not watched for this instance", "error", err)
+		}
+	}()
 }

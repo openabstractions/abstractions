@@ -6,7 +6,7 @@ import (
 	"errors"
 	"html"
 	"io"
-	"log"
+	"log/slog"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -65,7 +65,6 @@ const (
 	appSectionRows        = 32
 	appSectionValueRunes  = 80
 	appSectionFollowWait  = 20 * time.Second
-	appSectionCallBudget  = 45 * time.Second
 	appSectionReadBudget  = 5 * time.Second
 	appSectionFollowSlack = 5 * time.Second
 	// appSectionFollowEvery is the shortest time between two follows of one
@@ -259,21 +258,21 @@ func appSectionsOpen(ctx context.Context, name string) *appSectionReads {
 func appSectionsRead(ctx context.Context, name string) (*appSectionReads, error) {
 	door, err := appPanelDoor(ctx)
 	if err != nil {
-		log.Printf("app page: the Panel sections of %s are unreadable: %v", name, err)
+		slog.Warn("the Panel sections of {app} are unreadable: {cause}", "component", "app page", "app", name, "cause", err)
 		return nil, err
 	}
 	reading, err := door.ReadPanel(name)
 	switch {
 	case appUnknownMethod(err):
-		log.Printf("app page: the runtime serves no Panel declarations (ReadPanel answered unknown_method); %s shows no declared sections", name)
+		slog.Warn("the runtime serves no Panel declarations (ReadPanel answered unknown_method); {app} shows no declared sections", "component", "app page", "app", name)
 		return nil, nil
 	case err != nil:
-		log.Printf("app page: the Panel sections of %s are unreadable: %v", name, err)
+		slog.Warn("the Panel sections of {app} are unreadable: {cause}", "component", "app page", "app", name, "cause", err)
 		return nil, err
 	case reading.Outcome == applications.OutcomeUnknown:
 		return nil, nil
 	case reading.Outcome != applications.OutcomePage:
-		log.Printf("app page: the Panel sections of %s are unreadable: %s %s", name, reading.Outcome, reading.Reason)
+		slog.Warn("the Panel sections of {app} are unreadable: {outcome} {reason}", "component", "app page", "app", name, "outcome", reading.Outcome, "reason", reading.Reason)
 		return nil, errors.New("the app's page parts could not be read")
 	case reading.Manifest == nil || reading.Manifest.Panel == nil || len(reading.Manifest.Panel.Sections) == 0:
 		return nil, nil
@@ -332,8 +331,8 @@ func (s *appSectionReads) live() error {
 			continue
 		}
 		s.kept = manifest
-		if strings.TrimSpace(manifest.Title) != "" {
-			s.title = manifest.Title
+		if title := shownAppTitle(s.name, manifest.Title, ""); title != "" {
+			s.title = title
 		}
 		if reading != nil {
 			for _, instance := range reading.Instances {
@@ -347,9 +346,10 @@ func (s *appSectionReads) live() error {
 	return nil
 }
 
-// call calls one tool on instance as the Panel with a fresh outer key.
-func (s *appSectionReads) call(instance, tool, arguments, context string) (applications.CallResult, error) {
-	return s.send(appmodel.GatewayCall{Application: s.name, Instance: instance, Tool: tool, Arguments: appmodel.Raw(arguments), Context: context})
+// call calls one tool on instance as the Panel with a fresh outer key, at
+// the revision the page showed when it names one.
+func (s *appSectionReads) call(instance, tool, arguments, context, revision string) (applications.CallResult, error) {
+	return s.send(appmodel.GatewayCall{Application: s.name, Instance: instance, Tool: tool, Arguments: appmodel.Raw(arguments), Context: context, ExpectedRevision: revision})
 }
 
 // read sends one of the page's own reads. It requires the read permit, so
@@ -453,7 +453,7 @@ func (s *appSectionReads) renderAll(place appSectionsPlace) string {
 	var out strings.Builder
 	for i := range s.manifest.Panel.Sections {
 		if i >= appSectionsMax {
-			log.Printf("app page: %s declares more than %d Panel sections; the rest are hidden", s.name, appSectionsMax)
+			slog.Info("{app} declares more than {app_sections_max} Panel sections; the rest are hidden", "component", "app page", "app", s.name, "app_sections_max", appSectionsMax)
 			break
 		}
 		sec := &s.manifest.Panel.Sections[i]
@@ -468,7 +468,7 @@ func (s *appSectionReads) renderAll(place appSectionsPlace) string {
 // render is one section, "" when it is hidden.
 func (s *appSectionReads) render(sec *registrationwire.PanelSection, place appSectionsPlace) string {
 	if !appSectionID.MatchString(sec.ID) || strings.TrimSpace(sec.Title) == "" {
-		log.Printf("app page: %s's Panel section %q is hidden: its id or title is malformed", s.name, sec.ID)
+		slog.Info("{app}'s Panel section {id} is hidden: its id or title is malformed", "component", "app page", "app", s.name, "id", sec.ID)
 		return ""
 	}
 	id := s.groupID(sec, place)
@@ -486,12 +486,12 @@ func (s *appSectionReads) render(sec *registrationwire.PanelSection, place appSe
 	case registrationwire.PanelSectionKindFolders:
 		body = s.foldersBody(id)
 	case registrationwire.PanelSectionKindPane:
-		log.Printf("app page: %s's Panel section %s is a pane, which this Panel does not host yet; it is hidden", s.name, sec.ID)
+		slog.Info("{app}'s Panel section {id} is a pane, which this Panel does not host yet; it is hidden", "component", "app page", "app", s.name, "id", sec.ID)
 		return ""
 	case registrationwire.PanelSectionKindAgent:
 		return s.agentGroup(sec, id, place)
 	default:
-		log.Printf("app page: %s's Panel section %s has a kind this Panel does not know (%q); it is hidden", s.name, sec.ID, string(sec.Kind))
+		slog.Info("{app}'s Panel section {id} has a kind this Panel does not know ({kind}); it is hidden", "component", "app page", "app", s.name, "id", sec.ID, "kind", string(sec.Kind))
 		return ""
 	}
 	if body == "" {
@@ -512,23 +512,15 @@ func (s *appSectionReads) render(sec *registrationwire.PanelSection, place appSe
 func (s *appSectionReads) agentGroup(sec *registrationwire.PanelSection, id string, place appSectionsPlace) string {
 	first := slices.IndexFunc(s.manifest.Panel.Sections, func(x registrationwire.PanelSection) bool { return x.Kind == registrationwire.PanelSectionKindAgent })
 	if first < 0 || s.manifest.Panel.Sections[first].ID != sec.ID || sec.Context != "" || len(sec.Keys) > 0 || sec.Pane != nil || len(sec.Inputs) > 0 {
-		log.Printf("app page: %s's Panel section %s is a second agent section or names a member an agent section does not use; it is hidden", s.name, sec.ID)
+		slog.Info("{app}'s Panel section {id} is a second agent section or names a member an agent section does not use; it is hidden", "component", "app page", "app", s.name, "id", sec.ID)
 		return ""
 	}
-	// The app's own page shows no Assistant identity group: Turn on keeps
-	// the app as an assistant in the same press.
-	if place == appSectionsOnPage {
-		return ""
+	// An agent's identity follows Turn on on its page; the section draws
+	// only the tested-version line.
+	if line := s.testedLine(); line != "" && place != appSectionsOnPage {
+		return `<section id="` + html.EscapeString(id) + `" class="oa-group"><p class="oa-caption">` + html.EscapeString(line) + `</p></section>`
 	}
-	var enrollment *applications.AgentEnrollment
-	if s.enrollment != nil {
-		enrollment = s.enrollment()
-	}
-	group := appAgentGroup(id, s.key, s.name, enrollment)
-	if line := s.testedLine(); line != "" {
-		group = strings.TrimSuffix(group, `</section>`) + `<p class="oa-caption">` + html.EscapeString(line) + `</p></section>`
-	}
-	return group
+	return ""
 }
 
 // testedLine is the agent section's line for a host version outside the
@@ -543,7 +535,7 @@ func (s *appSectionReads) testedLine() string {
 	tested := s.manifest.AgentHost.Tested
 	version, answered, err := s.hostVersion()
 	if err != nil {
-		log.Printf("app page: the host version of %s is unreadable: %v", s.name, err)
+		slog.Warn("the host version of {app} is unreadable: {cause}", "component", "app page", "app", s.name, "cause", err)
 	}
 	if !answered || manifest.InTested(tested, version) {
 		return ""
@@ -555,7 +547,7 @@ func (s *appSectionReads) testedLine() string {
 	if title == "" {
 		title = s.name
 	}
-	return "Tested with " + title + " " + tested.Lowest + " to " + tested.Highest + ". This computer has " + has + "."
+	return "Tested with " + title + " " + tested.Lowest + " to " + tested.Highest + ". This PC has " + has + "."
 }
 
 // hostVersion reads the host_version the newest live instance publishes,
@@ -594,11 +586,11 @@ func (s *appSectionReads) hostVersion() (version string, answered bool, err erro
 // the section has nothing live to follow and rereads itself.
 func (s *appSectionReads) instanceBlocks(sec *registrationwire.PanelSection, id string, block func(*registrationwire.PanelSection, string, string, string) string) (string, bool) {
 	if sec.Kind == registrationwire.PanelSectionKindStatus && sec.Context == "" || sec.Context != "" && !appSectionID.MatchString(sec.Context) {
-		log.Printf("app page: %s's Panel section %s names no readable context; it is hidden", s.name, sec.ID)
+		slog.Info("{app}'s Panel section {id} names no readable context; it is hidden", "component", "app page", "app", s.name, "id", sec.ID)
 		return "", false
 	}
 	if err := s.live(); err != nil {
-		log.Printf("app page: the instances of %s are unreadable: %v", s.name, err)
+		slog.Warn("the instances of {app} are unreadable: {cause}", "component", "app page", "app", s.name, "cause", err)
 		return oaEmpty("This is unavailable right now."), true
 	}
 	if len(s.instances) == 0 {
@@ -640,20 +632,20 @@ func blockHead(entry *appmodel.ContextEntry, heading string) string {
 func (s *appSectionReads) statusBlock(sec *registrationwire.PanelSection, instance, heading, id string) string {
 	entry, err := s.contextOf(instance, sec.Context)
 	if err != nil {
-		log.Printf("app page: %s's contexts are unreadable: %v", s.name, err)
+		slog.Warn("{app}'s contexts are unreadable: {cause}", "component", "app page", "app", s.name, "cause", err)
 		return `<div data-oa-block>` + blockHead(nil, heading) + oaEmpty(s.unreadable(err, "This is unavailable right now.")) + `</div>`
 	}
 	if entry == nil {
-		log.Printf("app page: an instance of %s does not publish the context %s of its section %s", s.name, sec.Context, sec.ID)
+		slog.Info("an instance of {app} does not publish the context {context} of its section {id}", "component", "app page", "app", s.name, "context", sec.Context, "id", sec.ID)
 		return `<div data-oa-block>` + blockHead(nil, heading) + oaEmpty("It does not show this right now.") + `</div>`
 	}
 	snapshot, err := s.snapshot(entry.Context)
 	if err != nil {
-		log.Printf("app page: %s's context %s is unreadable: %v", s.name, sec.Context, err)
+		slog.Warn("{app}'s context {context} is unreadable: {cause}", "component", "app page", "app", s.name, "context", sec.Context, "cause", err)
 		return `<div data-oa-block>` + blockHead(entry, heading) + oaEmpty(s.unreadable(err, "This is unavailable right now.")) + `</div>`
 	}
 	e := html.EscapeString
-	return `<div data-oa-block id="` + e(id) + `" data-oa-follow data-oa-instance="` + e(instance) + `" data-oa-epoch="` + e(entry.Context.Epoch) + `" data-oa-revision="` + e(snapshot.Revision) + `">` +
+	return `<div data-oa-block id="` + e(id) + `" data-oa-follow data-oa-instance="` + e(instance) + `" data-oa-context="` + e(entry.Context.Context) + `" data-oa-epoch="` + e(entry.Context.Epoch) + `" data-oa-revision="` + e(snapshot.Revision) + `">` +
 		blockHead(entry, heading) + `<div data-oa-rows>` + appStatusRows(snapshot) + `</div></div>`
 }
 
@@ -732,18 +724,18 @@ func (s *appSectionReads) commandsBlock(sec *registrationwire.PanelSection, inst
 	if sec.Context != "" {
 		found, err := s.contextOf(instance, sec.Context)
 		if err != nil {
-			log.Printf("app page: %s's contexts are unreadable: %v", s.name, err)
+			slog.Warn("{app}'s contexts are unreadable: {cause}", "component", "app page", "app", s.name, "cause", err)
 			return `<div data-oa-block>` + blockHead(nil, heading) + oaEmpty(s.unreadable(err, "Its commands are unavailable right now.")) + `</div>`
 		}
 		if found == nil {
-			log.Printf("app page: an instance of %s does not publish the context %s of its section %s", s.name, sec.Context, sec.ID)
+			slog.Info("an instance of {app} does not publish the context {context} of its section {id}", "component", "app page", "app", s.name, "context", sec.Context, "id", sec.ID)
 			return `<div data-oa-block>` + blockHead(nil, heading) + oaEmpty("It does not show this right now.") + `</div>`
 		}
 		entry = found
 	}
 	buttons, err := s.buttons(sec, instance)
 	if err != nil {
-		log.Printf("app page: %s's commands are unreadable: %v", s.name, err)
+		slog.Warn("{app}'s commands are unreadable: {cause}", "component", "app page", "app", s.name, "cause", err)
 		return `<div data-oa-block>` + blockHead(entry, heading) + oaEmpty(s.unreadable(err, "Its commands are unavailable right now.")) + `</div>`
 	}
 	if len(buttons) == 0 {
@@ -769,7 +761,7 @@ func (s *appSectionReads) commandsBlock(sec *registrationwire.PanelSection, inst
 				entitiesRead = true
 				entities, entitiesErr = s.entities(entry)
 				if entitiesErr != nil {
-					log.Printf("app page: %s's context %s is unreadable: %v", s.name, sec.Context, entitiesErr)
+					slog.Warn("{app}'s context {context} is unreadable: {cause}", "component", "app page", "app", s.name, "context", sec.Context, "cause", entitiesErr)
 				}
 			}
 			if entitiesErr != nil {
@@ -789,7 +781,13 @@ func (s *appSectionReads) commandsBlock(sec *registrationwire.PanelSection, inst
 			rows.WriteString(oaRow(b.Title, "", choices.String(), rowStatus))
 		}
 	}
-	out := `<div data-oa-block>` + blockHead(entry, heading) + rows.String()
+	// A block drawn from a context carries the revision it shows; a press
+	// sends it, so the command runs only on what the person saw.
+	drawn := ""
+	if shown := s.shownContext(sec, instance, entry); shown != nil {
+		drawn = ` data-oa-context="` + e(shown.Context.Context) + `" data-oa-epoch="` + e(shown.Context.Epoch) + `" data-oa-revision="` + e(shown.Revision) + `"`
+	}
+	out := `<div data-oa-block` + drawn + `>` + blockHead(entry, heading) + rows.String()
 	if controls.Len() > 0 {
 		out += `<div class="oa-row"><div class="oa-row-control">` + controls.String() + `</div>` + oaStatusLine(status, false) + `</div>`
 	}
@@ -913,7 +911,7 @@ func (s *appSectionReads) buttons(sec *registrationwire.PanelSection, instance s
 			}
 		}
 		if why != "" {
-			log.Printf("app page: %s's command %s has no button: %s", s.name, command.Name, why)
+			slog.Info("{app}'s command {command} has no button: {why}", "component", "app page", "app", s.name, "command", command.Name, "why", why)
 			continue
 		}
 		out = append(out, appSectionButton{CommandSpec: command, input: input})
@@ -1069,12 +1067,12 @@ func appSettingsRead(ctx context.Context, app string, decls []*registrationwire.
 		entry, ok := entries[d.Key]
 		switch {
 		case !ok:
-			log.Printf("app page: settings does not serve %s's setting %s; it shows its default", app, d.Key)
+			slog.Info("settings does not serve {app}'s setting {setting}; it shows its default", "component", "app page", "app", app, "setting", d.Key)
 			read.unreadable = true
 		case entry.Value != nil && entry.Value.Kind == read.value.Kind:
 			read.value = *entry.Value
 		case entry.Value != nil:
-			log.Printf("app page: settings serves %s's setting %s as %s; it shows its default", app, d.Key, entry.Value.Kind)
+			slog.Info("settings serves {app}'s setting {setting} as {kind}; it shows its default", "component", "app page", "app", app, "setting", d.Key, "kind", entry.Value.Kind)
 			read.unreadable = true
 		}
 		read.locked = ok && entry.Origin.State == wire.KeyStateLocked
@@ -1089,22 +1087,22 @@ func (s *appSectionReads) settingsBody(sec *registrationwire.PanelSection, id st
 	for _, key := range sec.Keys {
 		d := s.setting(key)
 		if d == nil {
-			log.Printf("app page: %s's Panel section %s names the undeclared setting %s; it is hidden", s.name, sec.ID, key)
+			slog.Info("{app}'s Panel section {id} names the undeclared setting {setting}; it is hidden", "component", "app page", "app", s.name, "id", sec.ID, "setting", key)
 			continue
 		}
 		if _, ok := appSettingKind(d.Kind); !ok || strings.TrimSpace(d.Description) == "" {
-			log.Printf("app page: %s's setting %s has a kind this Panel does not know (%q); it is hidden", s.name, key, string(d.Kind))
+			slog.Info("{app}'s setting {setting} has a kind this Panel does not know ({kind}); it is hidden", "component", "app page", "app", s.name, "setting", key, "kind", string(d.Kind))
 			continue
 		}
 		decls = append(decls, d)
 	}
 	if len(decls) == 0 {
-		log.Printf("app page: %s's Panel section %s has no setting this Panel can show; it is hidden", s.name, sec.ID)
+		slog.Info("{app}'s Panel section {id} has no setting this Panel can show; it is hidden", "component", "app page", "app", s.name, "id", sec.ID)
 		return ""
 	}
 	reads, err := appSettingsRead(s.ctx, s.name, decls)
 	if err != nil {
-		log.Printf("app page: %s's settings are unreadable: %v", s.name, err)
+		slog.Warn("{app}'s settings are unreadable: {cause}", "component", "app page", "app", s.name, "cause", err)
 		return oaEmpty("These settings are unavailable right now.")
 	}
 	var out strings.Builder
@@ -1237,12 +1235,12 @@ func (s *appSectionReads) readGrants() *applications.BoxGrants {
 	grants, err := s.door.ReadBoxGrants(app)
 	switch {
 	case appUnknownMethod(err):
-		log.Printf("app page: the runtime serves no box grants (ReadBoxGrants answered unknown_method); %s's folders are hidden", s.name)
+		slog.Warn("the runtime serves no box grants (ReadBoxGrants answered unknown_method); {app}'s folders are hidden", "component", "app page", "app", s.name)
 		s.grantsOld = true
 	case err != nil:
-		log.Printf("app page: %s's folders are unreadable: %v", s.name, err)
+		slog.Warn("{app}'s folders are unreadable: {cause}", "component", "app page", "app", s.name, "cause", err)
 	case grants.Outcome != applications.OutcomePage && grants.Outcome != applications.OutcomeApplied:
-		log.Printf("app page: %s's folders are unreadable: %s %s", s.name, grants.Outcome, grants.Reason)
+		slog.Warn("{app}'s folders are unreadable: {outcome} {reason}", "component", "app page", "app", s.name, "outcome", grants.Outcome, "reason", grants.Reason)
 	default:
 		s.grants = &grants
 	}
@@ -1417,7 +1415,7 @@ func (p *servicePanel) appSectionFollow(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if result.Outcome != applications.OutcomeApplied || result.Answer == nil || result.Answer.Changes == nil {
-		log.Printf("app page: %s's context %s cannot be followed: %s %s", name, sec.Context, result.Outcome, result.Reason)
+		slog.Warn("{app}'s context {context} cannot be followed: {outcome} {reason}", "component", "app page", "app", name, "context", sec.Context, "outcome", result.Outcome, "reason", result.Reason)
 		panelJSON(w, appFollowReply{Outcome: "gone"})
 		return
 	}
@@ -1433,7 +1431,7 @@ func (p *servicePanel) appSectionFollow(w http.ResponseWriter, r *http.Request, 
 	}
 	snapshot, err := s.snapshot(ref)
 	if err != nil {
-		log.Printf("app page: %s's context %s is unreadable: %v", name, sec.Context, err)
+		slog.Warn("{app}'s context {context} is unreadable: {cause}", "component", "app page", "app", name, "context", sec.Context, "cause", err)
 		panelJSON(w, appFollowReply{Outcome: "gone"})
 		return
 	}
@@ -1447,6 +1445,9 @@ type appSectionBody struct {
 	Instance  string          `json:"instance,omitempty"`
 	Command   string          `json:"command,omitempty"`
 	Entity    string          `json:"entity,omitempty"`
+	Revision  string          `json:"revision,omitempty"`
+	Context   string          `json:"context,omitempty"`
+	Epoch     string          `json:"epoch,omitempty"`
 	Key       string          `json:"key,omitempty"`
 	Value     json.RawMessage `json:"value,omitempty"`
 	Workspace string          `json:"workspace,omitempty"`
@@ -1502,7 +1503,7 @@ func appSectionPressed(ctx context.Context, w http.ResponseWriter, name string, 
 	}
 	unavailable := appSectionReply{Outcome: "unavailable", Message: "OpenAbstractions is unavailable right now; nothing was run."}
 	if err := s.live(); err != nil {
-		log.Printf("app page: the instances of %s are unreadable: %v", name, err)
+		slog.Warn("the instances of {app} are unreadable: {cause}", "component", "app page", "app", name, "cause", err)
 		panelJSON(w, unavailable)
 		return nil, nil, appSectionButton{}, false
 	}
@@ -1512,7 +1513,7 @@ func appSectionPressed(ctx context.Context, w http.ResponseWriter, name string, 
 	}
 	buttons, err := s.buttons(sec, body.Instance)
 	if err != nil {
-		log.Printf("app page: %s's commands are unreadable: %v", name, err)
+		slog.Warn("{app}'s commands are unreadable: {cause}", "component", "app page", "app", name, "cause", err)
 		panelJSON(w, unavailable)
 		return nil, nil, appSectionButton{}, false
 	}
@@ -1553,7 +1554,7 @@ func (p *servicePanel) appSectionCommand(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), appSectionCallBudget)
+	ctx, cancel := panelCall(r)
 	defer cancel()
 	s, sec, command, ok := appSectionPressed(ctx, w, name, body)
 	if !ok {
@@ -1575,7 +1576,7 @@ func (p *servicePanel) appSectionCommand(w http.ResponseWriter, r *http.Request,
 			entities, err = s.entities(entry)
 		}
 		if err != nil {
-			log.Printf("app page: %s's context %s is unreadable: %v", name, sec.Context, err)
+			slog.Warn("{app}'s context {context} is unreadable: {cause}", "component", "app page", "app", name, "context", sec.Context, "cause", err)
 			panelJSON(w, appSectionReply{Outcome: "unavailable", Message: "OpenAbstractions is unavailable right now; nothing was run."})
 			return
 		}
@@ -1601,7 +1602,7 @@ func (p *servicePanel) appSectionCommand(w http.ResponseWriter, r *http.Request,
 		folder, err := pick(win.WithDirectoryTitle(r.Context(), appInputPickerTitle(s.title, name, command.Title)))
 		if err != nil {
 			if r.Context().Err() == nil {
-				log.Printf("app page: the folder picker for %s failed: %v", name, err)
+				slog.Warn("the folder picker for {app} failed: {cause}", "component", "app page", "app", name, "cause", err)
 				panelJSON(w, appSectionReply{Outcome: "unavailable", Message: "The folder picker did not open; nothing was run."})
 			}
 			return
@@ -1610,7 +1611,7 @@ func (p *servicePanel) appSectionCommand(w http.ResponseWriter, r *http.Request,
 			panelJSON(w, appSectionReply{Outcome: "canceled"})
 			return
 		}
-		after, cancelAfter := context.WithTimeout(r.Context(), appSectionCallBudget)
+		after, cancelAfter := panelCall(r)
 		defer cancelAfter()
 		ctx = after
 		if s, sec, command, ok = appSectionPressed(ctx, w, name, body); !ok {
@@ -1626,13 +1627,126 @@ func (p *servicePanel) appSectionCommand(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	p.logAction(ctx, "application.command", map[string]string{"application.name": name, "application.command": command.Name})
-	result, err := s.call(body.Instance, command.Name, arguments, sec.Context)
+	revision := body.Revision
+	result, err := s.call(body.Instance, command.Name, arguments, sec.Context, revision)
+	if err == nil && revision != "" && appCommandMoved(result) {
+		// The person decided on what the page showed. When the app shows
+		// the same control again, unchanged, that decision stands at its
+		// new revision, and the call is sent once more.
+		again, moved := appSectionShownAgain(ctx, name, body, sec, command)
+		if again == nil || moved == revision {
+			panelJSON(w, appSectionReply{Outcome: "stale", Message: "It no longer shows this; nothing was run."})
+			return
+		}
+		slog.Info("{app} moved on before {command} ran; the control is unchanged, so it runs at the new revision", "component", "app page", "app", name, "command", command.Name)
+		revision = moved
+		result, err = again.call(body.Instance, command.Name, arguments, sec.Context, revision)
+		if err == nil && appCommandMoved(result) {
+			panelJSON(w, appSectionReply{Outcome: "stale", Message: "It no longer shows this; nothing was run."})
+			return
+		}
+	}
 	if err != nil {
-		log.Printf("app page: %s's %s did not answer: %v", name, command.Name, err)
+		slog.Warn("{app}'s {command} did not answer: {cause}", "component", "app page", "app", name, "command", command.Name, "cause", err)
 		panelJSON(w, appSectionReply{Outcome: "unknown", Message: command.Title + " did not answer. Try again."})
 		return
 	}
 	panelJSON(w, appCommandReply(command.Title, result))
+}
+
+// shownContext is the context whose revision a commands block shows: entry
+// for a section that names its context, and for one that names none the
+// first context the instance publishes, which a call without a context
+// runs in. It is nil when the instance publishes none or its contexts
+// cannot be read.
+func (s *appSectionReads) shownContext(sec *registrationwire.PanelSection, instance string, entry *appmodel.ContextEntry) *appmodel.ContextEntry {
+	if sec.Context != "" {
+		return entry
+	}
+	page, ok := s.contexts[instance]
+	if !ok {
+		if _, err := s.contextOf(instance, ""); err != nil {
+			return nil
+		}
+		page = s.contexts[instance]
+	}
+	if page == nil || len(page.Contexts) == 0 {
+		return nil
+	}
+	return &page.Contexts[0]
+}
+
+// appSectionShownAgain reads the app again after a press met a revision the
+// app had moved on from. It returns the fresh reads and the revision the
+// section's context now shows when the same control is there: the same
+// command with the same title, description, class, schemas, targets and
+// input, and for an entity input the same entity still offered. It returns
+// nil otherwise, and when the page drew no context or the context shown
+// now is another one or has a new epoch.
+func appSectionShownAgain(ctx context.Context, name string, body appSectionBody, sec *registrationwire.PanelSection, pressed appSectionButton) (*appSectionReads, string) {
+	s := appSectionsOpen(ctx, name)
+	if s == nil {
+		return nil, ""
+	}
+	again := s.section(body.Section)
+	if again == nil || again.Kind != registrationwire.PanelSectionKindCommands || again.Context != sec.Context {
+		return nil, ""
+	}
+	if s.live() != nil || !slices.Contains(s.instances, body.Instance) {
+		return nil, ""
+	}
+	buttons, err := s.buttons(again, body.Instance)
+	if err != nil {
+		return nil, ""
+	}
+	i := slices.IndexFunc(buttons, func(c appSectionButton) bool { return c.Name == pressed.Name })
+	if i < 0 || !sameAppSectionButton(buttons[i], pressed) {
+		return nil, ""
+	}
+	var entry *appmodel.ContextEntry
+	if again.Context != "" {
+		if entry, err = s.contextOf(body.Instance, again.Context); err != nil || entry == nil {
+			return nil, ""
+		}
+	}
+	shown := s.shownContext(again, body.Instance, entry)
+	if shown == nil || shown.Revision == "" || body.Epoch == "" ||
+		shown.Context.Context != body.Context || shown.Context.Epoch != body.Epoch {
+		return nil, ""
+	}
+	if body.Entity != "" {
+		entities, err := s.entities(entry)
+		if err != nil || !slices.ContainsFunc(appSectionEntities(entities, buttons[i].Targets), func(e appmodel.Entity) bool { return e.ID == body.Entity }) {
+			return nil, ""
+		}
+	}
+	return s, shown.Revision
+}
+
+// sameAppSectionButton reports two reads of one control that show and send
+// the same: title, description, class, schemas, targets and input.
+func sameAppSectionButton(a, b appSectionButton) bool {
+	if a.Name != b.Name || a.Title != b.Title || a.Description != b.Description || a.Class != b.Class ||
+		string(a.InputSchema) != string(b.InputSchema) || string(a.OutputSchema) != string(b.OutputSchema) || !slices.Equal(a.Targets, b.Targets) {
+		return false
+	}
+	if (a.input == nil) != (b.input == nil) {
+		return false
+	}
+	return a.input == nil || *a.input == *b.input
+}
+
+// appCommandMoved reports an answer that applied nothing because the app
+// moved on from the revision the page showed.
+func appCommandMoved(result applications.CallResult) bool {
+	if result.Outcome != applications.OutcomeApplied || result.Answer == nil || result.Answer.Result == nil {
+		return false
+	}
+	switch result.Answer.Result.Outcome {
+	case appmodel.CommandOutcomeStale, appmodel.CommandOutcomeConflict:
+		return true
+	}
+	return false
 }
 
 // appCommandReply is a command call's outcome in one sentence; a refusal
@@ -1707,7 +1821,7 @@ func (p *servicePanel) appSettingAnswer(ctx context.Context, name string, d *reg
 	reply := appSectionReply{Outcome: outcome, Message: message}
 	reads, err := appSettingsRead(ctx, name, []*registrationwire.SettingDeclaration{d})
 	if err != nil {
-		log.Printf("app page: %s's setting %s is unreadable: %v", name, d.Key, err)
+		slog.Warn("{app}'s setting {setting} is unreadable: {cause}", "component", "app page", "app", name, "setting", d.Key, "cause", err)
 		return reply
 	}
 	read := reads[d.Key]
@@ -1721,19 +1835,19 @@ func appSettingWrite(ctx context.Context, key string, value wire.Value) (string,
 	unavailable := "Settings are unavailable right now; nothing was changed."
 	transport, err := appSettingsTransport(ctx, (&wire.ConfigEditorV2Dispatcher{}).ServiceContract())
 	if err != nil {
-		log.Printf("app page: the setting %s was not saved: %v", key, err)
+		slog.Warn("the setting {setting} was not saved: {cause}", "component", "app page", "setting", key, "cause", err)
 		return "unavailable", unavailable
 	}
 	editor := wire.NewConfigEditorV2Client(transport)
 	for range 2 {
 		user, err := editor.ReadUser()
 		if err != nil || user.Outcome != wire.ReadOutcomeRead || user.Snapshot == nil {
-			log.Printf("app page: the setting %s was not saved: your settings read %s%s", key, user.Outcome, appBoxErr(err))
+			slog.Warn("the setting {setting} was not saved: your settings read {outcome}{cause}", "component", "app page", "setting", key, "outcome", user.Outcome, "cause", appBoxErr(err))
 			return "unavailable", unavailable
 		}
 		result, err := editor.ReplaceUser(user.Snapshot.Revision, []wire.Change{{Key: key, Set: &value}})
 		if err != nil {
-			log.Printf("app page: the setting %s was not saved: %v", key, err)
+			slog.Warn("the setting {setting} was not saved: {cause}", "component", "app page", "setting", key, "cause", err)
 			return "unavailable", unavailable
 		}
 		switch result.Outcome {
@@ -1748,7 +1862,7 @@ func appSettingWrite(ctx context.Context, key string, value wire.Value) (string,
 		case wire.ReplaceOutcomeForbidden:
 			return "forbidden", "OpenAbstractions did not let this Panel change it; nothing was changed."
 		}
-		log.Printf("app page: the setting %s was not saved: %s", key, result.Outcome)
+		slog.Warn("the setting {setting} was not saved: {outcome}", "component", "app page", "setting", key, "outcome", result.Outcome)
 		return result.Outcome.String(), unavailable
 	}
 	return "conflict", "Your settings changed meanwhile; nothing was changed. Try again."
@@ -1772,7 +1886,7 @@ func (p *servicePanel) appSectionFolder(w http.ResponseWriter, r *http.Request, 
 	if ok {
 		// The picker's title names the app by its kept title.
 		if err := s.live(); err != nil {
-			log.Printf("app page: %s's title is unreadable for the folder picker: %v", name, err)
+			slog.Warn("{app}'s title is unreadable for the folder picker: {cause}", "component", "app page", "app", name, "cause", err)
 		}
 	}
 	cancelRead()
@@ -1789,7 +1903,7 @@ func (p *servicePanel) appSectionFolder(w http.ResponseWriter, r *http.Request, 
 	folder, err := pick(win.WithDirectoryTitle(r.Context(), appFolderPickerTitle(s.title, name, *body.Read)))
 	if err != nil {
 		if r.Context().Err() == nil {
-			log.Printf("app page: the folder picker for %s failed: %v", name, err)
+			slog.Warn("the folder picker for {app} failed: {cause}", "component", "app page", "app", name, "cause", err)
 			panelJSON(w, appSectionReply{Outcome: "unavailable", Message: "The folder picker did not open; nothing was changed."})
 		}
 		return
@@ -1808,11 +1922,11 @@ func (p *servicePanel) appSectionFolder(w http.ResponseWriter, r *http.Request, 
 	grants, err := door.GrantBoxFolder(app, body.Workspace, folder, *body.Read)
 	switch {
 	case appUnknownMethod(err):
-		log.Printf("app page: the runtime grants no box folders (GrantBoxFolder answered unknown_method)")
+		slog.Warn("the runtime grants no box folders (GrantBoxFolder answered unknown_method)", "component", "app page")
 		panelJSON(w, appSectionReply{Outcome: "unavailable", Message: "This OpenAbstractions cannot give it folders; nothing was changed."})
 		return
 	case err != nil:
-		log.Printf("app page: %s's folder grant did not answer: %v", name, err)
+		slog.Warn("{app}'s folder grant did not answer: {cause}", "component", "app page", "app", name, "cause", err)
 		panelJSON(w, appSectionReply{Outcome: "unavailable", Message: "OpenAbstractions is unavailable right now; nothing was changed."})
 		return
 	}
@@ -1824,7 +1938,7 @@ func (p *servicePanel) appSectionFolder(w http.ResponseWriter, r *http.Request, 
 	case applications.OutcomeForbidden:
 		panelJSON(w, appSectionReply{Outcome: "forbidden", Message: "OpenAbstractions did not let this Panel give it the folder; nothing was changed."})
 	default:
-		log.Printf("app page: %s's folder grant answered %s %s", name, grants.Outcome, grants.Reason)
+		slog.Info("{app}'s folder grant answered {outcome} {reason}", "component", "app page", "app", name, "outcome", grants.Outcome, "reason", grants.Reason)
 		panelJSON(w, appSectionReply{Outcome: grants.Outcome.String(), Message: "The folder was not added; nothing was changed."})
 	}
 }
@@ -1875,6 +1989,9 @@ document.addEventListener('click',async event=>{
  if(button.hasAttribute('data-oa-command')){
   const entity=button.dataset.oaEntity,folder=button.hasAttribute('data-oa-pick-folder');
   const request={confirm:true,section,instance:button.dataset.oaInstance,command:button.dataset.oaCommand};if(entity!==undefined)request.entity=entity;
+  const drawn=button.closest('[data-oa-block]');let revision=drawn&&drawn.dataset.oaRevision;
+  if(drawn&&drawn.dataset.oaContext!==undefined)for(const shown of group.querySelectorAll('[data-oa-follow]'))if(shown.dataset.oaInstance===button.dataset.oaInstance&&shown.dataset.oaContext===drawn.dataset.oaContext&&shown.dataset.oaEpoch===drawn.dataset.oaEpoch&&shown.dataset.oaRevision)revision=shown.dataset.oaRevision;
+  if(revision)request.revision=revision;if(drawn&&drawn.dataset.oaContext!==undefined){request.context=drawn.dataset.oaContext;request.epoch=drawn.dataset.oaEpoch}
   button.disabled=true;oaSetStatus(status,'loading',folder?'Choosing a folder…':entity!==undefined?'Running…':'Running '+button.textContent+'…');
   try{const r=await call(appSectionPath(app,'command'),request);oaSetStatus(status,r.outcome==='applied'?'ok':r.outcome==='canceled'?'idle':'error',r.message||'')}catch(e){oaShowError(status,e)}
   button.disabled=false;return}

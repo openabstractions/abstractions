@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,9 +27,9 @@ func newIntegrationRun(t *testing.T) (*unsignedRun, string) {
 	t.Helper()
 	run := newUnsignedRun(t, "ComfyUI")
 	root := t.TempDir()
-	machine, account := integrationMachineRoot, integrationAccountRoot
-	integrationMachineRoot = func() string { return root }
-	integrationAccountRoot = func() string { return "" }
+	machine, account := oasetup.IntegrationMachineRoot, oasetup.IntegrationAccountRoot
+	oasetup.IntegrationMachineRoot = func() string { return root }
+	oasetup.IntegrationAccountRoot = func() string { return "" }
 	check, placement := integrationMachineCheck, machinePlacementCheck
 	// The temporary root stands for the administrator-only folder.
 	integrationMachineCheck = func(string) error { return nil }
@@ -36,7 +37,7 @@ func newIntegrationRun(t *testing.T) (*unsignedRun, string) {
 	mutex := installerExecuteMutex
 	installerExecuteMutex = fmt.Sprintf(`Local\oa-integration-test-%d`, time.Now().UnixNano())
 	t.Cleanup(func() {
-		integrationMachineRoot, integrationAccountRoot, integrationMachineCheck, machinePlacementCheck = machine, account, check, placement
+		oasetup.IntegrationMachineRoot, oasetup.IntegrationAccountRoot, integrationMachineCheck, machinePlacementCheck = machine, account, check, placement
 		installerExecuteMutex = mutex
 	})
 	return run, root
@@ -93,7 +94,7 @@ func TestIntegrationDiscoveryRegistersAnInstalledHelper(t *testing.T) {
 	placeIntegration(t, run, root)
 	run.discover(t)
 	_, f, ok := run.entry()
-	if !ok || !samePrograms(f.Source.Program, run.program) {
+	if !ok || !oasetup.SamePrograms(f.Source.Program, run.program) {
 		t.Fatalf("the installed helper is not registered: %v %+v", ok, f.Source)
 	}
 }
@@ -126,7 +127,7 @@ func TestIntegrationDiscoveryFollowsTheFolderChangeSignal(t *testing.T) {
 	// As an MSI does: the root and the integration folder arrive first, and
 	// the helper is written into the folder afterwards.
 	root := filepath.Join(parent, "integrations")
-	integrationMachineRoot = func() string { return root }
+	oasetup.IntegrationMachineRoot = func() string { return root }
 	folder := filepath.Join(root, "comfyui")
 	armed := make(chan []string, 16)
 	saved := integrationWatchArmed
@@ -162,7 +163,7 @@ func TestIntegrationDiscoveryFollowsTheFolderChangeSignal(t *testing.T) {
 func TestIntegrationDiscoverySeesAFolderMadeBeforeItsWatch(t *testing.T) {
 	run, parent := newIntegrationRun(t)
 	root := filepath.Join(parent, "integrations")
-	integrationMachineRoot = func() string { return root }
+	oasetup.IntegrationMachineRoot = func() string { return root }
 	saved := integrationWatch
 	listed, made := make(chan struct{}), make(chan struct{})
 	once := sync.OnceFunc(func() {
@@ -243,8 +244,8 @@ func TestIntegrationDiscoveryRegistersOnlyTheAppItsFolderNames(t *testing.T) {
 
 func TestIntegrationDiscoveryRefusesAnUnsignedImageInTheAccountFolder(t *testing.T) {
 	run, root := newIntegrationRun(t)
-	integrationMachineRoot = func() string { return "" }
-	integrationAccountRoot = func() string { return root }
+	oasetup.IntegrationMachineRoot = func() string { return "" }
+	oasetup.IntegrationAccountRoot = func() string { return root }
 	placeIntegration(t, run, root)
 	run.discover(t)
 	if _, _, ok := run.entry(); ok {

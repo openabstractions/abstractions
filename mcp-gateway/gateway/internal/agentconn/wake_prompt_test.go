@@ -17,7 +17,6 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/catalogue"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/claude-plugin/hooks"
 )
 
 func wakeTicketInPrompt(text string) string {
@@ -68,14 +67,6 @@ func TestWakePromptsUseGeneratedCatalogueAndExcludePeerText(t *testing.T) {
 	}
 	if validWakePointer("OA: another message (00000000).", "7f3a9c21", true) {
 		t.Fatal("a pointer with another ticket was accepted")
-	}
-	module, err := hooks.ProjectRegister(hooks.Register())
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := json.Marshal(templates)
-	if !bytes.Contains(module, append([]byte("const wakePrompt = "), raw...)) || bytes.Contains(module, []byte("__OA_MESSAGES_WAKE_PROMPT__")) {
-		t.Fatal("Claude did not read generated templates")
 	}
 	if len([]rune(sanitizedWakeSender(strings.Repeat("界", 40)))) != 32 || strings.ContainsAny(sanitizedWakeSender("Code\n\u202eex;{}"), "\n\u202e;{}") {
 		t.Fatal("unsafe sender display")

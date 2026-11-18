@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -57,7 +58,7 @@ func (d *applicationDirectory) connectUpgradeSnapshot(ctx context.Context) (map[
 				}
 				record := previous[name]
 				record.Native = &pin
-				panel, err := parseApplicationPanel(file.Panel, name, file.Raw)
+				panel, err := oasetup.ParseApplicationPanel(file.Panel, name, file.Raw)
 				if err == nil && panel != nil && file.Source.signed() && panelHasAgentSection(panel) {
 					record.Host = panel.AgentHost
 				}
@@ -78,7 +79,7 @@ func (d *applicationDirectory) connectUpgradeSnapshot(ctx context.Context) (map[
 		return nil, err
 	}
 	for name, record := range previous {
-		if !providerName.MatchString(name) || !agentHex(record.Receipt, 24) ||
+		if !providerName.MatchString(name) || !oasetup.AgentHex(record.Receipt, 24) ||
 			record.Native == nil && record.Legacy == nil || record.Native != nil && !record.Native.valid() || record.Legacy != nil && !record.Legacy.valid() {
 			return nil, errors.New("applications: invalid upgrade registration")
 		}

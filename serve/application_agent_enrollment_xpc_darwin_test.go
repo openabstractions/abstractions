@@ -48,10 +48,7 @@ func runDarwinApplicationXPCFixture(t *testing.T, scenario string) {
 	if os.Getenv("OA_DARWIN_AGENT_XPC_TEST") != "1" {
 		t.Skip("requires isolated task-owned launchd fixture admission")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

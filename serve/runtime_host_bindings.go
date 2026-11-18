@@ -14,11 +14,13 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
 type hostBindingDeclaration struct {
 	binding  string
+	program  string
 	declarer string
 	product  bool
 	serving  bool
@@ -66,6 +68,19 @@ type runtimeHostBindings struct {
 	router       *router.Router
 	routerFailed atomic.Bool
 	current      atomic.Pointer[hostBindingPublication]
+	// settling counts the provider edits whose router host refresh follows
+	// the end of their host authority edit (holdSettling).
+	settling atomic.Int32
+
+	// rules closes at the next change of the person's rules: a commit in
+	// this process (bindHostRights registers it) or a checked change of the
+	// decisions file (inferenceRightsRecovery's watch).
+	rulesMu sync.Mutex
+	rules   chan struct{}
+
+	// adoptionWaits, when set, is called each time a writer starts to wait
+	// for the startup adoption. Only tests set it.
+	adoptionWaits atomic.Pointer[func()]
 
 	startedView    chan struct{}
 	startupSignal  sync.Once
@@ -242,7 +257,10 @@ func (r *hostRemoval) finish() {
 // currentHostBinding is called even inside a Rights edit. A checked empty
 // view says the name has no serving host. A missing view reports uncertainty.
 func (b *runtimeHostBindings) currentHostBinding(name string) (string, bool) {
-	publication := b.current.Load()
+	return publishedHostBinding(b.current.Load(), name)
+}
+
+func publishedHostBinding(publication *hostBindingPublication, name string) (string, bool) {
 	if !publication.hostRightsReady() {
 		return "", false
 	}
@@ -254,6 +272,128 @@ func (b *runtimeHostBindings) currentHostBinding(name string) (string, bool) {
 		return "", !publication.held
 	}
 	return host.binding, true
+}
+
+// hostBindingWait is Rights' HostBindingWait. The wait it returns ends
+// when name's binding is published again (the request's selected binding,
+// or another one than the decision read) or damaged, or the rules change
+// after this call (the in-process commits and the watch on the decisions
+// file, rulesChanged). A decision made inside the host authority edit that
+// withdrew the binding never waits for that edit, and a caller that owns
+// its own wait for Rights (inference's rights wait) waits there alone: both
+// answer at once.
+func (b *runtimeHostBindings) hostBindingWait(ctx context.Context, name string) func() error {
+	if b.editOwner(ctx) != nil {
+		return func() error { return errInsideHostEdit }
+	}
+	if ctx.Value(rightsWaitOwnedKey{}) != nil {
+		return func() error { return errCallerWaitsForRights }
+	}
+	rules := b.rulesChanged()
+	// A route selected for the request names the binding the decision
+	// needs; the view publishing it, or any other binding than the one the
+	// decision read, ends the wait.
+	expected, selected := enforce.ExpectedHostBinding(ctx, name)
+	read, _ := b.currentHostBinding(name)
+	return func() error {
+		return b.awaitPublication(ctx, rules, func(publication *hostBindingPublication) bool {
+			binding, known := publishedHostBinding(publication, name)
+			return publication != nil && publication.view[name].damaged ||
+				known && (!selected || binding == expected || binding != read)
+		})
+	}
+}
+
+// hostBindingComing is Rights' HostBindingComing: the runtime's router
+// routes name to binding, which the published view does not name yet.
+func (b *runtimeHostBindings) hostBindingComing(name, binding string) bool {
+	if b.router == nil || binding == "" {
+		return false
+	}
+	if published, known := b.currentHostBinding(name); known && published == binding {
+		return false
+	}
+	for _, routed := range b.router.Hosts() {
+		if routed.Name == name && routed.BindingID == binding {
+			return true
+		}
+	}
+	return false
+}
+
+// rulesChanged closes at the next change of the person's rules. A waiter
+// takes it before the decision it waits after.
+func (b *runtimeHostBindings) rulesChanged() <-chan struct{} {
+	b.rulesMu.Lock()
+	defer b.rulesMu.Unlock()
+	if b.rules == nil {
+		b.rules = make(chan struct{})
+	}
+	return b.rules
+}
+
+// signalRules wakes every rulesChanged waiter.
+func (b *runtimeHostBindings) signalRules() {
+	b.rulesMu.Lock()
+	defer b.rulesMu.Unlock()
+	if b.rules != nil {
+		close(b.rules)
+		b.rules = nil
+	}
+}
+
+// rightsWaitOwnedKey marks a decision whose caller waits for Rights changes
+// itself and decides again (inferenceRightsRecovery).
+type rightsWaitOwnedKey struct{}
+
+var errCallerWaitsForRights = errors.New("host permissions: the caller waits for Rights itself")
+
+var errInsideHostEdit = errors.New("host permissions: the decision runs inside the edit it would wait for")
+
+// awaitPublication is the one wait for the host binding view: it holds no
+// lock and waits within ctx until ready holds for the current publication.
+// When no edit, refresh or adoption is running it asks once for the
+// recovery refresh, which publishes the registry as it stands, also after
+// an edit that failed or was cancelled. It answers nil as well when stop
+// closes; it ends with ctx's error, or with errHostAdoptionActive once the
+// start stopped.
+func (b *runtimeHostBindings) awaitPublication(ctx context.Context, stop <-chan struct{}, ready func(*hostBindingPublication) bool) error {
+	requested := false
+	for {
+		changed := b.stateChanged()
+		if b.startupStopped.Load() {
+			return errHostAdoptionActive
+		}
+		current := b.current.Load()
+		if ready(current) {
+			return nil
+		}
+		if !requested && b.startupPublished() && (current == nil || current.pending == 0 && !current.adopting) {
+			b.requestRecovery()
+			requested = true
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-stop:
+			return nil
+		case <-changed:
+		}
+	}
+}
+
+// startupPublished reports whether the start published its first view, or
+// stopped: from then on the recovery refresh owns a withdrawn view.
+func (b *runtimeHostBindings) startupPublished() bool {
+	if b.startedView == nil {
+		return true
+	}
+	select {
+	case <-b.startedView:
+		return true
+	default:
+		return false
+	}
 }
 
 func (b *runtimeHostBindings) hostDamaged(name string) bool {
@@ -282,6 +422,25 @@ func (b *runtimeHostBindings) swapCurrent(prior, next *hostBindingPublication) b
 	return true
 }
 
+// holdSettling marks a provider edit whose router host refresh follows the
+// end of its host authority edit, until the returned function runs. While
+// it holds, a recovery pass and awaitSettled wait: the refresh publishes the
+// view.
+func (b *runtimeHostBindings) holdSettling() func() {
+	if b == nil {
+		return func() {}
+	}
+	b.settling.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if b.settling.Add(-1) == 0 {
+				b.signalState()
+			}
+		})
+	}
+}
+
 // signalState wakes every stateChanged waiter.
 func (b *runtimeHostBindings) signalState() {
 	b.stateMu.Lock()
@@ -303,8 +462,9 @@ func (b *runtimeHostBindings) stateChanged() <-chan struct{} {
 	return b.state
 }
 
-// awaitSettled waits until a host view is published and no refresh, edit or
-// startup adoption of it is running, or ctx ends. A view held for a damaged
+// awaitSettled waits until a host view is published and no refresh, edit,
+// edit's own refresh (holdSettling) or startup adoption of it is running, or
+// ctx ends. A view held for a damaged
 // declaration counts as published: its healthy hosts serve. With no view and
 // nothing running it starts the recovery refresh itself; one that ends
 // without a view is the error.
@@ -322,7 +482,7 @@ func (b *runtimeHostBindings) awaitSettled(ctx context.Context) error {
 		b.recoveryMu.Lock()
 		recovering := b.healQueued || b.healing
 		b.recoveryMu.Unlock()
-		running := current != nil && (current.adopting || current.pending != 0)
+		running := current != nil && (current.adopting || current.pending != 0) || b.settling.Load() > 0
 		if !running && !recovering {
 			why := "the host refresh published no view"
 			if current != nil && current.reason != "" {
@@ -472,6 +632,15 @@ func (b *runtimeHostBindings) recover(ctx context.Context, refresh func(context.
 				}
 				continue
 			}
+			// A provider edit's own refresh follows its host authority
+			// edit (holdSettling); its publication answers this pass.
+			if b.settling.Load() > 0 {
+				select {
+				case <-changed:
+				case <-ctx.Done():
+				}
+				continue
+			}
 			if current == nil || current.pendingDone == nil {
 				refresh(ctx)
 				break
@@ -506,6 +675,14 @@ func (b *runtimeHostBindings) fence(delta int) *hostBindingPublication {
 
 func (b *runtimeHostBindings) withdrawChangedHostBindings(files []providerFile) {
 	desired := map[string]string{}
+	// A host a set-aside record holds keeps its binding until the record
+	// comes back.
+	held := map[string]bool{}
+	for _, file := range files {
+		if file.heldAside {
+			held[file.Declaration.Name] = true
+		}
+	}
 	for name, file := range selectedHostFiles(files) {
 		if hostRightsDeclaration(file) && !file.Disabled {
 			desired[name] = file.bindingID()
@@ -520,7 +697,7 @@ func (b *runtimeHostBindings) withdrawChangedHostBindings(files []providerFile) 
 		changed := false
 		for name, declaration := range nextView {
 			// Only a checked publication can establish repair.
-			if declaration.damaged {
+			if declaration.damaged || held[name] {
 				continue
 			}
 			if binding, ok := desired[name]; !ok || binding != declaration.binding {
@@ -531,8 +708,12 @@ func (b *runtimeHostBindings) withdrawChangedHostBindings(files []providerFile) 
 		if !changed {
 			return
 		}
+		// The withdrawn names are being changed: the held view proves the
+		// hosts it still lists, and only the next complete view proves an
+		// absence. A decision on a withdrawn name waits for that view.
 		next := *prior
 		next.view = nextView
+		next.held = true
 		if b.swapCurrent(prior, &next) {
 			return
 		}
@@ -600,8 +781,13 @@ func (b *runtimeHostBindings) swapPending(prior, next *hostBindingPublication) b
 type hostAuthorityEditKey struct{}
 
 func (p *runtimeProviders) hostAuthorityEdit(ctx context.Context) *hostAuthorityEdit {
+	return p.hostBindings.editOwner(ctx)
+}
+
+// editOwner is the active host authority edit ctx runs inside, or nil.
+func (b *runtimeHostBindings) editOwner(ctx context.Context) *hostAuthorityEdit {
 	owner, _ := ctx.Value(hostAuthorityEditKey{}).(*hostAuthorityEdit)
-	if owner == nil || owner.bindings != p.hostBindings || !owner.active.Load() {
+	if b == nil || owner == nil || owner.bindings != b || !owner.active.Load() {
 		return nil
 	}
 	return owner
@@ -623,12 +809,19 @@ func (p *runtimeProviders) startHostAuthorityEdit(ctx context.Context, name stri
 	}
 }
 
+// beginHostAuthorityEdit reserves a named host write. While the start's
+// adoption of host permissions runs it waits for that to end, within ctx;
+// it answers nil when ctx ends first or the start stopped.
 func (p *runtimeProviders) beginHostAuthorityEdit(ctx context.Context, name string) (context.Context, func()) {
-	ctx, finish := p.startHostAuthorityEdit(ctx, name)
-	if finish == nil {
-		return ctx, nil
+	for {
+		edit, finish := p.startHostAuthorityEdit(ctx, name)
+		if finish != nil {
+			return edit, func() { finish(edit) }
+		}
+		if p.awaitStartupAdoption(ctx) != nil {
+			return ctx, nil
+		}
 	}
-	return ctx, func() { finish(ctx) }
 }
 
 func (p *runtimeProviders) beginHostBindingEdit(ctx context.Context, reason ...string) func() {
@@ -691,13 +884,26 @@ func (p *runtimeProviders) startHostBindingEditFor(owner *hostAuthorityEdit, che
 // did not pass through a named Registry edit. Its caller holds the relevant
 // source lock and the existing startup admission.
 func (p *runtimeProviders) recordDirectHostWrite(ctx context.Context) {
-	if p == nil || p.hostBindings == nil || p.hostAuthorityEdit(ctx) != nil {
+	if p == nil || p.hostBindings == nil || p.hostAuthorityEdit(ctx) != nil || hostBindingsKept(ctx) {
 		return
 	}
 	b := p.hostBindings
 	if prior := b.current.Load(); prior != nil && prior.adopted {
 		b.fenceWithWrite(0, &hostAuthorityEdit{bindings: b})
 	}
+}
+
+type hostBindingsKeptKey struct{}
+
+// keepHostBindings marks a registry write that changes no host declaration:
+// it leaves the published binding view and its edit sequence as they are.
+func keepHostBindings(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hostBindingsKeptKey{}, true)
+}
+
+func hostBindingsKept(ctx context.Context) bool {
+	kept, _ := ctx.Value(hostBindingsKeptKey{}).(bool)
+	return kept
 }
 
 // republishHostBindings asks for the host binding view again after a direct
@@ -863,6 +1069,36 @@ func (p *runtimeProviders) reserveStartupHostMutation() func() {
 	}
 }
 
+// awaitStartupAdoption waits, holding no directory or Registry lock, until
+// no startup adoption of host permissions runs. It ends with ctx's error, or
+// with errHostAdoptionActive once the start stopped.
+func (p *runtimeProviders) awaitStartupAdoption(ctx context.Context) error {
+	if p == nil || p.hostBindings == nil {
+		return ctx.Err()
+	}
+	b := p.hostBindings
+	if waits := b.adoptionWaits.Load(); waits != nil {
+		(*waits)()
+	}
+	for {
+		changed := b.stateChanged()
+		if b.startupStopped.Load() {
+			return errHostAdoptionActive
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if current := b.current.Load(); current == nil || !current.adopting {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
 // joinStartupHostMutation is used outside the Registry and Book locks. The
 // existing writer reservation keeps adoption from claiming between admission
 // and the operation's own source and authority checks.
@@ -878,12 +1114,7 @@ func (p *runtimeProviders) joinStartupHostMutation(ctx context.Context, needsVie
 		return nil, errHostAdoptionActive
 	}
 	if !needsView || b.startedView == nil {
-		if finish := p.reserveStartupHostMutation(); finish != nil {
-			return finish, nil
-		}
-	}
-	if b.startedView == nil {
-		return nil, errHostAdoptionActive
+		return p.reserveAfterStartupAdoption(ctx)
 	}
 	select {
 	case <-ctx.Done():
@@ -900,25 +1131,23 @@ func (p *runtimeProviders) joinStartupHostMutation(ctx context.Context, needsVie
 	// A caller that needs the view waits for the next one within its own
 	// deadline: a person's Allow answered while the Presenter registers the
 	// model host saves once that registration publishes.
-	for needsView {
-		changed := b.stateChanged()
-		if b.current.Load().hostRightsReady() {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil, errHostAdoptionActive
-		case <-changed:
-		}
-		if b.startupStopped.Load() {
-			return nil, errHostAdoptionActive
-		}
-	}
-	finish := p.reserveStartupHostMutation()
-	if finish == nil {
+	if b.awaitPublication(ctx, nil, (*hostBindingPublication).hostRightsReady) != nil {
 		return nil, errHostAdoptionActive
 	}
-	return finish, nil
+	return p.reserveAfterStartupAdoption(ctx)
+}
+
+// reserveAfterStartupAdoption reserves a host authority write, waiting for a
+// running startup adoption to end first, within ctx.
+func (p *runtimeProviders) reserveAfterStartupAdoption(ctx context.Context) (func(), error) {
+	for {
+		if finish := p.reserveStartupHostMutation(); finish != nil {
+			return finish, nil
+		}
+		if err := p.awaitStartupAdoption(ctx); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // The runtime owns one signal for all displaced first-view attempts. Only a
@@ -938,6 +1167,7 @@ func (b *runtimeHostBindings) finishRightsStartup() {
 func (b *runtimeHostBindings) stopStartup() {
 	if b != nil {
 		b.startupStopped.Store(true)
+		b.signalState()
 		b.finishStartup()
 		b.finishRightsStartup()
 		b.finishStartupRead()
@@ -1030,10 +1260,75 @@ func (p *runtimeProviders) observedHostBindingView(ctx context.Context, evidence
 				return nil, errUnprovedHost
 			}
 			out[file.Declaration.Name] = hostBindingDeclaration{
-				binding: file.bindingID(), declarer: file.DeclaredBy,
+				binding: file.bindingID(), program: file.Declaration.Program, declarer: file.DeclaredBy,
 				product: p.shippedProvider(file), serving: !file.Disabled,
 			}
 		}
+	}
+	return out, nil
+}
+
+// registeredHostBinding is the binding the host view gives the declaration
+// of name that program serves, empty when it is no host.
+func (p *runtimeProviders) registeredHostBinding(ctx context.Context, name, program string) string {
+	files, _, _, err := p.readWithDisabledObservedContext(ctx, true, &providerReadEvidence{}, true)
+	if err != nil {
+		return ""
+	}
+	for _, file := range servingView(files) {
+		if file.Declaration.Name == name && hostRightsDeclaration(file) && identity.SameSubjectProgram(file.Declaration.Program, program) {
+			return file.bindingID()
+		}
+	}
+	return ""
+}
+
+// carryTakenHosts moves the person's permits on a host an engine package
+// took over by name to the package's binding. The registry records the
+// binding the name had in the registration of the package's program, in the
+// takeover's own edit; only a serving host with product standing whose
+// program holds that record takes it. A permit already moved is not there
+// to move again.
+func (p *runtimeProviders) carryTakenHosts(ctx context.Context, view hostBindingView) error {
+	taken, err := p.takenHostBindings(ctx)
+	if err != nil {
+		return err
+	}
+	var problems []error
+	for _, name := range slices.Sorted(maps.Keys(view)) {
+		host := view[name]
+		from := taken[identity.NormalizeSubjectProgram(host.program)][name]
+		if from == "" || !host.serving || !host.product || host.damaged || from == host.binding {
+			continue
+		}
+		if _, err := p.hostBindings.rights.policy.RebindHost(ctx, name, from, host.binding); err != nil {
+			problems = append(problems, fmt.Errorf("host permissions for %s: the permits of the host it took over: %w", name, err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+// takenHostBindings is programHostBindingsFrom of the registry. It reads
+// under the host binding lock and queues no directory work, so it releases
+// the directory without draining.
+func (p *runtimeProviders) takenHostBindings(ctx context.Context) (map[string]map[string]string, error) {
+	if p.registrationDirectory == nil {
+		return nil, nil
+	}
+	d := p.registrationDirectory()
+	if d == nil {
+		return nil, nil
+	}
+	if !d.lock(ctx) {
+		return nil, errors.New("host permissions: the registry was not read for the hosts packages took over")
+	}
+	defer d.releaseDirectoryLock()
+	if d.v3 == nil {
+		return nil, nil
+	}
+	out := make(map[string]map[string]string, len(d.v3.programHostBindingsFrom))
+	for key, names := range d.v3.programHostBindingsFrom {
+		out[identity.NormalizeSubjectProgram(key)] = maps.Clone(names)
 	}
 	return out, nil
 }
@@ -1226,6 +1521,14 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 	}()
 	refreshAfterAdoption := false
 	observerCtx := context.Background()
+	var replacedCarried []replacedHostCarry
+	var recordHeld map[string]bool
+	defer func() {
+		// Runs after the binding lock is released: the clear is a registry write.
+		if err := p.clearReplacedHosts(context.WithoutCancel(observerCtx), replacedCarried); err != nil {
+			p.report(err)
+		}
+	}()
 	defer func() {
 		if refreshAfterAdoption {
 			p.notifyStartupHosts(observerCtx)
@@ -1342,8 +1645,11 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 		intact := false
 		func() {
 			defer func() { fence, intact, refreshAfterAdoption = b.finishAdoption(claim) }()
-			err = b.rights.adoptCheckedHosts(policyCtx, current, evidence.damaged, p.report)
-			legacyHeld = evidence.damaged && errors.Is(err, rights.ErrHostBindingUnavailable)
+			// A set-aside item may hold an Allow's host: adoption waits
+			// until it is gone, and the hold keeps every Allow.
+			held := evidence.damaged || evidence.setAside
+			err = b.rights.adoptCheckedHosts(policyCtx, current, held, p.report)
+			legacyHeld = held && errors.Is(err, rights.ErrHostBindingUnavailable)
 			b.adopted = err == nil
 		}()
 		if !intact {
@@ -1356,6 +1662,18 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 			problems = append(problems, err)
 		}
 	}
+	if b.adopted {
+		if err := p.carryTakenHosts(policyCtx, next); err != nil {
+			problems = append(problems, err)
+		}
+		// The record owns every transition its check allowed; the chain below
+		// owns the rest, so one permit moves at most once.
+		carried, held, err := p.carryReplacedHosts(policyCtx, next)
+		if err != nil {
+			problems = append(problems, err)
+		}
+		replacedCarried, recordHeld = carried, held
+	}
 	for _, name := range slices.Sorted(maps.Keys(b.previous)) {
 		if !b.adopted {
 			break
@@ -1364,7 +1682,7 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 			return b.startupDisplaced(), errors.Join(problems...)
 		}
 		before, after := b.previous[name], next[name]
-		if before.binding == after.binding || b.removed[name] {
+		if before.binding == after.binding || b.removed[name] || recordHeld[name] {
 			continue
 		}
 		// One named authority edit is an ordered successor. Additional or

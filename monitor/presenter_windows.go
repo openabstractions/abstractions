@@ -4,10 +4,9 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"log/slog"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -43,12 +42,11 @@ func runPresenter() error {
 	lifetime, stop := context.WithCancel(context.Background())
 	defer stop()
 	var logSink panelLog
-	defer routeBackgroundLog(&logSink)()
 	// The claimed presenter reports the crash an earlier run left, then
 	// keeps its own fatal output in its state folder (architect ruling
 	// 2026-11-24 generated-only, ruling 5).
 	if err := startPresenterCrashOutputIn(lifetime, endpoint, &logSink); err != nil {
-		log.Printf("presenter crash output unavailable: %v", err)
+		slog.Warn("presenter crash output unavailable failed", "component", "presenter crash output unavailable", "cause", err)
 	}
 	permissionFailures := make(chan map[string]string, 8)
 	permissionLogDone := make(chan struct{})
@@ -83,14 +81,15 @@ func runPresenter() error {
 			// A failure here is no action the person took: it is logged and
 			// shows no popup (architect popup ruling 2026-11-10, row 33).
 			if err := launchQuestionPanel(); err != nil {
-				log.Printf("open Questions: %v", err)
+				slog.Warn("open Questions failed", "component", "open Questions", "cause", err)
 			}
 		}
 		presenter := windowsPresenter(w, session)
 		presenter.permissionFailures = permissionFailures
+		presenter.stalled = endStalledPresenter(os.Exit)
 		presenter.shown = func(ctx context.Context, attrs map[string]string) {
 			if err := logSink.record(ctx, slog.LevelInfo, popupWindowMessage, attrs); err != nil {
-				log.Printf("question window record: %v", err)
+				slog.Warn("question window record failed", "component", "question window record", "cause", err)
 			}
 		}
 		go observeTrayLoop(lifetime, presenter, openQuestions)
@@ -151,9 +150,11 @@ func runPresentOnce(id string) int {
 		}
 		presenter := windowsPresenter(w, session)
 		go func() {
-			result = withQuestionPopup(context.Background(), claimQuestionPopup, true, func(ctx context.Context) presentResult {
+			result = withQuestionPopup(context.Background(), claimQuestionPopup, func(ctx context.Context) presentResult {
 				return presenter.presentOccurrence(ctx, id)
 			})
+			// The window has closed; the process ends once the answer has.
+			result = awaitAnswer(context.Background(), result)
 			w.Do(w.Close)
 		}()
 	})
@@ -161,7 +162,7 @@ func runPresentOnce(id string) int {
 		result = presentResult{Outcome: presentFailed, Err: err}
 	}
 	if result.Err != nil {
-		log.Printf("present %s: %v", id, result.Err)
+		slog.Warn("present failed", "component", "present", "present", id, "cause", result.Err)
 	}
 	return occurrenceExitCode(occurrenceOutcome(result))
 }
@@ -191,7 +192,7 @@ func watchTraySession(w *win.Window, session *trayWindowsSession) error {
 		return err
 	}
 	if err := w.WatchDesktopSwitch(session.notify); err != nil {
-		log.Printf("native question prompts: %v", err)
+		slog.Warn("native question prompts failed", "component", "native question prompts", "cause", err)
 	}
 	return nil
 }
@@ -279,7 +280,21 @@ func (s *trayWindowsSurface) AskLeased(ctx context.Context, occurrence bookOccur
 		native.RealInputOnly, native.Kind = true, kind
 	}
 	if commit := occurrence.Commit(); commit != nil {
-		native.Commit, native.ResultWait, native.ResultHold = commit.begin, commit.wait, commit.hold
+		native.Commit = commit.begin
+	}
+	answered := occurrence.Answered()
+	if answered != nil {
+		views := make(chan win.AnsweredPrompt, 1)
+		closed := make(chan struct{})
+		defer close(closed)
+		go func() {
+			select {
+			case v := <-answered.Views():
+				views <- win.AnsweredPrompt{Heading: trayDialogText(v.Heading), Body: trayDialogText(v.Body), Details: trayDialogText(v.Details), Undo: v.Undo && v.UndoRun != nil, UndoCommit: v.UndoRun}
+			case <-closed:
+			}
+		}()
+		native.Answered, native.AnsweredHold = views, askAnsweredHold
 	}
 	type reply struct {
 		option string
@@ -298,7 +313,10 @@ func (s *trayWindowsSurface) AskLeased(ctx context.Context, occurrence bookOccur
 			return
 		}
 		s.showing = true
-		native.OnShown = started
+		native.OnShown = func() {
+			answered.MarkShown()
+			started()
+		}
 		option, err := s.w.ShowQuestion(win.Occurrence{ID: occurrence.ID(), Prompt: native})
 		s.showing = false
 		done <- reply{option, err}
@@ -337,12 +355,17 @@ func observeTrayLoop(ctx context.Context, presenter *questionPresenter, openQues
 	// paced behind the same app's last popup, is claimed again when an
 	// observation ends with no change.
 	waiting := map[string]bool{}
+	// requeue holds the questions whose answer ended unsent after their
+	// window closed; again holds those taken from it and not yet claimed by
+	// id.
+	requeue := newQuestionRequeue()
+	var again []string
 	claim := true
 	degraded := false
 	unavailable := func(err error) {
 		if !degraded {
 			degraded = true
-			log.Printf("native question prompts: runtime unavailable; waiting for it: %v", err)
+			slog.Warn("runtime unavailable; waiting for it: {cause}", "component", "native question prompts", "cause", err)
 		}
 	}
 	for ctx.Err() == nil {
@@ -358,9 +381,11 @@ func observeTrayLoop(ctx context.Context, presenter *questionPresenter, openQues
 		}
 		var operator *askclient.Operator
 		if claim {
+			var exact string
+			exact, again = nextRequeued(again, requeue)
 			var step leaseStep
-			result := withQuestionPopup(ctx, claimQuestionPopup, true, func(ctx context.Context) presentResult {
-				step = presentLeasedQuestion(ctx, presenter)
+			result := withQuestionPopup(ctx, claimQuestionPopup, func(ctx context.Context) presentResult {
+				step = presentLeasedQuestionFor(ctx, presenter, exact)
 				return step.result
 			})
 			if ctx.Err() != nil {
@@ -371,6 +396,11 @@ func observeTrayLoop(ctx context.Context, presenter *questionPresenter, openQues
 				step.state = leaseUnavailable
 			}
 			operator = step.operator
+			again = keepRequeued(again, exact, step.state)
+			if step.state == leaseIdle && exact != "" {
+				// The requeued question no longer waits; claim the next.
+				continue
+			}
 			switch step.state {
 			case leaseUnavailable:
 				unavailable(result.Err)
@@ -393,12 +423,13 @@ func observeTrayLoop(ctx context.Context, presenter *questionPresenter, openQues
 			case leaseShown:
 				if degraded {
 					degraded = false
-					log.Print("native question prompts: runtime available")
+					slog.Info("native question prompts: runtime available", "component", "panel")
 				}
 				if result.Outcome != presentDeferred {
 					delete(waiting, step.id)
 				}
-				reportTrayResult(ctx, result, openQuestions)
+				shownID := step.id
+				reportTrayResult(ctx, result, openQuestions, func() { requeue.add(shownID) })
 				if result.Outcome != presentDeferred && result.Outcome != presentPermissions {
 					continue
 				}
@@ -420,7 +451,7 @@ func observeTrayLoop(ctx context.Context, presenter *questionPresenter, openQues
 			}
 			operator = native
 		}
-		wait, cancel := untilSessionChange(ctx, changed)
+		wait, cancel := untilChangeOrWake(ctx, changed, requeue.Woken())
 		observed, err := observeTray(wait, operator, presenter.permissionOperator, cursor, observeWaitMS(wait), nil)
 		sessionMoved := wait.Err() != nil
 		cancel()
@@ -440,7 +471,7 @@ func observeTrayLoop(ctx context.Context, presenter *questionPresenter, openQues
 		}
 		if degraded {
 			degraded = false
-			log.Print("native question prompts: runtime available")
+			slog.Info("native question prompts: runtime available", "component", "panel")
 		}
 		cursor = observed.next
 		for _, id := range observed.settled {
@@ -453,11 +484,36 @@ func observeTrayLoop(ctx context.Context, presenter *questionPresenter, openQues
 	}
 }
 
+// nextRequeued takes the requeued questions into again and returns the
+// first one to claim by id, or "" for the Book's next question.
+func nextRequeued(again []string, requeue *questionRequeue) (string, []string) {
+	again = append(again, requeue.take()...)
+	if len(again) == 0 {
+		return "", again
+	}
+	return again[0], again[1:]
+}
+
+// keepRequeued puts exact back at the front of again when its claim found
+// the slot busy or the runtime unavailable: the loop claims it again once
+// the slot is free or the runtime answers.
+func keepRequeued(again []string, exact string, state leaseState) []string {
+	if exact == "" || state != leaseBusy && state != leaseUnavailable {
+		return again
+	}
+	return append([]string{exact}, again...)
+}
+
 // reportTrayResult logs a presentation's failure and carries out its report:
-// the Questions page or one notice.
-func reportTrayResult(ctx context.Context, result presentResult, openQuestions func()) {
+// the Questions page or one notice. requeue shows the question again when
+// an answer that ran on after its window closed ended unsent.
+func reportTrayResult(ctx context.Context, result presentResult, openQuestions, requeue func()) {
 	if result.Err != nil {
-		log.Printf("Could not show the question: %v", result.Err)
+		if result.Outcome == presentFailed {
+			slog.Warn("Could not show the question failed", "component", "Could not show the question", "cause", result.Err)
+		} else {
+			slog.Warn("question answer failed", "component", "question answer", "cause", result.Err)
+		}
 	}
 	report := presenterResultReport(result)
 	if report.OpenQuestions {
@@ -465,29 +521,20 @@ func reportTrayResult(ctx context.Context, result presentResult, openQuestions f
 	}
 	if report.Notice != nil {
 		if err := postPresenterNotice(ctx, *report.Notice); err != nil {
-			log.Printf("presenter notice: %v", err)
+			slog.Warn("presenter notice failed", "component", "presenter notice", "cause", err)
 		}
 	}
 	if result.savePending() {
-		followPendingSave(ctx, result, postPresenterNotice)
+		followPendingSave(ctx, result, pendingSaveFollow{post: postPresenterNotice, requeue: requeue})
 	}
 }
 
 // withQuestionPopup holds the session's native popup lock around present.
 // The background loop waits for the lock as a Panel handoff does: a handed
 // popup holds it while shown.
-func withQuestionPopup(ctx context.Context, claim func(context.Context) (func(), error), wait bool, present func(context.Context) presentResult) presentResult {
-	lockCtx := ctx
-	if !wait {
-		var cancel context.CancelFunc
-		lockCtx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
-		defer cancel()
-	}
-	release, err := claim(lockCtx)
+func withQuestionPopup(ctx context.Context, claim func(context.Context) (func(), error), present func(context.Context) presentResult) presentResult {
+	release, err := claim(ctx)
 	if err != nil {
-		if !wait && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return presentResult{Outcome: presentDeferred}
-		}
 		return presentResult{Outcome: presentUnavailable, Err: err}
 	}
 	defer release()
@@ -499,15 +546,10 @@ func withQuestionPopup(ctx context.Context, claim func(context.Context) (func(),
 // sign-in starts in the person's session, and these duties raise questions
 // and notices it presents. None of them draws.
 func startSessionDuties(lifetime context.Context) {
-	go func() {
-		if err := desktopReconnectNoticeAtStart(lifetime); err != nil && lifetime.Err() == nil {
-			log.Printf("desktop reconnect notice: %v", err)
-		}
-	}()
 	// Approved setup work left unfinished by a sign-out continues now.
 	go func() {
 		if err := resumeSetupStep(lifetime, launchSetupStep); err != nil {
-			log.Printf("resume setup: %v", err)
+			slog.Warn("resume setup failed", "component", "resume setup", "cause", err)
 		}
 	}()
 	// An app's setup request (applications@3 RequestSetup) starts the
@@ -520,15 +562,11 @@ func startSessionDuties(lifetime context.Context) {
 	// After an upgrade, the hosted chat models run on this version's engine
 	// with its lender and prompt cache, with no Setup step.
 	go reconcileSetupModelHost(lifetime)
-	// The served video set is the account's video model, also when video
-	// became ready while Setup's page was closed.
-	go fillVideoDefaultAtSignIn(lifetime)
-	startDesktopIntegrationDuty(lifetime)
 	// After a runtime upgrade, an enrolled agent connection still runs
 	// the previous gateway; ask the person to update it.
 	go func() {
 		if err := raiseAgentHelperUpdatesAtLogin(lifetime, defaultAgentHelperNotices(), 30*time.Second); err != nil && lifetime.Err() == nil {
-			log.Printf("agent connection update notice: %v", err)
+			slog.Warn("agent connection update notice failed", "component", "agent connection update notice", "cause", err)
 		}
 	}()
 }

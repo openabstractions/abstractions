@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +25,39 @@ type DesktopIntegration struct {
 	// Host is the official program the app declares
 	// (Catalog.WithDeclaredHosts), nil when it declares none.
 	Host *OfficialProgram
+	// PerUser installs a dual package for this account alone, into its own
+	// programs folder, with no administrator.
+	PerUser bool
+	// Machine is a package that installs per machine: Windows Installer
+	// asks the administrator question when it runs.
+	Machine bool
+	// Elevated is a machine package installed by a process that already
+	// runs as administrator: it installs for everyone and asks nothing.
+	Elevated bool
+	// KeepsHostFiles is the package's declaration that it replaces no file
+	// of its app: its first installation runs while the app is open.
+	KeepsHostFiles bool
+}
+
+// integrationInstallProperties is the command line of p's install:
+// per-user for a dual package of this account, else the package's own
+// scope; reinstall re-caches the held source and replaces files of the same
+// version, and keep marks a maintenance run.
+func integrationInstallProperties(p DesktopIntegration, reinstall, keep bool) string {
+	properties := `ALLUSERS="" REBOOT=ReallySuppress`
+	switch {
+	case p.PerUser:
+		properties = `ALLUSERS=2 MSIINSTALLPERUSER=1 REBOOT=ReallySuppress`
+	case p.Elevated:
+		properties = `ALLUSERS=1 REBOOT=ReallySuppress`
+	}
+	if reinstall {
+		properties += ` REINSTALL=ALL REINSTALLMODE=vamus`
+	}
+	if keep {
+		properties += ` OAKEEPMAINTENANCE=1`
+	}
+	return properties
 }
 
 // DesktopInstallerFailure carries safe Panel copy and a separate diagnostic
@@ -36,6 +68,12 @@ type DesktopInstallerFailure struct {
 }
 
 var ErrDesktopIntegrationRunning = errors.New("the desktop application is running")
+
+// ErrIntegrationPackageUnavailable is an update whose package lies neither
+// beside Setup nor downloads now, such as on a PC without internet: the
+// installed package stays as it is and works on, and the next pass tries
+// again. It is no failed try.
+var ErrIntegrationPackageUnavailable = errors.New("This build's desktop integration package is unavailable.")
 
 func (e *DesktopInstallerFailure) Error() string { return e.diagnostic.Error() }
 func (e *DesktopInstallerFailure) Unwrap() error { return e.diagnostic }
@@ -50,34 +88,6 @@ func (p adopterExtensionPin) hasProductIdentity() bool {
 func isPackageFile(file, id, version string) bool {
 	return file == id+"-"+version+".msi" ||
 		(strings.HasPrefix(file, "OpenAbstractions-for-") && strings.EqualFold(file, "OpenAbstractions-for-"+id+"-"+version+".msi"))
-}
-
-func (p adopterExtensionPin) desktopPackage(schema int, tag string) (*DesktopIntegration, error) {
-	if schema != 2 || tag != "v"+p.Version || !fixupVersion.MatchString(p.Version) || !isPackageFile(p.File, p.ID, p.Version) ||
-		!assetSHA.MatchString(p.SHA256) || p.Bytes <= 0 || p.Bytes >= 128<<20 || !fixupUpgradeCode.MatchString(p.ProductCode) ||
-		(p.PackageCode != "" && !fixupUpgradeCode.MatchString(p.PackageCode)) ||
-		p.ConnectorSHA256 != "" || p.ConnectorBytes != 0 {
-		return nil, fmt.Errorf("invalid desktop extension pin %q", p.ID)
-	}
-	app := AppID(p.ID)
-	catalog := compiledCatalog()
-	for _, choice := range catalog.Choices {
-		if choice.ID != app || !choice.Application {
-			continue
-		}
-		for _, component := range catalog.Components {
-			if !slices.Contains(choice.Components, component.ID) || component.Fixup == nil {
-				continue
-			}
-			upgrade := component.Fixup.RepairUpgradeCode
-			if !fixupUpgradeCode.MatchString(upgrade) || (p.UpgradeCode != "" && p.UpgradeCode != upgrade) {
-				return nil, fmt.Errorf("desktop extension pin %q differs from the compiled package family", p.ID)
-			}
-			return &DesktopIntegration{App: app, Title: choice.Name(), File: p.File, URL: releaseAssetURL(tag, p.File),
-				SHA256: p.SHA256, ProductCode: p.ProductCode, PackageCode: p.PackageCode, UpgradeCode: upgrade, Bytes: p.Bytes}, nil
-		}
-	}
-	return nil, fmt.Errorf("desktop extension pin %q has no compiled package owner", p.ID)
 }
 
 func (p DesktopIntegration) downloadPin() PinnedDownload {
@@ -204,21 +214,28 @@ func (p DesktopIntegration) ClearStaged(dir string) error {
 
 func (p DesktopIntegration) applySource(ctx context.Context, action string, transfer Transfer, run func(context.Context, string, string) error) (err error) {
 	pin := p.downloadPin()
-	if path := machinePackage(p.File, p.Bytes); path != "" {
-		return p.applyHeldPackage(ctx, path, action, run, machineOwnedPackage)
+	// The elevated install reads the package it placed in the machine
+	// packages folder; an account's pass reads beside Setup, then a download.
+	if p.Elevated {
+		if path := machinePackage(p.File, p.Bytes); path != "" {
+			return p.applyHeldPackage(ctx, path, action, run, machineOwnedPackage)
+		}
+	}
+	if path := setupSourcePackage(p.File, p.Bytes); path != "" {
+		return p.applyPackage(ctx, path, action, run)
 	}
 	if path := localPackage(pin); path != "" {
 		return p.applyPackage(ctx, path, action, run)
 	}
 	if leaf, ok := releaseAssetName(pin.URL); !ok || leaf != p.File || transfer == nil {
-		return errors.New("This build's desktop integration package is unavailable.")
+		return ErrIntegrationPackageUnavailable
 	}
 	if err := pin.validate(); err != nil {
 		return err
 	}
 	work, err := p.downloadPackage(ctx, pin, transfer)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w %w", ErrIntegrationPackageUnavailable, err)
 	}
 	platform := layout.Current()
 	roots, err := layout.Resolve(platform)

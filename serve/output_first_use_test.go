@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,10 +76,7 @@ func syncOutputApp(t *testing.T, complete bool) (runtimeFlags, string, func(path
 			t.Error(err)
 		}
 	})
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	self = filepath.Clean(self)
 	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}
 	out, diagnostics, err := runCredentialsWithRuntimeProof(t, gwFixtureSecret+"\n", append([]string{"add", "gw-cred", "--target", "127.0.0.1",
@@ -126,7 +123,7 @@ func pendingQuestionOn(t *testing.T, options runtimeFlags, program, action, reso
 	t.Helper()
 	for _, q := range pendingFirstUse(t, options) {
 		p, a, r, ok := asks.FirstUse(q.Key, q.About, q.Text)
-		if ok && samePrograms(p, program) && a == action && r == resource {
+		if ok && oasetup.SamePrograms(p, program) && a == action && r == resource {
 			return q.ID
 		}
 	}

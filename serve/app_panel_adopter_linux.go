@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
 
 type panelAdopterImages struct {
-	runtime   *heldApplicationManifest
-	declaring *heldApplicationManifest
+	runtime   *oasetup.HeldApplicationManifest
+	declaring *oasetup.HeldApplicationManifest
 }
 
 func (p panelAdopterImages) Recheck(ctx context.Context) error {
@@ -27,9 +28,9 @@ func (p panelAdopterImages) Close() error {
 // and both documents' bytes.
 func holdPanelAdopterImages(ctx context.Context, file applicationV3ManifestFile) (_ activationImageHold, err error) {
 	if file.Source.FileKey == "" || !file.Source.signed() {
-		return nil, errors.Join(errImageUntrusted, errors.New("applications: kept image lacks a signature"))
+		return nil, errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: kept image lacks a signature"))
 	}
-	runtime, authority, err := holdRuntimeAuthority(ctx)
+	runtime, authority, err := oasetup.HoldRuntimeAuthority(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -38,23 +39,23 @@ func holdPanelAdopterImages(ctx context.Context, file applicationV3ManifestFile)
 			err = errors.Join(err, runtime.Close())
 		}
 	}()
-	declaring, err := openSignedApplicationManifest(ctx, fileid.Self, file.Source.Program)
+	declaring, err := oasetup.OpenSignedApplicationManifest(ctx, fileid.Self, file.Source.Program)
 	if err != nil {
 		return nil, err
 	}
-	if err := authority.trusts(ctx, declaring); err != nil {
+	if err := authority.Trusts(ctx, declaring); err != nil {
 		return nil, errors.Join(err, declaring.Close())
 	}
-	if !declaring.Signed || declaring.key != file.Source.FileKey || !bytes.Equal(declaring.Bytes, file.Raw) || !bytes.Equal(declaring.Panel, file.Panel) {
-		return nil, errors.Join(errImageUntrusted, errors.New("applications: declaring image differs from the kept OA declaration"), declaring.Close())
+	if !declaring.Signed || declaring.Key != file.Source.FileKey || !bytes.Equal(declaring.Bytes, file.Raw) || !bytes.Equal(declaring.Panel, file.Panel) {
+		return nil, errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: declaring image differs from the kept OA declaration"), declaring.Close())
 	}
 	return panelAdopterImages{runtime: runtime, declaring: declaring}, nil
 }
 
 func holdDeclarationJoinHost(context.Context, string, string) (activationImageHold, applicationV3Source, error) {
-	return nil, applicationV3Source{}, errApplicationManifestUnsupported
+	return nil, applicationV3Source{}, oasetup.ErrApplicationManifestUnsupported
 }
 
 func (*applicationDirectory) holdCatalogueBinding(context.Context, string, applicationAgentImage, string, catalogueHostRecord) (*catalogueBindingHold, error) {
-	return nil, errApplicationManifestUnsupported
+	return nil, oasetup.ErrApplicationManifestUnsupported
 }

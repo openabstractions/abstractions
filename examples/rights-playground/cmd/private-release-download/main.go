@@ -23,6 +23,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
+	"github.com/openabstractions/abstractions/examples/rights-playground/internal/jobcalls"
 )
 
 const usage = `Labelled private-release download fixture (P-K1).
@@ -204,7 +205,8 @@ func run(args []string, out io.Writer) error {
 	machine := client.NewVerified(selected.Endpoint, selected.Server)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	jobs, err := machine.ResolveJobAcceptance(ctx, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: guarantees()})
+	binding, err := machine.ResolveService(ctx, client.JobAcceptanceContract, facade.Requirements{Scope: facade.ScopeLocal, Guarantees: guarantees()})
+	jobs := jobcalls.New(binding, guarantees())
 	if err != nil {
 		return errors.New("selected runtime cannot serve scoped credential downloads")
 	}

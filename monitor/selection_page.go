@@ -1,7 +1,7 @@
 package main
 
 // selectionPolicySection is the Models page's choice group, Default models
-// (SPEC §4, Models; layout ruling 2026-11-10 in done/P-J1a.md): the Use
+// (SPEC §4, Models; layout ruling 2026-11-10 in decisions/P-J1a.md): the Use
 // selector, the default for all apps, one chooser row per declared named policy
 // (with prior conventions for apps without declarations) and fallback order behind
 // an expander. Every chooser is filled on arrival with the stored choice.
@@ -142,7 +142,7 @@ async function showDefaults(use,entries,offers){
   row.parts.label.textContent=label;
   if(!row.parts.caption){row.parts.caption=node('span','oa-row-caption');row.children[0].append(row.parts.caption)}
   const setup=setupFirst(name);
-  row.parts.caption.textContent=refused?'OpenAbstractions could not read this choice. It shows here once the model service answers.':setup?'Recommended for this computer.':'Apps use this unless they choose their own.';
+  row.parts.caption.textContent=refused?'OpenAbstractions could not read this choice. It shows here once the model service answers.':setup?'Recommended for this PC.':'Apps use this unless they choose their own.';
   row.parts.select.setAttribute('aria-label',label);
   if(defaultBusy)return;
   let emptyLabel='No default';
@@ -192,7 +192,7 @@ async function pass(live){if(live&&(busy||defaultBusy))return;const use=modelsUs
 function candidateKey(c){return [c.placement,c.model,c.credential||'',c.provider||''].join('|')}
 function wireKey(c){return [c.placement,c.model,c.credential||'',c.provider||''].join('|')}
 function createFallbackRow(){const row=node('div','oa-row'),text=node('div','oa-row-text'),control=node('div','oa-row-control'),label=node('span','oa-row-label'),caption=node('span','oa-row-caption'),up=node('button',null,'Move up'),remove=node('button',null,'Remove'),status=statusLine();up.type='button';remove.type='button';text.append(label,caption);control.append(up,remove);row.append(text,control,status);row.parts={label,caption,up,remove,status};up.onclick=()=>reorder(row.index,row.index-1,oaModelName(row.cand.model)+' moved up.',row.parts.status.id);remove.onclick=()=>reorder(row.index,-1,oaModelName(row.cand.model)+' is no longer a fallback.','selection-fallback-status');return row}
-function updateFallbackRow(row,c,i){row.index=i+1;row.cand=c;row.parts.label.textContent=(i+1)+'. '+oaModelName(c.model);row.parts.caption.textContent=c.placement==='hosted'?'Hosted with the key '+(c.credential||''):'On this device';row.parts.up.hidden=i===0}
+function updateFallbackRow(row,c,i){row.index=i+1;row.cand=c;row.parts.label.textContent=(i+1)+'. '+oaModelName(c.model);row.parts.caption.textContent=c.placement==='hosted'?'Hosted with the key '+(c.credential||''):'On this PC';row.parts.up.hidden=i===0}
 // renderFallback draws the app's order; with no model left to add, the
 // chooser and Add give way to the sentence that says why.
 async function renderFallback(){await renderFallbackRows();const model=el('selection-fallback-model'),add=el('selection-fallback-add'),none=!(model.children||[]).length;model.hidden=none;add.hidden=none;if(none&&add.reason)oaSetStatus('selection-fallback-status','idle',add.reason)}

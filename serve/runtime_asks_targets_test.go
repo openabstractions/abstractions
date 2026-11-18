@@ -44,6 +44,7 @@ func TestCanonicalDelegationGrantRevokeRestartForBothRepresentations(t *testing.
 			a, _ := firstUseBook(t)
 			policyPath := filepath.Join(t.TempDir(), "rights.json")
 			policy, err := rights.LoadDecisionPolicy(policyPath, []string{asks.AnswerAction})
+			closePolicyAtCleanup(t, policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,6 +80,7 @@ func TestCanonicalDelegationGrantRevokeRestartForBothRepresentations(t *testing.
 				t.Fatal(delegation, err)
 			}
 			policy, err = rights.LoadDecisionPolicy(policyPath, []string{asks.AnswerAction})
+			closePolicyAtCleanup(t, policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,6 +94,7 @@ func TestCanonicalDelegationGrantRevokeRestartForBothRepresentations(t *testing.
 				t.Fatal(edit, err)
 			}
 			policy, err = rights.LoadDecisionPolicy(policyPath, []string{asks.AnswerAction})
+			closePolicyAtCleanup(t, policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -106,6 +109,7 @@ func TestCanonicalDelegationGrantRevokeRestartForBothRepresentations(t *testing.
 func TestShortTupleDigestIsAnUnusedOpaqueRule(t *testing.T) {
 	a, _ := firstUseBook(t)
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{asks.AnswerAction})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +155,7 @@ func TestPreviewLeavesPinnedPermissionWithThePersonDespiteAnExactGrant(t *testin
 	f := newAnswererFixture(t)
 	a := f.a
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), []string{asks.AnswerAction, host.ModelLookupAction})
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

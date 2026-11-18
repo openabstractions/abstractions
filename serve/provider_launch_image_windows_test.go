@@ -356,10 +356,7 @@ func TestContainedUnsignedProviderWithoutHashGetsCurrentImageReview(t *testing.T
 func keptUnpinnedContainedProvider(t *testing.T) (*runtimeRegistry, *selfRegisteredRun, registration.Registration, asks.Record, applicationV3Source) {
 	t.Helper()
 	r, run, caller, initial := registry3UnsignedPersonFixture(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	// A disposable provider sits in the test runtime's native tools tree.
 	// Its file never changes and no provider starts in this test.
 	tools, err := os.MkdirTemp(filepath.Dir(self), "oa-returned-image-")

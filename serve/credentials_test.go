@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -115,8 +116,10 @@ func writeStateFile(t *testing.T, path, body string) {
 	}
 }
 
-// heldItemFiles counts the item files of a credentialsRuntime's file store
-// (windows-dpapi-file or file-0600), or -1 where the store is not a file store.
+// heldItemFiles counts the credential item files of a credentialsRuntime's
+// file store (windows-dpapi-file or file-0600), or -1 where the store is not a
+// file store. The runtime's own pairing key item in the same store is left
+// out of the count.
 func heldItemFiles(t *testing.T, options runtimeFlags) int {
 	t.Helper()
 	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
@@ -126,7 +129,29 @@ func heldItemFiles(t *testing.T, options runtimeFlags) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(entries)
+	return len(entries) - heldPairingKeyItems(t, options.stateDir)
+}
+
+// heldPairingKeyItems is 1 when the pairing state of the runtime in stateDir
+// names a key item its secure store holds, else 0.
+func heldPairingKeyItems(t *testing.T, stateDir string) int {
+	t.Helper()
+	ref := pairingKeyStoreRefOf(stateDir)
+	if ref == nil || ref.store == nil {
+		return 0
+	}
+	s, err := loadRuntimePairingState(t.Context(), stateDir)
+	if err != nil {
+		return 0
+	}
+	d, err := s.snapshotWaiting(t.Context())
+	if err != nil || d.Key == "" || d.KeyRevision == "" {
+		return 0
+	}
+	if _, err := ref.store.get(t.Context(), d.KeyRevision); err != nil {
+		return 0
+	}
+	return 1
 }
 
 // A secret is never accepted as an argument, and usage refusals send nothing.
@@ -147,7 +172,7 @@ func TestCredentialsCommandRefusalsSendNothing(t *testing.T) {
 		{"unknown"},
 	} {
 		out, diag, err := runCredentials(t, testCredentialSecret, append(args, "--endpoint", unreachable)...)
-		assertExit(t, err, exitUsage, strings.Join(args, " "))
+		assertExit(t, err, oasetup.ExitUsage, strings.Join(args, " "))
 		if strings.Contains(out+diag+err.Error(), testCredentialSecret) {
 			t.Fatalf("%v echoed the secret", args)
 		}
@@ -180,10 +205,7 @@ func runCredentials(t *testing.T, stdin string, args ...string) (string, string,
 // The in-process fixture runtime is served by this independently named image.
 func runCredentialsWithRuntimeProof(t *testing.T, stdin string, args ...string) (string, string, error) {
 	t.Helper()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	return runCredentials(t, stdin, append(args, "--runtime-program", program)...)
 }
 
@@ -215,10 +237,8 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 	}
 	options, namespace := credentialsRuntime(t)
 	endpoint := options.endpoint
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
+	var err error
 	exe = filepath.Clean(exe)
 	body := []byte("gated model bytes")
 	origin := newGatedOrigin(t, body)
@@ -261,7 +281,7 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 	// Anonymous, the gated origin refuses and the work fails permanently.
 	sink := t.TempDir()
 	var out, diagnostics bytes.Buffer
-	exit := assertExit(t, downloadCommand(withRuntimeProgram(t, []string{origin.URL + "/anonymous.bin", "--endpoint", endpoint, "--out", sink, "--json", "--timeout", "90s"}), &out, &diagnostics), exitEnded, "anonymous download of a gated source")
+	exit := assertExit(t, downloadCommand(withRuntimeProgram(t, []string{origin.URL + "/anonymous.bin", "--endpoint", endpoint, "--out", sink, "--json", "--timeout", "90s"}), &out, &diagnostics), oasetup.ExitEnded, "anonymous download of a gated source")
 	record(out.String(), diagnostics.String(), exit)
 	if got := origin.authorizations(); len(got) == 0 || got[len(got)-1] != "" {
 		t.Fatalf("anonymous request carried %v", got)
@@ -296,7 +316,7 @@ func TestDownloadAppliesARegisteredCredential(t *testing.T) {
 	jobCount := jobs.Len()
 	out.Reset()
 	diagnostics.Reset()
-	exit = assertExit(t, downloadCommand(withRuntimeProgram(t, []string{origin.URL + "/denied.bin", "--credential", "hf", "--endpoint", endpoint, "--out", sink, "--timeout", "90s"}), &out, &diagnostics), exitRefusedCall, "download with a denied credential")
+	exit = assertExit(t, downloadCommand(withRuntimeProgram(t, []string{origin.URL + "/denied.bin", "--credential", "hf", "--endpoint", endpoint, "--out", sink, "--timeout", "90s"}), &out, &diagnostics), oasetup.ExitRefusedCall, "download with a denied credential")
 	record(out.String(), diagnostics.String(), exit)
 	if exit == nil || !strings.Contains(exit.Error(), "credential:not_permitted:hf") {
 		t.Fatalf("admission refusal lacks its reason: %v", exit)

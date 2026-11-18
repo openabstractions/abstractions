@@ -1,0 +1,26 @@
+dataclass AnswerInput
+  request: inference.RequestV4
+dataclass AnswerOutput
+  parts: list[inference.ChatPart]
+  result: inference.ChatResult | None
+dataclass PictureInput
+  request: inference.ImageRequestV2
+dataclass PictureOutput
+  images: list[inference.ImageResult]
+  reply: inference.ImageReply | None
+dataclass SpeakInput
+  request: inference.SpeechRequest
+dataclass SpeakOutput
+  chunks: list[inference.AudioChunk]
+  reply: inference.SpeechReply | None
+class StepError(Exception)
+  __init__(workflow, step, operation, cause, error, response, input)
+dataclass TranscribeInput
+  request: inference.TranscriptionRequest
+dataclass TranscribeOutput
+  reply: inference.TranscriptionReply | None
+  segments: list[inference.TranscriptSegment]
+def answer(chat_v4, input: AnswerInput) -> AnswerOutput
+def picture(image_v2, input: PictureInput) -> PictureOutput
+def speak(speech, input: SpeakInput) -> SpeakOutput
+def transcribe(transcription, input: TranscribeInput) -> TranscribeOutput

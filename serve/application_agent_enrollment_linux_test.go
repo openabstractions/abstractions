@@ -30,10 +30,7 @@ func linuxAgentImage(t *testing.T, name string) string {
 	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	in, err := os.Open(self)
 	if err != nil {
 		t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log/slog"
 	"strings"
@@ -18,13 +19,33 @@ import (
 //go:embed moved_options.json
 var movedOptionsJSON []byte
 
-var movedOptions = func() map[string]string {
-	moved := map[string]string{}
-	if err := json.Unmarshal(movedOptionsJSON, &moved); err != nil {
+// movedTable is moved_options.json: options holds the moved `models host`
+// options; hosted_words holds the words an earlier model host line carried
+// for a hosted model, which an engine package's recipe now holds;
+// package_words holds the words that move to another package facet.
+type movedTable struct {
+	Options     map[string]string `json:"options"`
+	HostedWords []hostedWordRow   `json:"hosted_words"`
+	// PackageWords are the words of an earlier provider line that move to
+	// another engine package facet (packageWordRow).
+	PackageWords []packageWordRow `json:"package_words"`
+	// LineDefaults are the values an earlier model host line wrote for a
+	// word the person did not give, which the provider program reads.
+	LineDefaults map[string]string `json:"line_defaults"`
+}
+
+var moved = func() movedTable {
+	var table movedTable
+	if err := json.Unmarshal(movedOptionsJSON, &table); err != nil {
 		slog.Warn("models host: the moved options table is unreadable", "error", err)
 	}
-	return moved
+	if table.Options == nil {
+		table.Options = map[string]string{}
+	}
+	return table
 }()
+
+var movedOptions = moved.Options
 
 // movedOption is the first of args that moved to an engine package, in the
 // spelling the table lists, or "".
@@ -61,7 +82,7 @@ func movedOptionMistake(diagnostics io.Writer, command, option string) error {
 	if program == "" || !movedPackageInstalled(program) {
 		sentence += " Get it from " + installer.Download + "."
 	}
-	return writeMistake(diagnostics, fmt.Errorf("%s: %s", command, sentence), fmt.Sprintf("openabstractions %s: %s\n", command, sentence))
+	return oasetup.WriteMistake(diagnostics, fmt.Errorf("%s: %s", command, sentence), fmt.Sprintf("openabstractions %s: %s\n", command, sentence))
 }
 
 // movedPackageInstalled reports a package program in the runtime's tools

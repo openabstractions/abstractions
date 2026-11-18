@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
@@ -198,7 +198,7 @@ func (p *panelOwnedFrames) retire() {
 		p.modelMu.Lock()
 		if p.model != nil {
 			if err := p.model.Retire(); err != nil {
-				log.Printf("panel: the App Model presence was not removed: %v", err)
+				slog.Warn("the App Model presence was not removed: {cause}", "component", "panel", "cause", err)
 			}
 		}
 		p.modelMu.Unlock()

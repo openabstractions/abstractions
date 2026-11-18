@@ -620,7 +620,7 @@ int cut_request(const char* frame, const char* path, bool generate) {
  std::map<std::string, cs::Piece> pieces;
  api::RequestV4 sent;
  try {
-  sent = inf::ChatStore::cut(r, std::stoul(frame), pieces);
+  sent = inf::chatlists::cut(r, std::stoul(frame), pieces);
  } catch (const std::exception& e) {
   std::printf("{\"error\":\"%s\"}\n", e.what());
   return 0;

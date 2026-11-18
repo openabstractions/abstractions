@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -28,10 +29,12 @@ type pendingNameRegistration struct {
 	expected string
 	name     string
 	digest   string
-	source   applicationV3Source
-	image    string
-	size     int64
-	stop     context.CancelFunc
+	// title is the guarded title the app's connect question shows.
+	title  string
+	source applicationV3Source
+	image  string
+	size   int64
+	stop   context.CancelFunc
 	// superseded is set once a fresh registration of the same program and
 	// name applied; the held request then applies nothing.
 	superseded atomic.Bool
@@ -41,15 +44,15 @@ type pendingNameRegistration struct {
 
 // sameImage reports whether held, read again, is the image and manifest the
 // refused request proved.
-func (p *pendingNameRegistration) sameImage(held *heldApplicationManifest, name, digest string) bool {
+func (p *pendingNameRegistration) sameImage(held *oasetup.HeldApplicationManifest, name, digest string) bool {
 	if name != p.name || digest != p.digest || applicationV3HeldKey(held) != p.source.FileKey ||
-		!identity.SamePathName(applicationV3HeldProgram(held), p.source.Program) {
+		!fileid.SameName(applicationV3HeldProgram(held), p.source.Program) {
 		return false
 	}
 	if p.source.signed() {
-		return heldSigned(held) && held.Code == p.source.Code && held.Proof == p.source.Proof
+		return oasetup.HeldSigned(held) && held.Code == p.source.Code && held.Proof == p.source.Proof
 	}
-	return !heldSigned(held) && held.ImageSHA256 == p.image && held.ImageSize == p.size
+	return !oasetup.HeldSigned(held) && held.ImageSHA256 == p.image && held.ImageSize == p.size
 }
 
 // pendingNames holds, in memory only, one refused registration per program
@@ -243,8 +246,11 @@ func (d *applicationDirectory) holdPending(p *pendingNameRegistration, question 
 		slog.Info("applications: the registration was not held: its caller holds the most registrations waiting for a name", "app", p.name, "caller", p.subject.Program)
 		return
 	}
+	// The Apps page lists the held registration as Not turned on yet.
+	d.connections.wake()
 	go func() {
 		defer close(p.done)
+		defer d.connections.wake()
 		allowed := d.receiveAwait(ctx, p.asked, question)
 		if !d.pending.take(p) {
 			return

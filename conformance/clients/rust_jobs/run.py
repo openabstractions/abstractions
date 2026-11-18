@@ -44,7 +44,7 @@ def main():
   certify_compiler(base/'native')
   run([cmake,'--build',base/'native','--config','Release'],ROOT,cmake_env);run([cmake,'--install',base/'native','--config','Release'],ROOT,cmake_env)
   copy_native_rust_identity(ROOT/'openabstractions-flat/abstraction-identity',tree/'openabstractions-flat/abstraction-identity/rust')
-  for component,parts in [('identity',['rust-frame']),('facade',['rust','rust-native','rust-jobs','rs']),('job',['rust','rs'])]:
+  for component,parts in [('identity',['rust-frame']),('facade',['rust','rust-native','rust-jobs','rs']),('job',['rust','rust-recipes','rs'])]:
    for part in parts:
     rel=Path('openabstractions-flat')/('abstraction-'+component)/part
     shutil.copytree(ROOT/rel,tree/rel)

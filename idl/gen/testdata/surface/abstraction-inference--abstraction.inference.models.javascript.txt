@@ -1,4 +1,6 @@
 class DispatchError
+class ListRefusal
+class ListRestart
 enum ModelListObservationOutcome
   Changed
   Unchanged
@@ -13,6 +15,9 @@ enum ModelListOutcome
   Gap
 class ModelsClient
   list(cursor, limit)
+  listPages(limit)
+  listItems(limit)
+  listAll(limit)
   observe(version, waitMs)
   observePages(version, waitMs)
 object ModelsService {wireName, Client}

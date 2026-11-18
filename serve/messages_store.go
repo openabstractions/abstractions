@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log/slog"
 	"os"
@@ -41,6 +42,9 @@ type messageActor struct {
 
 // Immutable acceptance provenance. SourceInstance fences reconciliation to
 // the actual source occurrence; ReturnContext is routing, never body authority.
+// The runtime records a local route only after currentChatRoute showed that
+// the sending live connection owns ReturnContext's inbox: same account and
+// program, this instance or its successor.
 type messageChatRoute struct {
 	SourceInstance string
 	SourceProcess  string `json:",omitempty"`
@@ -52,6 +56,18 @@ func (r *messageChatRoute) occurrence() string {
 		return r.SourceProcess
 	}
 	return r.SourceInstance
+}
+
+// fullToolsChat is the sender chat a full-tools rule names for a's
+// messages: the chat of a local chat route, which the runtime recorded only
+// for the chat the sender's live connection owns, so the rule follows the
+// chat when its helper starts again; otherwise the sending connection's own
+// context. Records an earlier version accepted carry the same route.
+func (a messageActor) fullToolsChat() string {
+	if a.Remote == nil && a.Chat != nil {
+		return a.Chat.ReturnContext
+	}
+	return a.Context
 }
 
 func (a messageActor) returnContext() string {
@@ -126,6 +142,11 @@ type messageStore struct {
 	// chatRetired hears of each retired chat of an app, by the inbox name
 	// its full-tools rules name, before its queue is emptied.
 	chatRetired func(account, sender, chat string)
+	// wakeOffers holds, per wake key, the observing processes its headers
+	// offered it to and when.
+	wakeOffers messageWakeOffers
+	// turnLevels holds each chat's woken turn level.
+	turnLevels messageTurnLevels
 
 	mu           sync.RWMutex
 	noteMu       sync.Mutex
@@ -211,7 +232,7 @@ func messageDigest(s string) string {
 }
 
 func messageTargetValid(key, token string) bool {
-	return key == "" && token == "" || agentHex(key, 32) && agentHex(token, 24)
+	return key == "" && token == "" || oasetup.AgentHex(key, 32) && oasetup.AgentHex(token, 24)
 }
 
 func openMessageStore(root string, now func() time.Time) (*messageStore, error) {
@@ -274,7 +295,7 @@ func (s *messageStore) readRecord(ctx context.Context, key string) (*messageReco
 	if s.inspect != nil {
 		s.inspect("record_read", 1)
 	}
-	if !agentHex(key, 32) {
+	if !oasetup.AgentHex(key, 32) {
 		return nil, errors.New("messages: invalid stored key")
 	}
 	raw, err := cas.ReadLimitContext(ctx, s.recordPath(key), messageRecordLimit)
@@ -294,7 +315,7 @@ func (s *messageStore) readRecord(ctx context.Context, key string) (*messageReco
 	}
 	if profile.Profile == "messages-expired@1" {
 		var tombstone messageExpiredRecord
-		if err = messageStoredJSON(raw, &tombstone); err != nil || !agentHex(tombstone.Token, 24) || tombstone.ExpiresUnixMs > s.now().UnixMilli() && !tombstone.Lost || !messageTargetValid(tombstone.TargetKey, tombstone.TargetToken) || tombstone.Lost && (!agentHex(tombstone.LostDigest, 32) || tombstone.Delivery == nil || tombstone.Delivery.State == msg.DeliveryQueued) {
+		if err = messageStoredJSON(raw, &tombstone); err != nil || !oasetup.AgentHex(tombstone.Token, 24) || tombstone.ExpiresUnixMs > s.now().UnixMilli() && !tombstone.Lost || !messageTargetValid(tombstone.TargetKey, tombstone.TargetToken) || tombstone.Lost && (!oasetup.AgentHex(tombstone.LostDigest, 32) || tombstone.Delivery == nil || tombstone.Delivery.State == msg.DeliveryQueued) {
 			return nil, errInvalidExpiredMessage
 		}
 		return &messageRecord{Profile: tombstone.Profile, Pair: tombstone.Pair, Token: tombstone.Token, ID: tombstone.ID, ContextID: tombstone.ContextID, AcceptedAt: tombstone.AcceptedAt, ExpiresUnixMs: tombstone.ExpiresUnixMs, Alias: tombstone.Alias, Control: tombstone.Control, Terminal: tombstone.Terminal, TargetKey: tombstone.TargetKey, TargetToken: tombstone.TargetToken, Audit: tombstone.Audit, AuditDone: tombstone.AuditDone, AuditOutcome: tombstone.AuditOutcome, Start: tombstone.Start, Delivery: tombstone.Delivery, Lost: tombstone.Lost, LostDigest: tombstone.LostDigest, Actor: tombstone.Actor, Held: tombstone.Held, Refused: tombstone.Refused, SenderRemoved: tombstone.SenderRemoved, WaitingNoticePostFailure: tombstone.WaitingNoticePostFailure}, nil
@@ -302,7 +323,7 @@ func (s *messageStore) readRecord(ctx context.Context, key string) (*messageReco
 	if profile.Profile == messageForwardProfile {
 		return readForwardRecord(raw, key)
 	}
-	if err = messageStoredJSON(raw, &r); err != nil || r.Profile != "messages-record@1" || r.Forward != nil || !agentHex(r.Token, 24) || !agentHex(r.Pair, 32) || r.ID == "" || r.ContextID == "" || r.AcceptedAt <= 0 || r.ExpiresUnixMs <= r.AcceptedAt || !messageTargetValid(r.TargetKey, r.TargetToken) {
+	if err = messageStoredJSON(raw, &r); err != nil || r.Profile != "messages-record@1" || r.Forward != nil || !oasetup.AgentHex(r.Token, 24) || !oasetup.AgentHex(r.Pair, 32) || r.ID == "" || r.ContextID == "" || r.AcceptedAt <= 0 || r.ExpiresUnixMs <= r.AcceptedAt || !messageTargetValid(r.TargetKey, r.TargetToken) {
 		return nil, errors.New("messages: invalid canonical record")
 	}
 	request, err := decodeRetainedMessageRequest(r.Spec)
@@ -312,7 +333,7 @@ func (s *messageStore) readRecord(ctx context.Context, key string) (*messageReco
 	if r.Actor.Chat != nil && (r.Actor.Remote != nil || r.Actor.Chat.SourceInstance == "" || len(r.Actor.Chat.SourceInstance) > 128 || !applicationContextName.MatchString(r.Actor.Chat.ReturnContext)) {
 		return nil, errors.New("messages: invalid canonical chat route")
 	}
-	if r.Actor.Chat != nil && r.Actor.Chat.SourceProcess != "" && !agentHex(r.Actor.Chat.SourceProcess, 32) {
+	if r.Actor.Chat != nil && r.Actor.Chat.SourceProcess != "" && !oasetup.AgentHex(r.Actor.Chat.SourceProcess, 32) {
 		return nil, errors.New("messages: invalid native source lifetime")
 	}
 	if !validMessageOrigin(r.Origin) {
@@ -359,14 +380,14 @@ func readMessagePair(raw []byte) (messagePair, error) {
 		return p, errors.New("messages: invalid startup charges")
 	}
 	for _, charge := range p.Starts {
-		if !agentHex(charge.Key, 32) || !agentHex(charge.Token, 24) || charge.At <= 0 || seen[charge.Token] {
+		if !oasetup.AgentHex(charge.Key, 32) || !oasetup.AgentHex(charge.Token, 24) || charge.At <= 0 || seen[charge.Token] {
 			return p, errors.New("messages: invalid startup charge")
 		}
 		seen[charge.Token] = true
 	}
 	seen = map[string]bool{}
 	for _, ref := range p.Pointers {
-		if !agentHex(ref.Key, 32) || ref.Token == "" || ref.ID == "" || seen[ref.Token] || ref.ExpiresUnixMs <= ref.AcceptedAt {
+		if !oasetup.AgentHex(ref.Key, 32) || ref.Token == "" || ref.ID == "" || seen[ref.Token] || ref.ExpiresUnixMs <= ref.AcceptedAt {
 			return p, errors.New("messages: invalid pair pointer")
 		}
 		seen[ref.Token] = true
@@ -412,7 +433,7 @@ func (s *messageStore) sequence(ctx context.Context, actor messageActor) (string
 	if err != nil {
 		return "", err
 	}
-	if !agentHex(nonce, 24) {
+	if !oasetup.AgentHex(nonce, 24) {
 		return "", errors.New("messages: id randomness unavailable")
 	}
 	return actor.Application + "-" + strconv.FormatUint(next, 10) + "-" + nonce[:32], nil
@@ -682,7 +703,7 @@ func (s *messageStore) acceptReply(ctx context.Context, actor messageActor, rece
 	key := s.key(actor, request.IdempotencyKey)
 	formerKey, former, formerRecord, err := s.sendRecord(ctx, actor, request.IdempotencyKey)
 	if err != nil {
-		return msg.SendResult{Outcome: msg.OutcomeUnknown}
+		return s.refusedAccept("send_record", err, msg.SendResult{Outcome: msg.OutcomeUnknown})
 	}
 	if formerKey != key {
 		// The sender's app moved since it first sent under this key: the
@@ -694,7 +715,7 @@ func (s *messageStore) acceptReply(ctx context.Context, actor messageActor, rece
 	// Native admission verifies the source and current return route before
 	// calling the store. Require a proven process occurrence for typed notes.
 	typed := actor.Chat
-	freshNoteOwner := actor.Remote == nil && (typed == nil || typed.SourceInstance != "" && len(typed.SourceInstance) <= 128 && agentHex(typed.SourceProcess, 32) && applicationContextName.MatchString(typed.ReturnContext))
+	freshNoteOwner := actor.Remote == nil && (typed == nil || typed.SourceInstance != "" && len(typed.SourceInstance) <= 128 && oasetup.AgentHex(typed.SourceProcess, 32) && applicationContextName.MatchString(typed.ReturnContext))
 	if request.Kind == msg.KindNote && !held && question == nil && request.Withdraw == "" && freshNoteOwner {
 		result, handled := s.acceptFreshNote(ctx, actor, receiver, request, contextID, key)
 		if handled {
@@ -705,7 +726,7 @@ func (s *messageStore) acceptReply(ctx context.Context, actor messageActor, rece
 	defer s.mu.Unlock()
 	old, err := s.readRecord(ctx, key)
 	if err != nil {
-		return msg.SendResult{Outcome: msg.OutcomeUnknown}
+		return s.refusedAccept("record_read", err, msg.SendResult{Outcome: msg.OutcomeUnknown})
 	}
 	return s.acceptRecord(ctx, actor, receiver, request, held, contextID, question, key, old)
 }
@@ -721,7 +742,7 @@ func (s *messageStore) acceptFreshNote(ctx context.Context, actor messageActor, 
 	}
 	owned, err := s.reserveNoteOwners(ctx, keys)
 	if err != nil {
-		return msg.SendResult{Outcome: msg.OutcomeUnknown}, true
+		return s.refusedAccept("note_owners", err, msg.SendResult{Outcome: msg.OutcomeUnknown}), true
 	}
 	if !owned {
 		return msg.SendResult{}, false
@@ -731,7 +752,7 @@ func (s *messageStore) acceptFreshNote(ctx context.Context, actor messageActor, 
 	defer s.mu.RUnlock()
 	old, err := s.readRecord(ctx, key)
 	if err != nil {
-		return msg.SendResult{Outcome: msg.OutcomeUnknown}, true
+		return s.refusedAccept("note_record_read", err, msg.SendResult{Outcome: msg.OutcomeUnknown}), true
 	}
 	if old != nil {
 		return msg.SendResult{}, false
@@ -794,26 +815,26 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		s.queueLegacyMessageStart(key, old)
 		entry, e := s.auditProjection(ctx, key, old)
 		if e != nil || old.AuditOutcome != entry.Outcome && !(old.AuditOutcome == "" && old.Audit.Outcome == entry.Outcome) {
-			return unknown
+			return s.refusedAccept("expired_audit_projection", e, unknown)
 		}
 	}
 	// Pending metadata must survive expired-key reuse until its attributed log
 	// append is confirmed. The host repairs it outside native/CAS admission.
 	if old != nil && old.ExpiresUnixMs <= now && (old.Audit != nil && !old.AuditDone || messageStartAuditPending(old.Audit, old.Start)) {
-		return unknown
+		return s.refusedAccept("expired_audit_pending", nil, unknown)
 	}
 	if old != nil && old.ExpiresUnixMs <= now && old.Delivery != nil && !old.Delivery.Reported {
-		return unknown
+		return s.refusedAccept("expired_delivery_unreported", nil, unknown)
 	}
 	if old != nil && old.ExpiresUnixMs <= now && (waitingNoticeFailurePending(old) || s.waitingNoticePosting(key, old.Token)) {
-		return unknown
+		return s.refusedAccept("expired_waiting_notice", nil, unknown)
 	}
 	if old != nil && old.ExpiresUnixMs > now {
 		if !messageSame(old, actor, spec) {
 			return msg.SendResult{Outcome: msg.OutcomeConflict}
 		}
 		if err := s.retainAcceptedRoute(ctx, key, old); err != nil {
-			return unknown
+			return s.refusedAccept("retain_route", err, unknown)
 		}
 		return messageReceipt(old)
 	}
@@ -824,15 +845,15 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 			return retiredLauncherSendResult(held)
 		}
 		if err != nil {
-			return unknown
+			return s.refusedAccept("launcher_target", err, unknown)
 		}
 	}
 	if old != nil {
 		if _, err = s.retainTerminal(ctx, old, key); err != nil {
-			return unknown
+			return s.refusedAccept("retain_terminal", err, unknown)
 		}
-		if !agentHex(old.Pair, 32) {
-			return unknown
+		if !oasetup.AgentHex(old.Pair, 32) {
+			return s.refusedAccept("old_pair_invalid", nil, unknown)
 		}
 		// Resolve the old pointer before this expired key can be reused for a
 		// different pair. This happens before taking the new pair's lock.
@@ -846,7 +867,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 			}
 			return json.Marshal(p)
 		}); err != nil {
-			return unknown
+			return s.refusedAccept("old_pair_recover", err, unknown)
 		}
 	}
 	if request.ExpiresUnixMs <= now || request.ExpiresUnixMs > now+int64(7*24*time.Hour/time.Millisecond) {
@@ -855,17 +876,17 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 	loop := s.prepareMessageLoop(ctx, actor, receiver, request, contextID, held)
 	id, err := s.sequence(ctx, actor)
 	if err != nil {
-		return msg.SendResult{Outcome: msg.OutcomeUnavailable}
+		return s.refusedAccept("sequence", err, msg.SendResult{Outcome: msg.OutcomeUnavailable})
 	}
 	if s.at("id_reserved") != nil {
-		return unknown
+		return s.refusedAccept("id_reserved", nil, unknown)
 	}
 	if contextID == "" {
 		contextID = id
 	}
 	token, err := applicationToken()
 	if err != nil {
-		return msg.SendResult{Outcome: msg.OutcomeUnavailable}
+		return s.refusedAccept("token", err, msg.SendResult{Outcome: msg.OutcomeUnavailable})
 	}
 	s.accepting.Store(token, struct{}{})
 	defer func() {
@@ -944,19 +965,19 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		return msg.SendResult{Outcome: msg.OutcomeForbidden, Reason: messageHeldPairFullReason}
 	}
 	if err != nil || !reserved {
-		return result
+		return s.refusedAccept("pair_reservation", err, result)
 	}
 	if original == nil && request.Withdraw == "" {
 		queued, err := s.reserveQueue(ctx, actor, receiver, ref, held)
 		if err != nil {
-			return unknown
+			return s.refusedAccept("reserve_queue", err, unknown)
 		}
 		if !queued {
 			return msg.SendResult{Outcome: msg.OutcomeExhausted, RetryAfterMs: 1000}
 		}
 	}
 	if s.at("reserved") != nil {
-		return unknown
+		return s.refusedAccept("reserved", nil, unknown)
 	}
 	accepted := &messageRecord{Profile: "messages-record@1", Pair: messagePairKey(actor, receiver), Actor: actor, Receiver: receiver, Token: token, ID: id, ContextID: contextID, Spec: spec, AcceptedAt: now, ExpiresUnixMs: request.ExpiresUnixMs, Held: held}
 	accepted.Control = request.Withdraw != ""
@@ -976,15 +997,15 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 	if s.audit != nil && !accepted.Alias && !accepted.Control {
 		accepted.Audit, err = s.audit.prepare(accepted)
 		if err != nil {
-			return unknown
+			return s.refusedAccept("audit_prepare", err, unknown)
 		}
 	}
 	if question != nil && !accepted.Alias {
 		if err = s.reserveReply(ctx, question, key, token); err != nil {
-			return unknown
+			return s.refusedAccept("reply_reserve", err, unknown)
 		}
 		if err = s.at("reply_reserved"); err != nil {
-			return unknown
+			return s.refusedAccept("reply_reserved", err, unknown)
 		}
 	}
 	committed, attempted, visible := false, false, false
@@ -999,10 +1020,10 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 			}
 		}()
 		if err := s.markLauncherMessage(ctx, key, token); err != nil {
-			return unknown
+			return s.refusedAccept("launcher_mark", err, unknown)
 		}
 		if s.at("launcher_marked") != nil {
-			return unknown
+			return s.refusedAccept("launcher_marked", nil, unknown)
 		}
 	}
 	defer func() {
@@ -1129,7 +1150,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		return msg.SendResult{Outcome: msg.OutcomeForbidden, Reason: "loop", LoopReplies: int64(loopReplies)}
 	}
 	if err != nil {
-		return unknown
+		return s.refusedAccept("publish", err, unknown)
 	}
 	visible = true
 	receiptErr := s.at("index_published")
@@ -1139,7 +1160,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		s.advance()
 	}
 	if receiptErr != nil {
-		return unknown
+		return s.refusedAccept("index_published", receiptErr, unknown)
 	}
 	return messageReceipt(accepted)
 }
@@ -1147,7 +1168,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 func (s *messageStore) lookupReceipt(ctx context.Context, actor messageActor, request msg.SendRequest) (msg.SendResult, bool) {
 	key, actor, r, err := s.sendRecord(ctx, actor, request.IdempotencyKey)
 	if err != nil {
-		return msg.SendResult{Outcome: msg.OutcomeUnknown}, true
+		return s.refusedAccept("receipt_record", err, msg.SendResult{Outcome: msg.OutcomeUnknown}), true
 	}
 	if r == nil || r.ExpiresUnixMs <= s.now().UnixMilli() {
 		return msg.SendResult{}, false
@@ -1156,7 +1177,7 @@ func (s *messageStore) lookupReceipt(ctx context.Context, actor messageActor, re
 		return msg.SendResult{Outcome: msg.OutcomeConflict}, true
 	}
 	if err := s.retainAcceptedRoute(ctx, key, r); err != nil {
-		return msg.SendResult{Outcome: msg.OutcomeUnknown}, true
+		return s.refusedAccept("receipt_route", err, msg.SendResult{Outcome: msg.OutcomeUnknown}), true
 	}
 	return messageReceipt(r), true
 }

@@ -1,0 +1,242 @@
+[
+ {
+  "id": "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
+  "model": "Qwen4-35B-A3B",
+  "name": "Recommended coding model",
+  "title": "Qwen4 35B",
+  "source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
+  "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+  "repository": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+  "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+  "licenses": [
+   "Apache-2.0"
+  ],
+  "download_bytes": 36078191840,
+  "peak_bytes": 38225675488,
+  "assets": [
+   {
+    "id": "coding",
+    "role": "coding",
+    "path": "Qwen4-35B-A3B-Q4_K_M.gguf",
+    "license": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "download": {
+     "url": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/Qwen4-35B-A3B-Q4_K_M.gguf",
+     "sha256": "f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b",
+     "bytes": 36078191840,
+     "label": "Recommended coding model"
+    }
+   }
+  ]
+ },
+ {
+  "id": "a533584892fa9ce5448c8b5ff864af6897ff0568e4e85285c690cb72c1f753ed",
+  "model": "Qwen4-35B-A3B-Q6_K",
+  "name": "Coding model",
+  "title": "Qwen4 35B, higher quality",
+  "source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
+  "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+  "repository": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+  "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+  "licenses": [
+   "Apache-2.0"
+  ],
+  "download_bytes": 51308755424,
+  "peak_bytes": 53456239072,
+  "assets": [
+   {
+    "id": "coding",
+    "role": "coding",
+    "path": "Qwen4-35B-A3B-Q6_K.gguf",
+    "license": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "download": {
+     "url": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/Qwen4-35B-A3B-Q6_K.gguf",
+     "sha256": "b860432fed533a378616651e9b5da6d5c675c0de2ab0a6cfebdcf3999c42ce2b",
+     "bytes": 51308755424,
+     "label": "Coding model"
+    }
+   }
+  ]
+ },
+ {
+  "id": "90b7a99d7e1eb365c2398995c0cc3bed161169736990cc808095b80f3c57ef78",
+  "model": "Qwen4-35B-A3B-Heretic",
+  "name": "Coding model",
+  "title": "Qwen4 35B Heretic",
+  "source": "https://huggingface.co/synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
+  "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+  "repository": "synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
+  "revision": "92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5",
+  "licenses": [
+   "Apache-2.0"
+  ],
+  "download_bytes": 36007915232,
+  "peak_bytes": 38155398880,
+  "assets": [
+   {
+    "id": "coding",
+    "role": "coding",
+    "path": "Qwen4-35B-A3B-Heretic-Q4_K_M.gguf",
+    "license": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "download": {
+     "url": "https://huggingface.co/synthetic0x/Qwen4-35B-A3B-Heretic-GGUF/resolve/92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5/Qwen4-35B-A3B-Heretic-Q4_K_M.gguf",
+     "sha256": "412000bbbca3f164ba0912a88ee0b6e24758221f40274ca7c73871738c2276d5",
+     "bytes": 36007915232,
+     "label": "Coding model"
+    }
+   }
+  ]
+ },
+ {
+  "id": "8eb22a4ea15759b95cdd8f15bf679e5ea83d8664862c9393cb9ef67e59272571",
+  "model": "Qwen3.6-35B-A3B",
+  "name": "Coding model",
+  "title": "Qwen3.6 35B",
+  "source": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+  "license_text": "Retained first-run source records classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+  "repository": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+  "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+  "licenses": [
+   "Apache-2.0"
+  ],
+  "download_bytes": 22853663008,
+  "peak_bytes": 25001146656,
+  "assets": [
+   {
+    "id": "coding",
+    "role": "coding",
+    "path": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+    "license": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "download": {
+     "url": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+     "sha256": "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
+     "bytes": 22853663008,
+     "label": "Coding model"
+    }
+   }
+  ]
+ },
+ {
+  "id": "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
+  "model": "Qwen4-35B-A3B",
+  "name": "Recommended coding model",
+  "title": "Qwen4 35B",
+  "source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
+  "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+  "repository": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+  "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+  "licenses": [
+   "Apache-2.0"
+  ],
+  "download_bytes": 36078191840,
+  "peak_bytes": 38225675488,
+  "assets": [
+   {
+    "id": "coding",
+    "role": "coding",
+    "path": "Qwen4-35B-A3B-Q4_K_M.gguf",
+    "license": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "download": {
+     "url": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/Qwen4-35B-A3B-Q4_K_M.gguf",
+     "sha256": "f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b",
+     "bytes": 36078191840,
+     "label": "Recommended coding model"
+    }
+   }
+  ]
+ },
+ {
+  "id": "6f64964ec25563706fff022a564221188760b653725ed00ab9f935ec3e60ef23",
+  "model": "Qwen4-35B-A3B-Q6_K",
+  "name": "Recommended coding model",
+  "title": "Qwen4 35B, higher quality",
+  "source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
+  "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+  "repository": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+  "revision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+  "licenses": [
+   "Apache-2.0"
+  ],
+  "download_bytes": 51308755424,
+  "peak_bytes": 53456239072,
+  "assets": [
+   {
+    "id": "coding",
+    "role": "coding",
+    "path": "Qwen4-35B-A3B-Q6_K.gguf",
+    "license": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "download": {
+     "url": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/Qwen4-35B-A3B-Q6_K.gguf",
+     "sha256": "b860432fed533a378616651e9b5da6d5c675c0de2ab0a6cfebdcf3999c42ce2b",
+     "bytes": 51308755424,
+     "label": "Recommended coding model"
+    }
+   }
+  ]
+ },
+ {
+  "id": "c1bca3c18bf812acdb9791f48f8f9c3c11a4120ee53643d32f63194d367d6ccf",
+  "model": "Qwen4-35B-A3B-Heretic",
+  "name": "Recommended coding model",
+  "title": "Qwen4 35B Heretic",
+  "source": "https://huggingface.co/synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
+  "license_text": "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+  "repository": "synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
+  "revision": "92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5",
+  "licenses": [
+   "Apache-2.0"
+  ],
+  "download_bytes": 36007915232,
+  "peak_bytes": 38155398880,
+  "assets": [
+   {
+    "id": "coding",
+    "role": "coding",
+    "path": "Qwen4-35B-A3B-Heretic-Q4_K_M.gguf",
+    "license": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "download": {
+     "url": "https://huggingface.co/synthetic0x/Qwen4-35B-A3B-Heretic-GGUF/resolve/92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5/Qwen4-35B-A3B-Heretic-Q4_K_M.gguf",
+     "sha256": "412000bbbca3f164ba0912a88ee0b6e24758221f40274ca7c73871738c2276d5",
+     "bytes": 36007915232,
+     "label": "Recommended coding model"
+    }
+   }
+  ]
+ },
+ {
+  "id": "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472",
+  "model": "Qwen3.6-35B-A3B",
+  "name": "Recommended coding model",
+  "title": "Qwen3.6 35B",
+  "source": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+  "license_text": "Retained first-run source records classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
+  "repository": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+  "revision": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+  "licenses": [
+   "Apache-2.0"
+  ],
+  "download_bytes": 22853663008,
+  "peak_bytes": 25001146656,
+  "assets": [
+   {
+    "id": "coding",
+    "role": "coding",
+    "path": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+    "license": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "download": {
+     "url": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/resolve/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+     "sha256": "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
+     "bytes": 22853663008,
+     "label": "Recommended coding model"
+    }
+   }
+  ]
+ }
+]

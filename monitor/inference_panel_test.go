@@ -24,7 +24,7 @@ import (
 	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	routerclient "github.com/openabstractions/abstraction-router/go/client"
+	routerclient "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
@@ -226,7 +226,7 @@ func TestPanelModelsShowNativeOffersThroughTheRouter(t *testing.T) {
 	}
 	for _, test := range []struct{ profile, model string }{{"chat", "qwen3.6-demo"}, {"image", "flux2-klein-4b"}} {
 		panel := decodePanel[routerwire.OfferSnapshot](t, 200, panelRequest(t, h, "/inference/models?profile="+test.profile, nil).Body.Bytes())
-		public, err := direct.OfferContext(ctx, routerclient.OfferRequest{Profile: test.profile, Placement: routerwire.PlacementAny})
+		public, err := direct.WithContext(ctx).Offer(routerclient.OfferRequest{Profile: test.profile, Placement: routerwire.PlacementAny})
 		if err != nil || panel.Outcome != routerwire.OfferOutcomeOffered || public.Outcome != routerwire.OfferOutcomeOffered || !reflect.DeepEqual(panel.Offers, public.Offers) {
 			t.Fatalf("Panel and direct public %s offers diverged: panel=%+v public=%+v err=%v", test.profile, panel, public, err)
 		}
@@ -241,7 +241,7 @@ func TestPanelModelsShowNativeOffersThroughTheRouter(t *testing.T) {
 		}
 		if test.profile == "image" {
 			projection := decodePanel[struct{ Picks map[string]string }](t, 200, panelRequest(t, h, "/inference/models?profile=image", nil).Body.Bytes())
-			pick, err := direct.PickContext(ctx, routerclient.PickRequest{Model: panel.Offers[0].Family, Profile: "image"})
+			pick, err := direct.WithContext(ctx).Pick(routerclient.PickRequest{Model: panel.Offers[0].Family, Profile: "image"})
 			if err != nil || projection.Picks[panel.Offers[0].Family] != pick.Decision.Verdict {
 				t.Fatalf("picture decision diverged: %+v %+v %v", projection, pick, err)
 			}
@@ -258,7 +258,7 @@ func TestPanelModelsShowNativeOffersThroughTheRouter(t *testing.T) {
 	}{{1, routerwire.OfferOutcomeNotPermitted, http.StatusForbidden}, {2, routerwire.OfferOutcomeUnavailable, http.StatusServiceUnavailable}} {
 		policy.Store(test.policy)
 		response := panelRequest(t, h, "/inference/models", nil)
-		public, publicErr := direct.OfferContext(ctx, routerclient.OfferRequest{Profile: "chat", Placement: routerwire.PlacementAny})
+		public, publicErr := direct.WithContext(ctx).Offer(routerclient.OfferRequest{Profile: "chat", Placement: routerwire.PlacementAny})
 		if publicErr != nil || public.Outcome != test.outcome || response.Code != test.status || strings.TrimSpace(response.Body.String()) != "router offer: "+test.outcome.String() {
 			t.Fatalf("router refusal %s became success: %d %s, public %+v %v", test.outcome, response.Code, response.Body, public, publicErr)
 		}
@@ -425,7 +425,7 @@ func TestPanelInferenceGoesThroughTheOperatorService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directList, err := direct.Hosts(ctx)
+	directList, err := direct.Hosts()
 	if err != nil || !reflect.DeepEqual(list, directList) {
 		t.Fatalf("Panel and direct public Hosts diverged: Panel=%+v direct=%+v err=%v", list, directList, err)
 	}
@@ -450,13 +450,13 @@ func TestPanelInferenceGoesThroughTheOperatorService(t *testing.T) {
 	if added.Outcome != iwire.EditOutcomeApplied || stale.Outcome != iwire.EditOutcomeConflict {
 		t.Fatalf("add %+v, stale add %+v", added, stale)
 	}
-	directStale, err := direct.AddHost(ctx, "hosts-v1:old", iwire.HostEntry{Name: "ollama", Kind: "ollama", Base: "http://127.0.0.1:11434"})
+	directStale, err := direct.AddHost("hosts-v1:old", iwire.HostEntry{Name: "ollama", Kind: "ollama", Base: "http://127.0.0.1:11434"})
 	if err != nil || directStale.Outcome != stale.Outcome || directStale.Revision != stale.Revision {
 		t.Fatalf("Panel and direct stale AddHost diverged: Panel=%+v direct=%+v err=%v", stale, directStale, err)
 	}
 	removeResponse := panelRequest(t, h, "/inference/hosts", inferenceHostEdit{Edit: "remove", Revision: list.Revision, Name: "lemonade"})
 	panelRemoved := decodePanel[iwire.HostChange](t, removeResponse.Code, removeResponse.Body.Bytes())
-	directRemoved, err := direct.RemoveHost(ctx, list.Revision, "lemonade")
+	directRemoved, err := direct.RemoveHost(list.Revision, "lemonade")
 	if err != nil || !reflect.DeepEqual(panelRemoved, directRemoved) {
 		t.Fatalf("Panel and direct RemoveHost diverged: Panel=%+v direct=%+v err=%v", panelRemoved, directRemoved, err)
 	}
@@ -481,7 +481,7 @@ func TestPanelInferenceGoesThroughTheOperatorService(t *testing.T) {
 		t.Fatal(r.Code)
 	}
 	requests := decodePanel[iwire.RequestPage](t, 200, panelRequest(t, h, "/inference/requests?cursor=1", nil).Body.Bytes())
-	directRequests, err := direct.Requests(ctx, 1, 64)
+	directRequests, err := direct.Requests(1, 64)
 	if err != nil || !reflect.DeepEqual(requests, directRequests) || len(requests.Entries) != 1 || requests.Entries[0].PreferredModel != "cloud-model" {
 		t.Fatal(requests, directRequests, err)
 	}
@@ -499,7 +499,7 @@ func TestPanelInferenceGoesThroughTheOperatorService(t *testing.T) {
 	if denied := decodePanel[iwire.HostList](t, 200, panelRequest(t, h, "/inference/hosts", nil).Body.Bytes()); denied.Outcome != iwire.ListOutcomeForbidden {
 		t.Fatalf("a forbidden listing %+v", denied)
 	}
-	if denied, err := direct.Hosts(ctx); err != nil || denied.Outcome != iwire.ListOutcomeForbidden {
+	if denied, err := direct.Hosts(); err != nil || denied.Outcome != iwire.ListOutcomeForbidden {
 		t.Fatalf("same caller direct Hosts refusal: %+v %v", denied, err)
 	}
 	operator.mu.Lock()

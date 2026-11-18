@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"os"
 	"path/filepath"
@@ -54,9 +55,9 @@ func writePanelImage(t *testing.T, program string, panel []byte) {
 	app := registrationwire.EncodeManifest(&registrationwire.Manifest{Version: "applications@3", Name: fixturePanelApp, Title: "Panel sections",
 		Host: registrationwire.HostRecipe{ReadinessDeadlineMs: 1000}, Offers: appmodel.CommandDeclaration{Version: "appmodel@1", Commands: []appmodel.DeclaredCommand{
 			{Name: "host.connect", Class: appmodel.CommandClassEdit}, {Name: "host.add", Class: appmodel.CommandClassEdit}, {Name: "host.suggest", Class: appmodel.CommandClassPropose}}}})
-	names, payloads := []string{applicationManifestResourceName}, [][]byte{app}
+	names, payloads := []string{oasetup.ApplicationManifestResourceName}, [][]byte{app}
 	if panel != nil {
-		names, payloads = append(names, applicationPanelResourceName), append(payloads, panel)
+		names, payloads = append(names, oasetup.ApplicationPanelResourceName), append(payloads, panel)
 	}
 	if err := os.WriteFile(program, namedResourcesPE(true, names, payloads), 0o600); err != nil {
 		t.Fatal(err)

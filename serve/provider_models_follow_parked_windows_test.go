@@ -138,10 +138,7 @@ func serveParkCountingModels(t *testing.T, endpoint string, m *parkCountingModel
 // waits: the provider counts one Observe per change and no timed one. A
 // provider whose hello does not offer them gets timed calls.
 func TestModelFollowParksOnAKeptSession(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	principal, err := identity.Self()
 	if err != nil {
 		t.Fatal(err)
@@ -205,10 +202,7 @@ func TestModelFollowParksOnAKeptSession(t *testing.T) {
 // The follow rides across its kept session's age limit: a session the
 // provider retires is reopened, and a change after the limit is still read.
 func TestModelFollowOutlivesItsSessionsAge(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	principal, err := identity.Self()
 	if err != nil {
 		t.Fatal(err)

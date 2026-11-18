@@ -1,14 +1,15 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"time"
 
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 )
@@ -29,7 +30,7 @@ func openRegisteredApplication(ctx context.Context, apps setupApplications, name
 	} else if !found {
 		return fmt.Errorf("%s is not in Apps", name)
 	}
-	title := entry.Title
+	title := shownAppTitle(name, entry.Title, entry.Program)
 	if title == "" {
 		title = name
 	}
@@ -58,16 +59,16 @@ var openingNotice = func(ctx context.Context, title string) func() {
 	}
 	now := time.Now()
 	until := now.Add(3 * time.Minute).UnixMilli()
-	ref := askclient.RequestRef{Key: "oa-open-app-" + strconv.FormatInt(now.UnixNano(), 36), ReplayUntilMs: until}
-	q := askclient.NotificationRequest{RequestRef: ref, Title: "Opening " + title + "…", Body: "It appears in a moment.",
-		Tag: "open-app", Delivery: askclient.NotificationDeliveryNow, ExpiresMs: until, Actions: []askclient.NotificationAction{}}
-	if _, err := notifications.PostContext(ctx, q); err != nil {
+	ref := asksapi.RequestRef{Key: "oa-open-app-" + strconv.FormatInt(now.UnixNano(), 36), ReplayUntilMs: until}
+	q := asksapi.NotificationRequest{RequestRef: ref, Title: "Opening " + title + "…", Body: "It appears in a moment.",
+		Tag: "open-app", Delivery: asksapi.NotificationDeliveryNow, ExpiresMs: until, Actions: []asksapi.NotificationAction{}}
+	if _, err := notifications.WithContext(ctx).Post(q); err != nil {
 		return func() {}
 	}
 	return func() {
 		withdraw, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = notifications.WithdrawContext(withdraw, ref)
+		_, _ = notifications.WithContext(withdraw).Withdraw(ref)
 	}
 }
 
@@ -101,7 +102,7 @@ func openAppFromShortcut(name string) string {
 		return ""
 	}
 	if !errors.Is(err, context.Canceled) {
-		log.Printf("open %s: %v", name, err)
+		slog.Warn("open failed", "component", "open", "open", name, "cause", err)
 	}
 	return "agent:" + name
 }

@@ -53,6 +53,8 @@ func appModelCallSentence(application, outcome, reason string) string {
 		// The architect's wording (rulings 2026-11-22 review item 2 and
 		// 2026-11-24 item 37).
 		return "Read the app first; pass the revision you read."
+	case reason == "revision" && outcome == "stale":
+		return "The app changed while the person decided. Read it and ask again."
 	}
 	return ""
 }

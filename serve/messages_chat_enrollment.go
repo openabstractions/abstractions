@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"time"
 
@@ -31,7 +32,7 @@ type messageChatAdmission struct {
 // no later than OA first bound the chat. A chat without a usable start record
 // stays unproven and is archived by the caller.
 func (s *messageStore) legacyChatReadmitted(ctx context.Context, key string, admission messageChatAdmission) (bool, int64, error) {
-	if admission.KeptMs <= 0 || !agentHex(admission.Identity, 24) {
+	if admission.KeptMs <= 0 || !oasetup.AgentHex(admission.Identity, 24) {
 		return false, 0, nil
 	}
 	started, err := s.readChatStart(ctx, key)
@@ -55,7 +56,7 @@ var messageLauncherRosterSince = time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC).U
 // person kept the enrollment before any launcher row could exist. The row's
 // verified box custody is checked by the caller.
 func legacyLauncherChatReadmitted(admission messageChatAdmission) bool {
-	return admission.KeptMs > 0 && agentHex(admission.Identity, 24) && admission.KeptMs <= messageLauncherRosterSince
+	return admission.KeptMs > 0 && oasetup.AgentHex(admission.Identity, 24) && admission.KeptMs <= messageLauncherRosterSince
 }
 
 type messageChatEnrollmentRecord struct {
@@ -99,7 +100,7 @@ func (s *messageStore) keepChatEnrollment(ctx context.Context, owner, key, canon
 	if enrollment == "" {
 		return nil
 	}
-	if !agentHex(enrollment, 24) {
+	if !oasetup.AgentHex(enrollment, 24) {
 		return errMessageChatEnrollmentUnproven
 	}
 	want := messageChatEnrollmentRecord{messageChatEnrollmentProfile, owner, key, canonical, box, enrollment}
@@ -113,7 +114,7 @@ func (s *messageStore) keepChatEnrollment(ctx context.Context, owner, key, canon
 		var kept messageChatEnrollmentRecord
 		if err := messageStoredJSON(raw, &kept); err != nil ||
 			kept.Profile != want.Profile || kept.Owner != want.Owner || kept.Key != want.Key ||
-			kept.Context != want.Context || kept.Box != want.Box || !agentHex(kept.EnrollmentIdentity, 24) {
+			kept.Context != want.Context || kept.Box != want.Box || !oasetup.AgentHex(kept.EnrollmentIdentity, 24) {
 			return nil, errMessageChatEnrollmentUnproven
 		}
 		if kept.EnrollmentIdentity != enrollment {

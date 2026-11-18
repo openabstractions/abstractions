@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -50,10 +51,7 @@ func processRunning(pid int) bool {
 func TestARevokedWokenTurnsLauncherAndChildHaveExitedWhenTheRevokeReturns(t *testing.T) {
 	requireOwnedLaunchBreakawayHere(t)
 	dir := t.TempDir()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +60,7 @@ func TestARevokedWokenTurnsLauncherAndChildHaveExitedWhenTheRevokeReturns(t *tes
 	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &desktop); err != nil {
 		t.Fatal(err)
 	}
-	image := ownedApplicationImage{program: self, pinned: true, recheck: func(context.Context) error { return nil }, close: func() error { return nil }}
+	image := oasetup.OwnedApplicationImage{Program: self, Pinned: true, Recheck: func(context.Context) error { return nil }, Close: func() error { return nil }}
 	binding := ownedApplicationBinding{application: "fixture", account: user.User.Sid.String(), desktop: "windows:" + strconv.FormatUint(uint64(desktop), 10),
 		runtimeEpoch: "epoch", manifestRevision: "revision", imageCode: "code"}
 	session, err := startOwnedApplication(t.Context(), image, binding, []string{"serve", "runtime", "--supervised", "owned-launcher-with-child", dir},

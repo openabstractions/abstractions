@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"os/exec"
@@ -42,7 +43,7 @@ func TestRunningImageSignerHoldsCurrentImageThroughReadback(t *testing.T) {
 	name, want, wantKey := signedRuntimeImageFixture(t)
 	moved := filepath.Join(filepath.Dir(name), "moved.exe")
 	reads := 0
-	held, key, err := holdRunningImageSigner(t.Context(), func() (string, error) {
+	held, key, err := oasetup.HoldRunningImageSigner(t.Context(), func() (string, error) {
 		reads++
 		if reads == 2 {
 			if f, err := os.OpenFile(name, os.O_WRONLY, 0); err == nil {
@@ -74,7 +75,7 @@ func TestRunningImageSignerRefusesChangedReportedName(t *testing.T) {
 	name, _, _ := signedRuntimeImageFixture(t)
 	newName := filepath.Join(filepath.Dir(name), "different.exe")
 	reads := 0
-	held, key, err := holdRunningImageSigner(t.Context(), func() (string, error) {
+	held, key, err := oasetup.HoldRunningImageSigner(t.Context(), func() (string, error) {
 		reads++
 		if reads == 1 {
 			return name, nil
@@ -96,7 +97,7 @@ func TestRunningImageSignerRefusesLinkedImageName(t *testing.T) {
 	name, _, _ := signedRuntimeImageFixture(t)
 	link := filepath.Join(t.TempDir(), "link")
 	makeJunction(t, link, filepath.Dir(name))
-	held, key, err := holdRunningImageSigner(t.Context(), func() (string, error) {
+	held, key, err := oasetup.HoldRunningImageSigner(t.Context(), func() (string, error) {
 		return filepath.Join(link, filepath.Base(name)), nil
 	}, false)
 	if held != nil {
@@ -108,7 +109,7 @@ func TestRunningImageSignerRefusesLinkedImageName(t *testing.T) {
 }
 
 func TestRunningImageSignerRefusesTheUnsignedTestProcess(t *testing.T) {
-	name, err := currentImageName()
+	name, err := oasetup.CurrentImageName()
 	if err != nil || name == "" {
 		t.Fatalf("current test image unavailable: %v", err)
 	}
@@ -119,13 +120,13 @@ func TestRunningImageSignerRefusesTheUnsignedTestProcess(t *testing.T) {
 	if signer, ok := readRuntimeSigner(); ok || signer != "" {
 		t.Fatalf("the running unsigned image supplied a signer %q", signer)
 	}
-	held, key, err := holdRunningImageSigner(t.Context(), currentImageName, false)
+	held, key, err := oasetup.HoldRunningImageSigner(t.Context(), oasetup.CurrentImageName, false)
 	if held != nil || key != "" || err == nil {
 		t.Fatalf("a signer-only caller accepted an unsigned occurrence: hold %v, key %q, error %v", held, key, err)
 	}
 	calls := 0
 	changedName := filepath.Join(t.TempDir(), "changed.exe")
-	held, key, err = holdRunningImageSigner(t.Context(), func() (string, error) {
+	held, key, err = oasetup.HoldRunningImageSigner(t.Context(), func() (string, error) {
 		calls++
 		if calls == 1 {
 			return name, nil
@@ -136,7 +137,7 @@ func TestRunningImageSignerRefusesTheUnsignedTestProcess(t *testing.T) {
 		t.Fatalf("changed unsigned occurrence allowed fallback: hold %v, key %q, error %v", held, key, err)
 	}
 	reported := name
-	held, key, err = holdRunningImageSigner(t.Context(), func() (string, error) { return reported, nil }, true)
+	held, key, err = oasetup.HoldRunningImageSigner(t.Context(), func() (string, error) { return reported, nil }, true)
 	if held == nil || key != "" || err != nil || held.Proof != identity.ProofUnsigned || held.Signed {
 		t.Fatalf("preview lost its held unsigned occurrence: hold %v, key %q, error %v", held, key, err)
 	}
@@ -153,10 +154,7 @@ func TestRunningImageSignerRefusesTheUnsignedTestProcess(t *testing.T) {
 // copyTestImage copies this test binary to path.
 func copyTestImage(t *testing.T, path string) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	in, err := os.Open(self)
 	if err != nil {
 		t.Fatal(err)

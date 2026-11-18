@@ -6,7 +6,7 @@ import (
 	"errors"
 	"html"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -82,20 +82,20 @@ func (p *servicePanel) appPageApplications(ctx context.Context, name string) (ap
 			return native, found, true, nil
 		}
 		if nativeErr == nil {
-			log.Printf("app page: %s: the applications@3 read lists no such app; the page reads applications@2", name)
+			slog.Info("{app}: the applications@3 read lists no such app; the page reads applications@2", "component", "app page", "app", name)
 		}
 	}
 	if nativeErr != nil {
-		log.Printf("app page: %s: the applications@3 read failed after %s: %v", name, time.Since(started).Round(time.Millisecond), nativeErr)
+		slog.Warn("{app}: the applications@3 read failed after {duration}: {cause}", "component", "app page", "app", name, "duration", time.Since(started).Round(time.Millisecond), "cause", nativeErr)
 	}
 	directory, err := p.setupApplicationsForPanel(ctx)
 	if err != nil {
-		log.Printf("app page: %s: the applications@2 directory is unavailable after %s: %v", name, time.Since(started).Round(time.Millisecond), err)
+		slog.Warn("{app}: the applications@2 directory is unavailable after {duration}: {cause}", "component", "app page", "app", name, "duration", time.Since(started).Round(time.Millisecond), "cause", err)
 		return nil, nil, false, err
 	}
 	entry, directoryErr := appPageObserve(ctx, directory, name)
 	if directoryErr != nil {
-		log.Printf("app page: %s: the applications@2 read failed after %s: %v", name, time.Since(started).Round(time.Millisecond), directoryErr)
+		slog.Warn("{app}: the applications@2 read failed after {duration}: {cause}", "component", "app page", "app", name, "duration", time.Since(started).Round(time.Millisecond), "cause", directoryErr)
 	}
 	readable = directoryErr == nil && (entry != nil || nativeErr == nil)
 	return directory, entry, readable, nil
@@ -103,7 +103,38 @@ func (p *servicePanel) appPageApplications(ctx context.Context, name string) (ap
 
 // appPageTitle is the name the page shows for an entry; the applications
 // service owns the rule (appservice.DisplayTitle).
-func appPageTitle(d fwire.ApplicationDescriptor) string { return appservice.DisplayTitle(d) }
+func appPageTitle(d fwire.ApplicationDescriptor) string {
+	facts := integrations.TitleFactsOf(d, registeredDescriptors(), titlePublishers.Refresh)
+	if facts.Integration != "" && !integrationImageVouched(d.Program) {
+		facts.Integration = ""
+	}
+	return appservice.DisplayTitle(d, facts)
+}
+
+// titlePublishers holds the verified signers of programs whose titles hold
+// a platform mark, verified again when a file's stamp changes.
+var titlePublishers appservice.PublisherCache
+
+// shownAppTitle is appPageTitle for an app's title, empty when the title is
+// blank. A program left empty is the registered app's of that name; an app
+// with none reads by its name where its file name would stand.
+func shownAppTitle(name, title, program string) string {
+	if strings.TrimSpace(title) == "" {
+		return ""
+	}
+	if program == "" {
+		for _, d := range registeredDescriptors() {
+			if d.Name == name {
+				program = d.Program
+				break
+			}
+		}
+	}
+	if program == "" {
+		program = name
+	}
+	return appPageTitle(fwire.ApplicationDescriptor{Name: name, Title: title, Program: program})
+}
 
 // appEntryTitle is the one name of a registered entry wherever a person reads
 // it (Apps, the app page, prompts, card holders, choosers): appPageTitle.
@@ -136,8 +167,6 @@ func (p *servicePanel) appPageRoutes(mux *http.ServeMux, key string) {
 			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appCommandRights(w, r, name, key) })(w, r)
 		case "stop":
 			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appStop(w, r, name) })(w, r)
-		case "agent":
-			p.appAgentEnrollment(key, name)(w, r)
 		case "box":
 			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appBoxSet(w, r, name) })(w, r)
 		case "icon":
@@ -188,13 +217,18 @@ func (p *servicePanel) appPage(key, name string) http.HandlerFunc {
 			if native, ok := apps.(*nativeApplications); ok && native.manifest != nil {
 				summary = strings.TrimSpace(native.manifest.Description)
 			}
-			if native, ok := apps.(*nativeApplications); ok && appConnectGroup(native) != "" {
-				sections = appConnectEnrollmentNotice(native.application) + appConnectGroup(native) + p.appCommandRightsGroup(ctx, native) + sections
+			native, ok := apps.(*nativeApplications)
+			connect := ""
+			if ok {
+				connect = appConnectGroup(native, p.programTitler(ctx))
+			}
+			if connect != "" {
+				sections = connect + p.appCommandRightsGroup(ctx, native) + sections
 			} else {
 				if ok {
 					sections = p.appCommandRightsGroup(ctx, native) + sections
 				}
-				sections = appConnectEnrollmentNotice(name) + appAgentConnectGroup(name, appEntryTitle(*entry)) + sections
+				sections = appAgentConnectGroup(name, appEntryTitle(*entry)) + sections
 			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -294,6 +328,10 @@ func appPageFragment(key, skin, name string, entry *fwire.ApplicationEntry, read
 		`<div id="app-permissions-all">`+oaRowNav("All permissions", "", keyed("/rights", permissionsQuery)+"#rights-section")+`</div>`), `<h2>`, `<h2 id="app-permissions-heading">`, 1)
 	notAllowed := strings.Replace(oaGroup("app-not-allowed", "Not allowed yet", title+" asks for these when it first needs them.",
 		`<div id="app-not-allowed-list"></div>`), `class="oa-group"`, `class="oa-group" hidden`, 1)
+	// Urgent messages: one switch per other agent, shown only on an agent
+	// app's page (rightsMessageInterrupt).
+	interrupt := strings.Replace(oaGroup("app-interrupt", "Urgent messages", "Off by default. An urgent message from an agent you turn on here ends "+title+"'s running step.",
+		oaStatus("app-interrupt-status"), `<div id="app-interrupt-list"></div>`), `class="oa-group"`, `class="oa-group" hidden`, 1)
 	answering := strings.Replace(oaGroup("app-answering", "Answering for you", "This app answers routine questions from your apps.",
 		oaRow(answerQuestionsLabel, "", `<button id="app-answering-revoke">Revoke answering access</button>`, "app-answering-status"),
 		`<div id="app-answered-list"></div>`), `class="oa-group"`, `class="oa-group" hidden`, 1)
@@ -339,7 +377,7 @@ func appPageFragment(key, skin, name string, entry *fwire.ApplicationEntry, read
 	state := `<section id="app-state" class="oa-group" data-notice="` + e(notice) + `"` + stateHidden + `><div class="oa-row"><div class="oa-row-text"><span class="oa-row-label" id="app-state-line">` + e(notice) +
 		`</span><span class="oa-row-caption" id="app-state-caption" hidden></span></div><div class="oa-row-control"><button id="app-state-button" hidden></button></div>` +
 		oaStatusLine("app-state-status", false) + `</div></section>`
-	return setTitle + head + opened + data + state + running + sections + permissions + models + notAllowed + appBoxGroup(appBoxName(name), title, box) + answering + activity + about +
+	return setTitle + head + opened + data + state + running + sections + permissions + models + notAllowed + appBoxGroup(appBoxName(name), title, box) + interrupt + answering + activity + about +
 		start +
 		oaGroup("app-remove-section", "Remove", "", remove) +
 		`<script>` + serviceCommonScript + appTileScript + appPageScript + appStateScript + appCommandRightsScript + appBoxScript + appSectionsScript + `</script>`
@@ -492,6 +530,23 @@ async function appRuleEdit(r,edit,row,sentence){
   const now=appRuleRows.rows.get(appRuleKey(r)),line=x.Outcome==='applied'?sentence:appRightsText[x.Outcome]||'The permission was not changed.',state=x.Outcome==='applied'?'ok':'error';
   if(now)appRowSay(now,state,line);else oaSetStatus('app-permissions-status',state,line);
  }catch(e){appRowSay(row,'error',oaPlain(e&&e.message||e).line)}}
+// Urgent messages: the pairs whose receiver is this app. The group stays
+// hidden for an app that is no agent and while the switches do not read.
+let appInterruptRevision='';const appInterruptRows={rows:new Map(),order:[]};
+async function appInterruptRead(){
+ try{const v=await call('/rights/message-interrupt',undefined,appRun&&appRun.signal);const pairs=v.outcome==='page'?(v.pairs||[]).filter(p=>p.receiverApp===appData.name):[];
+  appInterruptRevision=v.revision||'';el('app-interrupt').hidden=!pairs.length;
+  appList('app-interrupt-list',appInterruptRows,pairs,p=>p.senderApp,appInterruptRow,(row,p)=>{row.pair=p;appFill(row,p.label,p.caption);row.toggle.checked=!!p.on;row.toggle.setAttribute('aria-label',p.label)},'')
+ }catch{el('app-interrupt').hidden=true}}
+function appInterruptRow(){
+ const toggle=document.createElement('input');toggle.type='checkbox';toggle.className='switch';
+ const row=appRow([toggle],true);row.toggle=toggle;
+ toggle.onchange=async()=>{const p=row.pair,on=!!toggle.checked;toggle.disabled=true;appRowSay(row,'loading','Saving…');
+  try{const r=await call('/rights/message-interrupt',{revision:appInterruptRevision,sender:p.senderApp,receiver:p.receiverApp,on});
+   if(r.outcome==='applied'){appInterruptRevision=r.revision||appInterruptRevision;appRowSay(row,'ok',r.message||'')}else{toggle.checked=!on;appRowSay(row,'error',r.message||appRightsText[r.outcome]||'The permission was not changed.')}
+  }catch(e){toggle.checked=!on;appRowSay(row,'error',oaPlain(e&&e.message||e).line)}finally{toggle.disabled=false;await appInterruptRead()}};
+ return row;
+}
 // Answering for you: shown while this app answers for the person, and after
 // a revoke here so its sentence stays readable.
 function renderAppAnswering(){
@@ -518,6 +573,7 @@ async function appFactsPass(){
  if(f.outcome==='missing'){invalidateAppPermissions();appPartFailed('permissions','app-permissions-status','This app is no longer registered.');return}
  appShowRunning(f.running);
  appShowStarted(f.started);
+ void appInterruptRead();
  if(f.rulesOutcome==='page'){appRevision=f.revision;appPlain=f.actionPlain||{};appRules=f.rules||[];appDefaults=f.defaults||[];appRuleSubject=f.subject||null;appScriptHost=!!f.scriptHost;appSharesCard=!!f.sharesCard;appRulesAvailable=true;appPartRecovered('permissions',['app-permissions-status']);renderAppPermissions()}
  else{invalidateAppPermissions();appFailed.permissions=true;oaSetStatus('app-permissions-status','idle','Open All permissions to see them.');el('app-permissions-caption').hidden=true}
  if(f.callsOutcome==='page'){appCalls=f.calls||[];appPartRecovered('models',['app-models-status'])}
@@ -663,17 +719,11 @@ func (p *servicePanel) appStart(w http.ResponseWriter, r *http.Request, name str
 		return
 	}
 	title := appEntryTitle(*entry)
-	ctx, cancel := context.WithTimeout(r.Context(), appOpenBudget)
+	ctx, cancel := panelCall(r)
 	defer cancel()
 	p.logAction(ctx, "application.activate", map[string]string{"application.name": name})
 	result, err := apps.Activate(ctx, name)
 	if err != nil {
-		if ctx.Err() != nil && r.Context().Err() == nil {
-			// The Panel's own wait ran out: the person's answer or the
-			// app's start is still pending, and the next Open finds it.
-			panelJSON(w, appActionReply{Outcome: fwire.ApplicationActivationOutcomeNotReady.String(), Message: title + " is still opening. If OpenAbstractions asked you to allow it, answer, then select Open again."})
-			return
-		}
 		panelError(w, err)
 		return
 	}
@@ -706,7 +756,7 @@ func appDeclaresSetup(ctx context.Context, name string) bool {
 // appStartFailure is the sentence and next step for an Open whose program
 // the runtime could not start (identity_refused). The runtime's reason is
 // one code; the Panel names what it can see itself: whether the program is
-// still on this computer. The next step is the app's page when the app
+// still on this PC. The next step is the app's page when the app
 // declares a setup section (ruling 2026-11-28 1.4).
 func appStartFailure(title, name, program string, setup bool) (string, string) {
 	missing := false
@@ -719,17 +769,13 @@ func appStartFailure(title, name, program string, setup bool) (string, string) {
 		next = "/app/" + url.PathEscape(name)
 	}
 	if missing {
-		return title + "'s program is no longer on this computer. Reinstall " + title + ", then select Open again.", next
+		return title + "'s program is no longer on this PC. Reinstall " + title + ", then select Open again.", next
 	}
 	return title + "'s program did not start. Reinstall " + title + ", then select Open again.", next
 }
 
-// appOpenBudget is how long the app page's Open waits. The Panel holds
-// application.activate, so its Open is decided by that rule alone
-// (done/APP-LAUNCH-JOB.md ruling 2) and waits for an Allow only for a verb
-// only the person may answer: the wait policy's 40 s for that Allow
-// (backlog/RIGHTS-FLOW.md "Wait policy"), then the app's start, which its
-// manifest bounds at 30 s, and a short margin. Tests shorten it.
+// appOpenBudget bounds the directory read before an Open. The Open itself
+// runs on the click's context until the runtime answers.
 var appOpenBudget = 40*time.Second + 30*time.Second + 5*time.Second
 
 // appOpenSentence is the app page's one sentence for an Open's outcome.
@@ -778,7 +824,7 @@ func (p *servicePanel) appRemove(w http.ResponseWriter, r *http.Request, name st
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	ctx, cancel := panelCall(r)
 	defer cancel()
 	apps, entry, _, err := p.appPageApplications(ctx, name)
 	if err != nil {
@@ -868,6 +914,7 @@ function appAbout(r){const parts=[r.integration_version?'Version '+r.integration
 // A page without the permissions list (data-permissions="none") names
 // none below.
 function appStateWords(r){const t=appSubject.title,box=el('app-state'),listed=!(box&&box.dataset&&box.dataset.permissions==='none');
+ if(r.act==='turn_on'&&/ was changed · Waiting for your answer$/.test(r.line))return {mode:'off',line:t+' was changed',caption:'The new version waits for your answer. Turn it on to allow it and keep its permissions.'};
  if(r.act==='turn_on'&&/^Not turned on/.test(r.line))return {mode:'not_on',line:t+' is not turned on yet',caption:listed?'Turn it on to give it the permissions below.':'Turn it on to give it its permissions.'};
  if(r.act==='turn_on'&&!r.running)return {mode:'off',line:t+' is turned off here',caption:listed?'Turn it on to give it the permissions below.':'Turn it on to give it its permissions.'};
  if(r.act==='turn_on')return {mode:'off',line:t+' is turned off here',caption:listed?'It still runs, without the permissions below. Turn it on to give them back.':'It still runs, without its permissions. Turn it on to give them back.'};
@@ -882,6 +929,10 @@ function appStateWords(r){const t=appSubject.title,box=el('app-state'),listed=!(
 let appStateBusy=false,appStateAsked=false;
 // While the row says Connecting, one request waits for its end in the same way.
 let appStateConnecting=false;
+// A failed read, or one without this app's row, asks once more for the
+// moment the runtime's states hold the app; the page keeps the row it last
+// drew meanwhile.
+let appStateWaiting=false,appStateLast=null;
 // appTurnOn connects the app and says why when it did not. An app that
 // comes back at its next start has no row until then; its message stays. The
 // page's Connect button carries the registration the page showed.
@@ -891,16 +942,19 @@ function appStateSwitch(on,act){const s=el('app-switch'),w=el('app-switch-wrap')
  s.onchange=async()=>{const turnOn=!!s.checked;appStateBusy=true;s.disabled=true;oaSetStatus('app-state-status','loading',turnOn?'Turning on '+appSubject.title+'…':'Turning off '+appSubject.title+'…');
   try{if(turnOn)await appTurnOn();else{const x=await appAction('remove');if(!appDone(x)){appStateBusy=false;s.checked=true;s.disabled=false;oaSetStatus('app-state-status','error',x.message);return}if(!appStateAsked)oaSetStatus('app-state-status','idle','')}}
   catch(e){oaShowError('app-state-status',e)}appStateBusy=false;appStateRead()}}
-async function appStateRead(after){const answered=after==='answered',settled=after==='settled';let v;try{v=await call('/apps/rows'+(after?'?'+after+'='+encodeURIComponent(appSubject.name):''))}catch(e){if(settled)appStateConnecting=false;if(answered){appStateAsked=false;oaSetStatus('app-state-status','idle','')}return}
- if(settled)appStateConnecting=false;
- const r=v.served&&(v.yours||[]).find(x=>x.application===appSubject.name);if(!r)return;
+async function appStateRead(after){const answered=after==='answered',settled=after==='settled',shows=after==='shows';if(shows)appStateWaiting=true;let v;try{v=await call('/apps/rows'+(after?'?'+after+'='+encodeURIComponent(appSubject.name):''))}catch(e){if(settled)appStateConnecting=false;if(answered){appStateAsked=false;oaSetStatus('app-state-status','idle','')}
+  if(shows){appStateWaiting=false;if(!appStateLast)oaShowError('app-state-status',e);return}
+  if(!appStateWaiting)appStateRead('shows');return}
+ if(settled)appStateConnecting=false;if(shows)appStateWaiting=false;
+ const r=v.served&&(v.yours||[]).find(x=>x.application===appSubject.name);if(!r){if(v.served&&!appStateWaiting&&!shows)appStateRead('shows');return}
+ appStateLast=r;
  if(r.asking){oaSetStatus('app-state-status','idle',r.asking);if(answered||!appStateAsked){appStateAsked=true;appStateRead('answered')}}
  else if(appStateAsked){appStateAsked=false;oaSetStatus('app-state-status','idle','')}
  if(/^Connecting/.test(r.line)&&!settled&&!appStateConnecting){appStateConnecting=true;appStateRead('settled')}
  appAbout(r);for(const id of ['app-remove-section','app-connect-section']){const g=el(id);if(g)g.hidden=true}
  const w=appStateWords(r),notice=el('app-state').dataset&&el('app-state').dataset.notice;
  if(typeof appStateReload==='function'&&w.mode==='on'&&!r.asking){appStateReload();return}
- appStateSwitch(w.mode==='on',r.act);if(w.mode==='missing')el('app-switch-wrap').hidden=true;
+ appStateSwitch(w.mode==='on'||w.mode==='missing',r.act);
  const line=w.line||notice||'';el('app-state').hidden=!line;el('app-state-line').textContent=line;
  const cap=el('app-state-caption');cap.textContent=w.caption||'';cap.hidden=!w.caption;
  const b=el('app-state-button');b.hidden=!w.button;b.textContent=w.button||'';

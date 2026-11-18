@@ -4,7 +4,6 @@ import (
 	"context"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -68,10 +67,7 @@ func TestInstalledIntegrationConnectsItsDeclaredHostWithNoQuestion(t *testing.T)
 	run, policy := receiverPathRun(t)
 	ctx, d, f := run.ctx, run.d, run.f
 	declareInstalledHost(t, f.lemonade.Program, "drafts")
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	panel := rwire.Subject{Account: f.panel.Account, Program: identity.NormalizeSubjectProgram(exe)}
 	if err := policy.Set(panel, ActionApplicationManage, "account", true); err != nil {
 		t.Fatal(err)

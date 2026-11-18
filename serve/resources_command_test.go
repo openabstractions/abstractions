@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -113,7 +114,7 @@ func TestResourcesHelp(t *testing.T) {
 func TestResourcesRefusesANegativeTimeout(t *testing.T) {
 	var out, diagnostics bytes.Buffer
 	err := resourcesCommand([]string{"--timeout", "-1s"}, &out, &diagnostics)
-	if exitStatus(err) != exitUsage {
+	if exitStatus(err) != oasetup.ExitUsage {
 		t.Fatalf("a negative timeout gave %v", err)
 	}
 }
@@ -191,7 +192,7 @@ func TestResourcesEndpointNamesTheServiceItServes(t *testing.T) {
 
 	var out, diagnostics bytes.Buffer
 	err := resourcesCommand(withRuntimeProgram(t, []string{"--endpoint", pipe, "--timeout", "5s"}), &out, &diagnostics)
-	exit := assertExit(t, err, exitNotResolved, "resources --endpoint <a service pipe>")
+	exit := assertExit(t, err, oasetup.ExitNotResolved, "resources --endpoint <a service pipe>")
 	if runtime.GOOS == "darwin" {
 		select {
 		case proofErr := <-proof:

@@ -4,7 +4,7 @@ package win
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -275,9 +275,9 @@ func (g *realInputGuard) ignored(source string) {
 	g.mu.Unlock()
 	switch {
 	case n < realInputLogLimit:
-		log.Printf("native question: ignored an answer to a %s prompt; it came from %s", g.kind, source)
+		slog.Warn("ignored an answer to a {kind} prompt; it came from {source}", "component", "native question", "kind", g.kind, "source", source)
 	case n == realInputLogLimit:
-		log.Printf("native question: ignored an answer to a %s prompt; it came from %s; further ignored answers to this prompt are not logged", g.kind, source)
+		slog.Warn("ignored an answer to a {kind} prompt; it came from {source}; further ignored answers to this prompt are not logged", "component", "native question", "kind", g.kind, "source", source)
 	}
 }
 
@@ -290,7 +290,7 @@ func realInputAnswer(prompt QuestionPrompt, t realInputTarget) bool {
 	}
 	g := activeRealInput.Load()
 	if g == nil {
-		log.Printf("native question: ignored an answer to a %s prompt; the real-input check is not running", prompt.Kind)
+		slog.Warn("ignored an answer to a {kind} prompt; the real-input check is not running", "component", "native question", "kind", prompt.Kind)
 		return false
 	}
 	ok, source := g.decide(t, inputMessageTime(), inputSentFromAnotherThread())

@@ -317,6 +317,7 @@ struct Offer
   std::vector<std::string> unknown
   std::string title
   std::int64_t output
+  std::optional<ReasoningSupport> reasoning
 struct OfferSnapshot
   Observation observation
   std::vector<Offer> offers
@@ -466,6 +467,11 @@ struct DescribedService
   std::string why
 std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
 std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct ListRestart : std::runtime_error
+  std::string service, method
+template<class Page>struct ListRefusal : std::runtime_error
+  std::string service, method, outcome
+  Page page
 struct Router
   virtual ModalityPage modalities(const std::string& cursor, const std::int64_t& limit)
   virtual ModelsSnapshot models(const bool& fresh)
@@ -484,6 +490,9 @@ template<class Transport>struct RouterClient : Router
   OfferObservation observe_offer(const OfferRequest& request, const std::string& cursor, const std::int64_t& wait_ms) override
   HostsObservation observe_hosts(const std::string& after, const std::int64_t& wait_ms) override
   auto observe_hosts_pages(const std::string& after, const std::int64_t& wait_ms)
+  auto modalities_pages(const std::int64_t& limit)
+  auto modalities_items(const std::int64_t& limit)
+  std::vector<std::string> modalities_all(const std::int64_t& limit)
 struct RouterService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability

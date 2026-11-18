@@ -13,7 +13,7 @@ import (
 
 func catalogueFixture(t *testing.T) (modelwire.FitEntry, storageservice.ComposedInventory, []hostedModel) {
 	t.Helper()
-	entries := codeCatalogue(context.Background())
+	entries := codeCatalogue(context.Background(), nil)
 	if len(entries) == 0 {
 		t.Fatal("no curated code model")
 	}
@@ -114,7 +114,7 @@ func TestCatalogueCopyPreferenceKeepsAliasesAndDifferentOrUnverifiedBytes(t *tes
 	composed.Manifests = append(composed.Manifests, other)
 	current := []hostedModel{{Name: "legacy-alias", Store: "oa-copy", Object: "opaque-object"}, {Name: entry.Family, Store: "hf-copy", Object: "hf-object"}}
 	projected := catalogueInventory(composed, current, []modelwire.FitEntry{entry})
-	complete, found := discoveredModels(projected)
+	complete, found := discoveredModels(projected, nil)
 	got := reconcileHosted(current, complete, found, nil, listedObjects(projected))
 	if len(got) != 2 {
 		t.Fatalf("existing aliases lost: %+v", got)
@@ -133,7 +133,7 @@ func TestCatalogueCopyPreferenceKeepsAliasesAndDifferentOrUnverifiedBytes(t *tes
 			composed.Manifests[1].Manifest.Entries[0].Digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		}
 		projected = catalogueInventory(composed, current, []modelwire.FitEntry{entry})
-		complete, found = discoveredModels(projected)
+		complete, found = discoveredModels(projected, nil)
 		got = reconcileHosted(current, complete, found, nil, listedObjects(projected))
 		if !reflect.DeepEqual(got, current) {
 			t.Fatalf("%s other bytes were collapsed: %+v", evidence, got)

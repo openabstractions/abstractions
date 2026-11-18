@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,8 +32,8 @@ func withInstalledStoresPinned(run func() int) int {
 	installedStoresRoot = func() (string, error) { return dir, nil }
 	// Tests never read the machine's installed integrations; a test that
 	// needs them points these roots at its own folder.
-	integrationMachineRoot = func() string { return "" }
-	integrationAccountRoot = func() string { return "" }
+	oasetup.IntegrationMachineRoot = func() string { return "" }
+	oasetup.IntegrationAccountRoot = func() string { return "" }
 	return run()
 }
 

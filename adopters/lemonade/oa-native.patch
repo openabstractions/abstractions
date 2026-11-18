@@ -1400,7 +1400,7 @@ diff --git a/src/cpp/server/openabstractions.cpp b/src/cpp/server/openabstractio
 new file mode 100644
 --- /dev/null
 +++ b/src/cpp/server/openabstractions.cpp
-@@ -0,0 +1,475 @@
+@@ -0,0 +1,511 @@
 +#include "lemon/openabstractions.h"
 +
 +#include "lemon/utils/path_utils.h"
@@ -1415,7 +1415,7 @@ new file mode 100644
 +#include <sddl.h>
 +#endif
 +#include <abstraction/download/request/rec.h>
-+#include <abstraction/facade/jobs.hpp>
++#include <abstraction/job/recipes/job_recipes.h>
 +#include <abstraction/facade/client.hpp>
 +#include <abstraction/logging/async_handler.hpp>
 +
@@ -1662,6 +1662,10 @@ new file mode 100644
 +                              const std::string& expected_hash,
 +                              const std::string& expected_hash_algorithm,
 +                              const std::function<bool(size_t, size_t)>& progress) {
++    using Transport = abstraction::ipc::FrameTransport;
++    using Acceptance = oa::job_api::RecoverableAcceptanceClient<Transport>;
++    using Operations = oa::job_api::OperationControlClient<Transport>;
++    namespace jr = abstraction::job::recipes;
 +    DownloadOutcome outcome;
 +    const fs::path output = utils::path_from_utf8(output_path);
 +    const fs::path partial = utils::path_from_utf8(output_path + ".partial");
@@ -1680,16 +1684,32 @@ new file mode 100644
 +        }
 +        if (utils::g_download_cancelled.load()) { outcome.cancelled = true; return outcome; }
 +        auto resolver = make_resolver();
-+        auto selected = oa::resolve_job_operations(resolver, kGuarantees, oa::Scope::Local);
-+        std::optional<oa::JobsClient> jobs;
++        const auto selected = oa::resolve_job_operations(resolver, kGuarantees, oa::Scope::Local);
++        const std::string endpoint = selected.reference().endpoint;
++        // The generated job clients fill no limit of their own: each call gets
++        // the IPC call budget on top of the wait it declares.
++        auto bind = [&](const std::string& at) {
++            return Transport(at, abstraction::ipc::kDefaultCallBudgetMs, abstraction::ipc::kClientMaxFrame)
++                .with_server_expectation(resolver.server());
++        };
++        std::optional<Transport> jobs;
++        std::string owner;
 +        oa::job_api::RequestIdentity identity;
 +
 +        if (saved) {
-+            if (saved->endpoint != selected.endpoint()) throw std::runtime_error("saved download binding differs from the installed runtime; preserved for recovery");
-+            jobs.emplace(oa::JobsClient(saved->endpoint, 5000, kGuarantees, saved->owner)
-+                             .with_server_expectation(resolver.server()));
++            if (saved->endpoint != endpoint) throw std::runtime_error("saved download binding differs from the installed runtime; preserved for recovery");
++            jobs.emplace(bind(saved->endpoint));
++            // A job service that now answers for another owner holds none of
++            // this job: reconciling there would seal it as not accepted, and the
++            // next attempt would download the file a second time.
++            const auto history = Acceptance(*jobs).get_history_window();
++            if (history.logical_owner != saved->owner) {
++                throw std::runtime_error("earlier download job was accepted by " + saved->owner + " and the job service now answers as " +
++                                         history.logical_owner + "; its identity is kept in " + utils::path_to_utf8(sidecar));
++            }
++            owner = saved->owner;
 +            identity = {saved->key, saved->epoch, 0};
-+            const auto recovered = jobs->reconcile(identity);
++            const auto recovered = Acceptance(*jobs).reconcile(identity);
 +            if (recovered.outcome != "accepted") {
 +                if (recovered.outcome != "definitely_not_accepted") {
 +                    throw std::runtime_error("earlier download job is " + std::string(wire_name(recovered.outcome)) +
@@ -1700,8 +1720,9 @@ new file mode 100644
 +        }
 +
 +        if (!jobs) {
-+            jobs.emplace(selected);
-+            const auto history = jobs->get_history_window();
++            jobs.emplace(bind(endpoint));
++            const auto history = Acceptance(*jobs).get_history_window();
++            owner = history.logical_owner;
 +            identity = {new_key(url), history.history_epoch, 0};
 +
 +            abstraction::download::request::Request request;
@@ -1715,9 +1736,9 @@ new file mode 100644
 +            submission.spec.assign(payload.begin(), payload.end());
 +            submission.required_guarantees = kGuarantees;
 +
-+            write_saved_job(sidecar, {jobs->endpoint(), history.logical_owner, identity.key, identity.history_epoch, url, digest});
-+            auto accepted = jobs->submit(submission);
-+            if (accepted.outcome != "accepted") accepted = jobs->reconcile(identity);
++            write_saved_job(sidecar, {endpoint, owner, identity.key, identity.history_epoch, url, digest});
++            auto accepted = Acceptance(*jobs).submit(submission);
++            if (accepted.outcome != "accepted") accepted = Acceptance(*jobs).reconcile(identity);
 +            if (accepted.outcome != "accepted") {
 +                if (accepted.outcome == "definitely_not_accepted") fs::remove(sidecar, ec);
 +                throw std::runtime_error("runtime did not accept the download: " + std::string(wire_name(accepted.outcome)) +
@@ -1730,23 +1751,21 @@ new file mode 100644
 +            if (utils::g_download_cancelled.load()) { outcome.cancelled = true; return false; }
 +            if (progress && !progress(static_cast<size_t>(done), static_cast<size_t>(total))) {
 +                outcome.cancelled = true;
-+                jobs->cancel_work(identity);
++                Acceptance(*jobs).cancel_work(identity);
 +                return false;
 +            }
 +            return true;
 +        };
 +        // FollowWork answers at each change of state or progress, and after
 +        // kFollowWaitMs without one; the next read carries the cursor it returned.
-+        const auto follower = jobs->with_cancellation(download_waits().token());
++        auto follower = jobs->with_cancellation(download_waits().token());
 +        std::string after;
 +        std::uint64_t done = 0;
 +        for (;;) {
 +            if (utils::g_download_cancelled.load()) { outcome.cancelled = true; return outcome; }
 +            oa::job_api::WorkObservation observed;
 +            try {
-+                const auto deadline = abstraction::ipc::Clock::now() +
-+                    std::chrono::milliseconds(abstraction::ipc::kDefaultCallBudgetMs + kFollowWaitMs);
-+                observed = follower.with_deadline(deadline).follow_work(identity, after, kFollowWaitMs);
++                observed = Operations(follower).follow_work(identity, after, kFollowWaitMs);
 +            } catch (const abstraction::ipc::FrameError& e) {
 +                if (e.status == abstraction::ipc::Status::Cancelled && utils::g_download_cancelled.load()) {
 +                    outcome.cancelled = true;
@@ -1766,6 +1785,7 @@ new file mode 100644
 +            }
 +            after = observed.next;
 +            const auto& snapshot = *observed.snapshot;
++            if (snapshot.receipt.logical_owner != owner) throw std::runtime_error("another job service answered for this download");
 +            total = static_cast<std::uint64_t>(snapshot.progress.total);
 +            done = static_cast<std::uint64_t>(snapshot.progress.done);
 +            if (!keep_going(done)) return outcome;
@@ -1781,13 +1801,27 @@ new file mode 100644
 +        {
 +            std::ofstream file(partial, std::ios::binary | std::ios::trunc);
 +            StoppableResultBuffer buffer(file.rdbuf(), [&](std::uint64_t) { return keep_going(total); });
-+            std::ostream destination(&buffer);
-+            const auto copied = jobs->copy_result(identity, destination);
++            // The generated CopyResult validates the result and its owner; a
++            // stop or cancel ends it at the next piece written here.
++            jr::CopyResultInput copy;
++            copy.identity = identity;
++            copy.owner = owner;
++            copy.parallel = 16;
++            copy.destination = [&](const std::uint8_t* data, std::size_t n) {
++                if (buffer.sputn(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(n)) != static_cast<std::streamsize>(n))
++                    throw std::runtime_error("the result was not written whole");
++            };
++            std::int64_t written = 0;
++            try {
++                written = jr::copy_result(*jobs, copy).written;
++            } catch (const std::exception&) {
++                if (outcome.cancelled || !buffer.keep_going()) return outcome;
++                throw;
++            }
 +            if (outcome.cancelled || !buffer.keep_going()) return outcome;
-+            if (copied.error) std::rethrow_exception(copied.error);
 +            file.close();
 +            if (!file) throw std::runtime_error("could not write " + utils::path_to_utf8(partial));
-+            outcome.bytes = static_cast<std::uint64_t>(copied.confirmed);
++            outcome.bytes = static_cast<std::uint64_t>(written);
 +        }
 +        const auto verified = utils::HttpClient::prepare_cached_download(utils::path_to_utf8(partial), verification);
 +        if (!verified || !verified->success) throw std::runtime_error(verified ? verified->error_message : "download result failed content verification");
@@ -1827,17 +1861,19 @@ new file mode 100644
 +        auto resolve = [token] {
 +            return oa::resolve_logging_sink(make_resolver().with_cancellation(token));
 +        };
++        // The bound sink client is move-only; writers share it.
++        using Bound = decltype(resolve());
 +        // First binding runs on the delivery thread, outside AixLog's lock.
 +        // AsyncHandler copies Writer into each bounded attempt. Retain one
 +        // lazy binding across those copies; its writer owner serializes calls.
-+        auto binding = std::make_shared<std::optional<abstraction::logging::Logger>>();
++        auto binding = std::make_shared<std::optional<Bound>>();
 +        auto writer = [resolve, binding](const abstraction::logging::Record& record) {
 +            if (!*binding) binding->emplace(resolve());
-+            (*binding)->write(record);
++            (**binding)->write(record);
 +        };
 +        auto rebind = [resolve]() -> abstraction::logging::AsyncHandler::Writer {
-+            auto logger = resolve();
-+            return [logger](const abstraction::logging::Record& record) { logger.write(record); };
++            auto sink = std::make_shared<Bound>(resolve());
++            return [sink](const abstraction::logging::Record& record) { (*sink)->write(record); };
 +        };
 +        handler_ = std::make_unique<abstraction::logging::AsyncHandler>(
 +            std::move(writer), std::move(rebind), std::move(options));
@@ -3473,7 +3509,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..19239615c209d41bdb5ae3fb1ec280e66cb30f5c
 --- /dev/null
 +++ b/tests/oa_runtime_fixture.py
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,119 @@
 +"""Emit actual adapter bodies with inert receivers; never link or call IPC."""
 +from pathlib import Path
 +import sys
@@ -3510,13 +3546,14 @@ index 0000000000000000000000000000000000000000..19239615c209d41bdb5ae3fb1ec280e6
 +struct HttpClient {static std::optional<Cache> prepare_cached_download(const std::string&p,const DownloadOptions&){if(fs::exists(p))return Cache{};return {};}};
 +}
 +struct DownloadOutcome {bool success=false,cancelled=false;std::string error_message;std::uint64_t bytes=0;};
-+namespace fake {int mode=0,observed=0,cancelled=0,copies=0,submitted=0;std::atomic<int> log_calls{0};std::vector<std::string> afters;std::function<void()> shutdown;}
++namespace fake {int mode=0,observed=0,cancelled=0,copies=0,submitted=0,reconciled=0;std::atomic<int> log_calls{0};std::vector<std::string> afters;std::function<void()> shutdown;}
 +namespace abstraction {
 +namespace download::request {struct Request {struct Source{std::string scheme,locator;};struct Artifact{std::string digest;}artifact;std::vector<Source>sources;};std::string encode(const Request&){return "request";}}
 +namespace ipc {
 +using CancellationToken=std::shared_ptr<std::atomic<bool>>;
 +class CancellationSource {CancellationToken v=std::make_shared<std::atomic<bool>>(false);public:CancellationToken token()const{return v;}void cancel()const{v->store(true);}};
-+using Clock=std::chrono::steady_clock;using Deadline=Clock::time_point;constexpr std::uint32_t kDefaultCallBudgetMs=5000;
++using Clock=std::chrono::steady_clock;using Deadline=Clock::time_point;constexpr std::uint32_t kDefaultCallBudgetMs=5000,kClientMaxFrame=1u<<20;
++struct FrameTransport {std::string endpoint;std::uint32_t timeout_ms=0;CancellationToken token;FrameTransport(std::string e,std::uint32_t t,std::uint32_t):endpoint(std::move(e)),timeout_ms(t){}FrameTransport with_server_expectation(int)const{return *this;}FrameTransport with_cancellation(CancellationToken t)const{auto c=*this;c.token=t;return c;}};
 +enum class Status{Timeout,Cancelled};
 +struct FrameError:std::runtime_error{Status status;FrameError(const char*text,Status s):std::runtime_error(text),status(s){}};
 +}
@@ -3530,30 +3567,37 @@ index 0000000000000000000000000000000000000000..19239615c209d41bdb5ae3fb1ec280e6
 +struct History{std::string history_epoch="epoch",logical_owner="owner";};
 +struct Progress{std::int64_t done=1,total=8;};
 +struct Failure{std::string message,cause;};
-+struct Snapshot{Progress progress;std::string state="complete";std::optional<Failure>failure;};
++struct Receipt{std::string logical_owner="owner";};
++struct Snapshot{Receipt receipt;Progress progress;std::string state="complete";std::optional<Failure>failure;};
 +struct WorkObservation{std::string outcome="changed",next="c";std::optional<Snapshot>snapshot=Snapshot{};};
-+}
-+class JobsClient {ipc::CancellationToken token;ipc::Deadline deadline{};public:JobsClient(std::string="endpoint",int=5000,std::vector<std::string> = {},std::string={}){}JobsClient with_server_expectation(int)const{return *this;}std::string endpoint()const{return "endpoint";}job_api::History get_history_window(){return {};}
-+job_api::Acceptance submit(const job_api::Submission&){++fake::submitted;return {};}
-+job_api::Acceptance reconcile(const job_api::RequestIdentity&){return {};}
-+void cancel_work(const job_api::RequestIdentity&){++fake::cancelled;}
-+JobsClient with_cancellation(ipc::CancellationToken t)const{auto c=*this;c.token=t;return c;}
-+JobsClient with_deadline(ipc::Deadline d)const{auto c=*this;c.deadline=d;return c;}
-+job_api::WorkObservation follow_work(const job_api::RequestIdentity&,const std::string&after,const std::int64_t&wait_ms){
++template<class T> struct RecoverableAcceptanceClient {T& transport;explicit RecoverableAcceptanceClient(T& t):transport(t){}
++History get_history_window(){return {};}
++Acceptance submit(const Submission&){++fake::submitted;return {};}
++Acceptance reconcile(const RequestIdentity&){++fake::reconciled;return {};}
++void cancel_work(const RequestIdentity&){++fake::cancelled;}};
++template<class T> struct OperationControlClient {T& transport;explicit OperationControlClient(T& t):transport(t){}
++WorkObservation follow_work(const RequestIdentity&,const std::string&after,const std::int64_t&wait_ms){
 + ++fake::observed;fake::afters.push_back(after);
-+ assert(wait_ms==30000&&token&&deadline>=ipc::Clock::now()+std::chrono::milliseconds(wait_ms));
-+ if(fake::mode==4){fake::shutdown();if(*token)throw ipc::FrameError("cancelled",ipc::Status::Cancelled);}
-+ auto r=job_api::WorkObservation{};
++ assert(wait_ms==30000&&transport.token&&transport.timeout_ms==ipc::kDefaultCallBudgetMs);
++ if(fake::mode==4){fake::shutdown();if(*transport.token)throw ipc::FrameError("cancelled",ipc::Status::Cancelled);}
++ auto r=WorkObservation{};
 + if(fake::mode==1){r.snapshot->state="running";utils::g_download_cancelled=true;}
 + if(fake::mode==3)switch(fake::observed){
 +  case 1:r.next="c1";r.snapshot->state="running";r.snapshot->progress.done=2;break;
 +  case 2:case 3:r.outcome=fake::observed==2?"unchanged":"gap";r.next=after;r.snapshot.reset();break;
 +  default:r.next="c2";r.snapshot->progress.done=8;}
-+ return r;}
-+struct Copy{std::exception_ptr error;std::uint64_t confirmed=0;};
-+Copy copy_result(const job_api::RequestIdentity&,std::ostream&out){Copy r;for(int i=0;i<2;++i){++fake::copies;auto n=out.rdbuf()->sputn("data",4);r.confirmed+=n;if(n!=4){r.error=std::make_exception_ptr(std::runtime_error("short fixture write"));break;}if(i==0&&fake::mode==2)utils::g_download_cancelled=true;}return r;}
-+};
-+JobsClient resolve_job_operations(const ResolutionClient&,const std::vector<std::string>&,Scope){return {};}
++ return r;}};
++}
++struct Reference{std::string endpoint="endpoint";};
++struct Bound{Reference value;const Reference& reference()const{return value;}};
++Bound resolve_job_operations(const ResolutionClient&,const std::vector<std::string>&,Scope){return {};}
++}
++namespace job::recipes {
++using Writer=std::function<void(const std::uint8_t*,std::size_t)>;
++struct CopyResultInput{Writer destination;facade::job_api::RequestIdentity identity;std::string owner;std::int64_t parallel=0;};
++struct CopyResultOutput{std::int64_t written=0;};
++template<class T> CopyResultOutput copy_result(T&,const CopyResultInput&in){CopyResultOutput r;assert(in.owner=="owner");
++ for(int i=0;i<2;++i){++fake::copies;in.destination(reinterpret_cast<const std::uint8_t*>("data"),4);r.written+=4;if(i==0&&fake::mode==2)utils::g_download_cancelled=true;}return r;}
 +}}
 +namespace oa=abstraction::facade;
 +struct RuntimeSelection {std::mutex mutex;oa::ResolutionClient resolver;};
@@ -3568,7 +3612,7 @@ index 0000000000000000000000000000000000000000..19239615c209d41bdb5ae3fb1ec280e6
 +}
 +'''
 +main = r'''
-+void reset(int mode){fake::mode=mode;fake::observed=fake::cancelled=fake::copies=fake::submitted=0;fake::afters.clear();utils::g_download_cancelled=false;}
++void reset(int mode){fake::mode=mode;fake::observed=fake::cancelled=fake::copies=fake::submitted=fake::reconciled=0;fake::afters.clear();utils::g_download_cancelled=false;}
 +int main(int argc,char**argv){assert(argc==2);fs::path dir=argv[1];fs::create_directories(dir);
 + fake::shutdown=[]{utils::g_download_cancelled=true;download_waits().cancel();};
 + reset(3);auto p=(dir/"follow").string();std::vector<size_t> seen;auto r=download_file("url",p,"hash","sha256",[&](size_t done,size_t){seen.push_back(done);return true;});
@@ -3578,8 +3622,10 @@ index 0000000000000000000000000000000000000000..19239615c209d41bdb5ae3fb1ec280e6
 + reset(0);p=(dir/"user").string();r=download_file("url",p,"hash","sha256",[](size_t,size_t){return false;});assert(r.cancelled&&fake::cancelled==1&&fs::exists(p+".oa-job"));
 + reset(0);p=(dir/"user-copy").string();int progress=0;r=download_file("url",p,"hash","sha256",[&](size_t,size_t){return ++progress<3;});assert(r.cancelled&&fake::cancelled==1&&fake::copies==2&&fs::exists(p+".oa-job")&&!fs::exists(p));
 + reset(0);p=(dir/"cached").string();std::ofstream(p)<<"valid";std::ofstream(p+".oa-job")<<"malformed";r=download_file("url",p,"hash","sha256",{});assert(!r.success&&fake::submitted==0&&fake::observed==0&&fs::file_size(p+".oa-job")==9);
++ reset(0);p=(dir/"owner").string();{std::ofstream saved(p+".oa-job");saved<<"endpoint\nold-owner\nkey\nepoch\nurl\nsha256:hash\n";}
++ r=download_file("url",p,"hash","sha256",{});assert(!r.success&&fake::submitted==0&&fake::reconciled==0&&fake::observed==0&&fs::exists(p+".oa-job"));
 + reset(4);p=(dir/"shutdown").string();r=download_file("url",p,"hash","sha256",{});assert(r.cancelled&&!r.success&&fake::observed==1&&fake::cancelled==0&&fs::exists(p+".oa-job"));
-+ fs::remove_all(dir);std::cout<<"PASS one follow per change with its cursor, shutdown ends a pending follow, mid-copy shutdown/user cancel, cached malformed identity, download-only fixture\n";
++ fs::remove_all(dir);std::cout<<"PASS one follow per change with its cursor, shutdown ends a pending follow, mid-copy shutdown/user cancel, cached malformed identity, a saved job of another owner kept and not reconciled, download-only fixture\n";
 +}
 +'''
 +Path(sys.argv[1]).write_text(prelude+helpers+download+main,encoding='utf-8')

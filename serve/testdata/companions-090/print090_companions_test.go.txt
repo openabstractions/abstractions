@@ -1,0 +1,31 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// TestPrint090Companions writes the self marks this release's code leaves
+// with a companion-holding Keep (kept.json) and with a committed update
+// short of Ready (unfinished.json) into OA_PRINT_090_OUT.
+func TestPrint090Companions(t *testing.T) {
+	out := os.Getenv("OA_PRINT_090_OUT")
+	run, request := agentMaintenanceFixture(t)
+	save := func(name string) {
+		raw, err := os.ReadFile(filepath.Join(run.d.dir, selfRegisteredFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("kept.json")
+	prepared := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
+	publishAgentUpdateFixture(t, request)
+	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, prepared.Intent); got.Reason != "updated" {
+		t.Fatal(got)
+	}
+	save("unfinished.json")
+}

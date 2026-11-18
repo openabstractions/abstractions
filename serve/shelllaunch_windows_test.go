@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ import (
 func TestShellElevationRequiresCompleteUnelevatedProof(t *testing.T) {
 	for _, mode := range []string{"unelevated", "elevated", "query-error", "short-result"} {
 		t.Run(mode, func(t *testing.T) {
-			err := requireUnelevatedShell(42, func(token windows.Token, class uint32, value *byte, length uint32, size *uint32) error {
+			err := oasetup.RequireUnelevatedShell(42, func(token windows.Token, class uint32, value *byte, length uint32, size *uint32) error {
 				if token != 42 || class != windows.TokenElevation || length != 4 {
 					t.Fatal("wrong elevation query")
 				}
@@ -38,7 +39,7 @@ func TestShellElevationRequiresCompleteUnelevatedProof(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			} else if !errors.Is(err, errNoShell) {
+			} else if !errors.Is(err, oasetup.ErrNoShell) {
 				t.Fatalf("unproven shell admitted: %v", err)
 			}
 		})
@@ -54,7 +55,7 @@ func TestShellLaunchEscapesAPackagedProfileView(t *testing.T) {
 		t.Skipf("profile view %s %v: not inside a packaged app", view, err)
 	}
 	marker := filepath.Join(t.TempDir(), "profile-view")
-	if err := launchThroughShell(os.Args[0], filepath.Dir(os.Args[0]), "-test.run=^TestShellHelperProcess$", "--", marker); err != nil {
+	if err := oasetup.LaunchThroughShell(os.Args[0], filepath.Dir(os.Args[0]), "-test.run=^TestShellHelperProcess$", "--", marker); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(20 * time.Second)

@@ -159,10 +159,7 @@ func TestMessagesNativeInboxWatchChecksEachProgramOnce(t *testing.T) {
 // the watch's one-second pass, and leaves another application's inboxes open.
 func TestMessagesNativeInboxWatchRevokesOnlyThatApplication(t *testing.T) {
 	run, revision := messages1608Fixture(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

@@ -25,7 +25,6 @@ import (
 	websocket "github.com/openabstractions/abstraction-inference/adapters/go/testsocket"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -302,11 +301,11 @@ func runOneDirectSession(t *testing.T, ctx context.Context, session int) (input,
 // OpenAI Realtime backend in abstraction-inference's
 // adapters/go/realtime/backend.go) against its own fixture, and returns the
 // same two per-chunk latency samples as runOneDirectSession.
-func runOneOALiveSession(t *testing.T, ctx context.Context, live *inferenceclient.Live, fx *liveEchoFixture, session int) (input, output liveDurations) {
+func runOneOALiveSession(t *testing.T, ctx context.Context, live *iwire.LiveClient, fx *liveEchoFixture, session int) (input, output liveDurations) {
 	t.Helper()
 	req := iwire.LiveRequest{Model: fx.modelID, Voice: "marin", Format: iwire.LiveFormatPcm1624000,
 		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Credential: "live-cred"}
-	a, err := live.Start(ctx, req)
+	a, err := live.WithContext(ctx).Start(req)
 	if err != nil || a.Outcome != iwire.StartOutcomeAccepted {
 		t.Fatalf("OA session %d: start: %+v %v", session, a, err)
 	}
@@ -322,7 +321,7 @@ func runOneOALiveSession(t *testing.T, ctx context.Context, live *inferenceclien
 				done <- ctx.Err()
 				return
 			}
-			page, err := live.Observe(ctx, a.Operation, cursor, inferenceclient.PageDeltas, inferenceclient.PageBytes, 20)
+			page, err := live.WithContext(ctx).Observe(a.Operation, cursor, 256, 65536, 20)
 			if err != nil || page.Outcome != iwire.PageOutcomePage {
 				done <- fmt.Errorf("OA session %d: observe: %+v %v", session, page, err)
 				return
@@ -343,7 +342,7 @@ func runOneOALiveSession(t *testing.T, ctx context.Context, live *inferenceclien
 	for i := 0; i < liveChunkCount; i++ {
 		chunk := liveChunk(session, i)
 		start := time.Now()
-		res, err := live.Append(ctx, a.Operation, int64(i), chunk)
+		res, err := live.WithContext(ctx).Append(a.Operation, int64(i), chunk)
 		if err != nil || res.Outcome != iwire.LiveInputOutcomeAccepted {
 			t.Fatalf("OA session %d: append %d: %+v %v", session, i, res, err)
 		}
@@ -361,14 +360,14 @@ func runOneOALiveSession(t *testing.T, ctx context.Context, live *inferenceclien
 	case <-time.After(30 * time.Second):
 		t.Fatalf("OA session %d: timed out draining echoes", session)
 	}
-	if res, err := live.Commit(ctx, a.Operation); err != nil || (res.Outcome != iwire.LiveInputOutcomeAccepted && res.Outcome != iwire.LiveInputOutcomeDuplicate) {
+	if res, err := live.WithContext(ctx).Commit(a.Operation); err != nil || (res.Outcome != iwire.LiveInputOutcomeAccepted && res.Outcome != iwire.LiveInputOutcomeDuplicate) {
 		t.Fatalf("OA session %d: commit: %+v %v", session, res, err)
 	}
 	// Drain to the terminal delta so the operation ends cleanly.
 	cursor := int64(0)
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		page, err := live.Observe(ctx, a.Operation, cursor, inferenceclient.PageDeltas, inferenceclient.PageBytes, 500)
+		page, err := live.WithContext(ctx).Observe(a.Operation, cursor, 256, 65536, 500)
 		if err != nil || page.Outcome != iwire.PageOutcomePage {
 			t.Errorf("OA session %d: drain observe: %+v %v", session, page, err)
 			break
@@ -600,7 +599,7 @@ func runLivePass(t *testing.T, ctx context.Context, bin, self, uid string, sessi
 		gateway = freeLoopbackPort(t)
 		args = append(args, "--gateway", gateway)
 	}
-	serve := exec.CommandContext(ctx, bin, args...)
+	serve := exec.CommandContext(ctx, bin, isolatedProgramArgs(t, bin, args...)...)
 	stderr, err := serve.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -672,19 +671,19 @@ func runLivePass(t *testing.T, ctx context.Context, bin, self, uid string, sessi
 	if err != nil {
 		t.Fatal(err)
 	}
-	live := inferenceclient.NewLiveWithTransport(bound)
+	live := iwire.NewLiveClient(bound)
 
 	t.Logf("host list:\n%s", cli("inference", "host", "list"))
 
 	// One short warm-up round on session 0's host, discarded, so the first
 	// named-pipe connection's cost (MEASURED.txt's "first call") does not
 	// land inside the timed samples.
-	warm, err := live.Start(ctx, iwire.LiveRequest{Model: fixtures[0].modelID, Voice: "marin", Format: iwire.LiveFormatPcm1624000,
+	warm, err := live.WithContext(ctx).Start(iwire.LiveRequest{Model: fixtures[0].modelID, Voice: "marin", Format: iwire.LiveFormatPcm1624000,
 		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Credential: "live-cred"})
 	if err != nil || warm.Outcome != iwire.StartOutcomeAccepted {
 		t.Fatalf("warm-up start: %+v %v", warm, err)
 	}
-	if _, err := live.Cancel(ctx, warm.Operation); err != nil {
+	if _, err := live.WithContext(ctx).Cancel(warm.Operation); err != nil {
 		t.Fatal(err)
 	}
 
@@ -798,10 +797,8 @@ func TestLiveVoiceMeasurement(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build openabstractions: %v\n%s", err, out)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	signBuilt(t, bin)
+	self := testProgram(t)
 	self = filepath.Clean(self)
 	account, err := user.Current()
 	if err != nil {

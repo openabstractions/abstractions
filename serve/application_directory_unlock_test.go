@@ -164,8 +164,11 @@ func directoryRawUnlocks(sources map[string]string) ([]token.Position, error) {
 // directoryReleaseCallers release the directory mutex without draining
 // queued agent-update retirements: admission and the fenced unlock owner,
 // and read-only projections and checks that queue no retirement, some under
-// Book or provider custody. A directory edit releases through unlock.
+// Book or provider custody, and the Apps page redraw, which takes the
+// directory only to wake its readers. A directory edit releases through
+// unlock.
 var directoryReleaseCallers = map[string]bool{
+	"app_connections.go:applicationDirectory.oweConnectionsRedraw":                   true,
 	"applications.go:applicationDirectory.lock":                                      true,
 	"applications.go:applicationDirectory.unlockWithProviderFence":                   true,
 	"registry_v3_authority.go:applicationDirectory.programProviderSnapshotWithHolds": true,
@@ -173,10 +176,11 @@ var directoryReleaseCallers = map[string]bool{
 	"registry_v3_keep.go:applicationDirectory.checkProgramRemoval":                   true,
 	"registry_v3_legacy_edit.go:applicationDirectory.checkLegacyHostRemoval":         true,
 	"registry_v3_offers.go:applicationDirectory.readOfferRegistration":               true,
-	"application_offer_plan.go:applicationDirectory.readModelOfferPlan":              true,
+	"application_offer_plan.go:applicationDirectory.readModelOfferPlanOnce":          true,
 	"application_offer_reservation.go:applicationDirectory.reserveModelOffer":        true,
 	"provider_turn_on.go:runtimeProviders.turnOnOffListLocked":                       true,
 	"runtime_program_review.go:applicationDirectory.programReviewPredecessorCurrent": true,
+	"runtime_host_bindings.go:runtimeProviders.takenHostBindings":                    true,
 }
 
 func TestApplicationDirectoryUnlockHasOneSourceOwner(t *testing.T) {
@@ -184,7 +188,12 @@ func TestApplicationDirectoryUnlockHasOneSourceOwner(t *testing.T) {
 	if !ok {
 		t.Fatal("source unavailable")
 	}
+	// A build with -trimpath records a module path here; go test runs in the
+	// package folder, which then stands in for it.
 	root := filepath.Dir(source)
+	if !filepath.IsAbs(root) {
+		root = "."
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		t.Fatal(err)

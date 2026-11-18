@@ -25,10 +25,7 @@ func TestAProviderHandlerPanicReachesTheProviderLog(t *testing.T) {
 		t.Skip("Program proof unavailable on current shared transport")
 	}
 	program := copyTestBinary(t, "oa-fixture-provider")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	self = identity.CanonicalProgramPath(filepath.Clean(self))
 	pidDir := t.TempDir()
 	p, err := openFixtureProviders(t, t.TempDir(), false, func(err error) { t.Log(err) })

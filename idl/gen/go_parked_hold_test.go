@@ -14,7 +14,7 @@ struct ApplicationChange {
   2:required string instance
 }(document="true",unknown_fields="refuse")
 service Applications {
-  ApplicationChange Hold(1:string application(length="1..64",pattern="no_control"),2:string instance(length="1..128",pattern="no_control"),3:i64 wait_ms(range="0..30000"))(remote="local",idempotent="true")
+  ApplicationChange Hold(1:string application(length="1..64",pattern="no_control"),2:string instance(length="1..128",pattern="no_control"),3:i64 wait_ms(range="0..30000"))(remote="local",idempotent="true",parked="preflight deadline")
 }(wire_name="abstraction.facade/applications@3")
 `)
 	if err != nil {

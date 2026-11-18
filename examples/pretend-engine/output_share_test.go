@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
 	"path/filepath"
@@ -24,7 +26,7 @@ func TestOutputChoiceSharesKeepAndCancelOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	done := make(chan asks.ChoiceAnswer, 1)
+	done := make(chan asksapi.ChoiceAnswer, 1)
 	failed := make(chan error, 1)
 	go func() {
 		answer, err := waitOutputChoice(ctx, c, q, where, &out, nil)
@@ -57,7 +59,7 @@ func TestOutputChoiceSharesKeepAndCancelOnly(t *testing.T) {
 	if err != nil || !slices.Equal(details.AssistantOptions, []string{"keep", "cancel"}) {
 		t.Fatalf("shared options %+v %v", details, err)
 	}
-	if decision, err := op.AnswerChoiceContext(ctx, id, "keep"); err != nil || decision.Outcome != asks.ChoiceDecisionOutcomeAnswered {
+	if decision, err := op.AnswerChoiceContext(ctx, id, "keep"); err != nil || decision.Outcome != asksapi.ChoiceDecisionOutcomeAnswered {
 		t.Fatal(decision, err)
 	}
 	select {
@@ -79,10 +81,10 @@ type olderRuntime struct {
 	asked int
 }
 
-func (o *olderRuntime) ShareContext(context.Context, asks.ChoiceRequest, []string) (asks.ChoiceObservation, error) {
-	return asks.ChoiceObservation{}, &asks.ServiceError{Code: asks.ServiceErrorCodeUnknownMethod}
+func (o *olderRuntime) ShareContext(context.Context, asksapi.ChoiceRequest, []string) (asksapi.ChoiceObservation, error) {
+	return asksapi.ChoiceObservation{}, &asks.ServiceError{Code: asks.ServiceErrorCodeUnknownMethod}
 }
-func (o *olderRuntime) AskContext(ctx context.Context, q asks.ChoiceRequest) (asks.ChoiceObservation, error) {
+func (o *olderRuntime) AskContext(ctx context.Context, q asksapi.ChoiceRequest) (asksapi.ChoiceObservation, error) {
 	o.asked++
 	return o.choiceService.AskContext(ctx, q)
 }
@@ -99,7 +101,7 @@ func TestOutputChoiceAsksUnsharedOnAnOlderRuntime(t *testing.T) {
 	var unshared bool
 	var out bytes.Buffer
 	observation, err := admitOutputChoice(ctx, older, q, &unshared, &out)
-	if err != nil || observation.Outcome != asks.ChoiceOutcomePending || !unshared || older.asked != 1 || !strings.Contains(out.String(), "waits for you") {
+	if err != nil || observation.Outcome != asksapi.ChoiceOutcomePending || !unshared || older.asked != 1 || !strings.Contains(out.String(), "waits for you") {
 		t.Fatal(observation, err, unshared, older.asked, out.String())
 	}
 	if _, err := admitOutputChoice(ctx, older, q, &unshared, &out); err != nil || older.asked != 2 {

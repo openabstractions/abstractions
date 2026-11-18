@@ -341,6 +341,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type MachineControl interface
   StartOffer(request MachineRequestIdentity, invitationAddress string, preparation MachinePreparation) (MachineStart, error)
   Enter(request MachineRequestIdentity, code string, preparation MachinePreparation) (MachineStart, error)
@@ -362,6 +372,9 @@ func (MachineControlClient) Enter(request MachineRequestIdentity, code string, p
 func (MachineControlClient) Observe(operationID, after string, waitMs int64) (result MachineObservation, err error)
 func (MachineControlClient) Cancel(operationID string) (result MachineCancellation, err error)
 func (MachineControlClient) List(cursor string, limit int64) (result MachinePage, err error)
+func (MachineControlClient) ListPages(limit int64) func(func(MachinePage, error) bool)
+func (MachineControlClient) ListItems(limit int64) func(func(MachineRecord, error) bool)
+func (MachineControlClient) ListAll(limit int64) ([]MachineRecord, error)
 func (MachineControlClient) Remove(expectedRevision, peerKey string) (result MachineRemoval, err error)
 func (MachineControlDispatcher) DescribeService() (contract string, ready bool, why string)
 func (MachineControlDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)

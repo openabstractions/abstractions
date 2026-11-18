@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"testing"
 
@@ -28,7 +29,7 @@ func TestPublicCallAndActivateRefuseWakeEnd(t *testing.T) {
 	wakeEnd := []byte(`"verbs": [
     {"name": "wake_end", "class": "send", "input_schema": {"type":"object","properties":{"context":{"type":"string"},"pointer":{"type":"string"},"chat":{"type":"object"}},"required":["context","pointer"],"additionalProperties":false}},`)
 	app = bytes.Replace(app, []byte(`"verbs": [`), wakeEnd, 1)
-	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
+	if err := os.WriteFile(program, namedResourcesPE(true, []string{oasetup.ApplicationManifestResourceName, oasetup.ApplicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pin, _ := imagePin(t, program)

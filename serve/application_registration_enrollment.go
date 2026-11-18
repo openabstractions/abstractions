@@ -25,21 +25,26 @@ const registrationEnrollmentLimit = 256 << 10
 
 // registrationEnrollment is one enrolled agent registration.
 type registrationEnrollment struct {
-	RegistrationRevision string `json:"registration_revision"`
-	Program              string `json:"program"`
-	ProgramKey           string `json:"program_key"`
-	Account              string `json:"account"`
-	Binding              string `json:"binding"`
-	Question             string `json:"question"`
-	AnsweredMs           int64  `json:"answered_ms"`
-	UpdateProof          string `json:"update_proof,omitempty"`
-	Identity             string `json:"identity"`
-	KeptMs               int64  `json:"kept_ms"`
-	ImageHash            string `json:"image_hash,omitempty"`
-	Basis                string `json:"basis,omitempty"`
-	TurnedOnBy           string `json:"turned_on_by,omitempty"`
-	TurnedOnRevision     string `json:"turned_on_revision,omitempty"`
-	Install              string `json:"install,omitempty"`
+	RegistrationRevision string        `json:"registration_revision"`
+	Program              string        `json:"program"`
+	ProgramKey           string        `json:"program_key"`
+	Account              string        `json:"account"`
+	Binding              string        `json:"binding"`
+	Question             string        `json:"question"`
+	AnsweredMs           int64         `json:"answered_ms"`
+	UpdateProof          string        `json:"update_proof,omitempty"`
+	Identity             string        `json:"identity"`
+	KeptMs               int64         `json:"kept_ms"`
+	ImageHash            string        `json:"image_hash,omitempty"`
+	Basis                string        `json:"basis,omitempty"`
+	TurnedOnBy           string        `json:"turned_on_by,omitempty"`
+	TurnedOnRevision     string        `json:"turned_on_revision,omitempty"`
+	Install              string        `json:"install,omitempty"`
+	Signer               *helperSigner `json:"signer,omitempty"`
+	// Publisher and Trusted are the enrolled image's publisher, as its mark
+	// holds them; admission compares a signed image with them.
+	Publisher string `json:"publisher,omitempty"`
+	Trusted   bool   `json:"trusted,omitempty"`
 }
 
 // registrationEnrollmentsOf projects the enrolled agent marks.
@@ -52,7 +57,8 @@ func registrationEnrollmentsOf(marks map[string]selfMark) map[string]registratio
 		}
 		out[name] = registrationEnrollment{RegistrationRevision: m.RegistrationRevision, Program: m.Program, ProgramKey: m.ProgramKey,
 			Account: a.Account, Binding: a.Binding, Question: m.Question, AnsweredMs: a.AnsweredMs, UpdateProof: a.UpdateProof,
-			Identity: m.agentEnrollmentIdentity(), KeptMs: m.agentEnrollmentKeptMs(), ImageHash: a.ImageHash, Basis: a.Basis, TurnedOnBy: a.TurnedOnBy, TurnedOnRevision: a.TurnedOnRevision, Install: a.Install}
+			Identity: m.agentEnrollmentIdentity(), KeptMs: m.agentEnrollmentKeptMs(), ImageHash: a.ImageHash, Basis: a.Basis, TurnedOnBy: a.TurnedOnBy, TurnedOnRevision: a.TurnedOnRevision, Install: a.Install, Signer: a.Signer,
+			Publisher: m.Publisher, Trusted: m.Trusted}
 	}
 	return out
 }
@@ -64,11 +70,12 @@ func (e registrationEnrollment) mark() selfMark {
 		answeredBy = ""
 	}
 	agent := &applicationAgentMark{Account: e.Account, Binding: e.Binding, State: "enrolled", AnsweredBy: answeredBy, TurnedOnBy: e.TurnedOnBy,
-		AnsweredMs: e.AnsweredMs, UpdateProof: e.UpdateProof, EnrollmentIdentity: e.Identity, ImageHash: e.ImageHash, Basis: e.Basis, TurnedOnRevision: e.TurnedOnRevision, Install: e.Install}
+		AnsweredMs: e.AnsweredMs, UpdateProof: e.UpdateProof, EnrollmentIdentity: e.Identity, ImageHash: e.ImageHash, Basis: e.Basis, TurnedOnRevision: e.TurnedOnRevision, Install: e.Install, Signer: e.Signer}
 	if e.KeptMs > 0 && e.KeptMs != e.AnsweredMs {
 		agent.KeptRelease = &agentKeptRelease{AnsweredMs: e.KeptMs}
 	}
-	return selfMark{Kind: "agent", Agent: agent, RegistrationRevision: e.RegistrationRevision, Question: e.Question, Program: e.Program, ProgramKey: e.ProgramKey}
+	return selfMark{Kind: "agent", Agent: agent, RegistrationRevision: e.RegistrationRevision, Question: e.Question, Program: e.Program, ProgramKey: e.ProgramKey,
+		Publisher: e.Publisher, Trusted: e.Trusted}
 }
 
 // registrationEnrollmentChange writes the registration enrollments after a
@@ -176,7 +183,18 @@ func (d *applicationDirectory) admissionMarks(ctx context.Context, marks map[str
 		}
 	}
 	for name, e := range enrolled {
-		out[name] = e.mark()
+		kept, ok := marks[name]
+		out[name] = e.admissionMark(kept, ok)
 	}
 	return out, nil
+}
+
+// admissionMark is e's mark for admission. A record saved without the
+// publisher takes it from kept, the self mark of the same registration.
+func (e registrationEnrollment) admissionMark(kept selfMark, ok bool) selfMark {
+	m := e.mark()
+	if m.Publisher == "" && !m.Trusted && ok && kept.RegistrationRevision == e.RegistrationRevision {
+		m.Publisher, m.Trusted = kept.Publisher, kept.Trusted
+	}
+	return m
 }

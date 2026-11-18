@@ -1,6 +1,10 @@
+//go:build !panel
+
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,7 +38,7 @@ func TestBoxFolderPopupCapture(t *testing.T) {
 	slots["box"], slots["folder"] = display.Subject, folder
 	record := askclient.RecordMetadata{ID: "box-folder", Asker: "openabstractions.exe", Key: asks.BoxFolderChangeKey, About: folder,
 		Text: "openabstractions.exe asks to let " + display.Subject + " change files in " + folder, Asked: "2026-11-24T09:00:00Z", Options: []string{"allow", "refuse"}}
-	view := trayQuestionViewForContent(record, trayPublisher{Prompt: true}, nil, `C:\Program Files\OpenAbstractions\openabstractions.exe`, &askclient.CatalogueContent{Slots: slots})
+	view := trayQuestionViewForContent(record, trayPublisher{Prompt: true}, nil, `C:\Program Files\OpenAbstractions\openabstractions.exe`, &asksapi.CatalogueContent{Slots: slots})
 	t.Logf("instruction=%q content=%q details=%q choices=%+v", view.Instruction, view.Content, view.Details, view.Choices)
 	capturePopup(t, view, filepath.Join(dir, "box-folder.png"))
 	capturePopupExpanded(t, view, filepath.Join(dir, "box-folder-details.png"))

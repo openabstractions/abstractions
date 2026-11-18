@@ -103,14 +103,18 @@ func TestPairedHostRoutesApprovedChatAndEmbedding(t *testing.T) {
 		w.Write([]byte(`{"data":[{"index":0,"embedding":[1,2]}],"usage":{"prompt_tokens":1}}`))
 	}))
 	defer upstream.Close()
-	receiverRoutes := router.New(router.NewHosted("owned", upstream.URL, router.WireOpenAICompatible, ""))
+	// The paired PC's own server, built as a declared local server is.
+	owned := router.OpenAICompatible("owned", upstream.URL, "/v1", nil)
+	owned.Wire, owned.Profiles = router.WireOpenAICompatible, nil
+	receiverRoutes := router.New(owned)
 	if err := receiverRoutes.SurveyContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	provider, err := inference.New(inference.Config{Router: receiverRoutes, Decide: rights.decideInference, Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
-		t.Error("unexpected credential application")
-		return nil, "unavailable"
-	}})
+	provider, err := inference.New(inference.Config{Router: receiverRoutes, Decide: rights.decideInference,
+		LocalHTTP: func(context.Context, *router.Host) (*http.Client, error) { return upstream.Client(), nil }, Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
+			t.Error("unexpected credential application")
+			return nil, "unavailable"
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,8 +167,10 @@ func TestPairedHostRoutesApprovedChatAndEmbedding(t *testing.T) {
 			t.Fatalf("%s route: %+v %v", profile, d, err)
 		}
 	}
+	// The person allowed running models on machine-b.
 	forwarder, err := inference.New(inference.Config{Router: routes,
-		Decide: func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
+		PairedReach: func(context.Context, *router.Host, bool) inference.PairedConsent { return inference.PairedAllowed },
+		Decide:      func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 			return nil, "not_permitted"
 		},
@@ -181,7 +187,7 @@ func TestPairedHostRoutesApprovedChatAndEmbedding(t *testing.T) {
 	var embed func(iwire.EmbedRequest) (iwire.Embeddings, error)
 	if statusTransportProvesProgram(t) {
 		endpoint := listen.Endpoint(fmt.Sprintf("paired-exact-%d", endpointSeq.Add(1)))
-		mediator, err := inferenceservice.ListenMediated(endpoint, forwarder, inference.ExecutionRemote, binding)
+		mediator, err := inferenceservice.ListenMediated(endpoint, forwarder, inference.ExecutionHosted, binding)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +212,7 @@ func TestPairedHostRoutesApprovedChatAndEmbedding(t *testing.T) {
 			t.Fatal(err)
 		}
 		caller := inference.Subject{Account: account, Program: runtimeExpectation(t).Program}
-		call := inference.WithExecutionBinding(inference.WithExecutionPlacement(ctx, inference.ExecutionRemote), binding)
+		call := inference.WithExecutionBinding(inference.WithExecutionPlacement(ctx, inference.ExecutionHosted), binding)
 		embed = func(request iwire.EmbedRequest) (iwire.Embeddings, error) {
 			return forwarder.Embed(call, caller, request), nil
 		}

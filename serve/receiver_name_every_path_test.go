@@ -3,11 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -68,10 +69,7 @@ func TestElevatedCallerMeetsTheReceiverNameCheck(t *testing.T) {
 func TestOperatorRegistrationMeetsTheReceiverNameCheck(t *testing.T) {
 	run, policy := receiverPathRun(t)
 	ctx, d, f := run.ctx, run.d, run.f
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	panelImage, err := openPanelImage(ctx, fileid.Self, exe, fileid.RefuseLinks)
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +113,7 @@ func TestConnectWrittenNameKeepsItsSignedHolder(t *testing.T) {
 	run, policy := receiverPathRun(t)
 	ctx, f := run.ctx, run.f
 	code := identity.Code{Trusted: true, Subject: "CN=Vendor, O=Vendor, C=US", Organization: "Vendor", CommonName: "Vendor", Country: "US", Product: "Vendor App", OriginalName: "vendor-app.exe"}
-	pinned := policy.ConnectSubject(f.lemonade.Account, f.lemonade.Program, code, identity.ProofBound)
+	pinned, _ := policy.ConnectSubject(f.lemonade.Account, identity.FactsOfHeldFile(nil, f.lemonade.Program, code, identity.ProofBound))
 	if pinned.Program == f.lemonade.Program {
 		t.Fatalf("the fixture's signature proves no publisher for %q", f.lemonade.Program)
 	}
@@ -127,6 +125,32 @@ func TestConnectWrittenNameKeepsItsSignedHolder(t *testing.T) {
 	}
 	if refusal := f.a.rights.receiveGrant(ctx, f.comfy, nil, "vendor-app", identity.Code{}, identity.ProofUnsigned); refusal != "name" {
 		t.Fatalf("another program took the publisher's name: %q", refusal)
+	}
+}
+
+// A signed app's registration that waited for the runtime's save of the
+// person's Allow takes its name at the first try: the save wrote the permit
+// for the publisher its image proves.
+func TestSignedRegistrationThatJoinedTheSaveTakesItsName(t *testing.T) {
+	run, policy := receiverPathRun(t)
+	ctx, f := run.ctx, run.f
+	code := identity.Code{Trusted: true, Subject: "CN=Vendor, O=Vendor, C=US", Organization: "Vendor", CommonName: "Vendor", Country: "US", Product: "Vendor App", OriginalName: "vendor-app.exe"}
+	pinned, _ := policy.ConnectSubject(f.lemonade.Account, identity.FactsOfHeldFile(nil, f.lemonade.Program, code, identity.ProofBound))
+	if pinned.Program == f.lemonade.Program {
+		t.Fatalf("the fixture's signature proves no publisher for %q", f.lemonade.Program)
+	}
+	saved := f.a.rights.firstUse
+	t.Cleanup(func() { f.a.rights.firstUse = saved })
+	// The answered question opens no new one; the request waits for the
+	// save, which writes the publisher's permit.
+	f.a.rights.firstUse = func(context.Context, rwire.Subject, func() asks.Publisher, string, string) string {
+		if err := policy.Set(pinned, grants.ApplicationReceiveAction, "app:vendor-app", true); err != nil {
+			t.Error(err)
+		}
+		return ""
+	}
+	if refusal := f.a.rights.receiveGrant(ctx, f.lemonade, nil, "vendor-app", code, identity.ProofBound); refusal != "" {
+		t.Fatalf("the signed app's saved name was refused: %q", refusal)
 	}
 }
 
@@ -233,7 +257,7 @@ func TestOperatorRegistrationForAnotherProgramCompletesOnAllow(t *testing.T) {
 				t.Fatalf("the first registration was not held for the name: %+v", r)
 			}
 			held := d.pending.get(f.lemonade.Program, "drafts")
-			if held == nil || held.via != "operator" || !samePrograms(held.subject.Program, cli.Program) {
+			if held == nil || held.via != "operator" || !oasetup.SamePrograms(held.subject.Program, cli.Program) {
 				t.Fatalf("the registration was not held as the operator's: %+v", held)
 			}
 			q := receiveQuestions(run, f.lemonade.Program, "drafts")
@@ -270,7 +294,7 @@ func TestOperatorRegistrationForAnotherProgramCompletesOnAllow(t *testing.T) {
 			d.mu.Unlock()
 			switch option {
 			case "allow":
-				if !ok || !samePrograms(got.Program, f.lemonade.Program) || got.Title != "Drafts" {
+				if !ok || !oasetup.SamePrograms(got.Program, f.lemonade.Program) || got.Title != "Drafts" {
 					t.Fatalf("the allowed registration reads %+v %v", got, ok)
 				}
 			case "newer":

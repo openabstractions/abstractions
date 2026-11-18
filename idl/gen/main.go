@@ -148,6 +148,9 @@ func run(args []string, stdout io.Writer) error {
 	if handled, err := runSizes(args, stdout); handled {
 		return err
 	}
+	if handled, err := runRecipes(args, stdout); handled {
+		return err
+	}
 	if len(args) < 2 {
 		return fmt.Errorf("%s", usage)
 	}

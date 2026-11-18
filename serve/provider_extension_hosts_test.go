@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -14,10 +13,7 @@ func TestSelectedNativeProviderExtensionsStayBoundToTheirRegistration(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	p := &runtimeProviders{principal: principal, report: func(err error) { t.Error(err) }, supervisors: map[string]*providerSupervisor{}}
 	for _, spec := range []struct{ name, generation, key string }{
 		{"first", "first-generation", "step/first@1"},

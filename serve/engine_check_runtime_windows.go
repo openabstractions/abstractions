@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/supervision"
@@ -42,4 +44,10 @@ func startCheckRuntimeProcess(ctx context.Context, program string, args []string
 		return nil, nil, nil, err
 	}
 	return windowsCheckRuntime{child}, inW, outR, nil
+}
+
+// linkCrossesDrives reports a hard link Windows refused because its two
+// names lie on different volumes (ERROR_NOT_SAME_DEVICE).
+func linkCrossesDrives(err error) bool {
+	return errors.Is(err, syscall.Errno(17))
 }

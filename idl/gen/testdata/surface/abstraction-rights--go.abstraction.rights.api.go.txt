@@ -678,6 +678,16 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error)
 func ServeEndpointRemote(frame []byte, program, version string, admit func(contract, method, profile string) error, services ...ServedService) ([]byte, error)
 func RemoteMethodProfile(service interface{}, contract, method string) string
+type ListRestart struct
+  Service string
+  Method string
+func (ListRestart) Error() string
+type ListRefusal struct
+  Service string
+  Method string
+  Outcome string
+  Page interface{}
+func (ListRefusal) Error() string
 type Authorization interface
   DecideForAtLeastRevision(subject Subject, action, resource, atLeastRevision string) (RevisionDecision, error)
   ListActionDescriptions(cursor string, limit int64) (DescriptionPage, error)
@@ -694,6 +704,9 @@ func (AuthorizationClient) WithContext(ctx context.Context) *AuthorizationClient
 func (AuthorizationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (AuthorizationClient) DecideForAtLeastRevision(subject Subject, action, resource, atLeastRevision string) (result RevisionDecision, err error)
 func (AuthorizationClient) ListActionDescriptions(cursor string, limit int64) (result DescriptionPage, err error)
+func (AuthorizationClient) ListActionDescriptionsPages(limit int64) func(func(DescriptionPage, error) bool)
+func (AuthorizationClient) ListActionDescriptionsItems(limit int64) func(func(DescribedAction, error) bool)
+func (AuthorizationClient) ListActionDescriptionsAll(limit int64) ([]DescribedAction, error)
 func (AuthorizationClient) Decide(action, resource string) (result Decision, err error)
 func (AuthorizationClient) DecideFor(subject Subject, action, resource string) (result Decision, err error)
 func (AuthorizationDispatcher) DescribeService() (contract string, ready bool, why string)
@@ -781,7 +794,13 @@ type SelectorAuthorizationDispatcher struct
 func (SelectorAuthorizationClient) WithContext(ctx context.Context) *SelectorAuthorizationClient
 func (SelectorAuthorizationDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SelectorAuthorizationClient) ListPermissionDefinitions(cursor string, limit int64) (result PermissionDefinitionPage, err error)
+func (SelectorAuthorizationClient) ListPermissionDefinitionsPages(limit int64) func(func(PermissionDefinitionPage, error) bool)
+func (SelectorAuthorizationClient) ListPermissionDefinitionsItems(limit int64) func(func(SelectorPermissionDefinition, error) bool)
+func (SelectorAuthorizationClient) ListPermissionDefinitionsAll(limit int64) ([]SelectorPermissionDefinition, error)
 func (SelectorAuthorizationClient) ListPermissionBundles(cursor string, limit int64) (result PermissionBundlePage, err error)
+func (SelectorAuthorizationClient) ListPermissionBundlesPages(limit int64) func(func(PermissionBundlePage, error) bool)
+func (SelectorAuthorizationClient) ListPermissionBundlesItems(limit int64) func(func(PermissionBundleDefinition, error) bool)
+func (SelectorAuthorizationClient) ListPermissionBundlesAll(limit int64) ([]PermissionBundleDefinition, error)
 func (SelectorAuthorizationClient) CheckBatch(request CheckBatchRequest) (result BatchDecision, err error)
 func (SelectorAuthorizationClient) CheckBatchFor(subject Subject, request CheckBatchRequest) (result BatchDecision, err error)
 func (SelectorAuthorizationClient) CheckLegacyOperationFor(subject Subject, request LegacyOperationRequest) (result Decision, err error)
@@ -813,6 +832,9 @@ func (SelectorAuthorizationOperatorClient) WithContext(ctx context.Context) *Sel
 func (SelectorAuthorizationOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (SelectorAuthorizationOperatorClient) EditSelectorRules(edit SelectorRulesEdit) (result SelectorRulesResult, err error)
 func (SelectorAuthorizationOperatorClient) ListSelectorRules(cursor string, limit int64) (result SelectorRulePage, err error)
+func (SelectorAuthorizationOperatorClient) ListSelectorRulesPages(limit int64) func(func(SelectorRulePage, error) bool)
+func (SelectorAuthorizationOperatorClient) ListSelectorRulesItems(limit int64) func(func(SelectorRuleRecord, error) bool)
+func (SelectorAuthorizationOperatorClient) ListSelectorRulesAll(limit int64) ([]SelectorRuleRecord, error)
 func (SelectorAuthorizationOperatorClient) ReadSelectorRule(subject Subject, selection PermissionSelection) (result SelectorRuleRead, err error)
 func (SelectorAuthorizationOperatorClient) SetSelectorRule(expectedRevision string, rule SelectorRule, ttlMs int64, why string) (result SelectorEdit, err error)
 func (SelectorAuthorizationOperatorClient) RemoveSelectorRule(expectedRevision string, subject Subject, selection PermissionSelection) (result SelectorEdit, err error)

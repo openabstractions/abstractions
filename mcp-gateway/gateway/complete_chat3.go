@@ -55,7 +55,9 @@ func startChat3Completion(ctx context.Context, c chat3CompletionPort, request wi
 	if err := ctx.Err(); err != nil {
 		return ctx, wire.ChatAdmission{}, err
 	}
-	a, err := c.StartV4(ctx, request)
+	start, endStart := startBudget(ctx)
+	a, err := c.StartV4(start, request)
+	endStart()
 	if err != nil || a.Outcome != wire.ChatStartOutcomeAccepted {
 		r := a.Refusal
 		if failure != nil && err == nil && a.Outcome == wire.ChatStartOutcomeNotPermitted && r != nil && r.Source == rights.RefusalSourceRights &&
@@ -73,6 +75,21 @@ func startChat3Completion(ctx context.Context, c chat3CompletionPort, request wi
 	follow := h.Accept(ctx, c, a.Request)
 	accepted = true
 	return follow, a, nil
+}
+
+// startBudget is the context of one Start. A call without a deadline gives
+// the Start its follow time and callStartRoom, the room the tool's budget
+// keeps for the start: a host that is still starting is waited for within
+// it. A call with a deadline keeps it.
+func startBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	until, bounded := followUntil(ctx)
+	if !bounded {
+		until = time.Now().Add(defaultCallWait)
+	}
+	return context.WithDeadline(ctx, until.Add(callStartRoom))
 }
 
 // Completion uses the existing gateway caller-intent CAS owner. The record

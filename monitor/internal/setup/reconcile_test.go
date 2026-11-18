@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/openabstractions/abstraction-facade/go/client"
 )
 
 type cancellingTransfer struct {
@@ -50,8 +48,8 @@ func TestReconcilePriorCancelsAnOpenDownloadAndUnblocksTheNewPlan(t *testing.T) 
 		t.Fatal(err)
 	}
 	work := &WorkIdentity{Key: "old-request", HistoryEpoch: "old-epoch",
-		Binding:           client.JobsBinding{Endpoint: "old-accept", LogicalOwner: "owner"},
-		OperationsBinding: client.JobsBinding{Endpoint: "old-operations", LogicalOwner: "owner"}}
+		Binding:           JobBinding{Endpoint: "old-accept", LogicalOwner: "owner"},
+		OperationsBinding: JobBinding{Endpoint: "old-operations", LogicalOwner: "owner"}}
 	if _, err := journal.Update(ctx, oldPlan.ID, "lemonade-engine", state.Effects["lemonade-engine"], Effect{Phase: Requested, Work: work}); err != nil {
 		t.Fatal(err)
 	}

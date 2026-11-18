@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"encoding/json"
 	"io"
@@ -14,9 +16,9 @@ import (
 )
 
 type choiceAction struct {
-	Action string                  `json:"action"`
-	Shown  *askclient.ChoiceRecord `json:"shown"`
-	Option string                  `json:"option,omitempty"`
+	Action string                `json:"action"`
+	Shown  *asksapi.ChoiceRecord `json:"shown"`
+	Option string                `json:"option,omitempty"`
 }
 
 // Ordinary choices use their own closed API and full shown-record comparison.
@@ -25,18 +27,18 @@ type choiceAction struct {
 // sharedChoicePage is one page of app choices with the IDs of the pending
 // ones their apps shared with an assistant (asks ASK-A12).
 type sharedChoicePage struct {
-	askclient.ChoicePage
+	asksapi.ChoicePage
 	Shared []string `json:"Shared"`
 }
 
 // sharedChoiceIDs reads which pending choices on page an assistant may
 // answer. A read that fails, or a runtime too old to answer it, marks none.
 func sharedChoiceIDs(ctx context.Context, operator interface {
-	ReadChoiceDetailsContext(context.Context, string) (askclient.ChoiceDetails, error)
-}, page askclient.ChoicePage) []string {
+	ReadChoiceDetailsContext(context.Context, string) (asksapi.ChoiceDetails, error)
+}, page asksapi.ChoicePage) []string {
 	shared := []string{}
 	for _, record := range page.Records {
-		if record.State != askclient.ChoiceStatePending {
+		if record.State != asksapi.ChoiceStatePending {
 			continue
 		}
 		if details, err := operator.ReadChoiceDetailsContext(ctx, record.ID); err == nil && len(details.AssistantOptions) > 0 {
@@ -57,7 +59,7 @@ func (p *servicePanel) choices(w http.ResponseWriter, r *http.Request) {
 		decoder.DisallowUnknownFields()
 		var extra any
 		if err := decoder.Decode(&action); err != nil || decoder.Decode(&extra) != io.EOF ||
-			action.Shown == nil || !asks.ValidChoiceRecord(*action.Shown) || action.Shown.State != askclient.ChoiceStatePending ||
+			action.Shown == nil || !asks.ValidChoiceRecord(*action.Shown) || action.Shown.State != asksapi.ChoiceStatePending ||
 			(action.Action != "answer" && action.Action != "dismiss") ||
 			(action.Action == "answer" && !asks.ValidChoiceOptionID(action.Option)) ||
 			(action.Action == "dismiss" && action.Option != "") {
@@ -77,7 +79,7 @@ func (p *servicePanel) choices(w http.ResponseWriter, r *http.Request) {
 	}
 	var result any
 	if r.Method == http.MethodGet {
-		var page askclient.ChoicePage
+		var page asksapi.ChoicePage
 		if page, err = operator.ListChoicesContext(ctx, r.URL.Query().Get("cursor"), 16); err == nil {
 			result = sharedChoicePage{ChoicePage: page, Shared: sharedChoiceIDs(ctx, operator, page)}
 		}
@@ -85,23 +87,23 @@ func (p *servicePanel) choices(w http.ResponseWriter, r *http.Request) {
 		shown := *action.Shown
 		read, readErr := operator.ReadChoiceContext(ctx, shown.ID)
 		err = readErr
-		decision := askclient.ChoiceDecision{Outcome: askclient.ChoiceDecisionOutcomeConflict}
+		decision := asksapi.ChoiceDecision{Outcome: asksapi.ChoiceDecisionOutcomeConflict}
 		if err == nil {
 			switch {
 			case read.Outcome == askclient.OperatorQuestionOutcomeUnknown:
-				decision.Outcome = askclient.ChoiceDecisionOutcomeUnknown
+				decision.Outcome = asksapi.ChoiceDecisionOutcomeUnknown
 			case read.Outcome != askclient.OperatorQuestionOutcomeFound || read.Record == nil:
-				decision.Outcome = askclient.ChoiceDecisionOutcomeUnavailable
+				decision.Outcome = asksapi.ChoiceDecisionOutcomeUnavailable
 				if read.Outcome == askclient.OperatorQuestionOutcomeForbidden {
-					decision.Outcome = askclient.ChoiceDecisionOutcomeForbidden
+					decision.Outcome = asksapi.ChoiceDecisionOutcomeForbidden
 				}
 				if read.Outcome == askclient.OperatorQuestionOutcomeInvalid {
-					decision.Outcome = askclient.ChoiceDecisionOutcomeInvalid
+					decision.Outcome = asksapi.ChoiceDecisionOutcomeInvalid
 				}
 			case !sameChoiceContent(shown, *read.Record):
 			case !choicePendingAt(*read.Record, time.Now()):
-				if read.Record.State == askclient.ChoiceStateExpired || time.Now().UnixMilli() >= read.Record.Request.PendingUntilMs {
-					decision.Outcome = askclient.ChoiceDecisionOutcomeExpired
+				if read.Record.State == asksapi.ChoiceStateExpired || time.Now().UnixMilli() >= read.Record.Request.PendingUntilMs {
+					decision.Outcome = asksapi.ChoiceDecisionOutcomeExpired
 				}
 			default:
 				p.logAction(ctx, "choice."+action.Action, map[string]string{"choice.id": shown.ID})

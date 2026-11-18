@@ -36,12 +36,6 @@ func (r Runner) ReconcilePrior(ctx context.Context, componentID string) (Status,
 		return Status{}, errors.New("component is not part of the earlier plan")
 	}
 	effect := state.Effects[componentID]
-	if isCheckedEngine(componentID) {
-		if component.Artifact != nil {
-			return r.priorStatus(ctx, state), checkedStepRefusal(*component.Artifact)
-		}
-		return r.priorStatus(ctx, state), errCheckedEngineOff
-	}
 	next := Effect{Phase: Failed}
 	var retire *Artifact
 	switch effect.Phase {

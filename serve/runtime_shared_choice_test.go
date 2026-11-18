@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
+
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -68,7 +69,7 @@ func TestSharedChoiceHelper(t *testing.T) {
 				fail(err)
 			}
 			ref := askswire.RequestRef{Key: args[3], ReplayUntilMs: replay}
-			var out askclient.ChoiceDecision
+			var out askswire.ChoiceDecision
 			if args[2] == "own-answer" {
 				out, err = choices.AnswerContext(ctx, ref, "keep")
 			} else {
@@ -94,7 +95,7 @@ func TestSharedChoiceHelper(t *testing.T) {
 		if err != nil {
 			fail(err)
 		}
-		page, err := wait.ListWaitingContext(ctx, "", 16)
+		page, err := wait.WithContext(ctx).ListWaiting("", 16)
 		if err != nil {
 			fail(err)
 		}
@@ -105,7 +106,7 @@ func TestSharedChoiceHelper(t *testing.T) {
 			fail(err)
 		}
 		if args[2] == "list" {
-			page, err := responder.ListChoicesContext(ctx, "", 16)
+			page, err := responder.WithContext(ctx).ListChoices("", 16)
 			// Readiness follows the current role transaction through the public
 			// responder. Persistent unavailable still fails this bounded call.
 			for err == nil && page.Outcome.String() == "unavailable" && ctx.Err() == nil {
@@ -113,7 +114,7 @@ func TestSharedChoiceHelper(t *testing.T) {
 				case <-ctx.Done():
 				case <-time.After(10 * time.Millisecond):
 				}
-				page, err = responder.ListChoicesContext(ctx, "", 16)
+				page, err = responder.WithContext(ctx).ListChoices("", 16)
 			}
 			if err != nil {
 				fail(err)
@@ -123,7 +124,7 @@ func TestSharedChoiceHelper(t *testing.T) {
 				view.IDs = append(view.IDs, c.ID)
 			}
 		} else {
-			out, err := responder.AnswerChoiceContext(ctx, args[3], args[4])
+			out, err := responder.WithContext(ctx).AnswerChoice(args[3], args[4])
 			if err != nil {
 				fail(err)
 			}
@@ -138,10 +139,7 @@ func TestSharedChoiceHelper(t *testing.T) {
 
 func choiceAs(t *testing.T, program string, options runtimeFlags, args ...string) choiceView {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	encoded, err := json.Marshal(append([]string{options.endpoint, filepath.Clean(exe)}, args...))
 	if err != nil {
 		t.Fatal(err)
@@ -211,17 +209,17 @@ func TestSharedChoiceResponderIsOffOverIPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	readChoice := func() askclient.ChoiceDetails {
+	readChoice := func() askswire.ChoiceDetails {
 		t.Helper()
 		details, err := asksOperator.ReadChoiceDetailsContext(ctx, shared.ID)
-		if err != nil || details.Choice.Record == nil || !samePrograms(details.AskerProgram, requester) {
+		if err != nil || details.Choice.Record == nil || !oasetup.SamePrograms(details.AskerProgram, requester) {
 			t.Fatalf("choice details %+v %v", details, err)
 		}
 		return details
 	}
 	before := enrollment()
 	pending := readChoice()
-	if pending.Choice.Record.State != askclient.ChoiceStatePending {
+	if pending.Choice.Record.State != askswire.ChoiceStatePending {
 		t.Fatalf("shared choice was not pending: %+v", pending)
 	}
 	view := choiceAs(t, assistant, options, "list")
@@ -245,11 +243,11 @@ func TestSharedChoiceResponderIsOffOverIPC(t *testing.T) {
 	if audit, err := asksOperator.ListAnswersContext(ctx, "", 16); err != nil || len(audit.Answers) != 0 {
 		t.Fatalf("a refused answer changed the audit: %+v %v", audit, err)
 	}
-	if answer, err := asksOperator.AnswerChoiceContext(ctx, shared.ID, "keep"); err != nil || answer.Outcome != askclient.ChoiceDecisionOutcomeAnswered {
+	if answer, err := asksOperator.AnswerChoiceContext(ctx, shared.ID, "keep"); err != nil || answer.Outcome != askswire.ChoiceDecisionOutcomeAnswered {
 		t.Fatalf("the person could not answer: %+v %v", answer, err)
 	}
 	answered := readChoice()
-	if answered.AnsweredVia == nil || *answered.AnsweredVia != askclient.ChoiceRouteOperator {
+	if answered.AnsweredVia == nil || *answered.AnsweredVia != askswire.ChoiceRouteOperator {
 		t.Fatalf("the person's answer lost its route: %+v", answered)
 	}
 	if denied := choiceAs(t, assistant, options, "answer", shared.ID, "keep"); denied.Outcome != "forbidden" {

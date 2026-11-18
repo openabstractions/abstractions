@@ -1,0 +1,31 @@
+pub use abstraction_frame::{FrameTransport, ScopedTransport}
+pub struct StepError<E>
+  workflow: &'static str
+  step: &'static str
+  operation: &'static str
+  cause: ::std::string::String
+  error: Option<inference::CallError<E>>
+pub struct AnswerInput
+  request: inference::RequestV4
+pub struct AnswerOutput
+  parts: ::std::vec::Vec<inference::ChatPart>
+  result: ::std::option::Option<inference::ChatResult>
+pub fn answer<T: ScopedTransport>(chat_v4: &T, input: AnswerInput) -> ::std::result::Result<AnswerOutput, StepError<T::Error>>
+pub struct PictureInput
+  request: inference::ImageRequestV2
+pub struct PictureOutput
+  images: ::std::vec::Vec<inference::ImageResult>
+  reply: ::std::option::Option<inference::ImageReply>
+pub fn picture<T: ScopedTransport>(image_v2: &T, input: PictureInput) -> ::std::result::Result<PictureOutput, StepError<T::Error>>
+pub struct SpeakInput
+  request: inference::SpeechRequest
+pub struct SpeakOutput
+  chunks: ::std::vec::Vec<inference::AudioChunk>
+  reply: ::std::option::Option<inference::SpeechReply>
+pub fn speak<T: ScopedTransport>(speech: &T, input: SpeakInput) -> ::std::result::Result<SpeakOutput, StepError<T::Error>>
+pub struct TranscribeInput
+  request: inference::TranscriptionRequest
+pub struct TranscribeOutput
+  reply: ::std::option::Option<inference::TranscriptionReply>
+  segments: ::std::vec::Vec<inference::TranscriptSegment>
+pub fn transcribe<T: ScopedTransport>(transcription: &T, input: TranscribeInput) -> ::std::result::Result<TranscribeOutput, StepError<T::Error>>

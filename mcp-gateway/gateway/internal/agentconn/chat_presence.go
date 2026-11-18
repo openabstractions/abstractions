@@ -85,11 +85,15 @@ func (b *messagesBackend) chatSource(ctx context.Context, prove bool) (nativeMes
 	return client, done, wire.OutcomeOpened, nil
 }
 
+// errChatOther refuses binding a connection to a chat other than the one it
+// serves.
+var errChatOther = errors.New("canonical chat changed")
+
 func (b *messagesBackend) bindChatID(thread string) error {
 	b.chatMu.Lock()
 	defer b.chatMu.Unlock()
 	if b.chatID != "" && b.chatID != thread {
-		return errors.New("canonical chat changed")
+		return errChatOther
 	}
 	b.chatID = thread
 	return nil
@@ -192,7 +196,7 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	b.chatMu.Lock()
 	adapter := b.adapter
 	b.chatMu.Unlock()
-	receiver := &messagesBackend{Backend: b.Backend, application: b.app(), contextName: contextName, native: b.native, headerSessions: b.headerSessions, status: status, chatID: chatID, adapter: adapter, replyOnly: b.replyOnly, decideFullTools: b.decideFullTools, unanswered: b.unansweredPages()}
+	receiver := &messagesBackend{Backend: b.Backend, application: b.app(), contextName: contextName, native: b.native, headerSessions: b.headerSessions, status: status, chatID: chatID, adapter: adapter, replyOnly: b.replyOnly, decideFullTools: b.decideFullTools, heldActions: b.heldActions, unanswered: b.unansweredPages(), agentNames: b.agentNames}
 	for _, prepare := range configure {
 		if err := prepare(receiver); err != nil {
 			return nil, nil, err

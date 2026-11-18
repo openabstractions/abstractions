@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -81,15 +84,20 @@ type registrationProgramFile struct {
 }
 
 type registrationProgramPayload struct {
-	Registration  json.RawMessage              `json:"registration,omitempty"`
-	Legacy        *registration.Registration   `json:"legacy,omitempty"`
-	LegacyFiles   []registrationProgramFile    `json:"legacy_files,omitempty"`
-	Image         *applicationV3Source         `json:"image,omitempty"`
-	DeclaredBy    string                       `json:"declared_by,omitempty"`
-	Compatibility []providerFile               `json:"compatibility,omitempty"`
-	InputDigest   string                       `json:"input_digest,omitempty"`
-	FacetSources  []registrationFacetSource    `json:"facet_sources,omitempty"`
-	Approval      *registrationProgramApproval `json:"approval,omitempty"`
+	Registration  json.RawMessage            `json:"registration,omitempty"`
+	Legacy        *registration.Registration `json:"legacy,omitempty"`
+	LegacyFiles   []registrationProgramFile  `json:"legacy_files,omitempty"`
+	Image         *applicationV3Source       `json:"image,omitempty"`
+	DeclaredBy    string                     `json:"declared_by,omitempty"`
+	Compatibility []providerFile             `json:"compatibility,omitempty"`
+	InputDigest   string                     `json:"input_digest,omitempty"`
+	RulesFrom     []string                   `json:"rules_from,omitempty"`
+	// HostBindingsFrom is programHostBindingsFrom of the program.
+	HostBindingsFrom map[string]string `json:"host_bindings_from,omitempty"`
+	// HostBindingsReplaced is programHostBindingsReplaced of the program.
+	HostBindingsReplaced map[string][]replacedHostBinding `json:"host_bindings_replaced,omitempty"`
+	FacetSources         []registrationFacetSource        `json:"facet_sources,omitempty"`
+	Approval             *registrationProgramApproval     `json:"approval,omitempty"`
 }
 
 type registrationFacetSource struct {
@@ -210,6 +218,17 @@ func decodeProgramPayload(raw []byte) (*registration.Registration, *applicationV
 	return v, payload.Image, nil
 }
 
+// encodeProgramPayloadWithin encodes payload, dropping its oldest replaced
+// host bindings while the record exceeds registrationRecordFileLimit.
+func encodeProgramPayloadWithin(payload registrationProgramPayload) ([]byte, error) {
+	encoded, err := registrationJSON(payload)
+	for err == nil && len(encoded) > registrationRecordFileLimit && trimOldestReplacedHost(payload.HostBindingsReplaced) {
+		slog.Warn("registry: the oldest replaced host binding of a program was dropped to keep its record within its size")
+		encoded, err = registrationJSON(payload)
+	}
+	return encoded, err
+}
+
 func registrationJSON(v any) ([]byte, error) {
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
@@ -262,6 +281,10 @@ func (s *applicationV3Registrations) readProgramIndexTolerant(ctx context.Contex
 	s.programDeclarers = map[string]string{}
 	s.programCompatibility = map[string][]providerFile{}
 	s.programInputDigests = map[string]string{}
+	s.programRulesFrom = map[string][]string{}
+	s.programHostBindingsFrom = map[string]map[string]string{}
+	s.programHostBindingsReplaced = map[string]map[string][]replacedHostBinding{}
+	s.persistedHostFiles = nil
 	s.programFacetSources = map[string]map[registration.FacetReference]registration.Source{}
 	s.programFacetDigests = map[string]map[registration.FacetReference]string{}
 	s.programFacetConditions = map[string]map[registration.FacetReference]registrationFacetCondition{}
@@ -327,6 +350,8 @@ func (s *applicationV3Registrations) readProgramIndexTolerant(ctx context.Contex
 		s.removalFiles = append(s.removalFiles, ref)
 	}
 	s.revision = index.Revision
+	s.persistedHostFiles = s.hostFilesSnapshot(ctx)
+	s.persistedSources, s.persistedDeclarers = maps.Clone(s.programSources), maps.Clone(s.programDeclarers)
 	return index.Entries, unreadable, nil
 }
 
@@ -399,6 +424,15 @@ func (s *applicationV3Registrations) readProgramRecord(ctx context.Context, ref 
 		s.programApprovals[v.Key] = *payload.Approval
 	}
 	s.programInputDigests[v.Key] = payload.InputDigest
+	if taken := validTakenHostBindings(payload.HostBindingsFrom); len(taken) > 0 {
+		s.programHostBindingsFrom[v.Key] = taken
+	}
+	if replaced := validReplacedHostBindings(payload.HostBindingsReplaced); len(replaced) > 0 {
+		s.programHostBindingsReplaced[v.Key] = replaced
+	}
+	if len(payload.RulesFrom) > 0 {
+		s.programRulesFrom[v.Key] = payload.RulesFrom
+	}
 	s.programFacetSources[v.Key] = sources
 	digests := map[registration.FacetReference]string{}
 	for _, fact := range payload.FacetSources {
@@ -423,7 +457,7 @@ func (s *applicationV3Registrations) readProgramRecord(ctx context.Context, ref 
 // acceptance times (2026-11-02) takes its file's modification time for both;
 // such a file whose bytes are no manifest is left out, as before.
 func (s *applicationV3Registrations) projectApplicationEntry(states map[string]registration.Registration, name string, e, old applicationV3Registration, exists bool, f applicationV3ManifestFile, loading bool) error {
-	raw, _ := applicationV3RetainedManifest(f.Raw)
+	raw, _ := oasetup.ApplicationV3RetainedManifest(f.Raw)
 	manifest, err := registration.DecodeManifest(raw)
 	accepted, verified := f.Accepted, f.Verified
 	if err != nil && (accepted == "" || verified == "") {
@@ -702,7 +736,7 @@ func (s *applicationV3Registrations) encodeProgramIndex(ctx context.Context, ent
 		v.Applications = []registration.ApplicationReading{}
 		v.Described = []registration.ServiceState{}
 		v.Checks = nil
-		payload := registrationProgramPayload{DeclaredBy: s.programDeclarers[key], InputDigest: s.programInputDigests[key]}
+		payload := registrationProgramPayload{DeclaredBy: s.programDeclarers[key], InputDigest: s.programInputDigests[key], RulesFrom: s.programRulesFrom[key], HostBindingsFrom: s.programHostBindingsFrom[key], HostBindingsReplaced: s.programHostBindingsReplaced[key]}
 		if approval := s.programApprovals[key]; approval != (registrationProgramApproval{}) {
 			payload.Approval = &approval
 		}
@@ -743,9 +777,12 @@ func (s *applicationV3Registrations) encodeProgramIndex(ctx context.Context, ent
 			metadata.Spec = registration.RegistrationSpec{Program: v.Spec.Program}
 			payload.Legacy = &metadata
 		}
-		encoded, err := registrationJSON(payload)
+		encoded, err := encodeProgramPayloadWithin(payload)
 		if err != nil {
 			return nil, err
+		}
+		if len(payload.HostBindingsReplaced) == 0 {
+			delete(s.programHostBindingsReplaced, key)
 		}
 		ref, err := s.keepProgramFile(ctx, encoded, s.programFiles[key], &allocated)
 		if err != nil {
@@ -1004,4 +1041,19 @@ func registrationSpecValid(spec registration.RegistrationSpec) string {
 		return "program"
 	}
 	return ""
+}
+
+// validTakenHostBindings is the recorded host bindings of a takeover that
+// name a provider and hold a provider binding; an entry that does neither
+// is dropped with a log line.
+func validTakenHostBindings(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for name, binding := range in {
+		if name == "" || len(name) > 256 || !strings.HasPrefix(binding, providerBindingPrefix) || len(binding) > 128 {
+			slog.Warn("registry: a recorded host binding of a takeover was dropped: it names no provider binding")
+			continue
+		}
+		out[name] = binding
+	}
+	return out
 }

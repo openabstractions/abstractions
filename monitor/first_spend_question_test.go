@@ -163,15 +163,15 @@ func TestOwnProgramQuestionHasNoPublisherLine(t *testing.T) {
 }
 
 // An agent connector, Setup's image signed by this Panel's signer, is one of
-// OpenAbstractions' own programs: its permission question carries no
-// Publisher line, as its registration question does (oaOwnProgram is the one
-// rule for both).
+// OpenAbstractions' own programs: its permission question shows no Publisher
+// line (oaOwnProgram is the one rule for it and its registration question).
+// Its details name the publisher that signed the helper.
 func TestConnectorPermissionQuestionReadsAsOwnProgram(t *testing.T) {
 	const name = "oa-claude-integration"
 	image := installedConnectorImages(t, name)[name]
 	record := firstUseFixture("question-connector", image, "abstraction.credentials/apply", "credential:deepseek")
 	view := trayQuestionView(record, trayPublisher{})
-	if strings.Contains(view.Content, "Publisher") || view.Permission == nil || view.Permission.Publisher != "" || strings.Contains(view.Permission.Details, "Publisher") {
+	if strings.Contains(view.Content, "Publisher") || view.Permission == nil || view.Permission.Publisher != "" || !strings.Contains(view.Permission.Details, "Publisher: ") {
 		t.Fatalf("connector view %+v", view.Permission)
 	}
 }

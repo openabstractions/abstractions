@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -15,6 +16,18 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
+
+// askingProgram is an unsigned program file named name in a test folder.
+// The runtime keeps its image when it asks, as it keeps a real asking
+// program's, and an Allow pins that image.
+func askingProgram(t *testing.T, name string) string {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), name+".exe")
+	if err := os.WriteFile(program, []byte("an unsigned program named "+name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return program
+}
 
 // appProgram is an absolute program path on this platform. Rights refuse a
 // program that is not absolute, and a Windows spelling is relative elsewhere.
@@ -47,11 +60,13 @@ func serveFixtureHostBinding(t *testing.T, policy *rights.DecisionPolicy) {
 func inputAsks(t *testing.T) (*runtimeRights, *runtimeAsks, *asks.Book) {
 	t.Helper()
 	policy, err := rights.LoadDecisionPolicy(filepath.Join(t.TempDir(), "rights.json"), append(append([]string{}, firstUseActions...), contentReadAction, contentWriteAction))
+	closePolicyAtCleanup(t, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	serveFixtureHostBinding(t, policy)
 	a, book := firstUseBook(t)
+	markAnswers(book, policy)
 	r := &runtimeRights{policy: policy, owner: a.rights.owner, firstUse: a.admitFirstUse, pairedInput: a.admitPairedInput}
 	a.rights = r
 	return r, a, book
@@ -94,6 +109,9 @@ func (p policyRules) SetRulesForContext(_ context.Context, expected string, rule
 type pendingQuestion struct {
 	record askclient.RecordMetadata
 	book   *asks.Book
+	// operator, when set, is the admitted operator program the Book records
+	// with the answer, as the Panel's answer keeps it.
+	operator string
 }
 
 func (q pendingQuestion) ReadAttributedQuestionContext(ctx context.Context, id string) (askclient.AttributedQuestion, error) {
@@ -112,7 +130,13 @@ func (q pendingQuestion) ReadQuestionAskerContext(_ context.Context, id string) 
 
 func (q pendingQuestion) AnswerQuestionIfPendingContext(_ context.Context, id, option string) (askclient.OperatorDecision, error) {
 	if q.book != nil {
-		r, outcome, err := q.book.AnswerApplicationIfPendingAuthorized(id, option, nil)
+		answer := func() (asks.Record, string, error) {
+			if q.operator != "" {
+				return q.book.AnswerLegacyApplicationAs(id, option, true, q.operator, nil)
+			}
+			return q.book.AnswerApplicationIfPendingAuthorized(id, option, nil)
+		}
+		r, outcome, err := answer()
 		parsed, _ := askswire.ParseOperatorDecisionOutcome(outcome)
 		record := askclient.RecordMetadata{ID: r.ID, Key: r.Key, About: r.About, Text: r.Text, Option: r.Option}
 		return askclient.OperatorDecision{Outcome: parsed, Record: &record}, err
@@ -179,7 +203,7 @@ func TestConsumingRequestAdmitsThePairedInputQuestion(t *testing.T) {
 // another resource, gain nothing.
 func TestPairedInputAllowWritesBothRulesForThatProgramOnly(t *testing.T) {
 	r, a, book := inputAsks(t)
-	editor := inference.Subject{Account: r.owner, Program: appProgram("editor")}
+	editor := inference.Subject{Account: r.owner, Program: askingProgram(t, "editor")}
 	r.askInput(context.Background(), editor, inference.InputImage)
 	records, _, err := book.ApplicationHistory()
 	if err != nil || len(records) != 1 {

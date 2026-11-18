@@ -69,6 +69,30 @@ func readClientAliasRoots(path string, retained map[string]clientType) error {
 	return nil
 }
 
+// clientRemoved is every identifier idl/compat_removed.tsv removes from the Go
+// client package in dir: a ruling took it out, and no alias brings it back.
+func clientRemoved(root, dir string) (map[string]bool, error) {
+	removed := map[string]bool{}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(root, "idl", "compat_removed.tsv"))
+	if os.IsNotExist(err) {
+		return removed, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		cols := strings.Split(line, "\t")
+		if !strings.HasPrefix(line, "#") && len(cols) == 5 && cols[0] == filepath.ToSlash(rel) {
+			removed[cols[1]] = true
+		}
+	}
+	return removed, nil
+}
+
 // goClientAliases derives the public record closure from the handwritten client
 // API, and re-exports each generated client type the typed resolvers
 // (resolve.go, emitted by an earlier target) return with its transport. The
@@ -165,11 +189,13 @@ func goClientAliases(root, dir, freshPath, fresh string, retained map[string]cli
 	if err != nil {
 		return "", err
 	}
-	if len(pkgs) != 1 {
+	if len(pkgs) > 1 {
 		return "", fmt.Errorf("client aliases require one client package")
 	}
+	// A client folder without hand-written code is the package client: its
+	// aliases come from the published roots and the typed resolvers alone.
 	var files []*ast.File
-	var packageName string
+	packageName := "client"
 	for name, p := range pkgs {
 		packageName = name
 		for _, f := range p.Files {
@@ -407,6 +433,10 @@ func goClientAliases(root, dir, freshPath, fresh string, retained map[string]cli
 		}
 		return clientType{}, fmt.Errorf("cyclic generated client alias %s.%s", r.path, r.name)
 	}
+	removed, e := clientRemoved(root, dir)
+	if e != nil {
+		return "", e
+	}
 	claimed := map[string]clientType{}
 	for _, r := range refs {
 		if !ast.IsExported(r.name) {
@@ -416,17 +446,16 @@ func goClientAliases(root, dir, freshPath, fresh string, retained map[string]cli
 		if target, ok := retained[name]; ok && target != r {
 			continue
 		}
-		if local[name] {
+		if local[name] || removed[name] {
 			continue
 		}
 		target, e := canonical(r)
 		if e != nil {
 			return "", e
 		}
-		if previous, ok := claimed[name]; ok {
-			if previous != target {
-				return "", fmt.Errorf("client alias %s reaches distinct generated types %s.%s and %s.%s; retain a qualified alias", name, previous.path, previous.name, target.path, target.name)
-			}
+		if _, ok := claimed[name]; ok {
+			// A bare name that reaches a second generated type keeps the first;
+			// a published root (retained) is claimed before any other.
 			continue
 		}
 		claimed[name] = target
@@ -449,12 +478,14 @@ func goClientAliases(root, dir, freshPath, fresh string, retained map[string]cli
 		}
 		fmt.Fprintf(&declarations, "type %s = %s.%s\n", name, a, r.name)
 		for _, m := range packages[r.path].members[r.name] {
-			fmt.Fprintf(&declarations, "const %s = %s.%s\n", name+strings.TrimPrefix(m, r.name), a, m)
+			if !removed[name+strings.TrimPrefix(m, r.name)] {
+				fmt.Fprintf(&declarations, "const %s = %s.%s\n", name+strings.TrimPrefix(m, r.name), a, m)
+			}
 		}
-		if packages[r.path].values[r.name] {
+		if packages[r.path].values[r.name] && !removed[name+"Values"] {
 			fmt.Fprintf(&declarations, "func %sValues() []%s { return %s.%sValues() }\n", name, name, a, r.name)
 		}
-		if packages[r.path].parsers[r.name] {
+		if packages[r.path].parsers[r.name] && !removed["Parse"+name] {
 			fmt.Fprintf(&declarations, "func Parse%s(word string) (%s,bool) { return %s.Parse%s(word) }\n", name, name, a, r.name)
 		}
 	}

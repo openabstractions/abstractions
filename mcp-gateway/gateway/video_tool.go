@@ -14,8 +14,8 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	inferencewire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 )
 
 // ToolVideoGenerate makes one local video from a prompt and saves it in the
@@ -377,7 +377,7 @@ func (o *OA) servedVideoModels(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := router.ModelsContext(ctx, false)
+	snapshot, err := router.WithContext(ctx).Models(false)
 	if err != nil {
 		return nil, err
 	}
@@ -403,10 +403,10 @@ const videoNotSetUp = "Video is not set up yet. Setup installs a video model; or
 // model.
 const videoHosted = "Video is set to a hosted model, which this tool does not use yet."
 
-func videoCandidate(read inferenceclient.SelectionReadV2) (string, string) {
+func videoCandidate(read inferencewire.SelectionReadV2) (string, string) {
 	switch read.Outcome {
-	case inferenceclient.SelectionReadOutcomeFound:
-	case inferenceclient.SelectionReadOutcomeUnknown:
+	case inferencewire.SelectionReadOutcomeFound:
+	case inferencewire.SelectionReadOutcomeUnknown:
 		return "", videoNotSetUp
 	default:
 		return "", fmt.Sprintf("OpenAbstractions could not read the video setting: %s.", read.Outcome)
@@ -415,7 +415,7 @@ func videoCandidate(read inferenceclient.SelectionReadV2) (string, string) {
 		return "", videoNotSetUp
 	}
 	first := read.Policy.Candidates[0]
-	if first.Placement != inferenceclient.CandidatePlacementLocal {
+	if first.Placement != inferencewire.CandidatePlacementLocal {
 		return "", videoHosted
 	}
 	return first.Model, ""

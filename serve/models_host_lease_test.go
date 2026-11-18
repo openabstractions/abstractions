@@ -15,12 +15,10 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go-core/redact/redacttest"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
-	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
 // runtimeLeaseEndpoint answers where the runtime itself serves leases@1. An
@@ -55,85 +53,6 @@ func TestRuntimeLeaseEndpointIsTheOneTheRuntimeServes(t *testing.T) {
 	}
 	if !answersAt(got) {
 		t.Fatalf("nothing answers at %s", got)
-	}
-}
-
-// The models host command itself, against an isolated runtime, declares no
-// lease endpoint: the runtime that starts the model host names its own in
-// the environment, which a declared one would override (FAC-R8). One an
-// earlier models host wrote, equal to the runtime's own, is dropped on the
-// next run. An inventory source lists the object; a stand-in model host
-// passes the engine check.
-func TestModelsHostCommandDeclaresNoLeaseEndpoint(t *testing.T) {
-	requireNativeModelHostRegistration(t)
-	if !statusTransportProvesProgram(t) {
-		t.Skip("Program proof unavailable on current shared transport")
-	}
-	// Copied first, so the runtime, stopped by a later cleanup, has ended
-	// the source before its folder is removed.
-	source := copyTestBinary(t, "oa-fixture-inventory")
-	options, _ := isolatedRuntime(t)
-	options.isolated = fmt.Sprintf("oatest-host-%d-%d", os.Getpid(), endpointSeq.Add(1))
-	served, err := resourceTableEndpoint(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	startInferenceRuntime(t, options)
-	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "30s"}
-
-	name := fmt.Sprintf("object-source-%d", time.Now().UnixNano()%1_000_000_000)
-	if out, err := runProvider(t, append([]string{"add", name, "--program", source, "--provider-endpoint", name,
-		"--contract", storageInventorySource, "--store", "ollama",
-		"--arg", providerFixtureArg, "--arg", "inventory-object", "--arg", providerEndpointToken, "--arg", t.TempDir()}, endpoint...)...); err != nil {
-		t.Fatalf("provider add: %v\n%s", err, out)
-	}
-	eventually(t, 60*time.Second, "the source's store being accepted", func() bool {
-		return len(providerStates(t, endpoint)[name].Accepted) > 0
-	})
-
-	// models host reads the inventory as this program, which the person
-	// would allow once.
-	if granted, err := runRightsCommand(t, "grant", "--program", probeSelf().Program, "--action", inventoryReadAction,
-		"--resource", storageservice.InventoryResource, "--endpoint", options.endpoint); err != nil || granted.Outcome != "applied" {
-		t.Fatalf("grant inventory read: %+v %v", granted, err)
-	}
-	host := recordingModelHost(t, t.TempDir())
-	declared := func(extra ...string) (hostSettings, []hostedModel, []string) {
-		t.Helper()
-		var out, diagnostics strings.Builder
-		args := append([]string{"ollama/" + fixtureObject, "--engine", unpinnedEngine(t), "--program", host,
-			"--endpoint", options.endpoint, "--timeout", "30s"}, extra...)
-		if err := modelsHostCommand("models host", args, &out, &diagnostics); err != nil {
-			t.Fatalf("models host: %v\n%s%s", err, out.String(), diagnostics.String())
-		}
-		call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		list, err := registry.WithContext(call).Declarations()
-		if err != nil {
-			t.Fatal(err)
-		}
-		settings, models := readHostDeclaration(list)
-		var arguments []string
-		if d := existingHostDeclaration(list); d != nil {
-			arguments = d.Arguments
-		}
-		return settings, models, arguments
-	}
-	settings, models, arguments := declared()
-	if len(models) != 1 || settings.resource != "" || slices.Contains(arguments, argResource) {
-		t.Fatalf("models host declared %q for %v (%q); it declares no lease endpoint", settings.resource, models, arguments)
-	}
-	// An earlier models host wrote the runtime's own endpoint; the next run
-	// drops it.
-	if settings, _, _ := declared("--resource-endpoint", served); settings.resource != served {
-		t.Fatalf("a named lease endpoint is not declared: %q", settings.resource)
-	}
-	if settings, _, arguments := declared(); settings.resource != "" || slices.Contains(arguments, argResource) {
-		t.Fatalf("the runtime's own lease endpoint %s stayed declared: %q", served, arguments)
 	}
 }
 

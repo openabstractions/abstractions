@@ -87,7 +87,7 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		plugHost = fixtureClaudeHost{}
 	}
 	if plug {
-		hosted.Store(&hostedAgent{application: cfg.Application, agent: agentValue{serve: hostChatServe(plugHost), personTurn: true}})
+		hosted.Store(&hostedAgent{application: cfg.Application, agent: agentValue{serve: hostChatServe(plugHost), personTurn: true, statesTurnStart: hostStatesTurnStart(plugHost)}})
 	}
 	var ticks chan time.Time
 	if cfg.ManualPresenceRenewal {
@@ -98,7 +98,7 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 			return runNativeAgentPresenceAttemptWithTicks(ctx, machine, cfg.Application, cfg.Context, ready, status, readmit, ticks, stop)
 		}, status, time.After, time.Now)
 	}, messages, func(ctx context.Context, b gateway.Backend) error {
-		server, err := newGatewayServer(b, cfg.MessagesOnly, false)
+		server, err := newGatewayServer(ctx, b, cfg.MessagesOnly, false)
 		if err != nil {
 			return err
 		}
@@ -253,3 +253,6 @@ func (fixtureClaudeHost) ChatOf(_ context.Context, meta []byte) (wire.ChatBindin
 }
 
 func (fixtureClaudeHost) ChatLifecycle() bool { return true }
+
+// StatesTurnStart: the Claude plug's Panel manifest states each turn's start.
+func (fixtureClaudeHost) StatesTurnStart() bool { return true }

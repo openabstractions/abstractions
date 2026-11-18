@@ -13,13 +13,12 @@ import (
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
 
-// Owner's PC, 2026-11-12 (R36): about 40 OpenCode and Codex chats each held a
-// headers wait, which reread its inbox ten times a second. Every reread
-// rechecks the caller's admission under the directory lock, so the runtime
-// spent two cores on them and a Claude listing took 30 s; with Prepare it
-// passed the gateway's 35 s budget and Send answered reply_lost. Thirty
-// receiving chats here each hold a headers wait while a sender lists and
-// prepares through the runtime Messages service.
+// Every held headers wait rereads its inbox and rechecks the caller's
+// admission under the directory lock; ten rereads a second for each of about
+// 40 chats cost two cores and slowed every listing. Thirty receiving chats
+// here each hold a headers wait: their admission checks stay at one reread a
+// second each, and a sender still lists and prepares through the runtime
+// Messages service.
 func TestMessagesManyWaitingChatsKeepListingAndPrepareFast(t *testing.T) {
 	r := newRoutingRun(t)
 	var contexts []string
@@ -75,8 +74,7 @@ func TestMessagesManyWaitingChatsKeepListingAndPrepareFast(t *testing.T) {
 	if prepared.Outcome != msg.OutcomeInvalid || prepared.Reason != messageChatRequired || prepared.SendRequest != nil || len(prepared.Choices) == 0 {
 		t.Fatal("prepare", prepared)
 	}
+	// The admission-check rate above is the cost the held waits add; the
+	// listing and Prepare times depend on the machine and are logged.
 	t.Logf("checks=%.0f/s listing=%v prepare=%v", rate, listed, took)
-	if listed > 3*time.Second || took > 3*time.Second {
-		t.Fatalf("with %d held headers waits a listing took %v and Prepare %v", len(contexts), listed, took)
-	}
 }

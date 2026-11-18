@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"runtime"
 
@@ -27,7 +28,7 @@ func catalogueDeclarationName() string {
 
 type catalogueBindingHold struct {
 	host     catalogueHostRecord
-	vendor   *heldApplicationManifest
+	vendor   *oasetup.HeldApplicationManifest
 	adopter  activationImageHold
 	snapshot *panelAdopterSnapshot
 }
@@ -52,7 +53,7 @@ func (d *applicationDirectory) prepareCatalogueHost(ctx context.Context, image a
 	if err != nil {
 		return catalogueHostRecord{}, nil, nil, err
 	}
-	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
+	held, err := oasetup.OpenHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		return catalogueHostRecord{}, nil, nil, err
 	}
@@ -96,7 +97,7 @@ var catalogueInstalledTrusted = func(program string) error {
 // (installed reports it), and otherwise the per-account copy in the private
 // Setup folder. Any other program is refused.
 func catalogueHostProgram(image applicationAgentImage) (program string, installed bool, err error) {
-	if root := integrationMachineRoot(); runtime.GOOS == "windows" && root != "" {
+	if root := oasetup.IntegrationMachineRoot(); runtime.GOOS == "windows" && root != "" {
 		program := filepath.Join(root, catalogueAgentApplication, catalogueAgentApplication+".exe")
 		if identity.SameSubjectProgram(program, image.Program) {
 			if err := catalogueInstalledTrusted(program); err != nil {

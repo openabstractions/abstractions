@@ -141,10 +141,7 @@ func messagesReceiverPersonAllow(t *testing.T, run *selfRegisteredRun, resource 
 
 func runMessagesReceiverGeneratedNativeTransport(t *testing.T, personConsent bool) {
 	run, _ := messages1608Fixture(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -367,10 +364,7 @@ func runMessagesReceiverGeneratedNativeTransport(t *testing.T, personConsent boo
 
 func TestMessagesReceiverNativeRequestReply(t *testing.T) {
 	run, _ := messages1608Fixture(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	raw, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)

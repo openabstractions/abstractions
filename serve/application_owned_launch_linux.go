@@ -5,13 +5,15 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/supervision"
 	identity "github.com/openabstractions/abstraction-identity"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 )
 
 // ownedApplicationLaunchContext admits a binding of the runtime's own account
@@ -39,27 +41,27 @@ var connectionBindingSupported = identity.ConnectionBindingSupported
 // supervision: a process group of its own whose keeper ends it when the
 // runtime ends. The started program is bound through its pidfd, and every
 // later check requires it to run the held file.
-func startOwnedApplication(ctx context.Context, image ownedApplicationImage, binding ownedApplicationBinding, args []string, authority func(context.Context, ownedApplicationBinding) error) (_ *ownedApplicationSession, err error) {
+func startOwnedApplication(ctx context.Context, image oasetup.OwnedApplicationImage, binding ownedApplicationBinding, args []string, authority func(context.Context, ownedApplicationBinding) error) (_ *ownedApplicationSession, err error) {
 	pid := 0
 	defer func() {
 		if err != nil {
-			logOwnedRefusal(binding.application, image.program, pid, err)
+			logOwnedRefusal(binding.application, image.Program, pid, err)
 		}
 	}()
 	transferred := false
 	defer func() {
-		if !transferred && image.close != nil {
-			_ = image.close()
+		if !transferred && image.Close != nil {
+			_ = image.Close()
 		}
 	}()
-	if authority == nil || image.file == nil {
+	if authority == nil || image.File == nil {
 		return nil, errors.New("application host: missing native image authority")
 	}
 	// A helper whose announcement this kernel cannot bind never starts.
 	if err := connectionBindingSupported(); err != nil {
 		return nil, err
 	}
-	if err := image.admit(ctx); err != nil {
+	if err := image.Admit(ctx); err != nil {
 		return nil, err
 	}
 	if err := ownedApplicationLaunchContext(binding); err != nil {
@@ -80,7 +82,7 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 		return nil, err
 	}
 	cleanup := func() { _ = in.Close(); _ = out.Close() }
-	if err = image.admit(ctx); err == nil {
+	if err = image.Admit(ctx); err == nil {
 		err = authority(ctx, binding)
 	}
 	if err == nil {
@@ -89,11 +91,11 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	var proc *supervision.Process
 	if err == nil {
 		proc, err = supervision.Start(ctx, supervision.Options{
-			Executable: image.program,
-			Image:      image.file,
+			Executable: image.Program,
+			Image:      image.File,
 			Args:       args,
-			Env:        image.env,
-			Dir:        filepath.Dir(image.program),
+			Env:        image.Env,
+			Dir:        filepath.Dir(image.Program),
 			Stdin:      childIn,
 			Stdout:     childOut,
 		})
@@ -143,9 +145,9 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 // runsImage requires the pinned process to be alive and to run the held
 // file.
 func (p *ownedApplicationProcess) runsImage() error {
-	err := p.pin.RunsFile(p.image.file)
+	err := p.pin.RunsFile(p.image.File)
 	if err != nil {
-		logOwnedRefusal(p.binding.application, p.image.program, p.binding.pid, err)
+		logOwnedRefusal(p.binding.application, p.image.Program, p.binding.pid, err)
 		return loggedOwnedRefusal{err}
 	}
 	return nil
@@ -162,15 +164,16 @@ func logOwnedRefusal(application, program string, pid int, err error) {
 	if errors.As(err, new(loggedOwnedRefusal)) {
 		return
 	}
-	log.Printf("application host: refused %s helper %s pid %d: %s: %v", application, program, pid, ownedRefusalCheck(err), err)
+	runtimeDiagnostic(logstore.LevelWarn, fmt.Sprintf("application host: refused %s helper %s pid %d: %s: %v",
+		application, program, pid, ownedRefusalCheck(err), err))
 }
 
 // ownedRefusalCheck names the check an error comes from.
 func ownedRefusalCheck(err error) string {
-	var image *errOwnedImage
+	var image *oasetup.ErrOwnedImage
 	switch {
 	case errors.As(err, &image):
-		return image.check
+		return image.Check
 	case errors.Is(err, identity.ErrPeerGone):
 		return "process ended"
 	case errors.Is(err, identity.ErrNoBinding):

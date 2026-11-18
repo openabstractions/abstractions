@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -57,7 +58,7 @@ type integrationDeclaration struct {
 var integrationDeclarations = realIntegrationDeclarations
 
 func realIntegrationDeclarations(name string) (out []integrationDeclaration, unreadable []string) {
-	root := integrationMachineRoot()
+	root := oasetup.IntegrationMachineRoot()
 	if root == "" || name == "" {
 		return nil, nil
 	}
@@ -126,11 +127,13 @@ func realIntegrationDeclarations(name string) (out []integrationDeclaration, unr
 // integrationDeclaredHost reports the host program of the first installed
 // integration that declares app name, when that file carries a valid
 // signature of the declared signer. Two integrations that declare one name:
-// the first folder in directory order answers. Tests replace it.
+// the first folder in directory order answers. With no machine integration
+// declaring name, the account's own package of name may declare it. Tests
+// replace it.
 var integrationDeclaredHost = realIntegrationDeclaredHost
 
 func realIntegrationDeclaredHost(ctx context.Context, name string) (declaredHost, bool) {
-	declarations, _ := integrationDeclarations(name)
+	declarations, _ := hostDeclarations(ctx, name)
 	if len(declarations) == 0 {
 		return declaredHost{}, false
 	}
@@ -141,6 +144,25 @@ func realIntegrationDeclaredHost(ctx context.Context, name string) (declaredHost
 		return declaredHost{}, false
 	}
 	return declaredHost{Integration: d.Integration, Program: program, Key: key, Title: asks.CleanChatTitle(title)}, true
+}
+
+// hostDeclarations reports the declarations of app name's host: the
+// machine integrations' first, and only when they declare nothing and none
+// is unreadable, the account's own package of name. An unreadable package
+// is listed as "*": what name's host is stays unknown.
+func hostDeclarations(ctx context.Context, name string) (declarations []integrationDeclaration, unreadable []string) {
+	declarations, unreadable = integrationDeclarations(name)
+	if len(declarations) > 0 || len(unreadable) > 0 {
+		return declarations, unreadable
+	}
+	d, ok, packageUnreadable := accountPackageDeclaration(ctx, name)
+	if packageUnreadable {
+		return nil, []string{"*"}
+	}
+	if ok {
+		return []integrationDeclaration{d}, nil
+	}
+	return nil, nil
 }
 
 type declaredHostCallerKey struct{}

@@ -1,4 +1,5 @@
-#include <abstraction/router/client.hpp>
+#include <abstraction/router/rec.h>
+#include <abstraction/ipc/frame.hpp>
 #include <abstraction/facade/resolution.hpp>
 #include <oa_fixture/host.hpp>
 #include <algorithm>
@@ -18,8 +19,8 @@ void caller(const r::Observation& observed){
 static std::string handed_endpoint(){const char* value=std::getenv("ABSTRACTION_ROUTER_ENDPOINT");return value?value:"";}
 int main(int argc,char**argv){
  try{
- if(argc!=2)return 2;std::string mode=argv[1];r::Client client(handed_endpoint());
- if(mode=="absent"){bool refused=false;try{client.models();}catch(const std::exception&){refused=true;}require(refused,"absent service succeeded");std::cout<<"PASS: absent service, no fallback\n";return 0;}
+ if(argc!=2)return 2;std::string mode=argv[1];auto direct=abstraction::ipc::FrameTransport(handed_endpoint(),10000,abstraction::ipc::kDefaultMaxFrame);r::RouterClient<abstraction::ipc::FrameTransport> client(direct);
+ if(mode=="absent"){bool refused=false;try{client.models(false);}catch(const std::exception&){refused=true;}require(refused,"absent service succeeded");std::cout<<"PASS: absent service, no fallback\n";return 0;}
  // The proof installs no runtime, so installed-runtime selection has no
  // evidence. The harness names its fixture host; this user's principal and that
  // program are then required of the resolver and the bound router service.
@@ -51,7 +52,7 @@ int main(int argc,char**argv){
  auto denied=client.pick(request);require(denied.decision.verdict=="unauthorised"&&denied.decision.endpoint.empty()&&denied.decision.authorised.has_value()&&denied.decision.authorised->hosts.empty()&&!denied.decision.withheld.empty(),"empty allowance broadened");
  request.allowed->hosts={"lmstudio"};auto cold=client.pick(request);require(cold.decision.verdict=="would-load"&&cold.decision.loads==1&&cold.decision.host=="lmstudio"&&cold.decision.endpoint.empty(),"permitted fallback changed");
  request.model="";auto empty=client.pick(request);require(empty.decision.asked.empty()&&empty.decision.verdict=="unparseable"&&empty.decision.endpoint.empty(),"empty model changed");
- auto before=client.hosts();require(before.asked.size()==4,"audit lost decisions");for(const auto&a:before.asked)require(a.caller==before.observation.caller.path_description&&a.user==before.observation.caller.user_description,"audit not bound to caller");
+ auto before=client.hosts(false);require(before.asked.size()==4,"audit lost decisions");for(const auto&a:before.asked)require(a.caller==before.observation.caller.path_description&&a.user==before.observation.caller.user_description,"audit not bound to caller");
  abstraction::ipc::FrameTransport transport(handed_endpoint(),10000,1<<20);
  for(const auto&item:std::vector<std::pair<std::string,std::string>>{
  {R"({"version":1,"service":"abstraction.router/router@1","method":"Missing","arguments":{}})","unknown_method"},
@@ -60,7 +61,7 @@ int main(int argc,char**argv){
  auto response=transport.exchange_frame(item.first);bool refused=false;auto method=item.second=="unknown_method"?"Missing":"Pick";
  try{r::detail::service_response(response,"abstraction.router/router@1",method);}catch(const r::ServiceError&e){refused=e.code==item.second;}
  require(refused,"wrong typed refusal");}
- require(client.hosts().asked.size()==before.asked.size(),"malformed or spoofed request reached provider");
+ require(client.hosts(false).asked.size()==before.asked.size(),"malformed or spoofed request reached provider");
  std::cout<<"PASS: Models, Hosts, Pick, Offer, ObserveOffer, caller audit, host failure, empty allowance, typed refusals\n";
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}
 }

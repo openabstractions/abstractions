@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,15 +23,15 @@ func storageCommand(args []string, output, diagnostics io.Writer) error {
 		"The result is an advisory snapshot; runtime open rechecks compatibility.\n" +
 		"--read-only takes no host guard and writes nothing. It fails with a live-host\n" +
 		"error while a runtime holds the store's guard; a runtime may start after it.\n"
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, usage)
 		return err
 	}
 	if len(args) == 0 {
-		return commandMistake(diagnostics, "storage: a command is required", "openabstractions storage --help")
+		return oasetup.CommandMistake(diagnostics, "storage: a command is required", "openabstractions storage --help")
 	}
 	if args[0] != "check" {
-		return commandMistake(diagnostics, fmt.Sprintf("storage: no command called %q", args[0]), "openabstractions storage --help")
+		return oasetup.CommandMistake(diagnostics, fmt.Sprintf("storage: no command called %q", args[0]), "openabstractions storage --help")
 	}
 	flags := flag.NewFlagSet("storage check", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -55,7 +56,7 @@ func storageCommand(args []string, output, diagnostics io.Writer) error {
 	}
 	if !supplied {
 		var err error
-		*state, err = runtimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
+		*state, err = oasetup.RuntimeStateDir(runtime.GOOS, os.Getenv, os.UserHomeDir)
 		if err != nil {
 			return fmt.Errorf("storage check: %w", err)
 		}
@@ -64,7 +65,7 @@ func storageCommand(args []string, output, diagnostics io.Writer) error {
 	// A guarded check of an existing store writes host-guard metadata into the
 	// account's default state.
 	if _, err := os.Stat(root); err == nil && !supplied && !*readOnly {
-		if err := refuseVirtualizedProfile("storage check", bootstrap.CurrentProfileView); err != nil {
+		if err := oasetup.RefuseVirtualizedProfile("storage check", bootstrap.CurrentProfileView); err != nil {
 			return err
 		}
 	}

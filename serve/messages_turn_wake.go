@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"log"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // AB-1s architect ruling 2026-11-09, open-chat wake chains. An open chat's
@@ -41,7 +43,7 @@ type messageWakeTarget struct {
 // shape wakeForRecord writes: 64 hex digits, a hyphen and 20 decimal digits.
 func parseMessageWakeKey(wake string) (string, uint64, bool) {
 	binding, digits, ok := strings.Cut(wake, "-")
-	if !ok || !agentHex(binding, 32) || len(digits) != 20 {
+	if !ok || !oasetup.AgentHex(binding, 32) || len(digits) != 20 {
 		return "", 0, false
 	}
 	for _, c := range digits {
@@ -222,31 +224,54 @@ func (r *messagesReceiver) TurnWakeWithBlocked(instance, sourceContext, wake str
 	if r.host == nil || r.host.messages == nil || r.host.directory == nil {
 		return result(msg.OutcomeUnavailable)
 	}
-	var binding string
-	var order uint64
-	if wake != "" {
-		var ok bool
-		if binding, order, ok = parseMessageWakeKey(wake); !ok {
-			return result(msg.OutcomeInvalid)
+	if id, ok := strings.CutPrefix(wake, approvalWakePrefix); ok {
+		actor, _, _, owned := r.owner(instance, sourceContext)
+		if !owned {
+			return result(msg.OutcomeForbidden)
 		}
+		d := r.host.directory
+		d.personTurns.end(actor.Application, actor.Context)
+		if !d.approvalOffers.offered(actor.Application, actor.Context, id) {
+			return result(msg.OutcomeForbidden)
+		}
+		d.approvalWakes.holdTurn(actor.Application, actor.Context, []string{id}, d.now())
+		return result(msg.OutcomePage)
 	}
 	actor, _, _, process, ok := r.ownerProcess(instance, sourceContext)
 	if !ok {
 		return result(msg.OutcomeForbidden)
 	}
 	d := r.host.directory
+	d.personTurns.end(actor.Application, actor.Context)
+	var binding string
+	var order uint64
+	if wake != "" {
+		var parsed bool
+		if binding, order, parsed = parseMessageWakeKey(wake); !parsed {
+			return result(msg.OutcomeInvalid)
+		}
+	}
 	if blocked != nil && *blocked != "" {
 		if err := r.host.messages.recordChatWakeBlockedReason(r.ctx, actor.Account, actor.Program, actor.Context, *blocked); err != nil {
 			r.reportMessageError("turn wake blocked", err)
 			return result(msg.OutcomeUnavailable)
 		}
+		// The wake started no turn: this process is offered its keys again,
+		// and the chat's next read is no woken turn's.
+		r.host.messages.wakeOffers.read(messageWakeBinding(actor), process)
+		r.host.messages.turnLevels.withdraw(messageWakeBinding(actor))
 		if wake == "" {
 			// A wake that started no turn leaves the running turn's chain.
 			return result(msg.OutcomePage)
 		}
 	}
 	if wake == "" {
+		if err := r.host.endChatTurn(r.ctx, actor); err != nil {
+			r.reportMessageError("turn wake end", err)
+		}
 		d.messageWakes.endTurn(actor.Application, actor.Context)
+		d.approvalWakes.endTurn(actor.Application, actor.Context)
+		r.endedUnanswered(actor)
 		return result(msg.OutcomePage)
 	}
 	if binding != messageWakeBinding(actor) {
@@ -261,20 +286,25 @@ func (r *messagesReceiver) TurnWakeWithBlocked(instance, sourceContext, wake str
 		return result(msg.OutcomeUnavailable)
 	}
 	d.messageWakes.turn(actor.Application, actor.Context, chain, d.now())
+	r.noteWokenQuestion(actor, wake)
 	cursor := r.host.messages.answeredCursor(r.ctx, actor.Account, actor.Program, actor.Context, process)
-	r.host.declareWokenTurnOwner(wake, wokenTurnOwner{actor: actor, process: process, cursor: cursor})
+	r.host.declareWokenTurnOwner(wake, wokenTurnOwner{actor: actor, process: process, cursor: cursor, lineage: r.declarerLineage()})
 	if err := r.host.messages.recordChatWakeBlocked(r.ctx, actor.Account, actor.Program, actor.Context, false); err != nil {
 		r.reportMessageError("turn wake blocked clear", err)
 	}
-	// The chat's record covers this wake: its headers offer no wake again
-	// until a newer message.
-	if err := r.host.messages.recordChatWake(r.ctx, actor.Account, actor.Program, actor.Context, wake); err != nil {
+	// The turn runs at the level its wake was offered at, and the chat's
+	// record covers this wake at that level: its headers offer no wake of
+	// that level again until a newer message.
+	full := r.host.wokenTurnLevel(r.ctx, actor, wake)
+	if err := r.host.messages.startWokenTurn(r.ctx, actor, wake, wake, full); err != nil {
 		r.reportMessageError("turn wake record", err)
 	}
 	return result(msg.OutcomePage)
 }
 
-// PersonTurn resets only the exact chat admitted by the retained native inbox.
+// PersonTurn records that the person started the current turn of the exact
+// chat admitted by the retained native inbox, until the chat's next
+// TurnWake, and resets that chat's reply-loop count.
 func (r *messagesReceiver) PersonTurn(instance, sourceContext string) (msg.TurnWakeResult, error) {
 	if r.remote != nil || r.call == nil || r.selectedPeer != "" {
 		return msg.TurnWakeResult{Outcome: msg.OutcomeForbidden}, nil
@@ -290,6 +320,15 @@ func (r *messagesReceiver) PersonTurn(instance, sourceContext string) (msg.TurnW
 		r.reportMessageError("person turn", err)
 		return msg.TurnWakeResult{Outcome: msg.OutcomeUnavailable}, nil
 	}
+	r.host.directory.personTurns.start(actor.Application, actor.Context, instance)
+	// The person's turn reads every level.
+	if err := r.host.endChatTurn(r.ctx, actor); err != nil {
+		r.reportMessageError("person turn level", err)
+	}
+	// The person's turn starts the chat's wake offers over, and its headers
+	// record none until the next turn change: the messages that arrive
+	// during it wake the chat at once when it ends.
+	r.host.messages.wakeOffers.forget(messageWakeBinding(actor))
 	// A person's turn shows the program runs turns again.
 	if blocked := r.host.messages.chatWakeBlocked(r.ctx, actor.Account, actor.Program, actor.Context); blocked != nil && *blocked == msg.WakeBlockedWakeFailed || blocked != nil && *blocked == msg.WakeBlockedWakeUnsupported {
 		if err := r.host.messages.recordChatWakeBlocked(r.ctx, actor.Account, actor.Program, actor.Context, false); err != nil {
@@ -308,6 +347,117 @@ type wokenTurnOwner struct {
 	process  string
 	cursor   string
 	conflict bool
+	// lineage is the declarer's chain of launchers, read when it declared.
+	lineage wokenTurnLineage
+	// began is when the wake's start began; launched is the process the
+	// wake launched, zero until the wake answered.
+	began    time.Time
+	launched identity.Process
+}
+
+// wokenTurnLineage is a process's chain of launchers: chain holds each
+// launcher's messageOwnerProcess key, nearest first, and top is the last
+// process whose launcher was read. read is false where no launcher could be
+// read at all. complete is true when the chain reaches a process the
+// system started; a chain that ends at a launcher that has exited, or at
+// the walk's bound, is not complete.
+type wokenTurnLineage struct {
+	read     bool
+	chain    string
+	top      identity.Process
+	complete bool
+}
+
+// maxWokenTurnLaunchers bounds the launchers read above a declarer.
+const maxWokenTurnLaunchers = 32
+
+// declarerLineage reads the launchers of this call's process through
+// identity.LauncherOf, as far as the operating system tells.
+func (r *messagesReceiver) declarerLineage() wokenTurnLineage {
+	if r.call == nil {
+		return wokenTurnLineage{}
+	}
+	peer, err := r.call.Peer()
+	if err != nil || peer == nil {
+		return wokenTurnLineage{}
+	}
+	return launcherLineage(peer)
+}
+
+func launcherLineage(peer *identity.Peer) wokenTurnLineage {
+	var out wokenTurnLineage
+	self, err := peer.Process.AtLeast(identity.ProofBound)
+	if err != nil {
+		return out
+	}
+	out.top = self
+	var chain strings.Builder
+	for range maxWokenTurnLaunchers {
+		parent, err := identity.LauncherOf(peer, &identity.Options{SkipCodeSignature: true})
+		if errors.Is(err, identity.ErrUnimplemented) {
+			return wokenTurnLineage{}
+		}
+		// A launcher that ended or was never told ends the chain; the
+		// chain read so far still counts.
+		out.read = true
+		if err != nil {
+			break
+		}
+		process, err := parent.Process.AtLeast(identity.ProofBound)
+		if err != nil {
+			break
+		}
+		chain.WriteString(messageOwnerProcess(identity.Process{PID: process.PID, StartTime: process.StartTime}))
+		chain.WriteByte(';')
+		out.top, peer = process, parent
+	}
+	out.chain = chain.String()
+	if out.read {
+		out.complete = processStartedBySystem(out.top.PID)
+	}
+	return out
+}
+
+// fromLaunch reports whether o's declarer descends from the process the
+// wake launched. A chain that reaches it is the wake's. A chain that ends
+// early, because launchers have exited, proves no other origin and is
+// accepted with a log line, as are a chain whose launchers could not be
+// read and a wake whose launch is unknown. A complete chain that does not
+// reach the launched process is another process of the account.
+func (o wokenTurnOwner) fromLaunch(wake string) bool {
+	if o.launched.PID <= 0 || o.launched.StartTime.IsZero() || !o.lineage.read {
+		log.Printf("messages: wake %s: the declarer's launchers were not read; its declaration counts", wake)
+		return true
+	}
+	if strings.Contains(o.lineage.chain, messageOwnerProcess(identity.Process{PID: o.launched.PID, StartTime: o.launched.StartTime})+";") {
+		return true
+	}
+	if !o.lineage.complete {
+		log.Printf("messages: wake %s: the declarer's chain ends at a launcher that has exited; its declaration counts", wake)
+		return true
+	}
+	return false
+}
+
+// beginWokenTurn marks the start of an integration wake with key wake.
+func (h *applicationsHost) beginWokenTurn(wake string, began time.Time) {
+	h.wokenTurnOwners.Store(wake, wokenTurnOwner{began: began})
+}
+
+// noteWokenTurnLaunch records the process the wake with key wake launched.
+func (h *applicationsHost) noteWokenTurnLaunch(wake string, launched identity.Process) {
+	for {
+		value, ok := h.wokenTurnOwners.Load(wake)
+		if !ok {
+			return
+		}
+		current, _ := value.(wokenTurnOwner)
+		next := current
+		next.launched = launched
+		if current == next || h.wokenTurnOwners.CompareAndSwap(wake, current, next) {
+			return
+		}
+	}
 }
 
 // sameDeclarer reports whether o and other name one inbox and one process.
@@ -328,12 +478,13 @@ func (h *applicationsHost) declareWokenTurnOwner(wake string, owner wokenTurnOwn
 		}
 		current, _ := value.(wokenTurnOwner)
 		next := owner
+		next.began, next.launched = current.began, current.launched
 		switch {
-		case current.conflict || current == owner:
+		case current.conflict || current == next:
 			return
 		case current.process != "" && current.sameDeclarer(owner):
 		case current.process != "":
-			next = wokenTurnOwner{conflict: true}
+			next = wokenTurnOwner{conflict: true, began: current.began, launched: current.launched}
 			log.Printf("messages: wake %s was declared by two processes; its turn reads no page", wake)
 		}
 		if h.wokenTurnOwners.CompareAndSwap(wake, current, next) {
@@ -367,6 +518,10 @@ func (h *applicationsHost) finishWokenTurn(turnEnd func(context.Context) bool, w
 	}
 	if owner.process == "" {
 		log.Printf("messages: woken turn for %s ended well, and no inbox declared it; its page waits for the next Wait", wake)
+		return
+	}
+	if !owner.fromLaunch(wake) {
+		log.Printf("messages: woken turn for %s ended well, and a process the wake did not launch declared it; its page is offered again", wake)
 		return
 	}
 	if owner.cursor == "" {

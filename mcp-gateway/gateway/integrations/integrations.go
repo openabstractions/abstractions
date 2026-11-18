@@ -1,6 +1,6 @@
 // Package integrations reads the integration catalogue, integrations.json. The catalogue lists the integrations
-// OpenAbstractions knows: which names are protected, which helper images may
-// register themselves, and what Setup offers. It grants no right, enrollment
+// OpenAbstractions knows: the name each entry's package registers, which
+// stays protected for an image that package placed, and what Setup offers. It grants no right, enrollment
 // or Keep. Which apps are agents now is the registry's answer.
 //
 // The document is compiled into the signed runtime images, so the copy every
@@ -15,8 +15,9 @@ import (
 	"strings"
 	"sync"
 
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstraction-facade/go/manifest"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 )
 
@@ -42,11 +43,11 @@ func All() []Integration {
 	return out
 }
 
-// parse also builds the receiver words: each entry's title and labels. A
-// word shaped as an application name translates only to its own entry's
-// name, and a word goes to the first entry that claims it. Any other word
-// could take messages addressed to another app, and it is dropped with a log
-// line.
+// parse also builds the receiver words: each entry's title and name. A word
+// another entry already claims could take messages addressed to that app,
+// and it is dropped with a log line. Further words a person uses for an
+// agent come from its application manifest, which the runtime reads, and
+// from the words an earlier release's catalogue held (formerReceiverWords).
 func load() {
 	loaded, receivers = parse(document)
 	readable = receivers != nil
@@ -75,21 +76,29 @@ func parse(raw []byte) ([]Integration, map[string]int) {
 			log.Printf("integrations: entry %q skipped: empty or repeated name", e.Name)
 			continue
 		}
+		if e.Application != "" && seen["\x00"+e.Application] {
+			log.Printf("integrations: entry %q skipped: application %q is another entry's", e.Name, e.Application)
+			continue
+		}
 		seen[e.Name] = true
-		labels := e.Labels
-		e.Labels = nil
-		for i, word := range append([]string{e.Title}, labels...) {
-			_, claimed := words[word]
-			if claimed || word == "" || word != e.Name && manifest.ValidName(word) {
+		if e.Application != "" {
+			seen["\x00"+e.Application] = true
+		}
+		for _, word := range []string{e.Title, e.Name} {
+			if i, claimed := words[word]; claimed && i != len(out) || word == "" {
 				log.Printf("integrations: %s receiver word %q dropped: it could name another app", e.Name, word)
 				continue
 			}
 			words[word] = len(out)
-			if i > 0 {
-				e.Labels = append(e.Labels, word)
-			}
 		}
 		out = append(out, e)
+	}
+	for word, name := range formerReceiverWords {
+		for i, e := range out {
+			if _, claimed := words[word]; !claimed && e.Name == name {
+				words[word] = i
+			}
+		}
 	}
 	return out, words
 }
@@ -104,40 +113,18 @@ func Named(name string) (Integration, bool) {
 	return Integration{}, false
 }
 
-// FormerStartProfileOf is the start profile an earlier release stored for
-// application, an app's declaration name or its helper's routing label, and
-// reports whether its catalogue entry names one.
-func FormerStartProfileOf(application string) (applications.FormerStartProfile, bool) {
-	e, ok := Named(application)
-	if !ok {
-		e, ok = ForHelper(Family(application))
-	}
-	if !ok || e.FormerStartProfile == nil {
-		return applications.FormerStartProfile{}, false
-	}
-	return *e.FormerStartProfile, true
-}
+// HelperBase is the name the entry's package registers: the helper's routing
+// label and inbox name, the same on every platform.
+func HelperBase(e Integration, _ string) string { return e.Application }
 
-// FormerStartProfileNames are the names of every start profile an earlier
-// release stored, in catalogue order.
-func FormerStartProfileNames() []string {
-	var out []string
-	for _, e := range All() {
-		if e.FormerStartProfile != nil {
-			out = append(out, e.FormerStartProfile.Name)
-		}
+// HelperImage is the file name of the entry's helper image on platform: the
+// registered name, with .exe on Windows. An entry without a registered name
+// has none.
+func HelperImage(e Integration, platform string) string {
+	if e.Application == "" || platform != "windows" {
+		return e.Application
 	}
-	return out
-}
-
-// HelperBase is the entry's helper image name without an executable suffix
-// on platform: the helper's routing label and inbox name.
-func HelperBase(e Integration, platform string) string {
-	file := e.HelperImages[platform]
-	if platform == "windows" && len(file) > 4 && strings.EqualFold(file[len(file)-4:], ".exe") {
-		return file[:len(file)-4]
-	}
-	return file
+	return e.Application + ".exe"
 }
 
 // ForHelper returns the entry whose helper base on this platform is base.
@@ -159,7 +146,7 @@ func forHelper(base, platform string) (Integration, bool) {
 // the platform's file-name rule.
 func ForHelperFile(leaf, platform string) (Integration, bool) {
 	for _, e := range All() {
-		file := e.HelperImages[platform]
+		file := HelperImage(e, platform)
 		if file == "" {
 			continue
 		}
@@ -170,8 +157,8 @@ func ForHelperFile(leaf, platform string) (Integration, bool) {
 	return Integration{}, false
 }
 
-// Receiver translates a person's label for an agent (its title or one of its
-// labels) into the entry. It translates display words only.
+// Receiver translates a person's label for an agent (its title or name) into
+// the entry. It translates display words only.
 func Receiver(label string) (Integration, bool) {
 	label = strings.TrimSpace(label)
 	if label == "" {
@@ -261,8 +248,7 @@ func lowerHex(text string, digits int) bool {
 }
 
 // Names lends the catalogue to the gateway library as its agent names
-// (gateway.AgentNames): titles in catalogue order, receiver labels and
-// helper titles.
+// (gateway.AgentNames): titles in catalogue order and helper titles.
 type Names struct{}
 
 func (Names) AgentTitles() []string {
@@ -276,6 +262,62 @@ func (Names) AgentTitles() []string {
 	return titles
 }
 
-func (Names) AgentReceiver(label string) string { return ReceiverOf(label) }
-
 func (Names) AgentTitle(app string) (string, bool) { return TitleOf(Family(app)) }
+
+// AdmittedTitle is the catalogue title of the integration that a registered
+// application belongs to, read from the name the registry holds and its
+// program. The registry binds an entry name or a helper family name only to
+// an image this runtime trusts as that integration's own (serve's
+// protectedNameAdmits), so the held name vouches for the title. A helper
+// family name counts only with its own image file as program, so a program
+// holding another file name reads as itself. Every other name reports false.
+func AdmittedTitle(name, program string) (string, bool) {
+	if name == "" {
+		return "", false
+	}
+	if e, ok := Named(name); ok {
+		return e.Title, e.Title != ""
+	}
+	base := Family(name)
+	if base == "" {
+		return "", false
+	}
+	leaf := program[strings.LastIndexAny(program, `/\`)+1:]
+	if runtime.GOOS == "windows" {
+		if len(leaf) <= 4 || !strings.EqualFold(leaf[len(leaf)-4:], ".exe") || !strings.EqualFold(leaf[:len(leaf)-4], name) {
+			return "", false
+		}
+	} else if leaf != name || name != base {
+		// A versioned image file carries its whole digest, and Setup's
+		// registration of it holds the routing label: a file named as the
+		// label is no helper image.
+		return "", false
+	}
+	e, _ := ForHelper(base)
+	return e.Title, e.Title != ""
+}
+
+// OwnTitle reports whether title, registered under name for program, is the
+// title of that OpenAbstractions integration: name is admitted
+// (AdmittedTitle) and title reads "OpenAbstractions for <App>"
+// (appservice.IntegrationTitle). Registration, display titles, the Panel and
+// the gateway decide by it which title that reads as OpenAbstractions an app
+// may carry. It decides display words only; rights go by program identity.
+func OwnTitle(name, program, title string) bool {
+	app, ok := AdmittedTitle(name, program)
+	return ok && appservice.IntegrationTitle(title, app)
+}
+
+// TitleFactsOf is appservice.TitleFactsOf with the Integration fact read from
+// d's registered name (AdmittedTitle) and every catalogue title among the
+// TakenTitles.
+func TitleFactsOf(d wire.ApplicationDescriptor, all []wire.ApplicationDescriptor, publisher func(program string) string) appservice.TitleFacts {
+	facts := appservice.TitleFactsOf(d, all, publisher)
+	facts.Integration, _ = AdmittedTitle(d.Name, d.Program)
+	for _, e := range All() {
+		if e.Title != "" {
+			facts.TakenTitles = append(facts.TakenTitles, e.Title)
+		}
+	}
+	return facts
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"math"
 	"os"
 	"path/filepath"
@@ -186,6 +187,10 @@ func messageDeliveryReportBody(h *msg.Header) string {
 			return "OpenAbstractions: the person chose Not now. Go on without it."
 		}
 	}
+	if h.Event != nil {
+		// A service record is a body-free note; its header carries it.
+		return ""
+	}
 	to := h.From
 	if h.FromContext != "" {
 		to += " (" + h.FromContext + ")"
@@ -222,11 +227,11 @@ func messageUndeliveredWords(reason msg.UndeliveredReason) string {
 	case msg.UndeliveredReasonReceiverRemoved:
 		return "the receiving app was removed"
 	case msg.UndeliveredReasonPeerRemoved:
-		return "the paired computer was removed"
+		return "the paired PC was removed"
 	case msg.UndeliveredReasonLost:
 		return "OA lost its record"
 	case msg.UndeliveredReasonUnconfirmed:
-		return "the paired computer never confirmed it"
+		return "the paired PC never confirmed it"
 	case msg.UndeliveredReasonReceiverGone:
 		return "the receiving chat is gone"
 	}
@@ -622,7 +627,7 @@ func (s *messageStore) coalesceDeliveryReport(ctx context.Context, key, token st
 					if err != nil {
 						return nil, err
 					}
-					if h.From != incoming.From || h.Delivery == nil || incoming.Delivery == nil || *h.Delivery != *incoming.Delivery || h.Count == nil || *h.Count == math.MaxInt64 {
+					if h.Event != nil || incoming.Event != nil || h.From != incoming.From || h.Delivery == nil || incoming.Delivery == nil || *h.Delivery != *incoming.Delivery || h.Count == nil || *h.Count == math.MaxInt64 {
 						continue
 					}
 					if (h.Reference == nil) != (incoming.Reference == nil) || h.Reference != nil && h.Reference.OwnerPeerKey != incoming.Reference.OwnerPeerKey {
@@ -652,7 +657,7 @@ func (s *messageStore) coalesceDeliveryReport(ctx context.Context, key, token st
 				return nil, err
 			}
 		}
-		if !agentHex(fold.Page, 24) {
+		if !oasetup.AgentHex(fold.Page, 24) {
 			return nil, errors.New("messages: invalid delivery fold page")
 		}
 		copy := *delivery
@@ -742,6 +747,15 @@ func (s *messageStore) publishPermissionAnswerNotice(ctx context.Context, actor 
 	h.ExpiresUnixMs = math.MaxInt64
 	h.Delivery = new(msg.DeliveryDelivered)
 	h.Count = new(int64(1))
+	if len(questionID) <= 128 {
+		state := serviceEventStateNotNow
+		if _, kind, ok := permissionAnswerNotice(&h); ok && kind == permissionAnswerAllowed {
+			state = serviceEventStateAllowed
+		} else if ok && kind == permissionAnswerExpired {
+			state = serviceEventStateExpired
+		}
+		h.Event = &msg.ServiceEvent{Service: serviceEventAsks, Subject: questionID, State: state}
+	}
 	ref := messageEventRef{Key: key, Token: token, Change: "delivery-" + token, Version: 1, ExpiresUnixMs: math.MaxInt64,
 		AcceptedAt: s.now().UnixMilli(), DeliveryReport: string(msg.EncodeHeader(&h))}
 	s.eventMu.Lock()

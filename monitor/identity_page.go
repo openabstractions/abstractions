@@ -6,7 +6,7 @@ import (
 )
 
 // identitySection is the Identity section of the Settings page: which
-// runtime this device is using, how it recognized this Panel, and what this
+// runtime this PC is using, how it recognized this Panel, and what this
 // platform can prove about it. It had its own page at /identity until the
 // Panel pages audit (research/adopter-boundary/AUDIT-2026-10-06.md) folded it
 // into Settings; /identity still answers the guarded JSON call identityScript
@@ -25,7 +25,7 @@ var identitySection = `<section id="identity" class="oa-group"><h2>About</h2>` +
 	devKeysSlot +
 	// This Panel: one caption (when it was checked), a short verdict as the
 	// row's status line, and the full explanation in its Technical details.
-	strings.TrimSuffix(strings.Replace(oaRow("This Panel", "Checking…", `<button id="identity-check" type="button">Check again</button>`, "identity-status"),
+	strings.TrimSuffix(strings.Replace(oaRow("This Panel", "Checking…", `<button id="identity-check" type="button">Try again</button>`, "identity-status"),
 		`<span class="oa-row-caption">`, `<span class="oa-row-caption" id="identity-checked">`, 1), "</div>") +
 	`<div id="identity-view"></div></div></section>`
 
@@ -51,7 +51,7 @@ const identityMechanismText={'identity/windows':'the Windows identity check','id
 function identityMechanismPhrase(m){return identityMechanismText[m]||m}
 const identityTransportText={npipe:'a named pipe',unix:'a Unix domain socket'};
 function identityTransportPhrase(t){return identityTransportText[t]||t}
-const identityCodeText={signed:'OpenAbstractions\' program is code-signed on this machine',bound:'OpenAbstractions\' program is verified by content match but not code-signed on this machine',unsigned:'OpenAbstractions\' program is not code-signed on this machine',none:'OpenAbstractions\' program\'s code identity is not verified on this machine'};
+const identityCodeText={signed:'OpenAbstractions\' program is code-signed on this PC',bound:'OpenAbstractions\' program is verified by content match but not code-signed on this PC',unsigned:'OpenAbstractions\' program is not code-signed on this PC',none:'OpenAbstractions\' program\'s code identity is not verified on this PC'};
 const identityProofPhrase={kernel:'proven by the operating system',signed:'proven by a validated code signature',bound:'proven by a bound handle to the process',pid:'proven by process id, a weaker check',claimed:'only the peer\'s own claim',none:'not proven',invalid:'a signature the operating system rejected',unmet:'signed, but not by what this call required'};
 // identityAttributeOK marks a row that needs no attention: it reached what
 // this transport can prove, or its shortfall is the one every development
@@ -69,7 +69,7 @@ function identityProofClause(v){const bind=v.ceiling.bindable?'The connection is
 // identityShortVerdict is the row's status line: one short sentence and its
 // state; identityVerdict, the full explanation, sits in Technical details.
 function identityShortVerdict(v){const r=v.runtime;if(r.outcome==='observed')return v.ceiling.bindable?['Verified by the operating system','ok']:['Connected; the operating system does not prove this connection','ok'];if(r.absent)return ['OpenAbstractions is not reachable.','error'];return ['Not confirmed.','error']}
-function identityVerdict(v){const r=v.runtime;if(r.outcome==='observed')return(v.explicit?'This Panel is talking to the OpenAbstractions it was started for.':'This Panel is talking to the OpenAbstractions installed on this machine.')+' '+identityProofClause(v);if(r.absent)return 'This Panel cannot reach OpenAbstractions right now.';return 'This Panel could not confirm which OpenAbstractions it is talking to.'}
+function identityVerdict(v){const r=v.runtime;if(r.outcome==='observed')return(v.explicit?'This Panel is talking to the OpenAbstractions it was started for.':'This Panel is talking to the OpenAbstractions installed on this PC.')+' '+identityProofClause(v);if(r.absent)return 'This Panel cannot reach OpenAbstractions right now.';return 'This Panel could not confirm which OpenAbstractions it is talking to.'}
 // renderIdentity used to lay out every paragraph this check produces
 // directly on the page: the selection warning, each platform declaration,
 // every proof attribute, every capability line, the logging service's own

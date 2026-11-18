@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/oatest/agent"
-	"github.com/openabstractions/abstractions/examples/agent-plug/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )

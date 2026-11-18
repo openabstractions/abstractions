@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -11,7 +10,6 @@ import (
 	"testing"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	askwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 )
@@ -134,9 +132,9 @@ func nextRevisions(t *testing.T, run *selfRegisteredRun, request *applications.A
 // The owner installs preview after preview. The first update in this state
 // came from a user-writable copy and was asked; the person answered Update.
 // The next preview's installed copy updates with no question, posts one
-// notice with Undo, and Undo puts the kept image back.
+// notice without an Undo.
 func TestAgentUpdateInstalledPreviewUpdatesWithoutQuestion(t *testing.T) {
-	run, request, first := installedConnectorFixture(t, false)
+	run, request, _ := installedConnectorFixture(t, false)
 	asked := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
 	if asked.Reason != "permission_pending" || asked.Question == "" {
 		t.Fatal("unproven source did not ask", asked)
@@ -169,7 +167,6 @@ func TestAgentUpdateInstalledPreviewUpdatesWithoutQuestion(t *testing.T) {
 	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, ready.Intent); got.Reason != "updated" {
 		t.Fatal(got)
 	}
-	run.d.agentCompanionProducer.(*agentCompanionFixture).current = true
 	done := run.d.commitAgentUpdate(run.ctx, run.f.panel, ready.Intent)
 	if done.Reason != "updated" || done.Phase == nil || *done.Phase != applications.AgentUpdatePhaseReady {
 		t.Fatal("installed preview did not finish", done)
@@ -181,46 +178,13 @@ func TestAgentUpdateInstalledPreviewUpdatesWithoutQuestion(t *testing.T) {
 		}
 	}
 	notices, _, err := run.f.a.book.NotificationHistory()
-	if err != nil || len(notices) != 1 || len(notices[0].Request.Actions) != 1 || notices[0].Request.Actions[0].ID != "undo" {
-		t.Fatal("no Activity notice with Undo", notices, err)
-	}
-
-	acted, err := run.f.a.book.DecideNotification(notices[0].ID, asks.NotificationAct, "undo", run.f.panel.Program, nil)
-	if err != nil || acted.Outcome != askwire.NotificationDecisionOutcomeActed {
-		t.Fatal(acted, err)
-	}
-	child := run.d.prepareAgentUpdate(run.ctx, run.f.panel, applications.AgentUpdateRequest{UndoOf: ready.Intent})
-	if child.Outcome != applications.OutcomeApplied || child.Reason != "update_ready" || child.Question != "" {
-		t.Fatal("Undo unavailable", child)
-	}
-	programs := map[string]string{}
-	for _, entry := range done.Enrollments {
-		programs[entry.Application] = entry.Program
-	}
-	for _, stage := range child.StagedImages {
-		program := programs[stage.Application]
-		if err := os.Rename(program, stage.Program+".previous"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(stage.Program, program); err != nil {
-			t.Fatal(err)
-		}
-	}
-	restored := run.d.commitAgentUpdate(run.ctx, run.f.panel, child.Intent)
-	if restored.Reason != "updated" || restored.Phase == nil || *restored.Phase != applications.AgentUpdatePhaseReady {
-		t.Fatal("Undo did not finish", restored)
-	}
-	for _, entry := range restored.Enrollments {
-		got, err := os.ReadFile(entry.Program)
-		if err != nil || !bytes.Equal(got, first) {
-			t.Fatal("Undo did not restore the kept image", entry.Application, err)
-		}
-		if entry.State != applications.AgentEnrollmentStateEnrolled {
-			t.Fatal("Undo lost the Keep", entry)
-		}
+	// The asked update reached Ready too and posted its own notice; the
+	// latest one is this update's.
+	if err != nil || len(notices) != 2 || len(notices[1].Request.Actions) != 0 {
+		t.Fatal("no Activity notice, or one with Undo", notices, err)
 	}
 	if agentQuestionCount(t, run) != questions {
-		t.Fatal("Undo created a question")
+		t.Fatal("the update created a question")
 	}
 }
 
@@ -297,6 +261,54 @@ func TestAgentUpdateInstalledPreviewRefusesBytesOtherThanTheInstalledCopy(t *tes
 	for _, m := range request.Members {
 		if mark := run.d.unconfirmed[m.Application]; mark.RegistrationRevision != m.ExpectedRevision {
 			t.Fatal("connection moved without proof", m.Application)
+		}
+	}
+}
+
+// An unsigned enrollment written without a hash records the hash of the
+// unsigned image it updates to.
+func TestAgentUpdateUnsignedRecordsTheNewImageHash(t *testing.T) {
+	// macOS and Linux record the bytes of every enrollment and hold none
+	// without them; Windows enrollments record none.
+	if applicationAgentBytesChecked {
+		t.Skip("every enrollment on this system records its image's bytes")
+	}
+	run, request, next := installedConnectorFixture(t, false)
+	if !run.d.lock(run.ctx) {
+		t.Fatal("directory lock")
+	}
+	err := run.d.withRegistrationStorageLocked(run.ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		marks, base, err := run.d.readSelfMarksAtDescriptorLocked(run.ctx)
+		if err != nil {
+			return err
+		}
+		for _, m := range request.Members {
+			mark := marks[m.Application]
+			a := *mark.Agent
+			a.ImageHash = ""
+			mark.Agent = &a
+			marks[m.Application] = mark
+		}
+		run.d.selfBase = base
+		return run.d.persistUnconfirmedAtDescriptorLocked(run.ctx, marks, legacy)
+	})
+	run.d.unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
+	if asked.Question == "" {
+		t.Fatal("unproven source did not ask", asked)
+	}
+	answer(t, run.f, asked.Question, "update")
+	publishAgentUpdateFixture(t, request)
+	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, asked.Intent); got.Reason != "updated" {
+		t.Fatal(got)
+	}
+	sum := sha256.Sum256(next)
+	for _, m := range request.Members {
+		if got := run.d.unconfirmed[m.Application].Agent.ImageHash; got != hex.EncodeToString(sum[:]) {
+			t.Fatal("unsigned update recorded no image hash", got)
 		}
 	}
 }

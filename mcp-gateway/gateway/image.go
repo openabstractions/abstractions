@@ -24,14 +24,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	inferencewire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	contentwire "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 // ToolImageGenerate makes one local picture from a prompt and saves it in the
-// person's Pictures folder (done/PICTURES-STORAGE.md rulings 2 and 4). A
+// person's Pictures folder (decisions/PICTURES-STORAGE.md rulings 2 and 4). A
 // host plugin's picture tool of the same name and core arguments delegates
 // here.
 const ToolImageGenerate = "oa_image_generate"
@@ -110,6 +110,9 @@ type ImageOutput struct {
 	Reason  string   `json:"reason,omitempty"`
 	Field   string   `json:"field,omitempty"`
 	Allowed []string `json:"allowed,omitempty"`
+	// Model is the picture model the call submitted to, empty when it
+	// continues a handle or ends before a model is chosen.
+	Model string `json:"model,omitempty"`
 }
 
 // ImageBackend makes the picture under the backend's own OA principal. The
@@ -309,6 +312,7 @@ func makePicture(ctx context.Context, s pictureSteps, in ImageInput) (ImageOutpu
 		return *refused, nil
 	}
 	handle := in.Handle
+	model := in.Model
 	if handle == "" {
 		ended := func(answer *ImageOutput, err error) (ImageOutput, error) {
 			if answer != nil {
@@ -316,7 +320,6 @@ func makePicture(ctx context.Context, s pictureSteps, in ImageInput) (ImageOutpu
 			}
 			return ImageOutput{}, err
 		}
-		model := in.Model
 		if model == "" {
 			policy := in.SelectionPolicy
 			if policy == "" {
@@ -365,11 +368,15 @@ func makePicture(ctx context.Context, s pictureSteps, in ImageInput) (ImageOutpu
 			return ImageOutput{}, err
 		}
 		if submitted.Outcome != "accepted" {
-			return ImageOutput{Outcome: submitted.Outcome, Reason: submitted.Reason, Handle: submitted.Handle, Message: pictureRefusal(model, submitted)}, nil
+			return ImageOutput{Outcome: submitted.Outcome, Reason: submitted.Reason, Handle: submitted.Handle, Message: pictureRefusal(model, submitted), Model: model}, nil
 		}
 		handle = submitted.Handle
 	}
-	return followPicture(ctx, s, folder, handle, in.Size, callWait(in.WaitMS, defaultCallWait))
+	out, err := followPicture(ctx, s, folder, handle, in.Size, callWait(in.WaitMS, defaultCallWait))
+	if in.Handle == "" {
+		out.Model = model
+	}
+	return out, err
 }
 
 // unservedModel are the inference executor's refusals of a model no host on
@@ -675,12 +682,12 @@ func (o *OA) pictures() (string, error) {
 // readPolicy reads this program's effective saved policy. The runtime's
 // ReadEffective consults no right and asks nothing
 // (serve/runtime_inference_selection.go).
-func (o *OA) readPolicy(ctx context.Context, name string) (inferenceclient.SelectionReadV2, error) {
+func (o *OA) readPolicy(ctx context.Context, name string) (inferencewire.SelectionReadV2, error) {
 	operator, err := o.machine.ResolveInferenceSelectionOperatorV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 	if err != nil {
-		return inferenceclient.SelectionReadV2{}, err
+		return inferencewire.SelectionReadV2{}, err
 	}
-	return operator.ReadEffective(ctx, name)
+	return operator.WithContext(ctx).ReadEffective(name)
 }
 
 // pictureModel uses the first candidate of the named policy when it is local.
@@ -695,14 +702,14 @@ func (o *OA) pictureModel(ctx context.Context, name string) (string, *ImageOutpu
 
 // pictureCandidate is the model a policy read names first, or the answer
 // that ends the call: not set up, hosted, or the read's refusal.
-func pictureCandidate(name string, read inferenceclient.SelectionReadV2) (string, *ImageOutput) {
+func pictureCandidate(name string, read inferencewire.SelectionReadV2) (string, *ImageOutput) {
 	notSetUp := &ImageOutput{Outcome: "not_set_up", Message: pictureNotSetUp}
 	if name != picturePolicy {
 		notSetUp.Message = fmt.Sprintf("The saved policy %s names no picture model.", name)
 	}
 	switch read.Outcome {
-	case inferenceclient.SelectionReadOutcomeFound:
-	case inferenceclient.SelectionReadOutcomeUnknown:
+	case inferencewire.SelectionReadOutcomeFound:
+	case inferencewire.SelectionReadOutcomeUnknown:
 		return "", notSetUp
 	default:
 		return "", &ImageOutput{Outcome: read.Outcome.String(), Message: fmt.Sprintf("OpenAbstractions could not read the picture setting: %s.", read.Outcome)}
@@ -711,7 +718,7 @@ func pictureCandidate(name string, read inferenceclient.SelectionReadV2) (string
 		return "", notSetUp
 	}
 	first := read.Policy.Candidates[0]
-	if first.Placement != inferenceclient.CandidatePlacementLocal {
+	if first.Placement != inferencewire.CandidatePlacementLocal {
 		return "", &ImageOutput{Outcome: "hosted", Message: pictureHosted}
 	}
 	return first.Model, nil
@@ -719,9 +726,9 @@ func pictureCandidate(name string, read inferenceclient.SelectionReadV2) (string
 
 // contentReader is the part of storage's content reader a picture uses.
 type contentReader interface {
-	Open(context.Context, string) (contentwire.OpenResult, error)
-	Read(context.Context, contentwire.Resource, int64, int64) (contentwire.ReadResult, error)
-	Close(context.Context, contentwire.Resource) (contentwire.CloseResult, error)
+	Open(digest string) (contentwire.OpenResult, error)
+	Read(handle string, offset, maxBytes int64) (contentwire.ReadResult, error)
+	Close(handle string) (contentwire.CloseResult, error)
 }
 
 // inputType names an edit input's media type from its first bytes, read
@@ -732,11 +739,11 @@ func (o *OA) inputType(ctx context.Context, digest string) (string, *ImageOutput
 	if err != nil {
 		return "", nil, err
 	}
-	return sniffContent(ctx, reader, digest)
+	return sniffContent(ctx, contentwire.NewContentReaderClient(reader.Transport().WithContext(ctx)), digest)
 }
 
 func sniffContent(ctx context.Context, reader contentReader, digest string) (string, *ImageOutput, error) {
-	opened, err := reader.Open(ctx, digest)
+	opened, err := reader.Open(digest)
 	if err != nil {
 		return "", nil, err
 	}
@@ -746,8 +753,8 @@ func sniffContent(ctx context.Context, reader contentReader, digest string) (str
 	}
 	resource := *opened.Resource
 	//unchecked: closing a read handle after the bytes are in hand changes no answer; the reader expires it
-	defer reader.Close(context.WithoutCancel(ctx), resource)
-	read, err := reader.Read(ctx, resource, 0, min(16, max(resource.Size, 1)))
+	defer reader.Close(resource.Handle)
+	read, err := reader.Read(resource.Handle, 0, min(16, max(resource.Size, 1)))
 	if err != nil {
 		return "", nil, err
 	}
@@ -764,12 +771,24 @@ func sniffContent(ctx context.Context, reader contentReader, digest string) (str
 }
 
 // readPicture reads one local delivery through this caller's content reader.
+// Each call to the runtime ends after runtimeCallMargin, or with ctx when it
+// ends first: the gateway saves a video's clip on its own follow, with no
+// caller's deadline, and a runtime that took a call and never answers holds
+// it no longer.
 func (o *OA) readPicture(ctx context.Context, delivery jobwire.Delivery) ([]byte, error) {
-	reader, err := o.machine.ResolveStorage(ctx, facade.Requirements{Scope: facade.ScopeLocal})
+	resolve, resolved := context.WithTimeout(ctx, runtimeCallMargin)
+	reader, err := o.machine.ResolveStorage(resolve, facade.Requirements{Scope: facade.ScopeLocal})
+	resolved()
 	if err != nil {
 		return nil, err
 	}
-	opened, err := reader.Open(ctx, delivery.Digest)
+	call := func(ctx context.Context) (*contentwire.ContentReaderClient, context.CancelFunc) {
+		ctx, done := context.WithTimeout(ctx, runtimeCallMargin)
+		return contentwire.NewContentReaderClient(reader.Transport().WithContext(ctx)), done
+	}
+	client, done := call(ctx)
+	opened, err := client.Open(delivery.Digest)
+	done()
 	if err != nil {
 		return nil, err
 	}
@@ -777,11 +796,17 @@ func (o *OA) readPicture(ctx context.Context, delivery jobwire.Delivery) ([]byte
 		return nil, fmt.Errorf("gateway: picture content %s", opened.Outcome)
 	}
 	resource := *opened.Resource
-	//unchecked: closing a read handle after the bytes are in hand changes no answer; the reader expires it
-	defer reader.Close(context.WithoutCancel(ctx), resource)
+	defer func() {
+		client, done := call(context.WithoutCancel(ctx))
+		defer done()
+		//unchecked: closing a read handle after the bytes are in hand changes no answer; the reader expires it
+		client.Close(resource.Handle)
+	}()
 	data := make([]byte, 0, resource.Size)
 	for int64(len(data)) < resource.Size {
-		read, err := reader.Read(ctx, resource, int64(len(data)), 65536)
+		client, done := call(ctx)
+		read, err := client.Read(resource.Handle, int64(len(data)), 65536)
+		done()
 		if err != nil {
 			return nil, err
 		}
@@ -878,7 +903,7 @@ func (o *OA) ServesPictures(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if read.Outcome != inferenceclient.SelectionReadOutcomeFound && read.Outcome != inferenceclient.SelectionReadOutcomeUnknown {
+	if read.Outcome != inferencewire.SelectionReadOutcomeFound && read.Outcome != inferencewire.SelectionReadOutcomeUnknown {
 		return false, fmt.Errorf("gateway: picture policy %s", read.Outcome)
 	}
 	_, answer := pictureCandidate(picturePolicy, read)

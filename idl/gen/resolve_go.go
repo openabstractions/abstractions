@@ -195,22 +195,34 @@ func genGoResolve(root string, rs []resolved, names *sdkNames) (string, error) {
 		}
 		fmt.Fprintf(&methods, "\treturn %s.New%sClient(transport), nil\n}\n", alias, r.Svc.Name)
 		for _, method := range r.Svc.Methods {
-			holdWait := goParkedHoldWait(r.Svc, method)
-			if holdWait == "" {
+			if p, ok := goParkOf(method); !ok || p.presence == "" {
 				continue
 			}
-			const facadeWire = "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-			wireAlias := goImportAlias(facadeWire)
-			imports[facadeWire] = wireAlias
+			var qualifyErr error
+			qualify := func(include string) string {
+				for _, imp := range r.Def.Imports {
+					if imp.Alias != include {
+						continue
+					}
+					path, err := goWireImport(root, resolved{Def: imp.Def, Path: filepath.Join(filepath.Dir(r.Path), filepath.FromSlash(imp.Path))})
+					if err != nil {
+						qualifyErr = err
+						return include
+					}
+					a := goImportAlias(path)
+					imports[path] = a
+					return a
+				}
+				qualifyErr = fmt.Errorf("%s %s: no include %s", r.Svc.WireName, method.Name, include)
+				return include
+			}
 			imports["errors"] = ""
 			imports["time"] = ""
 			imports["github.com/openabstractions/abstraction-identity/listen"] = ""
-			workflow := strings.NewReplacer(
-				"FACADE_WIRE.", wireAlias+".",
-				"APPLICATIONS_WIRE.", alias+".",
-				"HOLD_WAIT_MS", holdWait,
-			)
-			methods.WriteString(workflow.Replace(goHoldPresenceWorkflow))
+			methods.WriteString(goParkedPresence(r.Def, r.Svc, method, cname, alias, qualify))
+			if qualifyErr != nil {
+				return "", qualifyErr
+			}
 		}
 	}
 	var b strings.Builder
@@ -233,6 +245,21 @@ func genGoResolve(root string, rs []resolved, names *sdkNames) (string, error) {
 	b.WriteString(")\n\n// Contract identities: the exact versioned service each typed resolver below\n// requests. Applications can name them in status observations and ResolveService.\nconst (\n")
 	b.WriteString(consts.String())
 	b.WriteString(")\n")
+	b.WriteString(goRestoreBinding)
 	b.WriteString(methods.String())
 	return b.String(), nil
 }
+
+// goRestoreBinding is the Machine's one restore call: a binding saved before
+// a restart is bound again through the shared runtime's restore, which holds
+// the trust rules, so the generated side adds none.
+const goRestoreBinding = `
+// RestoreBinding binds a reference saved for contract again without asking
+// the resolver, as Binding.Reference returned it before a restart. A
+// reference that names another service is refused. The reference is
+// authenticated as resolution would authenticate it: the Machine's
+// installation expectation or its WithProviderTrust policy.
+func (m *Machine) RestoreBinding(ctx context.Context, contract string, saved ServiceReference) (Binding, error) {
+	return m.core().RestoreBinding(ctx, contract, saved)
+}
+`

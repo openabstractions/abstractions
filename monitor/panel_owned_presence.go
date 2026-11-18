@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -190,7 +190,7 @@ func (p *panelOwnedPresence) withdraw() {
 		defer cancel()
 		// Expiry retains absence semantics if the runtime is unavailable.
 		if err := p.calls.withdraw(ctx, panelOwnedApplication, p.instance); err != nil {
-			log.Print("Panel native presence withdrawal is unavailable")
+			slog.Info("Panel native presence withdrawal is unavailable", "component", "panel")
 		}
 	})
 }

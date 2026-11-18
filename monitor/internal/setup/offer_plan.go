@@ -1,11 +1,12 @@
 package setup
 
 import (
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,7 @@ var offerTexts = func() (texts struct {
 	Identities map[string]recordedIdentity `json:"recorded_identities"`
 }) {
 	if err := json.Unmarshal(offerTextsJSON, &texts); err != nil {
-		log.Printf("setup: the offer texts could not be read: %v", err)
+		slog.Warn("the offer texts could not be read: {cause}", "component", "setup", "cause", err)
 	}
 	return texts
 }()
@@ -47,7 +48,7 @@ func offerCaption(model string) string {
 // catalogOffer is the catalog's offer of model by the engine package whose
 // engines.tsv id is engine.
 func catalogOffer(engine, model string) (registration.ModelOffer, bool) {
-	for _, offer := range product.CatalogEngineOffers(engine) {
+	for _, offer := range product.SetupOffers(context.Background(), engine) {
 		if offer.Model == model {
 			return offer, true
 		}
@@ -59,7 +60,7 @@ func catalogOffer(engine, model string) (registration.ModelOffer, bool) {
 // the order its models.json lists them; the first is the recommended one.
 func catalogImageOffers(engine string) []registration.ModelOffer {
 	var offers []registration.ModelOffer
-	for _, offer := range product.CatalogEngineOffers(engine) {
+	for _, offer := range product.SetupOffers(context.Background(), engine) {
 		for _, modality := range offer.Modalities {
 			if string(modality) == "image" {
 				offers = append(offers, offer)
@@ -154,7 +155,7 @@ func resolveOfferPlan(journal Journal, engine AppID, offer registration.ModelOff
 		}
 	}
 	if err != nil {
-		log.Printf("setup: the recorded plan of %s is unavailable and stays in use: %v", offer.Model, err)
+		slog.Warn("the recorded plan of {model} is unavailable and stays in use: {cause}", "component", "setup", "model", offer.Model, "cause", err)
 		return recorded
 	}
 	return offerOnlyPlan(engine, offer)
@@ -165,7 +166,7 @@ func resolveOfferPlan(journal Journal, engine AppID, offer registration.ModelOff
 func journalFileApproved(path string) (bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		log.Printf("setup: the model journal %s could not be read for its approval: %v", filepath.Base(path), err)
+		slog.Warn("the model journal {path} could not be read for its approval: {cause}", "component", "setup", "path", filepath.Base(path), "cause", err)
 		return false, errModelJournalsUnavailable
 	}
 	return journalApproved(raw), nil

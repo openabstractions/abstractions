@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"path/filepath"
 	"time"
@@ -30,12 +31,12 @@ The command discovers the installed runtime by default. A named endpoint from
 
 func setupCommand(args []string, output, diagnostics io.Writer) error {
 	const command = "setup steps"
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, setupUsage)
 		return err
 	}
 	if len(args) == 0 || args[0] != "steps" {
-		return commandMistake(diagnostics, "setup: give the steps command", "openabstractions setup --help")
+		return oasetup.CommandMistake(diagnostics, "setup: give the steps command", "openabstractions setup --help")
 	}
 	args = args[1:]
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -90,7 +91,7 @@ func setupRuntime(ctx context.Context, options serviceOptions, diagnostics io.Wr
 		}
 		selected.Endpoint = endpoint
 	}
-	panel := identity.NormalizeSubjectProgram(filepath.Join(filepath.Dir(program), oaProgramFiles([]string{oaPanelProgramStem})[0]))
+	panel := identity.NormalizeSubjectProgram(filepath.Join(filepath.Dir(program), oasetup.OaProgramFiles([]string{oasetup.OaPanelProgramStem})[0]))
 	return client.NewVerified(selected.Endpoint, selected.Server), source, panel, nil
 }
 

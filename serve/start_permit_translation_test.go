@@ -10,11 +10,11 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	facade "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-identity/remote"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 // earlierStartFixture is the start fixture with one rule of the sender written
@@ -73,11 +73,13 @@ func startRule(h *applicationsHost, subject rwire.Subject, resource string) rwir
 func TestStartPermitFrom04ContinuesAfterMove(t *testing.T) {
 	h, consent, earlier, progress := earlierStartFixture(t, "current", true)
 	translateFixture(t, h)
-	if got := startRule(h, consent.subject, consent.resource); got.Outcome != rwire.RuleReadOutcomeFound || !got.Record.Rule.Permit || got.Record.Why != startTranslationWhy {
-		t.Fatalf("translated rule %+v", got)
+	source := startRule(h, consent.subject, earlier)
+	if source.Outcome != rwire.RuleReadOutcomeFound {
+		t.Fatalf("the earlier rule was removed: %+v", source)
 	}
-	if got := startRule(h, consent.subject, earlier); got.Outcome != rwire.RuleReadOutcomeFound {
-		t.Fatalf("the earlier rule was removed: %+v", got)
+	// The carried rule keeps the reason of the person's answer.
+	if got := startRule(h, consent.subject, consent.resource); got.Outcome != rwire.RuleReadOutcomeFound || !got.Record.Rule.Permit || got.Record.Why != source.Record.Why {
+		t.Fatalf("translated rule %+v, earlier %+v", got.Record, source.Record)
 	}
 	if asked, launched := progress(); asked != "" || launched != 1 {
 		t.Fatalf("asked %q, launched %d", asked, launched)
@@ -198,7 +200,7 @@ func TestEarlierCurrentFormNeverAllowRefusesWithoutTranslation(t *testing.T) {
 	}
 }
 
-// A paired computer's earlier permit and Never allow carry to the paired
+// A paired PC's earlier permit and Never allow carry to the paired
 // form that names the receiver, its peer key, pairing generation and
 // sentence.
 func TestPairedStartAnswersAreCarried(t *testing.T) {
@@ -308,7 +310,6 @@ func TestFailedReadHoldsTheCarryAndKeepsNeverAllow(t *testing.T) {
 func TestUpgradeCarriesCodexChatSettingsEntry(t *testing.T) {
 	pairFixtureReceiver(t, "codex-v1", true)
 	for _, recipe := range []string{"codex-v1", "claude-v1"} {
-		want := startTranslationWhy
 		h, _, r, _, _ := messagesStartProgressFixtureWith(t, "ctx", recipe, nil)
 		ctx := context.Background()
 		consent := messageStartFixtureConsent(t, h, r)
@@ -344,9 +345,13 @@ func TestUpgradeCarriesCodexChatSettingsEntry(t *testing.T) {
 		}
 		translateFixture(t, h)
 		self := h.messageRights.self()
-		for _, got := range []rwire.RuleRead{startRule(h, consent.subject, consent.resource), startRule(h, peer, messagePairedStartResource(key, generation, "receiver"))} {
-			if got.Record == nil || !got.Record.Rule.Permit || got.Record.Why != want || got.Record.SetBy.Program != self.Program {
-				t.Fatalf("%s: carried %+v, want reason %q", recipe, got, want)
+		for _, pair := range [][2]rwire.RuleRead{
+			{startRule(h, consent.subject, consent.resource), startRule(h, consent.subject, earlier)},
+			{startRule(h, peer, messagePairedStartResource(key, generation, "receiver")), startRule(h, peer, earlierPairedStartResource(key, generation, target))},
+		} {
+			got, source := pair[0].Record, pair[1].Record
+			if got == nil || source == nil || !got.Rule.Permit || got.Why != source.Why || got.SetBy.Program != self.Program {
+				t.Fatalf("%s: carried %+v, want the reason of %+v", recipe, got, source)
 			}
 		}
 		entries := keptWakeEntries(t, h.messageRights)
@@ -367,9 +372,9 @@ func TestUpgradeCarriesCodexChatSettingsEntry(t *testing.T) {
 func pairFixtureReceiver(t *testing.T, name string, chatSettings bool) {
 	t.Helper()
 	previous := formerStartProfileOf
-	formerStartProfileOf = func(application string) (applications.FormerStartProfile, bool) {
+	formerStartProfileOf = func(application string) (startprofile.Former, bool) {
 		if application == "receiver" {
-			return applications.FormerStartProfile{Name: name, ChatSettingsWake: chatSettings}, true
+			return startprofile.Former{Name: name, ChatSettingsWake: chatSettings}, true
 		}
 		return previous(application)
 	}

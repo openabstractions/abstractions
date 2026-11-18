@@ -22,11 +22,9 @@ import (
 // Facade application manifest (`--register-application <file>`) or its name
 // (`--remove-application <name>`). The run asks nothing and opens no window
 // (application_native.go): the Panel registers or removes the entry with its
-// own application.manage (VISION 2026-10-06, amended 2026-11-10). A
-// registration the service refuses waits in Apps as Not connected, where
-// Connect replaces an entry only on the person's click
-// (application_pending.go). Every text shown comes from the manifest file or
-// the registered entry, as untrusted text.
+// own application.manage. A registration the service refuses is logged.
+// Every text shown comes from the manifest file or the registered entry, as
+// untrusted text.
 
 // readApplicationManifest reads and checks the installer's manifest file
 // before anything is shown. ctx bounds the read of the app's declared host
@@ -75,7 +73,6 @@ func manifestOfficialProgram(ctx context.Context, data []byte, localAppData stri
 	}
 	return officialProgram{Program: filepath.Join(localAppData, filepath.FromSlash(official.LocalAppData)), Signer: official.Signer}
 }
-
 
 // manifestAccountFolders is accountFolders; a test names its own folders.
 var manifestAccountFolders = accountFolders
@@ -126,10 +123,6 @@ type applicationUnknown string
 
 func (u applicationUnknown) Error() string { return string(u) }
 
-// applicationReviewAgain is the conflict that keeps the registration waiting
-// for a fresh review of an entry the Panel could not list before.
-const applicationReviewAgain applicationConflict = "an application is already registered under this name; reload to review it before replacing it"
-
 // applicationChanged refuses a confirmation whose registered entry changed
 // after the person saw it; the request waits for a fresh review.
 const applicationChanged applicationConflict = "the registered entry changed since this page was shown; reload and review it again"
@@ -147,108 +140,7 @@ func writeApplicationOutcome(w http.ResponseWriter, settled applicationSettled, 
 	}
 }
 
-// registerApplication is the registration a Not connected row's Connect
-// makes: the Panel's application.manage Register of the manifest the person
-// saw, through the existing replace. shown is the digest of the entry
-// registered under its name when the person saw it ("" for none); a
-// replacement removes that entry first. A registration clears the Panel's
-// record of the request (application_pending.go).
-// Legacy applications@2 has no conditional replace. A replacement removes the
-// entry the person saw, then registers the new one. A definite refusal registers
-// the earlier entry again. A lost reply is reconciled by one read of the name,
-// and the result names the entry registered now. When that read fails, the
-// outcome is unknown and nothing further changes.
-func (p *servicePanel) registerApplication(ctx context.Context, pending fwire.ApplicationDescriptor, shown string) (string, error) {
-	if reservedTitle(pending.Title) {
-		return "", applicationConflict(reservedTitleRefusal)
-	}
-	apps, err := p.setupApplicationsForPanel(ctx)
-	if err != nil {
-		return "", err
-	}
-	existing, _ := registeredApplication(ctx, apps, pending.Name)
-	if applicationDigest(existing) != shown {
-		return "", applicationChanged
-	}
-	if existing != nil && applicationDigest(existing) == applicationDigest(&pending) {
-		p.removeApplicationRequest(pending.Name)
-		return pending.Title + " is already connected to OpenAbstractions.", nil
-	}
-	connected := func() (string, error) {
-		p.removeApplicationRequest(pending.Name)
-		message := pending.Title + " is connected to OpenAbstractions."
-		if err := p.applicationReads().allowPanelRead(ctx, pending.Name); err != nil {
-			message += " The Panel could not record that it may list it, so Apps does not show it: " + err.Error()
-		}
-		return message, nil
-	}
-	if existing != nil {
-		change, err := apps.Remove(ctx, pending.Name)
-		if err != nil {
-			now, readable := registeredApplication(ctx, apps, pending.Name)
-			if !readable {
-				return "", applicationUnknown("the replacement outcome is unknown; check Apps: " + err.Error())
-			}
-			if applicationDigest(now) == shown {
-				return "", applicationConflict("the earlier entry was kept")
-			}
-			if now != nil {
-				return "", applicationUnknown("the replacement outcome is unknown; check Apps: " + err.Error())
-			}
-			// The lost Remove reply is reconciled: the name is empty now.
-		} else if change.Outcome != fwire.ApplicationOutcomeApplied {
-			return "", applicationConflict("the registered entry was not replaced (" + change.Outcome.String() + "); it was kept")
-		}
-	}
-	change, err := apps.Register(ctx, pending)
-	if err == nil && change.Outcome == fwire.ApplicationOutcomeApplied {
-		return connected()
-	}
-	if err != nil {
-		now, readable := registeredApplication(ctx, apps, pending.Name)
-		if !readable {
-			return "", applicationUnknown("the replacement outcome is unknown; check Apps: " + err.Error())
-		}
-		switch {
-		case applicationDigest(now) == applicationDigest(&pending):
-			return connected()
-		case now != nil && applicationDigest(now) == shown:
-			return "", applicationConflict("the earlier entry was kept")
-		case now != nil:
-			return "", applicationConflict("the entry changed by another program; review Apps")
-		}
-	}
-	reason := "the application was not registered"
-	if err != nil {
-		reason += ": " + err.Error()
-	} else {
-		reason += " (" + change.Outcome.String() + ")"
-	}
-	if existing == nil {
-		if err == nil && change.Outcome == fwire.ApplicationOutcomeConflict {
-			// An entry the Panel may not list holds the name: one registered
-			// before the Panel wrote read rules, or one whose read the person
-			// revoked. The person's click asked for this name in the Panel, so
-			// the Panel lets itself list it and keeps the request waiting for
-			// a review of both entries.
-			if p.applicationReads().allowPanelRead(ctx, pending.Name) == nil {
-				return "", applicationReviewAgain
-			}
-			reason = "another application is registered under this name and the Panel cannot read it; nothing was changed"
-		}
-		return "", applicationConflict(reason)
-	}
-	// The earlier entry was removed for the replacement; put it back.
-	restored, restoreErr := apps.Register(ctx, *existing)
-	if restoreErr == nil && restored.Outcome == fwire.ApplicationOutcomeApplied {
-		return "", applicationConflict(reason + "; the earlier entry " + existing.Title + " is registered again")
-	}
-	return "", applicationConflict(reason + "; the earlier entry " + existing.Title + " was removed and could not be registered again")
-}
-
 func (p *servicePanel) applicationRoutes(mux *http.ServeMux, key string) {
-	mux.HandleFunc("/apps/pending", guard(key, p.appsPending))
-	mux.HandleFunc("/apps/pending/connect", guard(key, p.appsPendingConnect))
 }
 
 // applicationStart is what the command line asked of this run: a manifest to

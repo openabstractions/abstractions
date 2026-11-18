@@ -18,7 +18,7 @@ func (o *OA) InferenceRequests(ctx context.Context, cursor, maxEntries int64) (w
 	if err != nil {
 		return wire.RequestPage{}, err
 	}
-	return client.Requests(ctx, cursor, maxEntries)
+	return client.WithContext(ctx).Requests(cursor, maxEntries)
 }
 
 type inferenceRequestsInput struct {

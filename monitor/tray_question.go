@@ -1,10 +1,13 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"fmt"
 	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -14,14 +17,18 @@ import (
 	"github.com/openabstractions/abstraction-asks/go/catalogue"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/remote"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
-// trayAnswerBudget bounds one re-read and answer of a shown question.
+// trayAnswerBudget bounds one read the presenter makes to show a question.
+// The person's answer and its save run without it.
 const trayAnswerBudget = 5 * time.Second
 
 type trayQuestionChoice struct {
@@ -264,7 +271,7 @@ func trayQuestionViewForPermission(record askclient.RecordMetadata, publisher tr
 // names the app by its title and the program by its file stem. ok is false
 // for any other record and for one that names an asker program, which only an application's own question
 // does; such a record keeps the generic wording.
-func selfRegisteredWords(record askclient.RecordMetadata, askerProgram string, content *askclient.CatalogueContent) (program, sentence string, ok bool) {
+func selfRegisteredWords(record askclient.RecordMetadata, askerProgram string, content *asksapi.CatalogueContent) (program, sentence string, ok bool) {
 	program, title, ok := selfRegisteredTarget(record.Key, record.About, askerProgram, content)
 	if !ok {
 		return "", "", false
@@ -279,7 +286,7 @@ func selfRegisteredWords(record askclient.RecordMetadata, askerProgram string, c
 // question whose retained slots render exactly its recorded text. A record
 // asked before the question listed requests renders differently and keeps
 // its old words. title replaces the slot's title as the person reads it.
-func selfRegisteredRuledWords(record askclient.RecordMetadata, title string, content *askclient.CatalogueContent) (asks.QuestionView, bool) {
+func selfRegisteredRuledWords(record askclient.RecordMetadata, title string, content *asksapi.CatalogueContent) (asks.QuestionView, bool) {
 	if content == nil || !asks.IsSelfRegistered(record.Key) {
 		return asks.QuestionView{}, false
 	}
@@ -295,7 +302,7 @@ func selfRegisteredRuledWords(record askclient.RecordMetadata, title string, con
 	return asks.QuestionPresentation(record.Key, "OpenAbstractions", slots)
 }
 
-func selfRegisteredTarget(key, about, askerProgram string, content *askclient.CatalogueContent) (program, title string, ok bool) {
+func selfRegisteredTarget(key, about, askerProgram string, content *asksapi.CatalogueContent) (program, title string, ok bool) {
 	if askerProgram != "" || !asks.IsSelfRegistered(key) || content == nil {
 		return "", "", false
 	}
@@ -307,6 +314,31 @@ func selfRegisteredTarget(key, about, askerProgram string, content *askclient.Ca
 		title = programStem(program)
 	}
 	return program, title, program != "" && program == about && titled
+}
+
+// connectAbout is the app a connect question is about: the program its
+// record names and the title its retained slots give that program. The
+// runtime or one of OA's own programs asks the question, and its window
+// names the app. A file name that could be taken for another app shows with
+// its extension and "(not registered)".
+func connectAbout(record askclient.RecordMetadata, content *askclient.CatalogueContent, askerProgram string) (program, title string, ok bool) {
+	if record.Key != asks.ConnectKey || record.About == "" || askerProgram != "" && !(*programTitler)(nil).oaOwnProgram(askerProgram) {
+		return "", "", false
+	}
+	if content != nil && content.Slots["program"] == record.About {
+		title = content.Slots["title"]
+	}
+	if title == "" || strings.ContainsAny(title, `\/`) {
+		title = programStem(record.About)
+		var agents []string
+		for _, e := range integrations.All() {
+			agents = append(agents, e.Title)
+		}
+		if appservice.LookAlikeTitle(title, agents...) {
+			title = record.About[strings.LastIndexAny(record.About, `\/`)+1:] + " (not registered)"
+		}
+	}
+	return record.About, title, true
 }
 
 // OA's own programs, the agent connectors included, show no Publisher line.
@@ -332,7 +364,7 @@ func selfRegisteredPublisherLine(publisher trayPublisher, program string) string
 // the path, the publisher and why an unsigned program needs the person
 // behind Show details. Escape and the close box decide nothing: the question
 // stays pending.
-func keepRegisteredView(record askclient.RecordMetadata, publisher trayPublisher, program, title string, choices []trayQuestionChoice, retained *askclient.CatalogueContent) trayQuestionPresentation {
+func keepRegisteredView(record askclient.RecordMetadata, publisher trayPublisher, program, title string, choices []trayQuestionChoice, retained *asksapi.CatalogueContent) trayQuestionPresentation {
 	instruction, content := "Let "+title+" work with OpenAbstractions?", ""
 	// The app's own sentences, under their label, follow the program's
 	// facts; the program's folder is already on the Program line.
@@ -363,6 +395,16 @@ func keepRegisteredView(record askclient.RecordMetadata, publisher trayPublisher
 				"A signature names the publisher and shows the file is unchanged since its release; without one, only the person who installed it can vouch for it.")
 	}
 	details = append(details, words...)
+	if record.Key == asks.ConnectKey {
+		// The connect question names who made the app, or says nobody
+		// vouched for it, and when it asked, in local time.
+		if line == "" && !(*programTitler)(nil).oaOwnProgram(program) {
+			details = append(details, "Publisher: Unknown publisher")
+		}
+		if record.Asked != "" {
+			details = append(details, "Asked: "+localAskedTime(record.Asked, time.Now()))
+		}
+	}
 	labelled := make([]trayQuestionChoice, len(choices))
 	for i, choice := range choices {
 		labelled[i] = choice
@@ -374,9 +416,13 @@ func keepRegisteredView(record askclient.RecordMetadata, publisher trayPublisher
 		}
 	}
 	choices = labelled
+	window := popupTitle
+	if record.Key == asks.ConnectKey {
+		window = publisher.Names.promptWindow(program, title)
+	}
 	view := consentDisplayView(trayQuestionPresentation{
 		presentation: catalogueQuestionFamily(record.Key),
-		Title:        "OpenAbstractions",
+		Title:        window,
 		Instruction:  instruction,
 		Content:      content,
 		Details:      strings.Join(details, "\n"),
@@ -392,7 +438,7 @@ func keepRegisteredView(record askclient.RecordMetadata, publisher trayPublisher
 // unsignedAnswerNotice is the sentence that confirms the person's answer
 // about an unsigned program: its Keep question or the review of its changed
 // image. ok is false for every other question and answer.
-func unsignedAnswerNotice(record askclient.RecordMetadata, publisher trayPublisher, retained *askclient.CatalogueContent, option string) (string, bool) {
+func unsignedAnswerNotice(record askclient.RecordMetadata, publisher trayPublisher, retained *asksapi.CatalogueContent, option string) (string, bool) {
 	if retained == nil {
 		return "", false
 	}
@@ -489,7 +535,7 @@ func trayQuestionViewForAsker(record askclient.RecordMetadata, publisher trayPub
 
 // trayQuestionViewForContent adds the service's retained display slots. The
 // current typed permission remains the separate permission argument.
-func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayPublisher, permission *askclient.PermissionRequest, askerProgram string, retained *askclient.CatalogueContent) trayQuestionPresentation {
+func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayPublisher, permission *askclient.PermissionRequest, askerProgram string, retained *asksapi.CatalogueContent) trayQuestionPresentation {
 	choices := questionChoices(record.Options)
 	if view, handled := retainedCatalogueQuestionView(record, publisher, retained); handled {
 		return view
@@ -513,6 +559,9 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 		// catalogue entry has popup words reads them from its retained slots
 		// (architect popup ruling 2026-11-10, rows 1, 7 and 24 to 26).
 		heading, content := record.Text, ""
+		if record.Key == asks.TypedPermissionKey {
+			heading = asks.TypedPermissionTitle
+		}
 		// The catalogue text opens with the asker's recorded file name; the
 		// heading names it as the person knows it.
 		if rest, ok := strings.CutPrefix(record.Text, record.Asker+" "); ok && record.Asker != "" && name != "" {
@@ -565,9 +614,13 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 		}
 		details = append(details, "Question: "+record.ID)
 		choices, notNow := projectCataloguePopupChoices(record.Key, record.Options, choices)
+		title := publisher.Names.promptWindow(askerProgram, "")
+		if program, app, ok := connectAbout(record, retained, askerProgram); ok {
+			title = publisher.Names.promptWindow(program, app)
+		}
 		view := trayQuestionPresentation{
 			presentation: catalogueQuestionFamily(record.Key),
-			Title:        popupTitle,
+			Title:        title,
 			Instruction:  heading,
 			Content:      content,
 			Details:      strings.Join(distinctDetailLines(details), "\n"),
@@ -586,7 +639,7 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 		if record.Key == asks.PairingKey {
 			// Runtime-only occurrence; exact directional wording is supplied
 			// by the frozen agreement under the owner's approved copy.
-			view.Instruction = "Pair these computers?"
+			view.Instruction = "Pair these PCs?"
 			view.Content = ""
 			view.Default = "refuse"
 			view.Dismiss = "" // closing a pairing leaves it unanswered
@@ -610,13 +663,13 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 			binding := pairingBindingName(technical)
 			check, allows, checked := pairingCheck(body)
 			if canonical && binding != "" && checked {
-				view.Instruction = "Pair this computer with " + binding + "?"
+				view.Instruction = "Pair this PC with " + binding + "?"
 				view.Content = "Check that " + binding + " shows " + check + "."
 				view.Details = allows + "\n\n" + rest + "\n\n" + technical + "\n\n" + view.Details
 			} else if canonical {
 				view.Details += "\n\n" + rest + "\n\n" + technical
 			}
-			view.Details += "\n\nEach computer approves separately. A lost reply can leave the outcome uncertain. Cancel refuses this pairing attempt. Closing this question leaves it unanswered."
+			view.Details += "\n\nEach PC approves separately. A lost reply can leave the outcome uncertain. Cancel refuses this pairing attempt. Closing this question leaves it unanswered."
 			view.Details += "\n\nFull pairing agreement:\n" + record.Text
 			view.PermissionContent = view.Content
 			empty := ""
@@ -627,13 +680,20 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 			}
 		}
 		if view.presentation == nativeQuestionConsent {
-			return consentDisplayView(view, publisher)
+			view = consentDisplayView(view, publisher)
+			// The file store question comes from the app whose key it keeps:
+			// that app is the window's title, requester and icon.
+			if record.Key == asks.CredentialsFileStoreKey && name != "" {
+				view.Title = name
+				view.Permission.Requester = name
+				view.Permission.RequesterProgram = permissionIconProgram(askerProgram, "", publisher)
+			}
 		}
 		return view
 	}
 	primary := permission.Targets[0]
 	program, action, resource := primary.Program, primary.Action, primary.Resource
-	// A paired computer's send permit and its permit to wake existing
+	// A paired PC's send permit and its permit to wake existing
 	// conversations both name that computer (VISION 2026-10-31).
 	remoteMessage := remote.ValidSubjectProgram(program) && (action == grants.ApplicationMessageAction || action == grants.ApplicationMessageStartAction)
 	// Registered names stay available for the receiver's display name even
@@ -672,8 +732,8 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	}
 	remoteDisplay := ""
 	if remoteMessage {
-		name = "Paired computer"
-		remoteDisplay = "Paired computer (display unavailable)."
+		name = "Paired PC"
+		remoteDisplay = "Paired PC (display unavailable)."
 		if record.Asker != "" && len(record.Asker) <= 1024 {
 			remoteDisplay = strings.Map(func(r rune) rune {
 				if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
@@ -686,8 +746,17 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	question := "Allow " + name + " to " + firstUseHeadingPhrase(names, action, resource) + "?"
 	// The enrollment names the app that answers: a connector's launcher
 	// (RULING-2026-11-28-asks-answering-over-mcp).
+	pairDetail := ""
 	if action == asks.AnswerAction {
 		question = enrollmentHeading(name)
+		if application, pair := rights.MetaPairApplication(resource); pair {
+			asking := application
+			if title, ok := names.applicationTitle(application); ok {
+				asking = title
+			}
+			question = actionApprovalHeading(name, asking)
+			pairDetail = grants.ActionApprovalDisclosure(name, asking)
+		}
 	}
 	// OpenAbstractions' own programs, the agent connectors included, carry no
 	// Publisher line (architect ruling C, 2026-11-08).
@@ -695,6 +764,9 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	visible := []string{}
 	if remoteDisplay != "" {
 		visible = append(visible, remoteDisplay)
+	}
+	if pairDetail != "" {
+		visible = append(visible, pairDetail)
 	}
 	if boxed && box.Working() != "" {
 		visible = append(visible, box.Working())
@@ -722,7 +794,7 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	if extended {
 		details = append(details, "Extension: "+extension.Origin)
 	}
-	if !ownProgram {
+	if !ownProgram || names.appHelper(program) {
 		details = append(details, promptPublisherDetail(publisher))
 	}
 	if publisher.Trusted && publisher.Description != "" {
@@ -748,7 +820,7 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	if strings.ContainsAny(resource, "*?") {
 		extras = append(extras, "Target: "+quoteName(resource)+".")
 	}
-	if disclosure := grants.FirstUseDisclosure(action, resource); disclosure != "" {
+	if disclosure := grants.FirstUseDisclosure(action, resource); disclosure != "" && pairDetail == "" {
 		extras = append(extras, disclosure)
 	}
 	if definitionDetails := grants.FirstUseDefinitionDetails(action, resource); definitionDetails != "" {
@@ -768,12 +840,19 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	}
 	// A question about another app's chat names that chat. Its title is the
 	// sending app's text and stays inside quotes, out of the heading.
-	if retained != nil && action == grants.ApplicationMessageFullToolsAction {
+	// The full-tools question comes from the sending app: it names that app
+	// as the one asking and shows its icon.
+	sender, senderProgram := "", ""
+	if action == grants.ApplicationMessageFullToolsAction {
+		sender, senderProgram = fullToolsSender(names, resource, retained)
+	}
+	if sender != "" {
+		question = "Let " + sender + " give " + name + " work?"
+		scope = name + " can then read and change files and run commands for " + sender + "'s tasks, also while you are away. You can turn this off in OpenAbstractions."
 		if chat, ok := asks.ChatDisplayOf(retained.Slots); ok {
-			scope = name + " can then read and change files and run commands for tasks that " + chat.Sender + " sends from " + chat.Chat() +
-				", also while you are away. This stays on until you turn it off on the Permissions page in OpenAbstractions."
 			extras = append(extras, "Tasks from: "+chat.Sender+", "+strings.TrimPrefix(chat.Chat(), "the "))
 		}
+		visible = slices.DeleteFunc(visible, func(line string) bool { return line == promptPublisherSummary(publisher) })
 	}
 	if len(extras) > 0 {
 		details = append(append(details, ""), extras...)
@@ -790,12 +869,12 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	}
 	details = append(details, "Question: "+record.ID, "", scopeLine)
 	if remoteMessage {
-		details = append(details, "This question concerns this paired computer and this local receiver.")
+		details = append(details, "This question concerns this paired PC and this local receiver.")
 	}
 	never := hasTrayOption(record.Options, "never")
 	if hasTrayOption(record.Options, "allow") {
 		if remoteMessage {
-			details = append(details, "Allow saves ongoing access for the paired computer to this receiver.")
+			details = append(details, "Allow saves ongoing access for the paired PC to this receiver.")
 		} else {
 			details = append(details, "Allow adds an ongoing permission for this exact application, action and resource.")
 		}
@@ -811,7 +890,7 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	for _, target := range permission.Targets {
 		tier = higherTier(tier, promptTier(target.Action, target.Resource))
 	}
-	iconProgram := permissionIconProgram(askerProgram, program, publisher)
+	iconProgram := names.promptIconProgram(askerProgram, program, publisher)
 	if remoteMessage {
 		iconProgram = ""
 	}
@@ -820,10 +899,19 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	body := strings.TrimSpace(scope + "\n" + publisherLines)
 	detailText := strings.Join(details, "\n")
 	notNow := trayDefaultChoice(record.Options)
+	// The window names the app that wants something; OpenAbstractions only
+	// for its own programs.
+	requester, title := name, names.promptWindow(program, name)
+	if sender != "" {
+		requester, title = sender, sender
+		if senderProgram != "" {
+			iconProgram = senderProgram
+		}
+	}
 	return trayQuestionPresentation{
 		presentation: catalogueQuestionFamily(record.Key),
 		Level:        promptLevelFor(promptEvidence{Program: program, Publisher: publisher, Tier: tier}),
-		Title:        popupTitle,
+		Title:        title,
 		Instruction:  question,
 		Content:      body,
 		Details:      detailText,
@@ -837,12 +925,42 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 			Details:          detailText,
 			Warning:          &warning,
 			Question:         question,
-			Requester:        name,
+			Requester:        requester,
 			Publisher:        publisherLines,
 			Scope:            scope,
 			RequesterProgram: iconProgram,
 		},
 	}
+}
+
+// fullToolsSender is the display title of the app whose messages a
+// full-tools rule names, and the program whose icon stands for it: the app
+// an agent connector belongs to when that app is registered. title is ""
+// when the rule names no sender. The title is the sender the runtime
+// pinned in the question, as the body names it.
+func fullToolsSender(names *programTitler, resource string, retained *asksapi.CatalogueContent) (title, program string) {
+	application, _, ok := grants.MessageFullToolsResource(resource)
+	if !ok {
+		return "", ""
+	}
+	if retained != nil {
+		if chat, ok := asks.ChatDisplayOf(retained.Slots); ok {
+			title = chat.Sender
+		}
+	}
+	if title == "" {
+		if t, ok := names.applicationTitle(application); ok {
+			title = t
+		}
+	}
+	if title == "" {
+		title = application
+	}
+	program = names.applicationProgram(application)
+	if app := names.integrationAppProgram(program); app != "" {
+		program = app
+	}
+	return title, program
 }
 
 // messageStartDisplay is a start permit's receiver as its question names it:
@@ -872,6 +990,12 @@ func enrollmentHeading(name string) string {
 	return "Let " + name + " answer everyday questions for you?"
 }
 
+// actionApprovalHeading asks whether one app may answer the questions
+// another app asks before it acts.
+func actionApprovalHeading(answering, asking string) string {
+	return "Let " + answering + " answer " + asking + "'s questions?"
+}
+
 func firstUseHeadingPhrase(names *programTitler, action, resource string) string {
 	verb, object := plainFirstUseNamed(names, action, resource)
 	switch action {
@@ -886,7 +1010,7 @@ func firstUseHeadingPhrase(names *programTitler, action, resource string) string
 	case grants.ApplicationMessageFullToolsAction, grants.LendAction, grants.ModelLookupAction:
 		return strings.TrimSpace(verb + " " + object)
 	case grants.ApplicationMessageAction:
-		// "to “codex”'s chats", or "to “codex” on paired computer “mac”,
+		// "to “<app>”'s chats", or "to “<app>” on paired PC “mac”,
 		// which receives them …" up to its comma: the heading names who
 		// receives.
 		to, _, _ := strings.Cut(object, ",")
@@ -979,7 +1103,7 @@ func lowerOperationInitial(s string) string {
 	return string(unicode.ToLower(r)) + s[size:]
 }
 
-// pairingBindingName is the name this computer gives the other one, read
+// pairingBindingName is the name this PC gives the other one, read
 // from the technical part of the known pairing template ("Local binding
 // <name>."). It is empty for any other shape.
 func pairingBindingName(technical string) string {
@@ -987,7 +1111,7 @@ func pairingBindingName(technical string) string {
 	if !found {
 		return ""
 	}
-	name, _, found := strings.Cut(rest, ". This computer's source: ")
+	name, _, found := strings.Cut(rest, ". This PC's source: ")
 	name = strings.TrimSpace(name)
 	if !found || name == "" || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return ""
@@ -996,11 +1120,11 @@ func pairingBindingName(technical string) string {
 }
 
 // pairingCheck splits the known pairing body into its six-digit check code,
-// grouped "123 456" as both computers show it, and the allows lists after
+// grouped "123 456" as both PCs show it, and the allows lists after
 // it. ok is false for any other shape, which then stays wholly visible.
 func pairingCheck(body string) (check, allows string, ok bool) {
 	sentence, allows, found := strings.Cut(body, "\n\n")
-	code, prefixed := strings.CutPrefix(sentence, "Check that both computers show ")
+	code, prefixed := strings.CutPrefix(sentence, "Check that both PCs show ")
 	code, suffixed := strings.CutSuffix(code, ".")
 	if !found || !prefixed || !suffixed || len(code) != 6 || strings.TrimLeft(code, "0123456789") != "" {
 		return "", "", false
@@ -1017,10 +1141,10 @@ func pairingCheck(body string) (check, allows string, ok bool) {
 // lists; rest is the remainder of the agreement, from "Permissions stay until
 // removed in the Panel.", which the details show.
 func pairingDisplayText(text string) (body, rest, technical string, canonical bool) {
-	const title = "Pair these computers? "
+	const title = "Pair these PCs? "
 	const boundary = " Details: Verified peer key "
 	const stay = " Permissions stay until removed in the Panel."
-	if !strings.HasPrefix(text, title+"Check that both computers show ") || strings.Count(text, boundary) != 1 {
+	if !strings.HasPrefix(text, title+"Check that both PCs show ") || strings.Count(text, boundary) != 1 {
 		return text, "", "", false
 	}
 	body, tail, _ := strings.Cut(text, boundary)
@@ -1035,17 +1159,17 @@ func pairingDisplayText(text string) (body, rest, technical string, canonical bo
 		}
 		return true
 	}
-	if !strings.HasSuffix(body, " Each computer approves separately.") ||
-		!ordered(body, " This computer allows: ", " The other computer allows: ", " Permissions stay until removed in the Panel.") ||
+	if !strings.HasSuffix(body, " Each PC approves separately.") ||
+		!ordered(body, " This PC allows: ", " The other PC allows: ", " Permissions stay until removed in the Panel.") ||
 		!strings.HasSuffix(tail, ".") ||
-		!ordered(tail, ". Local binding ", ". This computer's source: ", ". The other computer's source: ", ". Request ", " expires ") {
+		!ordered(tail, ". Local binding ", ". This PC's source: ", ". The other PC's source: ", ". Request ", " expires ") {
 		return text, "", "", false
 	}
 	technical = strings.TrimPrefix(boundary, " ") + tail
 	body = strings.TrimPrefix(body, title)
 	body, rest, _ = strings.Cut(body, stay)
 	rest = strings.TrimPrefix(stay, " ") + rest
-	for _, marker := range []string{" This computer allows: ", " The other computer allows: "} {
+	for _, marker := range []string{" This PC allows: ", " The other PC allows: "} {
 		body = strings.Replace(body, marker, "\n\n"+strings.TrimPrefix(marker, " "), 1)
 	}
 	return body, rest, technical, true
@@ -1243,8 +1367,8 @@ func scriptHostModelWarning(permission *askclient.PermissionRequest, publisher t
 }
 
 // plainFirstUseNamed fills a start permit's receiver in by its registered
-// display name, at the moment the question is shown (review 31): "ask Codex
-// to read any of your Codex conversations ...". Without a registered title it
+// display name, at the moment the question is shown (review 31): "ask <name>
+// to read any of your <name> conversations ...". Without a registered title it
 // is plainFirstUse.
 func plainFirstUseNamed(names *programTitler, action, resource string) (verb, object string) {
 	// Using a host's models reads as the kinds of models it serves, in the

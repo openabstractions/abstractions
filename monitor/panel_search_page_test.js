@@ -1,5 +1,5 @@
 // Run by TestPanelSearchFindsAppRows with a JSON file: the served Apps page
-// and the served /setup/integrations reply. The sidebar search on that page
+// and the served /setup/integrations and /apps/rows replies. The sidebar search on that page
 // finds OpenCode as an app row and a page by its name, and a hit
 // opens Apps scrolled to the row the Apps page drew.
 require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
@@ -13,7 +13,7 @@ const html = fixture.page;
 const unescape = s => s.replace(/&#34;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const source = (file, name) => { const s = fs.readFileSync(__dirname + '/' + file, 'utf8'), m = 'const ' + name + ' = `', i = s.indexOf(m) + m.length; assert(i >= m.length, name); return s.slice(i, s.indexOf('`', i)); };
 
-const node = (tag = 'div') => ({tagName: String(tag).toUpperCase(), textContent: '', className: '', hidden: false, disabled: false, attrs: {}, children: [], dataset: {}, href: '',
+const node = (tag = 'div') => ({tagName: String(tag).toUpperCase(), textContent: '', className: '', hidden: false, disabled: false, attrs: {}, children: [], dataset: {}, href: '', classList: {add() {}, remove() {}},
   replaceChildren(...v) { this.children = [...v]; }, append(...v) { this.children.push(...v); }, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
   removeAttribute(k) { delete this.attrs[k]; }, addEventListener() {}, removeEventListener() {}});
 
@@ -26,9 +26,9 @@ function fetchFor() {
   return async (path, opts) => {
     if (path.startsWith('/panel/badge.json')) return new Promise(() => {});
     if (path === '/runtime') return {ok: true, json: async () => ({capabilities: []})};
-    if (path === '/setup/desktop-integration') return {ok: true, json: async () => ({})};
     if (path === '/setup/integrations') return {ok: true, json: async () => fixture.integrations};
-    if (path === '/apps/pending') return {ok: true, json: async () => ({outcome: 'page', entries: []})};
+    if (path === '/apps/rows') return {ok: true, json: async () => fixture.rows};
+    if (path === '/apps/removed') return {ok: true, json: async () => ({entries: []})};
     if (path.startsWith('/apps/registrations?')) {
       const q = new URLSearchParams(path.split('?')[1]); if (q.get('wait_ms') !== '0') return new Promise(() => {});
       return {ok: true, json: async () => ({outcome: 'page', cursor: 'c', entries: []})};
@@ -89,7 +89,7 @@ function fetchFor() {
   //    and the search script scrolls to the row named in ?find=.
   for (const title of ['OpenCode']) {
     const fields = new Map(), el = id => { if (!fields.has(id)) fields.set(id, node()); return fields.get(id); };
-    const rows = () => [...el('apps-integrations').children, ...el('apps').children].filter(r => r.label);
+    const rows = () => el('apps-yours').children.map(r => Object.assign(r, {label: r.children[0].children[0]}));
     let scrolled = null;
     const page = {console, URLSearchParams, AbortController, location: {search: '?k=setup-test-key&find=' + encodeURIComponent(title)}, setTimeout, clearTimeout,
       fetch: fetchFor(),
@@ -102,7 +102,7 @@ function fetchFor() {
     page.window = page; vm.createContext(page);
     vm.runInContext(source('panel_shell.go', 'plainScript').split('<script>')[1].split('</script>')[0], page);
     vm.runInContext(script, page);
-    vm.runInContext(source('service_page.go', 'serviceCommonScript') + source('service_page.go', 'appsPageScript'), page);
+    vm.runInContext(source('service_page.go', 'serviceCommonScript') + source('service_page.go', 'appsRowScript') + source('service_page.go', 'appsPageScript'), page);
     await page.appsArrived;
     for (let i = 0; i < 20 && !scrolled; i++) await new Promise(r => setTimeout(r, 260));
     assert(scrolled && scrolled.label.textContent === title, 'Apps opens at the ' + title + ' row');

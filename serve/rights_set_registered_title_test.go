@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,8 +12,10 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 )
 
-// A registered app's set question names it by its display title, and a
-// title that reads as OpenAbstractions shows as its file name.
+// A registered app's set question names it by its display title. A title
+// that reads as OpenAbstractions shows as its file name, or as its
+// registered name when the file name reads so too; a registered app never
+// reads as Unknown app.
 func TestSetQuestionNamesTheRegisteredApp(t *testing.T) {
 	var changes atomic.Pointer[rightsChanges]
 	g := &changeGate{}
@@ -30,13 +33,13 @@ func TestSetQuestionNamesTheRegisteredApp(t *testing.T) {
 	}
 	for _, tc := range []struct{ title, want string }{
 		{"Chat Check", "Let " + testLauncherWords + " give Chat Check permission to "},
-		{"OpenAbstractions Helper", "Let " + testLauncherWords + " give openabstractions-probe (registered app) permission to "},
+		{"OpenAbstractions Helper", "Let " + testLauncherWords + " give chatcheck (registered app) permission to "},
 	} {
 		d.mu.Lock()
 		d.descriptors["chatcheck"] = wire.ApplicationDescriptor{Name: "chatcheck", Title: tc.title, Program: identity.NormalizeSubjectProgram(bin)}
 		d.unlock()
 		pending, err := g.downloadsBundle(t, bin, "0s")
-		if exitCode(err) != exitWaiting || pending.Request == "" {
+		if exitCode(err) != oasetup.ExitWaiting || pending.Request == "" {
 			t.Fatalf("%s: the bundle did not ask: %v %+v", tc.title, err, pending)
 		}
 		if text := g.question(t, pending.Request).Text; !strings.HasPrefix(text, tc.want) {

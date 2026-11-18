@@ -1,5 +1,3 @@
-//go:build !oasetup
-
 // openabstractions is the common host command. Runtime composition and platform
 // activation are independent of the capability API; legacy single-capability
 // commands remain available during migration.
@@ -10,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	clicommand "github.com/openabstractions/abstractions/serve/command"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"os"
 	"path/filepath"
@@ -38,7 +37,7 @@ var capabilities = map[string]func([]string) error{
 func accountCapability(serve func([]string) error, usageErr error) func([]string) error {
 	run := wrapCapabilityUsage(serve, usageErr)
 	return func(args []string) error {
-		if containsHelp(args) {
+		if oasetup.ContainsHelp(args) {
 			return run(args)
 		}
 		release, err := runtimeSettingsGuard(context.Background(), runtimeFlags{})
@@ -61,7 +60,7 @@ func wrapCapabilityUsage(serve func([]string) error, usageErr error) func([]stri
 	return func(args []string) error {
 		err := serve(args)
 		if err != nil && errors.Is(err, usageErr) {
-			return &exitError{exitUsage, err}
+			return &oasetup.ExitError{Code: oasetup.ExitUsage, Err: err}
 		}
 		return err
 	}
@@ -167,11 +166,11 @@ func main() {
 	}
 
 	if len(os.Args) >= 2 && os.Args[1] == "host" {
-		exitOnFailure(hostCommand(os.Args[2:], os.Stdout, os.Stderr))
+		exitOnFailure(oasetup.HostCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
 	}
 	if len(os.Args) >= 2 && os.Args[1] == clicommand.Service {
-		exitOnFailure(serviceCommand(os.Args[2:], os.Stdout, os.Stderr))
+		exitOnFailure(oasetup.ServiceCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
 	}
 	if len(os.Args) >= 3 && os.Args[1] == "status" && os.Args[2] == "describe" {
@@ -182,30 +181,30 @@ func main() {
 		exitOnFailure(runtimeStatus(os.Args[2:], os.Stdout, os.Stderr))
 		return
 	}
-	if len(os.Args) == 2 && isHelp(os.Args[1]) {
+	if len(os.Args) == 2 && oasetup.IsHelp(os.Args[1]) {
 		exitOnFailure(usage(os.Stdout))
 		return
 	}
 	if len(os.Args) < 2 {
-		exitOnFailure(commandMistake(os.Stderr, "no command given", "openabstractions --help"))
+		exitOnFailure(oasetup.CommandMistake(os.Stderr, "no command given", "openabstractions --help"))
 		return
 	}
 	if len(os.Args) < 3 || os.Args[1] != "serve" {
 		if os.Args[1] == "serve" {
-			exitOnFailure(commandMistake(os.Stderr, "serve needs a capability", "openabstractions serve --help"))
+			exitOnFailure(oasetup.CommandMistake(os.Stderr, "serve needs a capability", "openabstractions serve --help"))
 			return
 		}
-		exitOnFailure(commandMistake(os.Stderr, fmt.Sprintf("no command called %q", os.Args[1]), "openabstractions --help"))
+		exitOnFailure(oasetup.CommandMistake(os.Stderr, fmt.Sprintf("no command called %q", os.Args[1]), "openabstractions --help"))
 		return
 	}
-	if isHelp(os.Args[2]) {
+	if oasetup.IsHelp(os.Args[2]) {
 		_, err := io.WriteString(os.Stdout, serveUsage)
 		exitOnFailure(err)
 		return
 	}
 	run, ok := capabilities[os.Args[2]]
 	if !ok {
-		exitOnFailure(commandMistake(os.Stderr, fmt.Sprintf("no capability called %q", os.Args[2]), "openabstractions serve --help"))
+		exitOnFailure(oasetup.CommandMistake(os.Stderr, fmt.Sprintf("no capability called %q", os.Args[2]), "openabstractions serve --help"))
 		return
 	}
 	exitOnFailure(run(os.Args[3:]))
@@ -224,7 +223,7 @@ func probeClient(arg0 string) bool {
 // line.
 const usageGroups = `
 See what is running:
-  factory-reset                preview or reset this account's saved OA settings
+  factory-reset                preview or reset this account's saved OpenAbstractions settings
   status                       queries what the runtime can currently do
   status describe <endpoint>   prints one endpoint's own description
   probe                        calls one capability directly and prints its outcome
@@ -252,7 +251,7 @@ Models and inference:
   questions                     lists pending questions and records a person's answer
   activity --app PROGRAM --json reads one program's complete retained Activity
   setup steps --json            reads accepted and completed native Panel Setup steps
-  logs --app PROGRAM --follow   follows one application's OA logs from the current end
+  logs --app PROGRAM --follow   follows one application's OpenAbstractions logs from the current end
 
 For developers and packagers:
   app check <manifest>          compares an application manifest with the running application
@@ -281,7 +280,7 @@ openabstractions).
 `
 
 func usage(w io.Writer) error {
-	_, err := fmt.Fprint(w, "openabstractions is the command line of the OpenAbstractions runtime on this machine.\n"+usageGroups+"\n"+exitTableUsage())
+	_, err := fmt.Fprint(w, "openabstractions is the command line of the OpenAbstractions runtime on this PC.\n"+usageGroups+"\n"+exitTableUsage())
 	return err
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -91,9 +92,9 @@ type agentAdmissions struct {
 	// writes counts the bumps runtime writers commit; the Book follower and
 	// rights changes bump generation only. A settling call waits for its
 	// own writes (ruling 2026-11-28, agent-admission-reuse, 4).
-	writes uint64
-	seq        uint64
-	entries    map[agentAdmissionKey]agentAdmissionMemo
+	writes  uint64
+	seq     uint64
+	entries map[agentAdmissionKey]agentAdmissionMemo
 	// backstop replaces agentAdmissionBackstop, and inboxBackstop
 	// nativeInboxEnrollmentBackstop, when positive (tests).
 	backstop, inboxBackstop time.Duration
@@ -295,7 +296,7 @@ func (d *applicationDirectory) followAgentAdmissionBook(ctx context.Context, boo
 		_, head, err := book.ChangesAfter(asks.OccurrenceCursor{}, 0, func(asks.OccurrenceKind) bool { return false })
 		if err != nil {
 			runtimeDiagnostic(logstore.LevelWarn, "agent enrollment: asks change log unreadable; reuse rereads answers: "+err.Error())
-			if !sleepContext(ctx, time.Second) {
+			if !oasetup.SleepContext(ctx, time.Second) {
 				return
 			}
 			continue
@@ -341,7 +342,7 @@ func (d *applicationDirectory) followAgentAdmissionBook(ctx context.Context, boo
 				d.admissions.mu.Lock()
 				d.admissions.following = false
 				d.admissions.mu.Unlock()
-				if outcome == watch.Failed || !sleepContext(ctx, time.Second) {
+				if outcome == watch.Failed || !oasetup.SleepContext(ctx, time.Second) {
 					return
 				}
 				break

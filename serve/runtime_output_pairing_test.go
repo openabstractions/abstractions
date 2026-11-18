@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"path/filepath"
 	"testing"
 
@@ -112,7 +113,7 @@ func TestAnImageOutputAllowPassesTheOutputCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := inference.Subject{Account: r.owner, Program: appProgram("opencode")}
+	app := inference.Subject{Account: r.owner, Program: askingProgram(t, "opencode")}
 	if _, outcome := content.prepareWrite(context.Background(), app, inference.OutputImage, "image/*", 1<<20); outcome != inference.ContentForbidden {
 		t.Fatalf("an ungranted image output was %v", outcome)
 	}
@@ -126,7 +127,7 @@ func TestAnImageOutputAllowPassesTheOutputCheck(t *testing.T) {
 	}
 	for i, action := range []string{contentWriteAction, contentReadAction} {
 		target := permission.Targets[i]
-		if target.Account != r.owner || !samePrograms(target.Program, app.Program) || target.Action != action || target.Resource != "output:image" {
+		if target.Account != r.owner || !oasetup.SamePrograms(target.Program, app.Program) || target.Action != action || target.Resource != "output:image" {
 			t.Fatalf("question target %d is %+v, want %s on output:image", i, target, action)
 		}
 	}

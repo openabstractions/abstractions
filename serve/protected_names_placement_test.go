@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,11 +18,11 @@ import (
 func TestAdminInstalledThirdPartyIntegrationHoldsItsName(t *testing.T) {
 	root := t.TempDir()
 	account := t.TempDir()
-	savedRoot, savedCheck := integrationMachineRoot, machinePlacementCheck
+	savedRoot, savedCheck := oasetup.IntegrationMachineRoot, machinePlacementCheck
 	t.Cleanup(func() {
-		integrationMachineRoot, machinePlacementCheck = savedRoot, savedCheck
+		oasetup.IntegrationMachineRoot, machinePlacementCheck = savedRoot, savedCheck
 	})
-	integrationMachineRoot = func() string { return root }
+	oasetup.IntegrationMachineRoot = func() string { return root }
 	machinePlacementCheck = func(program string) error {
 		if strings.HasPrefix(program, root+string(filepath.Separator)) {
 			return nil
@@ -43,8 +44,8 @@ func TestAdminInstalledThirdPartyIntegrationHoldsItsName(t *testing.T) {
 	impostor := place(account, "acme-notes", "acme-notes.exe")
 	ours := place(root, "oa-claude-integration", "oa-claude-integration.exe")
 
-	d := &applicationDirectory{imageTrust: func(context.Context, string, *heldApplicationManifest) error {
-		return errors.Join(errImageUntrusted, errors.New("no vouch"))
+	d := &applicationDirectory{imageTrust: func(context.Context, string, *oasetup.HeldApplicationManifest) error {
+		return errors.Join(oasetup.ErrImageUntrusted, errors.New("no vouch"))
 	}}
 	ctx := context.Background()
 	if err := d.protectedNameAdmits(ctx, nil, admin, "acme-notes"); err != nil {

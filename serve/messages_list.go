@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,17 +32,45 @@ func (r *messagesReceiver) inboxesListNamed(cursor string) (msg.InboxPage, map[s
 // inboxesListScoped lists with or without discovered conversations; without
 // them it lists open and retained conversations only and waits for nothing.
 func (r *messagesReceiver) inboxesListScoped(cursor string, discover bool) (msg.InboxPage, map[string]messageListedName) {
-	return r.inboxesListRead(cursor, discover, false)
+	return r.inboxesListRead(cursor, "", discover, false)
 }
 
 // inboxesListWhole is one read of every listed conversation as one page
 // without a cursor. Prepare matches its receiver over the whole listing, so
 // it never pages and no change between two pages can leave it incomplete.
 func (r *messagesReceiver) inboxesListWhole(discover bool) (msg.InboxPage, map[string]messageListedName) {
-	return r.inboxesListRead("", discover, true)
+	return r.inboxesListRead("", "", discover, true)
 }
 
-func (r *messagesReceiver) inboxesListRead(cursor string, discover, whole bool) (msg.InboxPage, map[string]messageListedName) {
+// inboxesListOf is the local listing narrowed to one application: the same
+// snapshot the caller gets without it, keeping only that program's rows.
+func (r *messagesReceiver) inboxesListOf(cursor, receiver string) msg.InboxPage {
+	page, _ := r.inboxesListRead(cursor, receiver, true, false)
+	return page
+}
+
+// messageRowsOf keeps the rows and permission names of one program; an empty
+// program keeps all of them.
+func messageRowsOf(program string, rows []msg.Inbox, needs []msg.AgentApplication) ([]msg.Inbox, []msg.AgentApplication) {
+	if program == "" {
+		return rows, needs
+	}
+	keptRows := []msg.Inbox{}
+	for _, row := range rows {
+		if row.Program == program {
+			keptRows = append(keptRows, row)
+		}
+	}
+	var keptNeeds []msg.AgentApplication
+	for _, need := range needs {
+		if need.Program == program {
+			keptNeeds = append(keptNeeds, need)
+		}
+	}
+	return keptRows, keptNeeds
+}
+
+func (r *messagesReceiver) inboxesListRead(cursor, receiver string, discover, whole bool) (msg.InboxPage, map[string]messageListedName) {
 	if len(cursor) > 256 {
 		return messageEmptyInboxes(msg.OutcomeInvalid), nil
 	}
@@ -58,6 +87,10 @@ func (r *messagesReceiver) inboxesListRead(cursor string, discover, whole bool) 
 	if err != nil {
 		return messageEmptyInboxes(msg.OutcomeUnavailable), nil
 	}
+	rows, needs = messageRowsOf(receiver, rows, needs)
+	if receiver != "" {
+		digest = messageDigest(digest + "\x00" + receiver)
+	}
 	page := messageInboxesPage(rows, digest, cursor, needs...)
 	if page.Outcome != msg.OutcomePage {
 		return page, nil
@@ -65,6 +98,10 @@ func (r *messagesReceiver) inboxesListRead(cursor string, discover, whole bool) 
 	current, currentNeeds, names, currentDigest, err := observer.inboxNamedSnapshot()
 	if err != nil {
 		return messageEmptyInboxes(msg.OutcomeUnavailable), nil
+	}
+	current, currentNeeds = messageRowsOf(receiver, current, currentNeeds)
+	if receiver != "" {
+		currentDigest = messageDigest(currentDigest + "\x00" + receiver)
 	}
 	if cursor != "" && digest != currentDigest {
 		return messageEmptyInboxes(msg.OutcomeGap), nil
@@ -83,6 +120,30 @@ func (r *messagesReceiver) inboxesListRead(cursor string, discover, whole bool) 
 		return msg.InboxPage{Outcome: msg.OutcomePage, Inboxes: current, NeedsPermission: currentNeeds}, names
 	}
 	return messageInboxesPage(current, currentDigest, cursor, currentNeeds...), names
+}
+
+// agentApplicationsRead walks the roster without discovery and returns the
+// enrolled agent applications this caller may message now or may ask the
+// person to message. It opens no conversation and waits for no agent program.
+func (r *messagesReceiver) agentApplicationsRead() msg.AgentApplications {
+	unavailable := msg.AgentApplications{Outcome: msg.OutcomeUnavailable, AgentApplications: []msg.AgentApplication{}}
+	if r.host == nil || r.host.messageRights == nil {
+		return unavailable
+	}
+	observer, outcome := r.messageObserver("")
+	if observer == nil {
+		return msg.AgentApplications{Outcome: outcome, AgentApplications: []msg.AgentApplication{}}
+	}
+	defer observer.pin.Close()
+	observer.noDiscovery = true
+	if _, _, _, _, err := observer.inboxNamedSnapshot(); err != nil {
+		return unavailable
+	}
+	agents := observer.agents
+	if agents == nil {
+		agents = []msg.AgentApplication{}
+	}
+	return msg.AgentApplications{Outcome: msg.OutcomePage, AgentApplications: agents}
 }
 
 // messageInboxMembershipEqual reports whether two reads disclose the same
@@ -160,6 +221,7 @@ func (o *messageObserver) inboxNamedSnapshot() ([]msg.Inbox, []msg.AgentApplicat
 	// snapshot boundary.
 	var needs []msg.AgentApplication
 	names := map[string]messageListedName{}
+	o.agents = nil
 	rows, digest, err := o.inboxSnapshotWithDiscovery(&needs, names)
 	return rows, needs, names, digest, err
 }
@@ -317,7 +379,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 		}
 		// Another conversation of the sender's own app is a receiver (owner,
 		// 2026-11-09); other inboxes of the same executable stay hidden.
-		if !own && (info.Image.Key == o.admission.Image.Key || samePrograms(info.Image.Program, o.actor.Program)) && (!messageSameAppReceivers || !senderBound || !messageCanonicalChatContext(row.context) || isOwn(row.context) || row.application != o.actor.Application || !inSenderProject(row.context)) {
+		if !own && (info.Image.Key == o.admission.Image.Key || oasetup.SamePrograms(info.Image.Program, o.actor.Program)) && (!messageSameAppReceivers || !senderBound || !messageCanonicalChatContext(row.context) || isOwn(row.context) || row.application != o.actor.Application || !inSenderProject(row.context)) {
 			continue
 		}
 		// A known chat sees a message at its next turn: messages@1 answers
@@ -401,12 +463,18 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 			}
 			// The same-app direction is offered too: the person grants it
 			// through the same request-access question (ruling 2026-11-09).
-			if decision.Outcome == rights.DecisionOutcomeNotGranted {
+			if decision.Outcome == rights.DecisionOutcomeNotGranted || decision.Outcome == rights.DecisionOutcomePermitted {
 				descriptor, _, err := d.agentSnapshot(r.ctx, agent.name)
 				if err != nil {
 					return nil, "", err
 				}
-				*needs = append(*needs, msg.AgentApplication{Program: "app:" + agent.name, Title: nativeMessageHeader(descriptor.Title)})
+				app := msg.AgentApplication{Program: "app:" + agent.name, Title: nativeMessageHeader(d.displayTitleOf(descriptor))}
+				if o.titleApplication == "" && len(o.agents) < 64 {
+					o.agents = append(o.agents, app)
+				}
+				if decision.Outcome == rights.DecisionOutcomeNotGranted {
+					*needs = append(*needs, app)
+				}
 			}
 			if decision.Outcome != rights.DecisionOutcomePermitted {
 				continue
@@ -429,6 +497,9 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 					inbox := retainedChatInbox(agent.name, chat)
 					if !chat.Archived {
 						inbox.WakeBlocked = r.host.messages.chatWakeBlocked(r.ctx, chat.Account, chat.Program, chat.Context)
+						if inbox.WakeBlocked == nil {
+							inbox.WakeBlocked = r.host.workNotAllowed(r.ctx, o.actor, messageActor{Account: chat.Account, Program: chat.Program, Application: agent.name, Context: chat.Context})
+						}
 						if inbox.WakeBlocked != nil {
 							inbox.Watching = false
 						}
@@ -525,6 +596,10 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 	}
 	for i, row := range visible {
 		names[messageInboxStartKey(row.Program, row.Context)] = facts[i]
+		// Activity is display data read after the snapshot identity.
+		if row.Reach != nil && *row.Reach == msg.InboxReachOpen {
+			visible[i].Activity = d.chatActivities.of(row.Program, row.Context)
+		}
 	}
 	return visible, d.epoch + "." + messageDigest(string(raw)), nil
 }

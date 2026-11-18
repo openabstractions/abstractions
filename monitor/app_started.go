@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -133,14 +133,14 @@ func appStartedOpener(ctx context.Context, name string, record appStartedRecord)
 	}
 	reader, target, err := messageActivityHistory(ctx)
 	if err != nil {
-		log.Printf("app page: who opened %s is unknown: %v", name, err)
+		slog.Warn("who opened {app} is unknown: {cause}", "component", "app page", "app", name, "cause", err)
 		return ""
 	}
 	opener, latest, cursor := "", uint64(0), ""
 	for range appStartedPages {
 		page, err := reader.Read(target, cursor, 64, 65536)
 		if err != nil || page.Outcome != logwire.HistoryPageOutcomePage {
-			log.Printf("app page: who opened %s is unknown: the runtime's log is unreadable", name)
+			slog.Warn("who opened {app} is unknown: the runtime's log is unreadable", "component", "app page", "app", name)
 			return opener
 		}
 		for _, line := range page.Records {
@@ -232,7 +232,7 @@ func appStopOffered(ctx context.Context, name string) bool {
 			return target.command != ""
 		}
 	}
-	log.Printf("app page: whether %s offers Stop is unknown: %v", name, err)
+	slog.Warn("whether {app} offers Stop is unknown: {cause}", "component", "app page", "app", name, "cause", err)
 	return false
 }
 
@@ -285,12 +285,12 @@ const (
 func appStopCall(gateway *applications.ApplicationsClient, name, instance, command string) (appStopAnswer, string) {
 	listed, err := gateway.Commands(appmodel.CommandsQuery{Application: name, Instance: instance})
 	if err != nil || listed.Outcome != applications.OutcomePage || listed.Answer == nil || listed.Answer.Outcome != appmodel.ReadingOutcomePage {
-		log.Printf("app page: %s's commands on %s are unreadable: %s %s %v", name, instance, listed.Outcome, listed.Reason, err)
+		slog.Warn("{app}'s commands on {instance} are unreadable: {outcome} {reason} {cause}", "component", "app page", "app", name, "instance", instance, "outcome", listed.Outcome, "reason", listed.Reason, "cause", err)
 		return appStopUnanswered, ""
 	}
 	i := slices.IndexFunc(listed.Answer.Commands, func(c appmodel.CommandSpec) bool { return c.Name == command })
 	if i < 0 {
-		log.Printf("app page: %s's instance %s serves no %s", name, instance, command)
+		slog.Info("{app}'s instance {instance} serves no {command}", "component", "app page", "app", name, "instance", instance, "command", command)
 		return appStopUnanswered, ""
 	}
 	arguments, ok := appStopArguments(listed.Answer.Commands[i].InputSchema)
@@ -303,13 +303,13 @@ func appStopCall(gateway *applications.ApplicationsClient, name, instance, comma
 	}
 	result, err := gateway.Call(key, appmodel.GatewayCall{Application: name, Instance: instance, Tool: command, Arguments: appmodel.Raw(arguments)})
 	if err != nil {
-		log.Printf("app page: %s's %s on %s did not answer: %v", name, command, instance, err)
+		slog.Warn("{app}'s {command} on {instance} did not answer: {cause}", "component", "app page", "app", name, "command", command, "instance", instance, "cause", err)
 		return appStopUnanswered, ""
 	}
 	switch result.Outcome {
 	case applications.OutcomeApplied:
 	case applications.OutcomeUnknown, applications.OutcomeUnavailable:
-		log.Printf("app page: %s's %s on %s did not answer: %s %s", name, command, instance, result.Outcome, result.Reason)
+		slog.Warn("{app}'s {command} on {instance} did not answer: {outcome} {reason}", "component", "app page", "app", name, "command", command, "instance", instance, "outcome", result.Outcome, "reason", result.Reason)
 		return appStopUnanswered, ""
 	default:
 		return appStopRefused, appStopReason(result.Outcome.String(), result.Reason)
@@ -321,7 +321,7 @@ func appStopCall(gateway *applications.ApplicationsClient, name, instance, comma
 	case appmodel.CommandOutcomeApplied, appmodel.CommandOutcomeAccepted:
 		return appStopApplied, ""
 	case appmodel.CommandOutcomeUnknown, appmodel.CommandOutcomeUnavailable, appmodel.CommandOutcomeFailed:
-		log.Printf("app page: %s's %s on %s answered %s %s", name, command, instance, answer.Outcome, answer.Reason)
+		slog.Info("{app}'s {command} on {instance} answered {outcome} {reason}", "component", "app page", "app", name, "command", command, "instance", instance, "outcome", answer.Outcome, "reason", answer.Reason)
 		return appStopUnanswered, ""
 	default:
 		return appStopRefused, appStopReason(answer.Outcome.String(), answer.Reason)
@@ -351,7 +351,7 @@ func (p *servicePanel) appStop(w http.ResponseWriter, r *http.Request, name stri
 		panelJSON(w, appActionReply{Outcome: "applied", Message: "It has already stopped."})
 		return
 	}
-	title := record.Title
+	title := shownAppTitle(name, record.Title, "")
 	if title == "" {
 		title = name
 	}
@@ -427,13 +427,13 @@ func appFinishStop(ctx context.Context, folder, name string, record appStartedRe
 		for _, process := range processes {
 			if appProcessRuns(process) {
 				if err := appStopProcess(process); err != nil {
-					log.Printf("app page: %s's process %d did not stop: %v", name, process.PID, err)
+					slog.Warn("{app}'s process {p_i_d} did not stop: {cause}", "component", "app page", "app", name, "p_i_d", process.PID, "cause", err)
 				}
 			}
 		}
 	})
 	if err != nil && !errors.Is(err, supervision.ErrStartChanged) {
-		log.Printf("app page: %s's stop could not be confirmed: %v", name, err)
+		slog.Warn("{app}'s stop could not be confirmed: {cause}", "component", "app page", "app", name, "cause", err)
 	}
 	pruneAppStart(ctx, folder, name, record)
 }

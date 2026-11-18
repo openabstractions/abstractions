@@ -102,11 +102,11 @@ assert.deepStrictEqual(RULES, ['raw-value', 'empty-input', 'button-status', 'cap
   node('H3', { textContent: 'OpenAbstractions' }), node('H3', { textContent: 'Notes (not registered)' }),
   row('Version', 'OpenAbstractions 0.8.0-dev.20261109'),
   row('Lemonade', 'Pictures, speech and transcription · Starts when needed'),
-  row('Hold a device resource', 'Keeping this device awake'),
+  row('Hold a device resource', 'Keeping this PC awake'),
   row('Keep temporary data for', null, select('0', 'Default (10 days)', '1 day', '30 days')),
   row('Log size limit', '10% of the drive, at most 4 GB', select('0', 'Default', '4 GB')),
   row('Remove…', 'Custom location…'), row('Questions', 'No questions waiting'), row('Port', 'Listening on 8080'),
-  row('llama.cpp', 'Runs chat models on this device · Starts when needed'), row('Qwen3 0.6B', '382.2 MB · Runs on llama.cpp'));
+  row('llama.cpp', 'Runs chat models on this PC · Starts when needed'), row('Qwen3 0.6B', '382.2 MB · Runs on llama.cpp'));
  for (const rule of ['raw-value', 'raw-name', 'label-period', 'caption-repeat']) assert.deepStrictEqual(only(rule, good), [], rule + ' leaves sound rows alone');
 }
 
@@ -320,8 +320,8 @@ assert.deepStrictEqual(rules(panelRuleViolations(page)), ['raw-value', 'raw-valu
  // R19b, Models and Settings with the runtime down: a heading over an
  // emptied status line and list, or over its caption alone.
  assert.deepStrictEqual(empty(group('Running now', status(''), element('div', { id: 'rows' }))), ['empty-section: "Running now" has nothing under it']);
- assert.deepStrictEqual(empty(element('section', { class: 'oa-group' }, element('h2', {}, text('Keeping this device awake')), element('p', { class: 'oa-caption' }, text('Model servers keep this device awake.')), status(''), element('p', { class: 'oa-empty', hidden: '' }, text('No app.')))),
-  ['empty-section: "Keeping this device awake" has nothing under it'], 'a caption alone is no content');
+ assert.deepStrictEqual(empty(element('section', { class: 'oa-group' }, element('h2', {}, text('Keeping this PC awake')), element('p', { class: 'oa-caption' }, text('Model servers keep this PC awake.')), status(''), element('p', { class: 'oa-empty', hidden: '' }, text('No app.')))),
+  ['empty-section: "Keeping this PC awake" has nothing under it'], 'a caption alone is no content');
  assert.deepStrictEqual(empty(group('Running now', status(''), element('p', { class: 'oa-empty' }, text('No model is loaded now.')))), [], 'an empty-state sentence is content');
  assert.deepStrictEqual(empty(group('Preferences', status('Reading settings…'))), [], 'a status sentence is content');
  assert.deepStrictEqual(empty(element('main', {}, element('section', { class: 'oa-group', hidden: '' }, element('h2', {}, text('Programs needing review'))))), [], 'a hidden section is not shown');

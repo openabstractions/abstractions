@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"log/slog"
+
 	"encoding/json"
 	"errors"
 	"fmt"
+	config "github.com/openabstractions/abstraction-config/go"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"io/fs"
 	"os"
@@ -14,7 +18,7 @@ import (
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	cas "github.com/openabstractions/abstraction-cas/go"
+
 	"github.com/openabstractions/abstraction-facade/go-core/powershell"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/recordfile"
@@ -49,7 +53,6 @@ type resetManifest struct {
 	Created string        `json:"created"`
 	Entries []resetTarget `json:"entries"`
 }
-type resetRoots struct{ Local, Roaming string }
 
 // resetStampLayout names one reset: its backups' suffix and its journal's
 // created time, in UTC.
@@ -60,7 +63,7 @@ func fixedSettingsPaths(state, roaming string) []string {
 	if roaming != "" {
 		paths = append(paths, filepath.Join(roaming, "abstraction", "config.json"), filepath.Join(roaming, "Abstraction Panel"))
 	}
-	for _, name := range []string{"config/config.json", "rights/decisions.json", "rights/defaults-applied", "asks/first-use-effects.json", "applications/descriptors.json", "applications/self-registered.json", "applications/" + takeoverNotesFile, "applications-v3/" + applicationRemovalsFile, "applications/" + applicationMessageStartsFile, "applications/" + applicationMessageStartsSchemaFile, "messages/" + messageLoopSettingsFile, "declarations-disabled.json", installedHashesFile, "inference/hosts.json", "inference/selection.json", "inference/gateway.json", pairingStateFile, integrityRecordFile} {
+	for _, name := range []string{"config/config.json", "rights/decisions.json", "rights/decisions.before-10.json", "rights/defaults-applied", "asks/first-use-effects.json", "applications/descriptors.json", "applications/self-registered.json", "applications/" + takeoverNotesFile, "applications-v3/" + applicationRemovalsFile, "applications/" + applicationMessageStartsFile, "applications/" + applicationMessageStartsSchemaFile, "messages/" + messageLoopSettingsFile, "declarations-disabled.json", installedHashesFile, "inference/hosts.json", "inference/selection.json", "inference/gateway.json", pairingStateFile, integrityRecordFile} {
 		paths = append(paths, filepath.Join(state, filepath.FromSlash(name)))
 	}
 	book, _ := asksBookFiles(state)
@@ -69,9 +72,9 @@ func fixedSettingsPaths(state, roaming string) []string {
 
 // settingsPaths is the sole reset inventory. Provider JSON declarations live
 // under runtime-v1/providers; provider content caches outside it are preserved.
-func settingsPaths(r resetRoots) ([]string, error) {
+func settingsPaths(r oasetup.ResetRoots) ([]string, error) {
 	for _, p := range []string{r.Local, r.Roaming} {
-		if err := resetSafePath(context.Background(), p); err != nil {
+		if err := oasetup.ResetSafePath(context.Background(), p); err != nil {
 			return nil, err
 		}
 		if !filepath.IsAbs(p) || filepath.Dir(p) == p {
@@ -90,7 +93,7 @@ func settingsPaths(r resetRoots) ([]string, error) {
 			paths = append(paths, path)
 		}
 	}
-	if err := resetSafePath(context.Background(), filepath.Join(state, "providers")); err != nil {
+	if err := oasetup.ResetSafePath(context.Background(), filepath.Join(state, "providers")); err != nil {
 		return nil, err
 	}
 	entries, err := os.ReadDir(filepath.Join(state, "providers"))
@@ -105,28 +108,12 @@ func settingsPaths(r resetRoots) ([]string, error) {
 	return paths, nil
 }
 
-func resetGuard(ctx context.Context, r resetRoots, shared bool) (func(), error) {
-	path := filepath.Join(r.Local, ".openabstractions-settings-lifecycle")
-	for _, p := range []string{path, path + ".lock"} {
-		if err := resetSafePath(ctx, p); err != nil {
-			return nil, err
-		}
-	}
-	return cas.LockContext(ctx, path, shared)
-}
-
-// Existing fileid owns refusal of junctions and symlinks in every component.
-// Missing targets still require a safe nearest existing parent.
-func resetSafePath(ctx context.Context, path string) error {
-	return layout.CheckLocalStatePath(ctx, path)
-}
-
 // allSettingsRoots is a closed inventory of OA-owned account roots. Moving
 // these directory entries does not follow links or read referenced assets.
-func allSettingsRoots(r resetRoots) ([]string, error) {
+func allSettingsRoots(r oasetup.ResetRoots) ([]string, error) {
 	roots := resetOwnedRootNames(r)
 	for _, p := range roots {
-		if err := resetSafePath(context.Background(), p); err != nil {
+		if err := oasetup.ResetSafePath(context.Background(), p); err != nil {
 			return nil, err
 		}
 	}
@@ -135,21 +122,21 @@ func allSettingsRoots(r resetRoots) ([]string, error) {
 
 // The reset plan and private-state disjointness proof share this closed roster.
 // Empty native roots occur only on platforms without account factory-reset.
-func resetOwnedRootNames(r resetRoots) []string {
+func resetOwnedRootNames(r oasetup.ResetRoots) []string {
 	return layout.AccountStateRootNames(r.Local, r.Roaming)
 }
 
 func factoryResetCommand(args []string, out io.Writer) error {
-	return factoryResetCommandWithRoots(args, out, func(mutation bool) (resetRoots, error) {
+	return factoryResetCommandWithRoots(args, out, func(mutation bool) (oasetup.ResetRoots, error) {
 		if mutation {
-			return factoryResetRoots()
+			return oasetup.FactoryResetRoots()
 		}
-		return factoryResetAccountRoots()
+		return oasetup.FactoryResetAccountRoots()
 	})
 }
 
-func factoryResetCommandWithRoots(args []string, out io.Writer, roots func(bool) (resetRoots, error)) error {
-	if containsHelp(args) {
+func factoryResetCommandWithRoots(args []string, out io.Writer, roots func(bool) (oasetup.ResetRoots, error)) error {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(out, factoryResetUsage)
 		return err
 	}
@@ -205,16 +192,35 @@ func factoryResetCommandWithRoots(args []string, out io.Writer, roots func(bool)
 		}
 	}
 	if !apply && restore == "" {
+		var present []string
 		for _, path := range paths {
-			if err := resetSafePath(ctx, path); err != nil {
+			if err := oasetup.ResetSafePath(ctx, path); err != nil {
 				return err
 			}
 			_, err := os.Lstat(path)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
-			if _, e := fmt.Fprintf(out, "%s  present=%t\n", path, err == nil); e != nil {
-				return e
+			if err == nil {
+				present = append(present, path)
+			}
+		}
+		summary := "The reset clears OpenAbstractions settings and saved permissions on this account. It keeps models, downloads, stored content, jobs and credentials.\n"
+		if all {
+			summary = "The reset moves all OpenAbstractions data on this account to backups and deletes its saved credentials. Files in other folders, network folders among them, stay as they are.\n"
+		}
+		if _, err := io.WriteString(out, summary); err != nil {
+			return err
+		}
+		if err := writeClearedSettings(out, present); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(out, "\nFiles:\n"); err != nil {
+			return err
+		}
+		for _, path := range paths {
+			if _, err := fmt.Fprintf(out, "%s  present=%t\n", path, slices.Contains(present, path)); err != nil {
+				return err
 			}
 		}
 		if all {
@@ -230,7 +236,7 @@ func factoryResetCommandWithRoots(args []string, out io.Writer, roots func(bool)
 		return err
 	}
 	admission, stop := context.WithTimeout(ctx, 2*time.Second)
-	unlock, err := resetGuard(admission, r, false)
+	unlock, err := oasetup.ResetGuard(admission, r, false)
 	stop()
 	if err != nil {
 		// What holds the account is usually a product or program the same
@@ -276,12 +282,64 @@ func factoryResetCommandWithRoots(args []string, out io.Writer, roots func(bool)
 	return nil
 }
 
+// writeClearedSettings names, in the Panel's words, each setting the
+// settings files hold. A file that cannot be read as settings names none and
+// the reset goes on.
+func writeClearedSettings(out io.Writer, paths []string) error {
+	var labels []string
+	for _, path := range paths {
+		for _, name := range clearedSettingNames(path) {
+			label, ok := config.SettingLabels[name]
+			if !ok {
+				label = name
+				slog.Warn("a cleared setting has no words of its own, its name stands: {setting}", "component", "factory reset", "setting", name)
+			}
+			if !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
+		}
+	}
+	if len(labels) == 0 {
+		return nil
+	}
+	if _, err := io.WriteString(out, "\nSettings it clears:\n"); err != nil {
+		return err
+	}
+	for _, label := range labels {
+		if _, err := fmt.Fprintf(out, "  %s\n", label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func clearedSettingNames(path string) []string {
+	if filepath.Base(path) != "config.json" {
+		return nil
+	}
+	f, err := recordfile.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var values map[string]json.RawMessage
+	if err := json.NewDecoder(f).Decode(&values); err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 func moveSettings(ctx context.Context, paths []string, stamp string, move func(string, string) error, out io.Writer) error {
 	manifest := resetManifest{Version: 1, Created: stamp}
 	// Every selected item gets its own same-parent backup. A move never crosses
 	// volumes, including accounts whose roaming folder is relocated.
 	for _, path := range paths {
-		if err := resetSafePath(ctx, path); err != nil {
+		if err := oasetup.ResetSafePath(ctx, path); err != nil {
 			return err
 		}
 		info, err := os.Lstat(path)
@@ -302,6 +360,13 @@ func moveSettings(ctx context.Context, paths []string, stamp string, move func(s
 	}
 	if len(manifest.Entries) == 0 {
 		_, err := io.WriteString(out, "No saved settings found.\n")
+		return err
+	}
+	clearing := make([]string, 0, len(manifest.Entries))
+	for _, entry := range manifest.Entries {
+		clearing = append(clearing, entry.Path)
+	}
+	if err := writeClearedSettings(out, clearing); err != nil {
 		return err
 	}
 	// One manifest per original parent supports independent same-volume restore.
@@ -335,7 +400,7 @@ func moveSettings(ctx context.Context, paths []string, stamp string, move func(s
 		if err := ctx.Err(); err != nil {
 			return rollback(err)
 		}
-		if err := resetSafePath(ctx, entry.Path); err != nil {
+		if err := oasetup.ResetSafePath(ctx, entry.Path); err != nil {
 			return rollback(err)
 		}
 		// A scanner may still hold a file just written under the item.
@@ -352,8 +417,8 @@ func resetPowerShellLiteral(path string) string {
 	return powershell.Literal(path)
 }
 
-func restoreSettings(ctx context.Context, r resetRoots, journal string, out io.Writer) error {
-	if err := resetSafePath(ctx, journal); err != nil {
+func restoreSettings(ctx context.Context, r oasetup.ResetRoots, journal string, out io.Writer) error {
+	if err := oasetup.ResetSafePath(ctx, journal); err != nil {
 		return err
 	}
 	file, err := os.Open(journal)
@@ -403,7 +468,7 @@ func restoreSettings(ctx context.Context, r resetRoots, journal string, out io.W
 		}
 		seen[e.Path] = true
 		for _, p := range []string{e.Path, e.Backup} {
-			if err := resetSafePath(ctx, p); err != nil {
+			if err := oasetup.ResetSafePath(ctx, p); err != nil {
 				return err
 			}
 		}

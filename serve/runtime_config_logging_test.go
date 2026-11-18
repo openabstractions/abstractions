@@ -26,14 +26,34 @@ type unavailableLogConfigStore struct {
 	casapi.Store
 	unavailable atomic.Bool
 	failedReads atomic.Uint64
+	failed      chan struct{}
 }
 
 func (s *unavailableLogConfigStore) Read(path string) (casapi.Value, error) {
 	if s.unavailable.Load() {
 		s.failedReads.Add(1)
+		select {
+		case s.failed <- struct{}{}:
+		default:
+		}
 		return casapi.Value{}, errors.New("inert config read outage")
 	}
 	return s.Store.Read(path)
+}
+
+// watchLogSettingsApplied returns a channel that receives after each policy
+// the follower applies to its sink.
+func watchLogSettingsApplied(t *testing.T) <-chan struct{} {
+	applied := make(chan struct{}, 1)
+	previous := runtimeLogSettingsApplied
+	runtimeLogSettingsApplied = func() {
+		select {
+		case applied <- struct{}{}:
+		default:
+		}
+	}
+	t.Cleanup(func() { runtimeLogSettingsApplied = previous })
+	return applied
 }
 
 func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
@@ -46,7 +66,7 @@ func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
 		}
 	}
 	write(64)
-	store := &unavailableLogConfigStore{Store: casapi.BoundedFileStore{MaxBytes: config.MaxUserFileBytes}}
+	store := &unavailableLogConfigStore{Store: casapi.BoundedFileStore{MaxBytes: config.MaxUserFileBytes}, failed: make(chan struct{}, 1)}
 	host, err := configservice.ListenWithStore(options.configEndpoint, store, path)
 	if runtime.GOOS == "darwin" && errors.Is(err, identity.ErrNotProven) {
 		t.Skip("Darwin Unix refused Program proof; this native Config fixture needs a Program-capable endpoint")
@@ -96,11 +116,11 @@ func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
 		rights <- changed
 		return func() {}
 	}
+	applied := watchLogSettingsApplied(t)
 	join := followRuntimeLogSettings(ctx, options, sink, host.Invalidated, onRightsChange, func(err error) { errorsSeen <- err })
 	defer func() { cancel(); join() }()
 	waitPolicy := func(size int64) {
 		t.Helper()
-		deadline := time.Now().Add(4 * time.Second)
 		for {
 			usage, err := sink.Usage()
 			if err != nil {
@@ -109,10 +129,11 @@ func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
 			if usage.Usage != nil && usage.Usage.MaxUse != nil && *usage.Usage.MaxUse == size {
 				return
 			}
-			if time.Now().After(deadline) {
+			select {
+			case <-applied:
+			case <-testWait(t):
 				t.Fatal("logging detached after config outage", usage)
 			}
-			runtime.Gosched()
 		}
 	}
 	waitPolicy(64)
@@ -120,17 +141,17 @@ func TestConfigNativeLoggingContinuesAfterStableUnavailable(t *testing.T) {
 	write(512)
 	select {
 	case <-errorsSeen:
-	case <-time.After(4 * time.Second):
+	case <-testWait(t):
 		t.Fatal("initial outage not observed")
 	}
 	// Retry is confined to the actual transient outage. The fixture repairs
 	// it after the second failed read, with no second file notification.
-	bound := time.Now().Add(4 * time.Second)
-	for store.failedReads.Load() < 2 && time.Now().Before(bound) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if store.failedReads.Load() < 2 {
-		t.Fatal("the real transient Config read did not retry")
+	for store.failedReads.Load() < 2 {
+		select {
+		case <-store.failed:
+		case <-testWait(t):
+			t.Fatal("the real transient Config read did not retry")
+		}
 	}
 	store.unavailable.Store(false)
 	waitPolicy(512)
@@ -202,11 +223,11 @@ func TestConfigNativeLoggingFollowsZeroUnlimitedAndCorruptRepair(t *testing.T) {
 	defer sink.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	errorsSeen := make(chan error, 8)
+	applied := watchLogSettingsApplied(t)
 	join := followRuntimeLogSettings(ctx, options, sink, host.Invalidated, nil, func(err error) { errorsSeen <- err })
 	defer func() { cancel(); join() }()
 	wait := func(unlimited bool, max int64) {
 		t.Helper()
-		deadline := time.Now().Add(4 * time.Second)
 		for {
 			usage, err := sink.Usage()
 			if err != nil {
@@ -215,16 +236,18 @@ func TestConfigNativeLoggingFollowsZeroUnlimitedAndCorruptRepair(t *testing.T) {
 			if usage.Usage != nil && ((unlimited && usage.Usage.MaxUse == nil) || (!unlimited && usage.Usage.MaxUse != nil && *usage.Usage.MaxUse == max)) {
 				return
 			}
-			if time.Now().After(deadline) {
-				if usage.Usage != nil && usage.Usage.MaxUse != nil {
-					t.Log("current size limit", *usage.Usage.MaxUse)
-				}
-				for len(errorsSeen) != 0 {
-					t.Log("config follower error", <-errorsSeen)
-				}
-				t.Fatal("policy did not follow native Config", usage)
+			select {
+			case <-applied:
+				continue
+			case <-testWait(t):
 			}
-			runtime.Gosched()
+			if usage.Usage != nil && usage.Usage.MaxUse != nil {
+				t.Log("current size limit", *usage.Usage.MaxUse)
+			}
+			for len(errorsSeen) != 0 {
+				t.Log("config follower error", <-errorsSeen)
+			}
+			t.Fatal("policy did not follow native Config", usage)
 		}
 	}
 	wait(false, 1048576)
@@ -233,7 +256,7 @@ func TestConfigNativeLoggingFollowsZeroUnlimitedAndCorruptRepair(t *testing.T) {
 	}
 	select {
 	case <-errorsSeen:
-	case <-time.After(4 * time.Second):
+	case <-testWait(t):
 		t.Fatal("corruption not reported")
 	}
 	if err := os.WriteFile(path, []byte(`{"logs_max_use":0}`), 0600); err != nil {

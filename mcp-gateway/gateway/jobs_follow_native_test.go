@@ -77,7 +77,7 @@ func TestJobsFollowActualNativeBindingWaitAndRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	window, err := jobs.GetHistoryWindow(ctx)
+	window, err := jobs.WithContext(ctx).GetHistoryWindow()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestJobsFollowActualNativeBindingWaitAndRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted, err := jobs.Submit(ctx, wire.Submission{Identity: id, Kind: "inference", Spec: []byte(`{}`), RequiredGuarantees: []string{}})
+	accepted, err := jobs.WithContext(ctx).Submit(wire.Submission{Identity: id, Kind: "inference", Spec: []byte(`{}`), RequiredGuarantees: []string{}})
 	if err != nil || accepted.Receipt == nil {
 		t.Fatal(accepted, err)
 	}

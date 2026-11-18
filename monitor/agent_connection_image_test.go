@@ -35,32 +35,6 @@ func TestConnectEnrollsOnlyTheKeptOrInstalledHelper(t *testing.T) {
 	}
 }
 
-// With per-user helper copies, as on macOS and Linux, a missing installed
-// helper falls back to a new copy of the installed gateway.
-func TestConnectWithPerUserCopiesCreatesACopyWithoutAnInstalledHelper(t *testing.T) {
-	image, err := agentConnectionImage(t.Context(), false, agentImageSteps{
-		perUserCopy: true,
-		installed:   func(context.Context) (heldAgentImage, error) { return nil, setup.ErrNoInstalledAgentImage },
-		kept:        func(context.Context) (heldAgentImage, error) { return nil, errors.New("no kept helper") },
-		stale:       func(context.Context, heldAgentImage) bool { return false },
-		create:      func(context.Context) (heldAgentImage, error) { return &agentFixtureImage{program: "copy"}, nil },
-		review:      func(context.Context) (heldAgentImage, error) { return nil, errors.New("review") },
-	})
-	if err != nil || image.Program() != "copy" {
-		t.Fatal(image, err)
-	}
-}
-
-// The platform choice: Windows enrolls only the installed helper; macOS and
-// Linux keep the per-user copies.
-func TestConnectPlatformChoosesPerUserCopiesOffWindows(t *testing.T) {
-	for goos, want := range map[string]bool{"windows": false, "linux": true, "darwin": true} {
-		if got := agentPerUserCopies(goos); got != want {
-			t.Fatalf("%s: per-user copies %t, want %t", goos, got, want)
-		}
-	}
-}
-
 // A connected agent without an installed helper keeps its enrolled helper.
 func TestConnectKeepsTheKeptHelperWithoutAnInstalledOne(t *testing.T) {
 	image, err := agentConnectionImage(t.Context(), true, agentImageSteps{

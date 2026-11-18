@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,9 +33,9 @@ func TestFullToolsHeadingNamesTheSenderAsTheBodyDoes(t *testing.T) {
 	})
 	record := firstUseFixture("full-tools", receiver, grants.ApplicationMessageFullToolsAction, resource)
 	slots := map[string]string{"chat.sender": "notes", "chat.title": "Release"}
-	view := trayQuestionViewForContent(record, trayPublisher{}.forPrompt(names), permission, "", &askclient.CatalogueContent{Slots: slots, Permission: permission})
+	view := trayQuestionViewForContent(record, trayPublisher{}.forPrompt(names), permission, "", &asksapi.CatalogueContent{Slots: slots, Permission: permission})
 	t.Logf("heading %q\nbody %q", view.Instruction, view.Permission.Scope)
-	if view.Instruction != "Allow OpenCode to work on tasks from notes?" {
+	if view.Instruction != "Let notes give OpenCode work?" {
 		t.Errorf("the heading names the sender unlike the body: %q", view.Instruction)
 	}
 }
@@ -121,7 +123,7 @@ func TestSelfRegisteredCopyAsksUnderItsFileName(t *testing.T) {
 	})
 	record := firstUseFixture("full-tools", program, grants.ApplicationMessageFullToolsAction, resource)
 	slots := map[string]string{"chat.sender": "oa-claude-integration", "chat.title": "Release"}
-	view := trayQuestionViewForContent(record, trayPublisher{}.forPrompt(names), permission, "", &askclient.CatalogueContent{Slots: slots, Permission: permission})
+	view := trayQuestionViewForContent(record, trayPublisher{}.forPrompt(names), permission, "", &asksapi.CatalogueContent{Slots: slots, Permission: permission})
 	shown := fmt.Sprintf("%+v", view)
 	t.Logf("window %s", shown)
 	if strings.Contains(shown, "Codex") {

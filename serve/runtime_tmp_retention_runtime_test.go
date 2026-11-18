@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -164,7 +165,7 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 	// partial name holds bytes, as an interrupted transfer leaves them.
 	wanted := sha256.Sum256([]byte("other bytes"))
 	var out, diagnostics bytes.Buffer
-	assertExit(t, downloadCommand(withRuntimeProgram(t, []string{served(t, []byte("held bytes")), "--endpoint", endpoint, "--out", t.TempDir(), "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"}), &out, &diagnostics), exitEnded, "download with a wrong digest")
+	assertExit(t, downloadCommand(withRuntimeProgram(t, []string{served(t, []byte("held bytes")), "--endpoint", endpoint, "--out", t.TempDir(), "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"}), &out, &diagnostics), oasetup.ExitEnded, "download with a wrong digest")
 	listed := runJSON(t, "jobs list", func(out, diag io.Writer) error {
 		return jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--json"}), out, diag)
 	})

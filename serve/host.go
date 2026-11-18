@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	cas "github.com/openabstractions/abstraction-cas/go"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"time"
 )
 
 // The host owns the lifetime of one supervised runtime child. It launches the
 // child, restarts it after failure with a bounded backoff and exits with
 // failure when the backoff is used up, so the operating system's own restart
-// policy (SCM recovery, the next activation or sign-in) takes over.
+// policy (SCM recovery, the next activation or sign-in) takes over. A child
+// that exits 7 asked to start again: the host launches a new one, with no
+// failure counted and no crash report.
 //
 // Linux and macOS need no host: systemd and launchd run `serve runtime`
 // directly with their own restart policy. The Windows command is `serve supervisor`.
@@ -28,6 +32,22 @@ var hostClaimWait = 2 * time.Second
 // the first one again. A host that lives for weeks is not ended by three
 // failures spread across them.
 const hostHealthyRun = 5 * time.Minute
+
+// hostStartAgainFirst and hostStartAgainMost bound the gap before a launch
+// that follows a repeated start-again exit: the first one launches
+// at once, a further one before a healthy run waits a gap that doubles from
+// the first to the most.
+const (
+	hostStartAgainFirst = time.Second
+	hostStartAgainMost  = time.Minute
+)
+
+// childStartsAgain reports a child that ended with exit 7, start again,
+// before or after it read ready.
+func childStartsAgain(err error) bool {
+	var coded interface{ ExitCode() int }
+	return errors.As(err, &coded) && coded.ExitCode() == oasetup.ExitStartAgain
+}
 
 type runtimeChild interface {
 	PID() int
@@ -62,6 +82,19 @@ type hostPlan struct {
 	sleep   func(context.Context, time.Duration) bool
 }
 
+// supervisorClaimHeld reports whether a supervisor holds the claim at path,
+// the one claim every kind of start leads to. An empty path holds none.
+func supervisorClaimHeld(path func() (string, error)) func() bool {
+	return func() bool {
+		claim, err := path()
+		if err != nil || claim == "" {
+			return false
+		}
+		held, err := cas.LockHeld(claim)
+		return err == nil && held
+	}
+}
+
 var errRuntimeChildExited = errors.New("runtime child exited unexpectedly")
 
 // run supervises until ctx ends, which is a clean stop and returns nil, or
@@ -81,7 +114,7 @@ func (p hostPlan) run(ctx context.Context) error {
 	}
 	sleep := p.sleep
 	if sleep == nil {
-		sleep = sleepContext
+		sleep = oasetup.SleepContext
 	}
 	logf := p.logf
 	if logf == nil {
@@ -107,6 +140,10 @@ func (p hostPlan) run(ctx context.Context) error {
 		go p.presenter(presenterCtx)
 	}
 	failures := 0
+	// again is the gap before the next launch after a child asked to start
+	// again: none at first, then hostStartAgainFirst doubling to
+	// hostStartAgainMost.
+	var again time.Duration
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -121,32 +158,50 @@ func (p hostPlan) run(ctx context.Context) error {
 			return nil
 		}
 		began := now()
+		pid := 0
 		child, err := p.start(ctx)
-		if err != nil {
-			// A child that ended before readiness may have crashed there.
-			p.crash.collect(0, err)
-		}
 		if err == nil {
+			pid = child.PID()
 			p.crash.started()
-			logf("runtime child %d ready", child.PID())
+			logf("runtime child %d ready", pid)
 			err = child.Wait()
-			p.crash.collect(child.PID(), err)
 			if ctx.Err() != nil {
+				p.crash.collect(pid, err)
 				if err != nil {
-					logf("runtime child %d stopped: %v", child.PID(), err)
+					logf("runtime child %d stopped: %v", pid, err)
 				}
 				return nil
 			}
 			if err == nil {
 				err = errRuntimeChildExited
 			}
-			err = fmt.Errorf("runtime child %d: %w", child.PID(), err)
+		}
+		if childStartsAgain(err) {
+			p.crash.dismiss()
+		} else {
+			// A child that ended before readiness may have crashed there.
+			p.crash.collect(pid, err)
+		}
+		if pid != 0 {
+			err = fmt.Errorf("runtime child %d: %w", pid, err)
 		}
 		if ctx.Err() != nil {
 			return nil
 		}
 		if now().Sub(began) >= healthy {
-			failures = 0
+			failures, again = 0, 0
+		}
+		if childStartsAgain(err) {
+			if again > 0 {
+				logf("runtime asked to start again: %v; again in %s", err, again)
+				if !sleep(ctx, again) {
+					return nil
+				}
+			} else {
+				logf("runtime asked to start again: %v", err)
+			}
+			again = min(max(2*again, hostStartAgainFirst), hostStartAgainMost)
+			continue
 		}
 		if failures >= len(delays) {
 			logf("runtime failed %d times in a row; the host exits: %v", failures+1, err)
@@ -158,16 +213,5 @@ func (p hostPlan) run(ctx context.Context) error {
 		if !sleep(ctx, delay) {
 			return nil
 		}
-	}
-}
-
-func sleepContext(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
 	}
 }

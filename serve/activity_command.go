@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"path/filepath"
 	"time"
@@ -39,7 +40,7 @@ type activityPage struct {
 
 func activityCommand(args []string, output, diagnostics io.Writer) error {
 	const command = "activity"
-	if containsHelp(args) {
+	if oasetup.ContainsHelp(args) {
 		_, err := io.WriteString(output, activityUsage)
 		return err
 	}
@@ -134,17 +135,17 @@ func scanActivity(command string, read activityReadPage, accept func(string, wir
 	for {
 		page, err := read(cursor)
 		if err != nil {
-			return "", &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			return "", &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: %w", command, err)}
 		}
 		switch page.Outcome {
 		case wire.CompleteLogOutcomePage:
 		case wire.CompleteLogOutcomeForbidden, wire.CompleteLogOutcomeNotPermitted:
-			return "", &exitError{exitRefusedCall, fmt.Errorf("%s: %s", command, page.Outcome)}
+			return "", &oasetup.ExitError{Code: oasetup.ExitRefusedCall, Err: fmt.Errorf("%s: %s", command, page.Outcome)}
 		default:
-			return "", &exitError{exitNotResolved, fmt.Errorf("%s: incomplete retained Activity (%s)", command, page.Outcome)}
+			return "", &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: incomplete retained Activity (%s)", command, page.Outcome)}
 		}
 		if page.Next == "" || seen[page.Next] && (!page.AtEnd || page.Next != cursor || len(page.Records) != 0) {
-			return "", &exitError{exitNotResolved, fmt.Errorf("%s: invalid retained Activity continuation", command)}
+			return "", &oasetup.ExitError{Code: oasetup.ExitNotResolved, Err: fmt.Errorf("%s: invalid retained Activity continuation", command)}
 		}
 		if err := accept(cursor, page); err != nil {
 			return "", err

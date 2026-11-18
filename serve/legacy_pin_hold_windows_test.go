@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,10 +13,7 @@ import (
 // one hold. A file changed between the two reads is refused: the hold keeps
 // writers out, and a change that lands anyway fails the recheck.
 func TestLegacyRouteReadsTrustAndPinFromOneHold(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testProgram(t)
 	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +25,7 @@ func TestLegacyRouteReadsTrustAndPinFromOneHold(t *testing.T) {
 	saved := legacyHeldPin
 	t.Cleanup(func() { legacyHeldPin = saved })
 	swapped := false
-	legacyHeldPin = func(ctx context.Context, held *heldApplicationManifest, program string) (applicationLegacyPin, error) {
+	legacyHeldPin = func(ctx context.Context, held *oasetup.HeldApplicationManifest, program string) (applicationLegacyPin, error) {
 		if f, err := os.OpenFile(program, os.O_WRONLY|os.O_APPEND, 0); err == nil {
 			_, werr := f.Write([]byte("swapped"))
 			swapped = werr == nil
@@ -35,9 +33,9 @@ func TestLegacyRouteReadsTrustAndPinFromOneHold(t *testing.T) {
 		}
 		return saved(ctx, held, program)
 	}
-	d := &applicationDirectory{imageTrust: func(context.Context, string, *heldApplicationManifest) error { return nil }}
+	d := &applicationDirectory{imageTrust: func(context.Context, string, *oasetup.HeldApplicationManifest) error { return nil }}
 	pin, err := d.observeLegacyPinAdmitted(context.Background(), program, "oa-claude-integration")
-	if swapped && (err == nil || !errors.Is(err, errTrustNotRead)) {
+	if swapped && (err == nil || !errors.Is(err, oasetup.ErrTrustNotRead)) {
 		t.Fatalf("a file changed between the trust read and the pin read registered: pin %+v, err %v", pin, err)
 	}
 	if !swapped && err != nil {

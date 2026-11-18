@@ -3,8 +3,11 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"bytes"
 	"context"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,10 +16,10 @@ import (
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	askclient "github.com/openabstractions/abstraction-asks/go/client"
+
 	"github.com/openabstractions/abstraction-facade/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
-	modelclient "github.com/openabstractions/abstraction-model/go/client"
+	modelclient "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/box"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	rights "github.com/openabstractions/abstraction-rights/go"
@@ -52,8 +55,8 @@ func boxFirstUseProbe(endpoint string) int {
 		outcome := ""
 		app, err := client.New(endpoint).ResolveAsksApplication(ctx, client.Requirements{Scope: client.ScopeLocal})
 		if err == nil {
-			var asked askclient.QuestionObservation
-			asked, err = app.AskContext(ctx, askclient.ApplicationQuestion{RequestKey: "box-folder", Key: asks.BoxFolderChangeKey,
+			var asked asksapi.QuestionObservation
+			asked, err = app.AskContext(ctx, asksapi.ApplicationQuestion{RequestKey: "box-folder", Key: asks.BoxFolderChangeKey,
 				Slots: map[string]string{"box": subject, "folder": filepath.Dir(os.Getenv(boxFirstUseOut))}})
 			outcome = asked.Outcome.String()
 		}
@@ -67,7 +70,7 @@ func boxFirstUseProbe(endpoint string) int {
 	if err == nil {
 		var r modelclient.LookupResult
 		ref := modelclient.Ref{Registry: os.Getenv(boxFirstUseRegistry), Repo: "org/model", Revision: "not/a/revision"}
-		if r, err = lookup.ResolveContext(ctx, ref); err == nil {
+		if r, err = lookup.WithContext(ctx).Resolve(ref); err == nil {
 			outcome = r.Outcome.String()
 		}
 	}
@@ -275,7 +278,7 @@ func TestABoxIsAFirstUseTargetThePersonAnswers(t *testing.T) {
 		t.Fatalf("the image outside a box: %q %v", data, err)
 	}
 	unboxed := pendingFirstUse(t, options)
-	if len(unboxed) != 1 || !samePrograms(unboxed[0].About, program) {
+	if len(unboxed) != 1 || !oasetup.SamePrograms(unboxed[0].About, program) {
 		t.Fatalf("pending after the unboxed image %+v, want one about %s", unboxed, program)
 	}
 	if page := respondAs(t, answerer, options, "list"); page.Outcome != "page" || listsQuestion(page, unboxed[0].ID) {
@@ -345,9 +348,9 @@ func TestOnlyOAsLauncherAsksAboutARecordedBox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ask := func(key, subject string) askclient.QuestionObservation {
+	ask := func(key, subject string) asksapi.QuestionObservation {
 		t.Helper()
-		asked, err := launcher.AskContext(ctx, askclient.ApplicationQuestion{RequestKey: key, Key: asks.BoxFolderChangeKey, Slots: map[string]string{"box": subject, "folder": other}})
+		asked, err := launcher.AskContext(ctx, asksapi.ApplicationQuestion{RequestKey: key, Key: asks.BoxFolderChangeKey, Slots: map[string]string{"box": subject, "folder": other}})
 		if err != nil {
 			t.Fatal(err)
 		}

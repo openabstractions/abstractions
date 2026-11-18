@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -68,7 +68,7 @@ func (l *applicationActivityLog) timestamp() int64 {
 // record that cannot be written is logged; the request's outcome stands.
 func (l *applicationActivityLog) add(line applicationActivity) {
 	if _, err := l.append(context.Background(), line); err != nil {
-		log.Printf("apps: the Activity line could not be recorded: %v", err)
+		slog.Warn("the Activity line could not be recorded: {cause}", "component", "apps", "cause", err)
 	}
 }
 
@@ -135,14 +135,14 @@ func (l *applicationActivityLog) lines() []applicationActivity {
 	}
 	var entries []json.RawMessage
 	if json.Unmarshal(raw, &entries) != nil {
-		log.Printf("activity: application activity record is unreadable, showing none: %v", raw)
+		slog.Warn("application activity record is unreadable, showing none: {raw}", "component", "activity", "raw", raw)
 		return nil
 	}
 	lines = nil
 	for _, entry := range entries {
 		var line applicationActivity
 		if err := json.Unmarshal(entry, &line); err != nil {
-			log.Printf("activity: one application activity line is damaged and left out: %v", err)
+			slog.Warn("one application activity line is damaged and left out: {cause}", "component", "activity", "cause", err)
 			continue
 		}
 		lines = append(lines, line)

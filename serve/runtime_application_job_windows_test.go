@@ -44,10 +44,7 @@ func TestApplicationEngineJobProvesTheBoundChild(t *testing.T) {
 	}
 	defer reader.Close()
 	defer writer.Close()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
 	var query windows.Handle
 	defer func() {
 		if query != 0 {

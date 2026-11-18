@@ -25,7 +25,6 @@ const list<string> loan_error_codes = ["caller_unavailable", "identity_required"
 // The largest encoded Loan an engine reads from its oa-loan handle (STO-N4).
 const i32 max_loan_bytes = 65536
 
-typedef string Role(length="1..128",pattern="ascii_lower_token")
 typedef string Digest(length="71..71",pattern="ascii_lower_token")
 
 // Delivery is how an engine receives one part (STO-D5): bytes as a
@@ -42,7 +41,7 @@ enum DeviceHandle { 1: vk_nt 2: vk_fd 3: hip_ipc 4: cuda_vmm 5: d3d12_heap 6: dm
 enum Residence { 1: stored 2: memory 3: device }(unknown="grant",reader="display")
 
 struct Part {
- 1: required Role role
+ 1: required string role(length="1..128",pattern="ascii_lower_token")
  2: required Digest digest
  3: required i64 length(range="1..9223372036854775807")
  4: required Delivery delivery

@@ -1,9 +1,11 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"strings"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -40,14 +42,14 @@ var questionGrantPages = func(ctx context.Context, id string) ([]applications.Qu
 // selfRegisteredFullList lists in an app question's Details every request
 // Allow grants, read from the runtime, in place of the lines its slot holds.
 // A list that does not read keeps the slot's lines and says so.
-func selfRegisteredFullList(ctx context.Context, view trayQuestionPresentation, record askclient.RecordMetadata, content *askclient.CatalogueContent,
+func selfRegisteredFullList(ctx context.Context, view trayQuestionPresentation, record askclient.RecordMetadata, content *asksapi.CatalogueContent,
 	read func(context.Context, string) ([]applications.QuestionGrantLine, error)) trayQuestionPresentation {
-	if record.Key != asks.SelfRegisteredKey || content == nil || read == nil {
+	if record.Key != asks.SelfRegisteredKey && (record.Key != asks.ConnectKey || content == nil || content.Slots["requests"] == "") || content == nil || read == nil {
 		return view
 	}
 	lines, err := read(ctx, record.ID)
 	if err != nil {
-		log.Printf("question %s: the full list of requests could not be read: %v", record.ID, err)
+		slog.Warn("the full list of requests could not be read: {cause}", "component", "question", "question", record.ID, "cause", err)
 		view.Details = strings.TrimRight(view.Details, "\n") + "\nCouldn't load the full list."
 		return view
 	}

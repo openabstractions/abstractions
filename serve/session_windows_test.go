@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,7 @@ func sendSessionMessage(w *sessionWindow, message, wp uintptr) (uintptr, error) 
 	// fixed deadline without asking Windows to abort on its hang heuristic.
 	const smtoBlock = 0x0001
 	var result uintptr
-	ok, _, err := user32.NewProc("SendMessageTimeoutW").Call(w.handle, message, wp, 1,
+	ok, _, err := oasetup.User32.NewProc("SendMessageTimeoutW").Call(w.handle, message, wp, 1,
 		smtoBlock, 3000, uintptr(unsafe.Pointer(&result)))
 	if ok == 0 {
 		if errors.Is(err, syscall.Errno(0)) {
@@ -44,10 +45,10 @@ func TestSessionMessagesOnlyStopConfirmedSessionAndAwaitCompletion(t *testing.T)
 			t.Error(err)
 		}
 	}()
-	if result, err := sendSessionMessage(w, wmQueryEndSession, 0); err != nil || result != 1 {
+	if result, err := sendSessionMessage(w, oasetup.WmQueryEndSession, 0); err != nil || result != 1 {
 		t.Fatalf("session query result = %d, error = %v", result, err)
 	}
-	if _, err := sendSessionMessage(w, wmEndSession, 0); err != nil {
+	if _, err := sendSessionMessage(w, oasetup.WmEndSession, 0); err != nil {
 		t.Fatal(err)
 	}
 	if ctx.Err() != nil {
@@ -55,7 +56,7 @@ func TestSessionMessagesOnlyStopConfirmedSessionAndAwaitCompletion(t *testing.T)
 	}
 	sent := make(chan error, 1)
 	go func() {
-		_, err := sendSessionMessage(w, wmEndSession, 1)
+		_, err := sendSessionMessage(w, oasetup.WmEndSession, 1)
 		sent <- err
 	}()
 	select {
@@ -86,13 +87,13 @@ func TestSessionShutdownWaitIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sendSessionMessage(w, wmEndSession, 1); err != nil {
+	if _, err := sendSessionMessage(w, oasetup.WmEndSession, 1); err != nil {
 		t.Fatal(err)
 	}
 	if ctx.Err() == nil {
 		t.Fatal("timeout path did not cancel")
 	}
-	if err := w.Close(); !errors.Is(err, errSessionShutdownTimeout) {
+	if err := w.Close(); !errors.Is(err, oasetup.ErrSessionShutdownTimeout) {
 		t.Fatalf("shutdown timeout=%v", err)
 	}
 }
@@ -104,7 +105,7 @@ func TestSessionWindowDestructionCancelsLifetime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sendSessionMessage(w, wmDisposeSessionWindow, 0); err != nil {
+	if _, err := sendSessionMessage(w, oasetup.WmDisposeSessionWindow, 0); err != nil {
 		t.Fatal(err)
 	}
 	select {

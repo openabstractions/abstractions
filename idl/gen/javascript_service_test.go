@@ -200,5 +200,12 @@ const timedClient=new r.QueryClient(timedTransport);
 assert.equal(new TextDecoder().decode(await timedClient.opaque(timedRaw)),timedRaw);
 await timedClient.notify();
 assert.equal(timedCalls,1);
+// A request past one frame is encoded once and sent as it is: no timed form.
+const longRaw='"'+'x'.repeat(3<<20)+'"';let longFrames=0;
+const longClient=new r.QueryClient({...timedTransport,async exchangeFrame(frame){
+  longFrames++;assert.equal(r._serviceDecode(r.readOAServiceFrame,frame,0).timeoutMs,undefined);
+  return encoder.encode('{"version":1,"service":"example.query/query@1","method":"Opaque","ok":true,"payload":{"value":{}}}');}});
+assert.equal(new TextDecoder().decode(await longClient.opaque(longRaw)),'{}');
+assert.equal(timedCalls,1);assert.equal(longFrames,1);
 console.log('PASS: generated JavaScript/Go replies, oneway, exact raw tokens, typed input and hostile reply controls');
 `

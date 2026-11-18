@@ -13,7 +13,7 @@
 <body>
   <header class="site-header">
     <a class="brand" href="index.html"><img src="brand/mark-64.png" alt="" width="34" height="34"><span>OpenAbstractions</span></a>
-    <nav aria-label="Primary navigation"><a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><a href="whats-new.html">What's new</a><span class="nav-devs-label">for developers</span><a href="reference.html" aria-current="page">Reference</a><a href="coverage.html">Language support</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
+    <nav aria-label="Primary navigation"><a href="catalog.html">Catalog</a><a href="whats-new-091.html">What's new</a><a href="cases.html">Cases</a><span class="nav-devs-label">for developers</span><a href="adopt.html">Adopt</a><a href="reference.html" aria-current="page">Reference</a><a href="coverage.html">Language support</a><a href="catalogue.html">Capabilities</a><a href="https://github.com/openabstractions">GitHub</a></nav>
   </header>
   <main class="current-page reference-page">
     <section class="intro">
@@ -54,7 +54,6 @@
 <div id="concept-cas.read-file"><dt>Read (cas.read-file)</dt><dd>Read the current bytes of one file for compare-and-set work, returning no value when the file is absent and preserving other filesystem errors.</dd></div>
 <div id="concept-cas.write-file"><dt>Write (cas.write-file)</dt><dd>Replace a file only when its current presence and bytes match the supplied base, with comparison and replacement protected by the shared file lock.</dd></div>
 <div id="concept-config.machine-settings"><dt>Config (config.machine-settings)</dt><dd>Resolved machine, user, environment and default settings for job stores and service locations, with the source of each key retained as provenance.</dd></div>
-<div id="concept-config.observer-client"><dt>Observer (config.observer-client)</dt><dd>A reusable client of the latest-configuration observation service, using a cursor and explicit run overrides to request bounded waits for settings changes.</dd></div>
 <div id="concept-credentials.applier-service"><dt>Credential applier service (credentials.applier-service)</dt><dd>The credential applier service checks a designated enforcer’s subject, consumer, target and permission for one credential use, and returns request headers only when Apply succeeds.</dd></div>
 <div id="concept-credentials.backend"><dt>Backend (credentials.backend)</dt><dd>One configured platform secret store with opaque-key put, get and delete operations, store identity and size limits, preserving confirmed absence separately from an unreachable store.</dd></div>
 <div id="concept-credentials.credential-scope"><dt>Scope (credentials.credential-scope)</dt><dd>The target host names and applying service-contract names on which a credential may be used; the credential service checks both before applying the secret.</dd></div>
@@ -126,7 +125,7 @@
 <div id="concept-watch.waiter-gate"><dt>Gate (watch.waiter-gate)</dt><dd>A bounded server-side observation waiter that wakes on a generation advance, rechecks after reading and ends once with a recorded cause.</dd></div>
 <!-- public-definitions:end -->
         <div><dt>Card</dt><dd>A graphics card's memory; <code>card:0</code> names the first one.</dd></div>
-        <div><dt>Adopter</dt><dd>An application that uses OA, such as OpenCode or ComfyUI with their OA integrations.</dd></div>
+        <div><dt>App integration</dt><dd>The package that connects an application to OpenAbstractions, such as OpenAbstractions for ComfyUI. An agent integration does the same for an AI agent such as OpenCode.</dd></div>
         <div><dt>CAS (compare-and-set)</dt><dd>OA's small-file update that writes only when the file still holds the value the writer last read. Content-addressed storage is the storage module's job.</dd></div>
       </dl>
       <h3 id="all-terms">All terms</h3>
@@ -163,7 +162,7 @@
         <div><dt>Destination</dt><dd>Where a download writes bytes: a plain path outside the content store, named by the caller for a deprecated in-process download (<code>download.Open()</code>/<code>Get()</code>) and by the runtime for a job-service download, to its own result document. It never names the store.</dd></div>
         <div><dt>Family</dt><dd>The <a href="#concept-model.family-identity">canonical identity</a> two names for the same weights must agree on before one of them can answer for the other, resolved by the model module. The router reads a family as the <a href="#concept-router.family-catalogue">cluster of a model server's own aliases resolved to that identity</a>, together with which servers and stores hold each one.</dd></div>
         <!-- public-definitions-index:start -->
-<div><dt>Definitions</dt><dd><a href="#concept-asks.application-host">Host (asks.application-host)</a>; <a href="#concept-asks.book">Question book (asks.book)</a>; <a href="#concept-asks.question-ask">Ask (asks.question-ask)</a>; <a href="#concept-asks.question-history-record">Record (asks.question-history-record)</a>; <a href="#concept-asks.question-operator">QuestionOperator (asks.question-operator)</a>; <a href="#concept-asks.question-operator-client">Question operator client (asks.question-operator-client)</a>; <a href="#concept-cas.change">Change (cas.change)</a>; <a href="#concept-cas.read-file">Read (cas.read-file)</a>; <a href="#concept-cas.write-file">Write (cas.write-file)</a>; <a href="#concept-config.machine-settings">Config (config.machine-settings)</a>; <a href="#concept-config.observer-client">Observer (config.observer-client)</a>; <a href="#concept-credentials.applier-service">Credential applier service (credentials.applier-service)</a>; <a href="#concept-credentials.backend">Backend (credentials.backend)</a>; <a href="#concept-credentials.credential-scope">Scope (credentials.credential-scope)</a>; <a href="#concept-credentials.holder-limits">Limits (credentials.holder-limits)</a>; <a href="#concept-facade.applications-rpc">Applications (facade.applications-rpc)</a>; <a href="#concept-facade.caller-observation-service">Caller observation service (facade.caller-observation-service)</a>; <a href="#concept-facade.declaration-activation">Activation (facade.declaration-activation)</a>; <a href="#concept-facade.endpoint-description">Description (facade.endpoint-description)</a>; <a href="#concept-facade.endpoint-service-state">ServiceState (facade.endpoint-service-state)</a>; <a href="#concept-facade.machine-client">Machine (facade.machine-client)</a>; <a href="#concept-facade.probe-subject">Subject (facade.probe-subject)</a>; <a href="#concept-facade.registry-remote-trust">RemoteTrust (facade.registry-remote-trust)</a>; <a href="#concept-facade.registry-service">Provider registry service (facade.registry-service)</a>; <a href="#concept-facade.resolver-service">Service resolver (facade.resolver-service)</a>; <a href="#concept-facade.service-binding">Binding (facade.service-binding)</a>; <a href="#concept-facade.service-reference">ServiceReference (facade.service-reference)</a>; <a href="#concept-identity.frame-client">FrameClient (identity.frame-client)</a>; <a href="#concept-identity.frame-sessions">Sessions (identity.frame-sessions)</a>; <a href="#concept-identity.listener-program-need">Listener program evidence requirement (identity.listener-program-need)</a>; <a href="#concept-identity.peer-binding">Binding (identity.peer-binding)</a>; <a href="#concept-identity.proof-ceiling">Ceiling (identity.proof-ceiling)</a>; <a href="#concept-identity.proof-limits">Identity proof limits (identity.proof-limits)</a>; <a href="#concept-identity.remote-server">Server (identity.remote-server)</a>; <a href="#concept-identity.sealed-resource-evidence">SealedResourceEvidence (identity.sealed-resource-evidence)</a>; <a href="#concept-identity.sealed-resource-verification">VerifySealedResource (identity.sealed-resource-verification)</a>; <a href="#concept-identity.started-process-binding">BindStartedProcess (identity.started-process-binding)</a>; <a href="#concept-inference.chat-provider">Provider (inference.chat-provider)</a>; <a href="#concept-inference.chat-service">Chat (inference.chat-service)</a>; <a href="#concept-inference.operation-admission">Admission (inference.operation-admission)</a>; <a href="#concept-inference.operation-delta">Delta (inference.operation-delta)</a>; <a href="#concept-inference.operation-delta-page">DeltaPage (inference.operation-delta-page)</a>; <a href="#concept-job.acceptance-binding">Binding (job.acceptance-binding)</a>; <a href="#concept-job.acceptance-receipt">Receipt (job.acceptance-receipt)</a>; <a href="#concept-job.file-store">Job FileStore (job.file-store)</a>; <a href="#concept-job.intent">Intent (job.intent)</a>; <a href="#concept-job.lease">Lease (job.lease)</a>; <a href="#concept-job.progress">Progress (job.progress)</a>; <a href="#concept-job.store">Store (job.store)</a>; <a href="#concept-job.wire-verdict">Verdict (job.wire-verdict)</a>; <a href="#concept-job.work-state">State (job.work-state)</a>; <a href="#concept-log.record">Record (log.record)</a>; <a href="#concept-log.sink">Sink (log.sink)</a>; <a href="#concept-logging.default-handler">Default (logging.default-handler)</a>; <a href="#concept-model-identity.component">Component (model-identity.component)</a>; <a href="#concept-model.family-identity">Family (model.family-identity)</a>; <a href="#concept-model.ref">Model reference (model.ref)</a>; <a href="#concept-notice">Notice (notice)</a>; <a href="#concept-resource.lease">Lease (resource.lease)</a>; <a href="#concept-resource.leases">Leases (resource.leases)</a>; <a href="#concept-resource.measurement-evidence">Evidence (resource.measurement-evidence)</a>; <a href="#concept-rights.policy-decision">Policy decision (rights.policy-decision)</a>; <a href="#concept-rights.policy-operator-client">Policy operator client (rights.policy-operator-client)</a>; <a href="#concept-rights.subject">Subject (rights.subject)</a>; <a href="#concept-rights.subject-from-peer">Native peer to policy subject (rights.subject-from-peer)</a>; <a href="#concept-router.alias">Alias (router.alias)</a>; <a href="#concept-router.caller-description">Caller (router.caller-description)</a>; <a href="#concept-router.family-catalogue">Family (router.family-catalogue)</a>; <a href="#concept-router.offer">Offer (router.offer)</a>; <a href="#concept-storage.content-object">Object (storage.content-object)</a>; <a href="#concept-storage.content-reader-service">ContentReader (storage.content-reader-service)</a>; <a href="#concept-storage.content-writer-service">ContentWriter (storage.content-writer-service)</a>; <a href="#concept-storage.manifest-name">Name (storage.manifest-name)</a>; <a href="#concept-watch.change-mechanism">Mechanism (watch.change-mechanism)</a>; <a href="#concept-watch.change-stamp">Stamp (watch.change-stamp)</a>; <a href="#concept-watch.notice-metadata">NoticeMetadata (watch.notice-metadata)</a>; <a href="#concept-watch.source">Source (watch.source)</a>; <a href="#concept-watch.subscription-options">WatchOptions (watch.subscription-options)</a>; <a href="#concept-watch.wait-probe">Probe (watch.wait-probe)</a>; <a href="#concept-watch.waiter-gate">Gate (watch.waiter-gate)</a>.</dd></div>
+<div><dt>Definitions</dt><dd><a href="#concept-asks.application-host">Host (asks.application-host)</a>; <a href="#concept-asks.book">Question book (asks.book)</a>; <a href="#concept-asks.question-ask">Ask (asks.question-ask)</a>; <a href="#concept-asks.question-history-record">Record (asks.question-history-record)</a>; <a href="#concept-asks.question-operator">QuestionOperator (asks.question-operator)</a>; <a href="#concept-asks.question-operator-client">Question operator client (asks.question-operator-client)</a>; <a href="#concept-cas.change">Change (cas.change)</a>; <a href="#concept-cas.read-file">Read (cas.read-file)</a>; <a href="#concept-cas.write-file">Write (cas.write-file)</a>; <a href="#concept-config.machine-settings">Config (config.machine-settings)</a>; <a href="#concept-credentials.applier-service">Credential applier service (credentials.applier-service)</a>; <a href="#concept-credentials.backend">Backend (credentials.backend)</a>; <a href="#concept-credentials.credential-scope">Scope (credentials.credential-scope)</a>; <a href="#concept-credentials.holder-limits">Limits (credentials.holder-limits)</a>; <a href="#concept-facade.applications-rpc">Applications (facade.applications-rpc)</a>; <a href="#concept-facade.caller-observation-service">Caller observation service (facade.caller-observation-service)</a>; <a href="#concept-facade.declaration-activation">Activation (facade.declaration-activation)</a>; <a href="#concept-facade.endpoint-description">Description (facade.endpoint-description)</a>; <a href="#concept-facade.endpoint-service-state">ServiceState (facade.endpoint-service-state)</a>; <a href="#concept-facade.machine-client">Machine (facade.machine-client)</a>; <a href="#concept-facade.probe-subject">Subject (facade.probe-subject)</a>; <a href="#concept-facade.registry-remote-trust">RemoteTrust (facade.registry-remote-trust)</a>; <a href="#concept-facade.registry-service">Provider registry service (facade.registry-service)</a>; <a href="#concept-facade.resolver-service">Service resolver (facade.resolver-service)</a>; <a href="#concept-facade.service-binding">Binding (facade.service-binding)</a>; <a href="#concept-facade.service-reference">ServiceReference (facade.service-reference)</a>; <a href="#concept-identity.frame-client">FrameClient (identity.frame-client)</a>; <a href="#concept-identity.frame-sessions">Sessions (identity.frame-sessions)</a>; <a href="#concept-identity.listener-program-need">Listener program evidence requirement (identity.listener-program-need)</a>; <a href="#concept-identity.peer-binding">Binding (identity.peer-binding)</a>; <a href="#concept-identity.proof-ceiling">Ceiling (identity.proof-ceiling)</a>; <a href="#concept-identity.proof-limits">Identity proof limits (identity.proof-limits)</a>; <a href="#concept-identity.remote-server">Server (identity.remote-server)</a>; <a href="#concept-identity.sealed-resource-evidence">SealedResourceEvidence (identity.sealed-resource-evidence)</a>; <a href="#concept-identity.sealed-resource-verification">VerifySealedResource (identity.sealed-resource-verification)</a>; <a href="#concept-identity.started-process-binding">BindStartedProcess (identity.started-process-binding)</a>; <a href="#concept-inference.chat-provider">Provider (inference.chat-provider)</a>; <a href="#concept-inference.chat-service">Chat (inference.chat-service)</a>; <a href="#concept-inference.operation-admission">Admission (inference.operation-admission)</a>; <a href="#concept-inference.operation-delta">Delta (inference.operation-delta)</a>; <a href="#concept-inference.operation-delta-page">DeltaPage (inference.operation-delta-page)</a>; <a href="#concept-job.acceptance-binding">Binding (job.acceptance-binding)</a>; <a href="#concept-job.acceptance-receipt">Receipt (job.acceptance-receipt)</a>; <a href="#concept-job.file-store">Job FileStore (job.file-store)</a>; <a href="#concept-job.intent">Intent (job.intent)</a>; <a href="#concept-job.lease">Lease (job.lease)</a>; <a href="#concept-job.progress">Progress (job.progress)</a>; <a href="#concept-job.store">Store (job.store)</a>; <a href="#concept-job.wire-verdict">Verdict (job.wire-verdict)</a>; <a href="#concept-job.work-state">State (job.work-state)</a>; <a href="#concept-log.record">Record (log.record)</a>; <a href="#concept-log.sink">Sink (log.sink)</a>; <a href="#concept-logging.default-handler">Default (logging.default-handler)</a>; <a href="#concept-model-identity.component">Component (model-identity.component)</a>; <a href="#concept-model.family-identity">Family (model.family-identity)</a>; <a href="#concept-model.ref">Model reference (model.ref)</a>; <a href="#concept-notice">Notice (notice)</a>; <a href="#concept-resource.lease">Lease (resource.lease)</a>; <a href="#concept-resource.leases">Leases (resource.leases)</a>; <a href="#concept-resource.measurement-evidence">Evidence (resource.measurement-evidence)</a>; <a href="#concept-rights.policy-decision">Policy decision (rights.policy-decision)</a>; <a href="#concept-rights.policy-operator-client">Policy operator client (rights.policy-operator-client)</a>; <a href="#concept-rights.subject">Subject (rights.subject)</a>; <a href="#concept-rights.subject-from-peer">Native peer to policy subject (rights.subject-from-peer)</a>; <a href="#concept-router.alias">Alias (router.alias)</a>; <a href="#concept-router.caller-description">Caller (router.caller-description)</a>; <a href="#concept-router.family-catalogue">Family (router.family-catalogue)</a>; <a href="#concept-router.offer">Offer (router.offer)</a>; <a href="#concept-storage.content-object">Object (storage.content-object)</a>; <a href="#concept-storage.content-reader-service">ContentReader (storage.content-reader-service)</a>; <a href="#concept-storage.content-writer-service">ContentWriter (storage.content-writer-service)</a>; <a href="#concept-storage.manifest-name">Name (storage.manifest-name)</a>; <a href="#concept-watch.change-mechanism">Mechanism (watch.change-mechanism)</a>; <a href="#concept-watch.change-stamp">Stamp (watch.change-stamp)</a>; <a href="#concept-watch.notice-metadata">NoticeMetadata (watch.notice-metadata)</a>; <a href="#concept-watch.source">Source (watch.source)</a>; <a href="#concept-watch.subscription-options">WatchOptions (watch.subscription-options)</a>; <a href="#concept-watch.wait-probe">Probe (watch.wait-probe)</a>; <a href="#concept-watch.waiter-gate">Gate (watch.waiter-gate)</a>.</dd></div>
 <!-- public-definitions-index:end -->
         <div><dt>Yield</dt><dd>Giving a resource back on the service's request: a lease holder yields through <code>Answer</code>. What the instrument shows afterwards is the answer. An engine's own eviction is not a yield.</dd></div>
         <div><dt>Resident</dt><dd>Loaded and currently answering calls, said of a model a model server or a model host provider is holding in memory under a lease.</dd></div>
@@ -176,7 +175,7 @@
         <div><dt>Hold</dt><dd>One row of the resource table: an account, a program, a resource, and an amount, whether measured or claimed. A holder in two processes is two holds.</dd></div>
         <div><dt>Credential manager</dt><dd>The <code>abstraction.credentials/manager@1</code> service that registers, rotates, revokes, lists, and audits named secrets.</dd></div>
         <div><dt>Operator</dt><dd>A person acting at the command line or the Panel, distinct from an application. Also the generated <code>*Operator</code> services (<code>abstraction.rights/operator@1</code>, <code>abstraction.asks/operator@1</code>, and others) that such a person, or a program the installation trusts as one, reaches through an explicitly authorized typed-peer callback.</dd></div>
-        <div><dt>Deprecated</dt><dd>A still-shipped earlier interface, each kept with its removal release named, or without one until then. The embedded file-reading config provider (Go <code>config.go</code>) is kept for a deliberate out-of-tree adopter that reads configuration files directly instead of the service; <code>Load</code>, <code>Watch</code>, and <code>JobStore</code> are its deprecated names. Job's file-backed record interface (<code>Store</code>, shipped as <code>NewFileStore</code>) is deprecated the same way.</dd></div>
+        <div><dt>Deprecated</dt><dd>A still-shipped earlier interface, each kept with its removal release named, or without one until then. The embedded file-reading config provider (Go <code>config.go</code>) is kept for a deliberate out-of-tree application that reads configuration files directly instead of the service; <code>Load</code>, <code>Watch</code>, and <code>JobStore</code> are its deprecated names. Job's file-backed record interface (<code>Store</code>, shipped as <code>NewFileStore</code>) is deprecated the same way.</dd></div>
         <div><dt>Inference gateway</dt><dd>A loopback OpenAI- and Anthropic-shaped listener on the runtime, for a program that only knows a base URL and an API key. It stays off by default; an issued gateway key binds one program.</dd></div>
         <div><dt>Gateway key</dt><dd>The key the inference gateway issues to one program so it can reach the runtime through the gateway. A hosted server's own credential is instead called an API key.</dd></div>
         <div><dt><a href="#concept-router.alias">Alias</a></dt><dd>A model's name as a model server reports it. Used as a family's identity when no store descriptor names one (<code>family_source: alias</code>); an alias reaches a store's own name for the same content by one matching function.</dd></div>
@@ -199,7 +198,7 @@
         <div><dt>Low free space</dt><dd>The collector's pressure trigger: 15% of the file system, capped at 4G.</dd></div>
         <div><dt>Purgeable</dt><dd>A <code>cache</code> object marked for the platform cleaner.</dd></div>
         <div><dt>No-backup</dt><dd>A folder's or object's attribute excluding it from backup.</dd></div>
-        <div><dt>Adopter</dt><dd>An application that calls OA's abstractions, such as OpenCode or ComfyUI through their OA integrations. OA publishes labelled, versioned builds of some adopters.</dd></div>
+        <div><dt>App integration</dt><dd>The package that connects an application to OpenAbstractions' abstractions, such as OpenAbstractions for ComfyUI. Each one is published as a labelled, versioned package named OpenAbstractions for &lt;App&gt;.</dd></div>
         <div><dt>Question</dt><dd>A service-held request with offered answers. Legacy <code>application@1</code> uses a fixed catalogue; ordinary <code>application@2</code> carries app-authored choices with explicit replay bounds. Ordinary answers select app behavior; first-use permission answers have exact Rights effects.</dd></div>
         <div><dt>Rule</dt><dd>A stored authorization entry: a subject, an action, a resource, and permit or deny. Contracts say rule; the Panel and this site say permission.</dd></div>
         <div><dt>Permission</dt><dd>A rule as the Panel shows it, with Allow and Block for permit and deny.</dd></div>
@@ -226,21 +225,137 @@
         <li><strong>Continue.</strong> Accepted jobs remain associated with their original owner and binding. Observation, cancellation, and reconciliation use that association.</li>
       </ol>
       <div class="reference-code">
-        <p><strong>Go resolution shape</strong></p>
-        <pre><code class="language-go">import (
+        <p><strong>Resolve a service and call it</strong></p>
+        
+<!-- example: write-a-log-record -->
+<div class="code-browser" data-tabs data-example="write-a-log-record">
+  <div class="tab-list" role="tablist" aria-label="Write a log record">
+    <button id="tab-write-a-log-record-go" type="button" role="tab" aria-selected="true" aria-controls="panel-write-a-log-record-go" tabindex="0">Go</button>
+    <button id="tab-write-a-log-record-python" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-python" tabindex="-1">Python</button>
+    <button id="tab-write-a-log-record-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-cpp" tabindex="-1">C++</button>
+    <button id="tab-write-a-log-record-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-rust" tabindex="-1">Rust</button>
+    <button id="tab-write-a-log-record-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-javascript" tabindex="-1">JavaScript</button>
+  </div>
+  <div id="panel-write-a-log-record-go" role="tabpanel" aria-labelledby="tab-write-a-log-record-go">
+<pre><code class="language-go">package main
+
+import (
+    &quot;context&quot;
+    &quot;fmt&quot;
+    &quot;log&quot;
+    &quot;log/slog&quot;
     &quot;time&quot;
 
     facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
     logging &quot;github.com/openabstractions/abstraction-logging/go/abstraction/logging&quot;
 )
 
-machine := facade.Discover()
-logs, err := machine.ResolveLoggingSink(ctx, facade.Requirements{
-    Scope: facade.ScopeLocal,
-})
-if err != nil { /* inspect the typed binding error */ }
-err = logs.WithContext(ctx).Write(logging.Record{Schema: 1,
-    Time: logging.FormatTimestamp(time.Now()), Msg: &quot;worker started&quot;})</code></pre>
+func main() {
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+    service, err := facade.Discover().ResolveService(ctx, &quot;abstraction.logging/sink@1&quot;, facade.Requirements{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    err = logging.NewSinkClient(service.Transport()).WithContext(ctx).Write(logging.Record{
+        Schema: 1,
+        Time:   logging.FormatTimestamp(time.Now()),
+        Level:  int64(slog.LevelInfo),
+        Msg:    &quot;worker started&quot;,
+        Attrs:  map[string]string{&quot;component&quot;: &quot;indexer&quot;},
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(&quot;record sent&quot;)
+}</code></pre>
+  </div>
+  <div id="panel-write-a-log-record-python" role="tabpanel" aria-labelledby="tab-write-a-log-record-python" hidden>
+<pre><code class="language-python">from datetime import datetime, timezone
+
+from abstraction.facade.client import Machine
+from abstraction.logging import LEVEL_INFO, Record, SinkClient
+
+sink = SinkClient(Machine(timeout=30).resolve_service(&quot;abstraction.logging/sink@1&quot;))
+sink.write(Record(
+    schema=1,
+    time=datetime.now(timezone.utc).strftime(&quot;%Y-%m-%dT%H:%M:%S.%fZ&quot;),
+    level=LEVEL_INFO,
+    msg=&quot;worker started&quot;,
+    attrs={&quot;component&quot;: &quot;indexer&quot;},
+))
+print(&quot;record written&quot;)</code></pre>
+  </div>
+  <div id="panel-write-a-log-record-cpp" role="tabpanel" aria-labelledby="tab-write-a-log-record-cpp" hidden>
+<pre><code class="language-cpp">#include &lt;abstraction/facade/client.hpp&gt;
+#include &lt;abstraction/logging/rec.h&gt;
+
+#include &lt;chrono&gt;
+#include &lt;format&gt;
+#include &lt;iostream&gt;
+
+namespace facade = abstraction::facade;
+namespace logging = abstraction::logging;
+
+int main() {
+    facade::ResolutionClient resolver;
+    auto sink = facade::resolve_service&lt;logging::SinkService&gt;(resolver);
+    logging::Record record;
+    record.schema = 1;
+    const auto now = std::chrono::floor&lt;std::chrono::microseconds&gt;(std::chrono::system_clock::now());
+    record.time = std::format(&quot;{:%FT%TZ}&quot;, now);
+    record.level = logging::kLevelInfo;
+    record.msg = &quot;worker started&quot;;
+    record.attrs[&quot;component&quot;] = &quot;indexer&quot;;
+    // The service accepted the record; it may still be on its way to storage.
+    sink-&gt;write(record);
+    std::cout &lt;&lt; &quot;logged: &quot; &lt;&lt; record.msg &lt;&lt; &quot;\n&quot;;
+}</code></pre>
+  </div>
+  <div id="panel-write-a-log-record-rust" role="tabpanel" aria-labelledby="tab-write-a-log-record-rust" hidden>
+<pre><code class="language-rust">use abstraction_facade_logging::instant;
+use abstraction_facade_native::Scope;
+use abstraction_logging_api::{Record, Sink, SinkClient, LEVEL_INFO};
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let sink = abstraction_facade_native::discover().resolve_service(&quot;abstraction.logging/sink@1&quot;, vec![], Scope::Any)?;
+    SinkClient::new(&amp;sink)
+        .write(Record {
+            schema: 1,
+            time: instant(SystemTime::now()),
+            level: LEVEL_INFO,
+            msg: &quot;worker started&quot;.into(),
+            attrs: BTreeMap::from([(&quot;component&quot;.to_string(), &quot;indexer&quot;.to_string())]),
+            ..Default::default()
+        })
+        .map_err(|e| format!(&quot;{e:?}&quot;))?;
+    println!(&quot;record sent&quot;);
+    Ok(())
+}</code></pre>
+  </div>
+  <div id="panel-write-a-log-record-javascript" role="tabpanel" aria-labelledby="tab-write-a-log-record-javascript" hidden>
+<pre><code class="language-javascript">import {Machine} from &#x27;@openabstractions/facade&#x27;;
+import {NativeConnector} from &#x27;@openabstractions/ipc&#x27;;
+import {SinkClient, levelInfo, newRecord} from &#x27;@openabstractions/logging&#x27;;
+
+const machine = new Machine(null, {connector: new NativeConnector(), timeout: 30000});
+const sink = new SinkClient(await machine.resolveService(&#x27;abstraction.logging/sink@1&#x27;));
+await sink.write({
+    ...newRecord(),
+    schema: 1n,
+    time: new Date().toISOString(),
+    level: levelInfo,
+    msg: &#x27;worker started&#x27;,
+    attrs: {component: &#x27;indexer&#x27;},
+});
+// The sink took the record; this is no proof that it is on disk yet.
+console.log(&#x27;log record sent&#x27;);</code></pre>
+  </div>
+</div>
+<!-- /example -->
+
         <p>Left unset, <code>Requirements.Scope</code> resolves as <code>any</code>; set <code>local</code> or <code>remote</code> explicitly to restrict placement.</p>
       </div>
       <p id="providers">A later resolution may choose another eligible provider. An existing binding stays specific to the selected service. The <a href="https://github.com/openabstractions/abstraction-facade/blob/main/CONTRACT.md">facade contract</a> defines resolution, trust, and binding behavior.</p>
@@ -315,68 +430,764 @@ err = logs.WithContext(ctx).Write(logging.Record{Schema: 1,
       <h2>Capability APIs and the application directory</h2>
       <p>Method names below come from the current Thrift definitions and generated Go facade. Direct utilities are marked separately.</p>
       <div class="api-index">
-        <article id="api-asks" class="api-entry"><h3>Asks</h3><p>Retain bounded requests and answers. Applications own ordinary choice UI; OA owns permission presentation.</p><p class="profiles"><code>abstraction.asks/application@1</code> <code>abstraction.asks/application@2</code> <code>abstraction.asks/operator@1</code></p><p><strong>Facade:</strong> <code>ResolveAsksApplication</code>, <code>ResolveAsksApplicationV2</code>, <code>ResolveAsksOperator</code><br><strong>Legacy catalogue:</strong> <code>Ask</code>, <code>Observe</code>; <code>ListQuestions</code>, <code>AnswerQuestion</code>, <code>RetireQuestion</code><br><strong>Ordinary choice:</strong> <code>Ask</code>, <code>Observe</code>, <code>Answer</code>, <code>Dismiss</code>, <code>Acknowledge</code>; explicitly authorized operators use account-wide <code>AnswerChoice</code>/<code>DismissChoice</code>.</p><p>Caller-scoped Answer/Dismiss and the Go terminal example are integrated. Ordinary agent delegation remains planned. Acknowledgement confirms an already-recorded answer. Asking requires explicit <code>abstraction.asks/question.ask</code> on <code>account</code>.</p><p><a href="#asks-and-permissions">Presentation ownership and current limits</a>. Legacy catalogue example:</p><pre><code class="language-go">import (
-    &quot;fmt&quot;
+        <article id="api-asks" class="api-entry"><h3>Asks</h3><p>Retain bounded requests and answers. Applications own ordinary choice UI; OA owns permission presentation.</p><p class="profiles"><code>abstraction.asks/application@1</code> <code>abstraction.asks/application@2</code> <code>abstraction.asks/operator@1</code></p><p><strong>Facade:</strong> <code>ResolveAsksApplication</code>, <code>ResolveAsksApplicationV2</code>, <code>ResolveAsksOperator</code><br><strong>Legacy catalogue:</strong> <code>Ask</code>, <code>Observe</code>; <code>ListQuestions</code>, <code>AnswerQuestion</code>, <code>RetireQuestion</code><br><strong>Ordinary choice:</strong> <code>Ask</code>, <code>Observe</code>, <code>Answer</code>, <code>Dismiss</code>, <code>Acknowledge</code>; explicitly authorized operators use account-wide <code>AnswerChoice</code>/<code>DismissChoice</code>.</p><p>Caller-scoped Answer/Dismiss and the Go terminal example are integrated. Ordinary agent delegation remains planned. Acknowledgement confirms an already-recorded answer. Asking requires explicit <code>abstraction.asks/question.ask</code> on <code>account</code>.</p><p><a href="#asks-and-permissions">Presentation ownership and current limits</a>. Example:</p>
+<!-- example: ask-a-question -->
+<div class="code-browser" data-tabs data-example="ask-a-question">
+  <div class="tab-list" role="tablist" aria-label="Ask the person a question">
+    <button id="tab-ask-a-question-go" type="button" role="tab" aria-selected="true" aria-controls="panel-ask-a-question-go" tabindex="0">Go</button>
+    <button id="tab-ask-a-question-python" type="button" role="tab" aria-selected="false" aria-controls="panel-ask-a-question-python" tabindex="-1">Python</button>
+    <button id="tab-ask-a-question-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-ask-a-question-cpp" tabindex="-1">C++</button>
+    <button id="tab-ask-a-question-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-ask-a-question-rust" tabindex="-1">Rust</button>
+    <button id="tab-ask-a-question-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-ask-a-question-javascript" tabindex="-1">JavaScript</button>
+  </div>
+  <div id="panel-ask-a-question-go" role="tabpanel" aria-labelledby="tab-ask-a-question-go">
+<pre><code class="language-go">package main
 
-    asks &quot;github.com/openabstractions/abstraction-asks/go/client&quot;
+import (
+    &quot;context&quot;
+    &quot;fmt&quot;
+    &quot;log&quot;
+    &quot;os&quot;
+    &quot;time&quot;
+
+    asks &quot;github.com/openabstractions/abstraction-asks/go/abstraction/asks/api&quot;
     facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
+    job &quot;github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance&quot;
 )
 
-q, err := facade.Discover().ResolveAsksApplication(ctx, facade.Requirements{})
-obs, err := q.AskContext(ctx, asks.ApplicationQuestion{
-	RequestKey: &quot;dl-example.com&quot;, Key: &quot;download.reach&quot;,
-	Slots: map[string]string{&quot;host&quot;: &quot;example.com&quot;}})
-fmt.Println(obs.Outcome) // &quot;pending&quot; until a person answers</code></pre><p><a href="https://github.com/openabstractions/abstraction-asks/blob/main/CONTRACT.md">Contract</a> · <a href="catalogue.html#abstraction-asks">Catalogue</a></p></article>
+func main() {
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+    service, err := facade.Discover().ResolveService(ctx, &quot;abstraction.asks/application@1&quot;, facade.Requirements{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    questions := asks.NewQuestionApplicationClient(service.Transport()).WithContext(ctx)
+    // Keep the request key to read the answer later, even after a restart.
+    requestKey, err := job.NewIdempotencyKey()
+    if err != nil {
+        log.Fatal(err)
+    }
+    answer, err := questions.Ask(asks.ApplicationQuestion{
+        RequestKey: requestKey,
+        Key:        &quot;download.reach&quot;,
+        Slots:      map[string]string{&quot;host&quot;: os.Args[1]}, // a host name, such as huggingface.co
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    if answer.Outcome == asks.ObservationOutcomePending {
+        // Wait up to 20 seconds for the person to answer.
+        answer, err = questions.Observe(requestKey, 20000)
+        if err != nil {
+            log.Fatal(err)
+        }
+    }
+    switch answer.Outcome {
+    case asks.ObservationOutcomeAnswered:
+        fmt.Println(&quot;answer:&quot;, answer.Answer.Option)
+    case asks.ObservationOutcomePending:
+        fmt.Println(&quot;no answer yet; ask again later with key&quot;, requestKey)
+    default:
+        log.Fatalf(&quot;question: %s&quot;, answer.Outcome)
+    }
+}</code></pre>
+  </div>
+  <div id="panel-ask-a-question-python" role="tabpanel" aria-labelledby="tab-ask-a-question-python" hidden>
+<pre><code class="language-python">import sys
+
+from abstraction.asks import api as asks
+from abstraction.facade.client import Machine
+
+host = sys.argv[1]  # a host name, such as huggingface.co
+questions = asks.QuestionApplicationClient(
+    Machine(timeout=30).resolve_service(&quot;abstraction.asks/application@1&quot;, wait_ms=30000))
+request_key = &quot;model-download-&quot; + host
+seen = questions.ask(asks.ApplicationQuestion(request_key=request_key, key=&quot;download.reach&quot;, slots={&quot;host&quot;: host}))
+while seen.outcome == asks.ObservationOutcome.PENDING:
+    # Wait up to 30 seconds at a time until the person answers.
+    seen = questions.observe(request_key, 30000)
+if seen.outcome != asks.ObservationOutcome.ANSWERED:
+    raise SystemExit(f&quot;question: {seen.outcome}&quot;)
+print(&quot;answer:&quot;, seen.answer.option)</code></pre>
+  </div>
+  <div id="panel-ask-a-question-cpp" role="tabpanel" aria-labelledby="tab-ask-a-question-cpp" hidden>
+<pre><code class="language-cpp">#include &lt;abstraction/asks/api/rec.h&gt;
+#include &lt;abstraction/facade/client.hpp&gt;
+
+#include &lt;iostream&gt;
+
+namespace facade = abstraction::facade;
+namespace asks = abstraction::asks::api;
+
+int main(int argc, char** argv) {
+    if (argc &lt; 2) {
+        std::cerr &lt;&lt; &quot;pass a host, such as huggingface.co\n&quot;;
+        return 2;
+    }
+    facade::ResolutionClient resolver;
+    auto questions = facade::resolve_service&lt;asks::QuestionApplicationService&gt;(resolver);
+    asks::ApplicationQuestion question;
+    question.request_key = &quot;model-download&quot;;
+    question.key = &quot;download.reach&quot;;
+    question.slots[&quot;host&quot;] = argv[1];
+    auto observation = questions-&gt;ask(question);
+    // The person answers in their own time; each wait lasts up to 30 seconds.
+    while (observation.outcome == asks::ObservationOutcome::Pending) {
+        observation = questions-&gt;observe(question.request_key, 30000);
+    }
+    if (observation.outcome != asks::ObservationOutcome::Answered || !observation.answer) {
+        std::cerr &lt;&lt; &quot;question: &quot; &lt;&lt; asks::wire_name(observation.outcome) &lt;&lt; &quot;\n&quot;;
+        return 1;
+    }
+    std::cout &lt;&lt; &quot;answer: &quot; &lt;&lt; observation.answer-&gt;option &lt;&lt; &quot;\n&quot;;
+}</code></pre>
+  </div>
+  <div id="panel-ask-a-question-rust" role="tabpanel" aria-labelledby="tab-ask-a-question-rust" hidden>
+<pre><code class="language-rust">use abstraction_asks_api::{ApplicationQuestion, ObservationOutcome, QuestionApplication, QuestionApplicationClient};
+use abstraction_facade_native::Scope;
+use std::collections::BTreeMap;
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    // A host name, such as huggingface.co
+    let host = std::env::args().nth(1).ok_or(&quot;pass a host name&quot;)?;
+    let asks = abstraction_facade_native::discover().resolve_service(&quot;abstraction.asks/application@1&quot;, vec![], Scope::Any)?;
+    let questions = QuestionApplicationClient::new(&amp;asks);
+    let request_key = &quot;model-download&quot;.to_string();
+    let mut observed = questions
+        .ask(ApplicationQuestion {
+            request_key: request_key.clone(),
+            key: &quot;download.reach&quot;.into(),
+            slots: BTreeMap::from([(&quot;host&quot;.to_string(), host)]),
+        })
+        .map_err(|e| format!(&quot;{e:?}&quot;))?;
+    // The person answers in a popup; wait for it 30 seconds at a time.
+    while observed.outcome == ObservationOutcome::Pending {
+        observed = questions.observe(request_key.clone(), 30_000).map_err(|e| format!(&quot;{e:?}&quot;))?;
+    }
+    match (observed.outcome, observed.answer) {
+        (ObservationOutcome::Answered, Some(answer)) =&gt; println!(&quot;answer: {}&quot;, answer.option),
+        (outcome, _) =&gt; return Err(format!(&quot;question: {outcome}&quot;).into()),
+    }
+    Ok(())
+}</code></pre>
+  </div>
+  <div id="panel-ask-a-question-javascript" role="tabpanel" aria-labelledby="tab-ask-a-question-javascript" hidden>
+<pre><code class="language-javascript">import {Machine} from &#x27;@openabstractions/facade&#x27;;
+import {NativeConnector} from &#x27;@openabstractions/ipc&#x27;;
+import {ObservationOutcome, QuestionApplicationClient, newApplicationQuestion} from &#x27;@openabstractions/asks&#x27;;
+
+const host = process.argv[2]; // the host a download would reach, such as huggingface.co
+const machine = new Machine(null, {connector: new NativeConnector(), timeout: 30000});
+const questions = new QuestionApplicationClient(
+    await machine.resolveService(&#x27;abstraction.asks/application@1&#x27;, {waitMs: 60000}));
+const requestKey = `model-download-${host}`;
+let answer = await questions.ask({...newApplicationQuestion(), requestKey, key: &#x27;download.reach&#x27;, slots: {host}});
+// The person answers in a popup; wait up to a minute at a time.
+while (answer.outcome === ObservationOutcome.Pending) answer = await questions.observe(requestKey, 60000n);
+if (answer.outcome !== ObservationOutcome.Answered) throw new Error(`question: ${answer.outcome}`);
+console.log(`answer: ${answer.answer.option}`);</code></pre>
+  </div>
+</div>
+<!-- /example -->
+<p><a href="https://github.com/openabstractions/abstraction-asks/blob/main/CONTRACT.md">Contract</a> · <a href="catalogue.html#abstraction-asks">Catalogue</a></p></article>
         <article id="api-cas" class="api-entry"><h3>CAS</h3><p>Replace a file from an expected base, or change it while holding the shared cross-process lock.</p><p class="profiles"><code>direct utility</code></p><p><strong>Go:</strong> <code>Read</code>, <code>Write</code>, <code>Change</code>, <code>NewPlacement</code><br><strong>Python/C++:</strong> <code>read</code>, <code>write</code>, <code>change</code>, <code>Placement</code></p><p><a href="https://github.com/openabstractions/abstraction-cas">API and invariants</a> · <a href="catalogue.html#abstraction-cas">Catalogue</a></p></article>
-        <article id="api-config" class="api-entry"><h3>Config</h3><p>Read effective provider settings with provenance, edit the user location, and observe the current revision.</p><p class="profiles"><code>abstraction.config/reader@1</code> <code>abstraction.config/editor@1</code> <code>abstraction.config/observer@1</code></p><p><strong>Facade:</strong> <code>ResolveConfigReader</code>, <code>ResolveConfigEditor</code>, <code>ResolveConfigObserver</code><br><strong>Methods:</strong> <code>Read</code>; <code>ReadUser</code>, <code>ReplaceUser</code>; <code>Observe</code></p><pre><code class="language-go">import (
-    &quot;fmt&quot;
+        <article id="api-config" class="api-entry"><h3>Config</h3><p>Read effective provider settings with provenance, edit the user location, and observe the current revision.</p><p class="profiles"><code>abstraction.config/reader@1</code> <code>abstraction.config/editor@1</code> <code>abstraction.config/observer@1</code></p><p><strong>Facade:</strong> <code>ResolveConfigReader</code>, <code>ResolveConfigEditor</code>, <code>ResolveConfigObserver</code><br><strong>Methods:</strong> <code>Read</code>; <code>ReadUser</code>, <code>ReplaceUser</code>; <code>Observe</code></p>
+<!-- example: read-settings -->
+<div class="code-browser" data-tabs data-example="read-settings">
+  <div class="tab-list" role="tablist" aria-label="Read effective settings">
+    <button id="tab-read-settings-go" type="button" role="tab" aria-selected="true" aria-controls="panel-read-settings-go" tabindex="0">Go</button>
+    <button id="tab-read-settings-python" type="button" role="tab" aria-selected="false" aria-controls="panel-read-settings-python" tabindex="-1">Python</button>
+    <button id="tab-read-settings-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-read-settings-cpp" tabindex="-1">C++</button>
+    <button id="tab-read-settings-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-read-settings-rust" tabindex="-1">Rust</button>
+    <button id="tab-read-settings-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-read-settings-javascript" tabindex="-1">JavaScript</button>
+  </div>
+  <div id="panel-read-settings-go" role="tabpanel" aria-labelledby="tab-read-settings-go">
+<pre><code class="language-go">package main
 
-    configclient &quot;github.com/openabstractions/abstraction-config/go/client&quot;
+import (
+    &quot;context&quot;
+    &quot;fmt&quot;
+    &quot;log&quot;
+    &quot;time&quot;
+
+    config &quot;github.com/openabstractions/abstraction-config/go/abstraction/config&quot;
     facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
 )
 
-cfg, err := facade.Discover().ResolveConfigReader(ctx, facade.Requirements{})
-snapshot, err := cfg.ReadContext(ctx, configclient.RunOverrides{})
-fmt.Println(snapshot.Store, snapshot.Origins.Store.Rung)</code></pre><p><a href="abstraction.config.schema.html">Generated schema</a> · <a href="https://github.com/openabstractions/abstraction-config/blob/main/CONTRACT.md">Contract</a></p></article>
-        <article id="api-credentials" class="api-entry"><h3>Credentials</h3><p>Store named credentials, constrain their allowed target and consumer, and apply them inside an authorized service.</p><p class="profiles"><code>abstraction.credentials/holder@1</code> <code>abstraction.credentials/applier@1</code></p><p><strong>Facade:</strong> <code>ResolveCredentialsHolder</code>, <code>ResolveCredentialsApplier</code><br><strong>Methods:</strong> <code>Store</code>, <code>Rotate</code>, <code>Revoke</code>, <code>List</code>, <code>Audit</code>; <code>Check</code>, <code>Apply</code></p><pre><code class="language-go">import (
-    &quot;fmt&quot;
+func main() {
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+    service, err := facade.Discover().ResolveService(ctx, &quot;abstraction.config/reader@2&quot;, facade.Requirements{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    // No names reads every setting this program may see.
+    settings, err := config.NewConfigReaderV2Client(service.Transport()).WithContext(ctx).Read(nil)
+    if err != nil {
+        log.Fatal(err)
+    }
+    if settings.Outcome != config.ReadOutcomeRead {
+        log.Fatalf(&quot;settings: %s&quot;, settings.Outcome)
+    }
+    for _, entry := range settings.Entries {
+        fmt.Printf(&quot;%s = %s (from %s)\n&quot;, entry.Key, show(entry.Value), entry.Origin.Location)
+    }
+}
 
+// show prints the one field that the value&#x27;s kind selects.
+func show(value *config.Value) string {
+    if value == nil {
+        return &quot;default&quot;
+    }
+    switch value.Kind {
+    case config.ValueKindBoolean:
+        return fmt.Sprint(value.Boolean)
+    case config.ValueKindInteger:
+        return fmt.Sprint(value.Integer)
+    case config.ValueKindBytes:
+        return fmt.Sprintf(&quot;%d bytes&quot;, value.Bytes)
+    case config.ValueKindDuration:
+        return fmt.Sprint(time.Duration(value.DurationMs) * time.Millisecond)
+    case config.ValueKindText:
+        return value.Text
+    case config.ValueKindChoice:
+        return value.Choice
+    case config.ValueKindTextList:
+        return fmt.Sprint(value.TextList)
+    case config.ValueKindTextMap:
+        return fmt.Sprint(value.TextMap)
+    default:
+        return value.Kind.String()
+    }
+}</code></pre>
+  </div>
+  <div id="panel-read-settings-python" role="tabpanel" aria-labelledby="tab-read-settings-python" hidden>
+<pre><code class="language-python">from abstraction import config
+from abstraction.facade.client import Machine
+
+reader = config.ConfigReaderClient(Machine(timeout=30).resolve_service(&quot;abstraction.config/reader@1&quot;))
+# Empty overrides read the settings as they are, with where each value came from.
+snapshot = reader.read(config.RunOverrides())
+for name in (&quot;store&quot;, &quot;nas_store&quot;, &quot;log_sink&quot;, &quot;log_service&quot;):
+    origin = getattr(snapshot.origins, name)
+    print(f&quot;{name}={getattr(snapshot, name)!r} from {origin.rung} {origin.path}&quot;)</code></pre>
+  </div>
+  <div id="panel-read-settings-cpp" role="tabpanel" aria-labelledby="tab-read-settings-cpp" hidden>
+<pre><code class="language-cpp">#include &lt;abstraction/config/rec.h&gt;
+#include &lt;abstraction/facade/client.hpp&gt;
+
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+
+namespace facade = abstraction::facade;
+namespace config = abstraction::config;
+
+int main() {
+    facade::ResolutionClient resolver;
+    auto settings = facade::resolve_config_reader(resolver);
+    auto snapshot = settings-&gt;read(config::RunOverrides{});
+    auto show = [](const char* name, const std::string&amp; value, const config::Origin&amp; origin) {
+        std::cout &lt;&lt; name &lt;&lt; &quot; = &quot; &lt;&lt; value &lt;&lt; &quot; (from &quot; &lt;&lt; origin.rung;
+        if (!origin.path.empty()) std::cout &lt;&lt; &quot;, &quot; &lt;&lt; origin.path;
+        std::cout &lt;&lt; &quot;)\n&quot;;
+    };
+    show(&quot;store&quot;, snapshot.store, snapshot.origins.store);
+    show(&quot;nas_store&quot;, snapshot.nas_store, snapshot.origins.nas_store);
+    show(&quot;log_sink&quot;, snapshot.log_sink, snapshot.origins.log_sink);
+    show(&quot;log_service&quot;, snapshot.log_service, snapshot.origins.log_service);
+}</code></pre>
+  </div>
+  <div id="panel-read-settings-rust" role="tabpanel" aria-labelledby="tab-read-settings-rust" hidden>
+<pre><code class="language-rust">use abstraction_config_api::{ConfigReader, ConfigReaderClient, RunOverrides};
+use abstraction_facade_native::Scope;
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let config = abstraction_facade_native::discover().resolve_service(&quot;abstraction.config/reader@1&quot;, vec![], Scope::Any)?;
+    let settings = ConfigReaderClient::new(&amp;config).read(RunOverrides::default()).map_err(|e| format!(&quot;{e:?}&quot;))?;
+    let origins = &amp;settings.origins;
+    for (name, value, origin) in [
+        (&quot;store&quot;, &amp;settings.store, &amp;origins.store),
+        (&quot;nas store&quot;, &amp;settings.nas_store, &amp;origins.nas_store),
+        (&quot;log sink&quot;, &amp;settings.log_sink, &amp;origins.log_sink),
+        (&quot;log service&quot;, &amp;settings.log_service, &amp;origins.log_service),
+    ] {
+        println!(&quot;{name} = {value} (from {})&quot;, origin.rung);
+    }
+    println!(&quot;off = {:?} (from {})&quot;, settings.off, origins.off.rung);
+    Ok(())
+}</code></pre>
+  </div>
+  <div id="panel-read-settings-javascript" role="tabpanel" aria-labelledby="tab-read-settings-javascript" hidden>
+<pre><code class="language-javascript">import {Machine} from &#x27;@openabstractions/facade&#x27;;
+import {NativeConnector} from &#x27;@openabstractions/ipc&#x27;;
+import {ConfigReaderClient, newRunOverrides} from &#x27;@openabstractions/config&#x27;;
+
+const machine = new Machine(null, {connector: new NativeConnector(), timeout: 30000});
+const config = new ConfigReaderClient(await machine.resolveService(&#x27;abstraction.config/reader@1&#x27;));
+const settings = await config.read(newRunOverrides());
+for (const name of [&#x27;store&#x27;, &#x27;nasStore&#x27;, &#x27;logSink&#x27;, &#x27;logService&#x27;]) {
+    const origin = settings.origins[name];
+    console.log(`${name}=${settings[name]} source=${origin.rung} ${origin.path}`);
+}</code></pre>
+  </div>
+</div>
+<!-- /example -->
+<p><a href="abstraction.config.schema.html">Generated schema</a> · <a href="https://github.com/openabstractions/abstraction-config/blob/main/CONTRACT.md">Contract</a></p></article>
+        <article id="api-credentials" class="api-entry"><h3>Credentials</h3><p>Store named credentials, constrain their allowed target and consumer, and apply them inside an authorized service.</p><p class="profiles"><code>abstraction.credentials/holder@1</code> <code>abstraction.credentials/applier@1</code></p><p><strong>Facade:</strong> <code>ResolveCredentialsHolder</code>, <code>ResolveCredentialsApplier</code><br><strong>Methods:</strong> <code>Store</code>, <code>Rotate</code>, <code>Revoke</code>, <code>List</code>, <code>Audit</code>; <code>Check</code>, <code>Apply</code></p>
+<!-- example: save-an-api-key -->
+<div class="code-browser" data-tabs data-example="save-an-api-key">
+  <div class="tab-list" role="tablist" aria-label="Save an API key">
+    <button id="tab-save-an-api-key-go" type="button" role="tab" aria-selected="true" aria-controls="panel-save-an-api-key-go" tabindex="0">Go</button>
+    <button id="tab-save-an-api-key-python" type="button" role="tab" aria-selected="false" aria-controls="panel-save-an-api-key-python" tabindex="-1">Python</button>
+    <button id="tab-save-an-api-key-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-save-an-api-key-cpp" tabindex="-1">C++</button>
+    <button id="tab-save-an-api-key-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-save-an-api-key-rust" tabindex="-1">Rust</button>
+    <button id="tab-save-an-api-key-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-save-an-api-key-javascript" tabindex="-1">JavaScript</button>
+  </div>
+  <div id="panel-save-an-api-key-go" role="tabpanel" aria-labelledby="tab-save-an-api-key-go">
+<pre><code class="language-go">package main
+
+import (
+    &quot;bytes&quot;
+    &quot;context&quot;
+    &quot;fmt&quot;
+    &quot;io&quot;
+    &quot;log&quot;
+    &quot;os&quot;
+    &quot;time&quot;
+
+    credentials &quot;github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api&quot;
     facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
 )
 
-holder, err := facade.Discover().ResolveCredentialsHolder(ctx, facade.Requirements{})
-page, err := holder.List(ctx, &quot;&quot;, 32)
-fmt.Println(page.Records)</code></pre><p><a href="catalogue.html#abstraction-credentials">Catalogue</a> · <a href="coverage.html">Language support</a></p></article>
+func main() {
+    // A name for the key and the host it is for, such as my-ai-api-key api.openai.com.
+    // Pipe the key itself in on standard input.
+    name, host := os.Args[1], os.Args[2]
+    secret, err := io.ReadAll(os.Stdin)
+    if err != nil {
+        log.Fatal(err)
+    }
+    secret = bytes.TrimSpace(secret)
+    defer clear(secret)
+    ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+    defer cancel()
+    service, err := facade.Discover().ResolveService(ctx, &quot;abstraction.credentials/manager@1&quot;, facade.Requirements{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    manager := credentials.NewManagerClient(service.Transport()).WithContext(ctx)
+    stored, err := manager.Store(&quot;&quot;, credentials.Registration{
+        Name:   name,
+        Kind:   &quot;bearer&quot;,
+        Secret: secret,
+        // Only this host receives the key, and only the chat service may send it.
+        Scope: credentials.Scope{Targets: []string{host}, Consumers: []string{&quot;abstraction.inference/chat@1&quot;}},
+    }, 0)
+    if err != nil {
+        log.Fatal(err)
+    }
+    if stored.Outcome != credentials.StoreOutcomeV2Stored {
+        log.Fatalf(&quot;store: %s&quot;, stored.Outcome)
+    }
+    page, err := manager.List(&quot;&quot;, 32)
+    if err != nil {
+        log.Fatal(err)
+    }
+    if page.Outcome != credentials.PageOutcomeV2Page {
+        log.Fatalf(&quot;list: %s&quot;, page.Outcome)
+    }
+    for _, record := range page.Records {
+        fmt.Println(record.Name)
+    }
+}</code></pre>
+  </div>
+  <div id="panel-save-an-api-key-python" role="tabpanel" aria-labelledby="tab-save-an-api-key-python" hidden>
+<pre><code class="language-python">import sys
+
+from abstraction.credentials import api as credentials
+from abstraction.facade.client import Machine
+
+manager = credentials.ManagerClient(Machine(timeout=30).resolve_service(&quot;abstraction.credentials/manager@1&quot;))
+# Pipe the key in, so it never appears on the command line.
+secret = sys.stdin.buffer.read().strip()
+stored = manager.store(&quot;&quot;, credentials.Registration(
+    name=&quot;my-ai-api-key&quot;, kind=&quot;bearer&quot;, secret=secret,
+    scope=credentials.Scope(targets=[&quot;api.openai.com&quot;], consumers=[&quot;abstraction.inference/chat@1&quot;]),
+), 0)
+if stored.outcome != credentials.StoreOutcomeV2.STORED:
+    raise SystemExit(f&quot;credential: {stored.outcome}&quot;)
+page = manager.list(&quot;&quot;, 64)
+if page.outcome != credentials.PageOutcomeV2.PAGE:
+    raise SystemExit(f&quot;list: {page.outcome}&quot;)
+for record in page.records:
+    print(record.name, record.state)</code></pre>
+  </div>
+  <div id="panel-save-an-api-key-cpp" role="tabpanel" aria-labelledby="tab-save-an-api-key-cpp" hidden>
+<pre><code class="language-cpp">#include &lt;abstraction/credentials/api/rec.h&gt;
+#include &lt;abstraction/facade/client.hpp&gt;
+
+#include &lt;algorithm&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+
+namespace facade = abstraction::facade;
+namespace credentials = abstraction::credentials::api;
+
+int main(int argc, char** argv) {
+    if (argc &lt; 2) {
+        std::cerr &lt;&lt; &quot;pass a name for the key, such as my-ai-api-key, and type the key on standard input\n&quot;;
+        return 2;
+    }
+    std::string key;
+    std::getline(std::cin, key);
+
+    facade::ResolutionClient resolver;
+    auto manager = facade::resolve_credentials_manager(resolver);
+    credentials::Registration registration;
+    registration.name = argv[1];
+    registration.kind = &quot;bearer&quot;;
+    registration.scope.targets = {&quot;api.openai.com&quot;};
+    registration.scope.consumers = {&quot;abstraction.inference/chat@1&quot;};
+    registration.secret.assign(key.begin(), key.end());
+    std::fill(key.begin(), key.end(), &#x27;\0&#x27;);
+    auto stored = manager-&gt;store(&quot;&quot;, registration, 0);
+    std::fill(registration.secret.begin(), registration.secret.end(), std::uint8_t{0});
+    if (stored.outcome != credentials::StoreOutcomeV2::Stored) {
+        std::cerr &lt;&lt; &quot;credential: &quot; &lt;&lt; credentials::wire_name(stored.outcome) &lt;&lt; &quot;\n&quot;;
+        return 1;
+    }
+
+    auto page = manager-&gt;list(&quot;&quot;, 32);
+    if (page.outcome != credentials::PageOutcomeV2::Page) {
+        std::cerr &lt;&lt; &quot;saved names: &quot; &lt;&lt; credentials::wire_name(page.outcome) &lt;&lt; &quot;\n&quot;;
+        return 1;
+    }
+    for (const auto&amp; record : page.records) {
+        std::cout &lt;&lt; record.name &lt;&lt; &quot;\n&quot;;
+    }
+}</code></pre>
+  </div>
+  <div id="panel-save-an-api-key-rust" role="tabpanel" aria-labelledby="tab-save-an-api-key-rust" hidden>
+<pre><code class="language-rust">use abstraction_credentials_api::{Manager, ManagerClient, Registration, Scope as KeyScope, StoreOutcomeV2};
+use abstraction_facade_native::Scope;
+use std::io::BufRead;
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    // A name for the key, such as my-ai-api-key. Type or pipe the key itself on standard input.
+    let name = std::env::args().nth(1).ok_or(&quot;pass a name for the key&quot;)?;
+    let mut secret = String::new();
+    std::io::stdin().lock().read_line(&amp;mut secret)?;
+    let credentials = abstraction_facade_native::discover().resolve_service(&quot;abstraction.credentials/manager@1&quot;, vec![], Scope::Any)?;
+    let manager = ManagerClient::new(&amp;credentials);
+    let stored = manager
+        .store(
+            String::new(),
+            Registration {
+                name,
+                kind: &quot;bearer&quot;.into(),
+                secret: secret.trim_end().as_bytes().to_vec(),
+                // Only chat services may use the key, and only for this host.
+                scope: KeyScope { targets: vec![&quot;api.openai.com&quot;.into()], consumers: vec![&quot;abstraction.inference/chat@1&quot;.into()] },
+                ..Default::default()
+            },
+            0,
+        )
+        .map_err(|e| format!(&quot;{e:?}&quot;))?;
+    if stored.outcome != StoreOutcomeV2::Stored {
+        return Err(format!(&quot;store: {}&quot;, stored.outcome).into());
+    }
+    let page = manager.list(String::new(), 100).map_err(|e| format!(&quot;{e:?}&quot;))?;
+    for record in page.records {
+        println!(&quot;{}&quot;, record.name);
+    }
+    Ok(())
+}</code></pre>
+  </div>
+  <div id="panel-save-an-api-key-javascript" role="tabpanel" aria-labelledby="tab-save-an-api-key-javascript" hidden>
+<pre><code class="language-javascript">import {Machine} from &#x27;@openabstractions/facade&#x27;;
+import {NativeConnector} from &#x27;@openabstractions/ipc&#x27;;
+import {ManagerClient, PageOutcomeV2, StoreOutcomeV2, newRegistration, newScope} from &#x27;@openabstractions/credentials&#x27;;
+
+const name = process.argv[2]; // a name for the key, such as my-ai-api-key
+// Pipe the key in, so it stays out of your shell history.
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const secret = new TextEncoder().encode(Buffer.concat(chunks).toString(&#x27;utf8&#x27;).trim());
+
+const machine = new Machine(null, {connector: new NativeConnector(), timeout: 30000});
+const manager = new ManagerClient(await machine.resolveService(&#x27;abstraction.credentials/manager@1&#x27;));
+const stored = await manager.store(&#x27;&#x27;, {
+    ...newRegistration(),
+    name,
+    kind: &#x27;bearer&#x27;,
+    secret,
+    scope: {...newScope(), targets: [&#x27;api.openai.com&#x27;], consumers: [&#x27;abstraction.inference/chat@1&#x27;]},
+}, 0n);
+secret.fill(0);
+if (stored.outcome !== StoreOutcomeV2.Stored) throw new Error(`credential: ${stored.outcome}`);
+const page = await manager.list(&#x27;&#x27;, 100n);
+if (page.outcome !== PageOutcomeV2.Page) throw new Error(`credential list: ${page.outcome}`);
+for (const record of page.records) console.log(record.name);</code></pre>
+  </div>
+</div>
+<!-- /example -->
+<p><a href="catalogue.html#abstraction-credentials">Catalogue</a> · <a href="coverage.html">Language support</a></p></article>
         <article id="api-download" class="api-entry"><h3>Download</h3><p>Describe a download as durable work with sources, destination, digest, network cost, and credential requirements.</p><p class="profiles"><code>request vocabulary + abstraction.job/acceptance@1</code></p><p><strong>Service path:</strong> encode the generated download request, then use <code>ResolveJobAcceptance</code> and <code>Submit</code>.<br><strong>Direct provider bridge:</strong> <code>Open</code>, <code>Get</code>, <code>Submit</code>, <code>ResumeOrGet</code>.</p><p><a href="https://github.com/openabstractions/abstraction-download/blob/main/CONTRACT.md">Contract</a> · <a href="catalogue.html#abstraction-download">Catalogue</a></p></article>
         <article id="api-facade" class="api-entry"><h3>Facade</h3><p>Resolve capabilities, bind typed clients, describe endpoints, and manage provider registrations.</p><p class="profiles"><code>abstraction.facade/resolver@1</code> <code>abstraction.facade/caller@1</code> <code>abstraction.facade/endpoint@1</code> <code>abstraction.facade/registry@1</code></p><p><strong>Entry point:</strong> <code>New</code> / <code>Machine</code><br><strong>Wire methods:</strong> <code>Resolve</code>; <code>Observe</code>; <code>Describe</code>; <code>Declarations</code>, <code>Declare</code>, <code>Withdraw</code>, <code>Observe</code></p><p><a href="https://github.com/openabstractions/abstraction-facade/blob/main/CONTRACT.md">Contract</a> · <a href="abstraction.facade.schema.html">Generated schema</a></p></article>
         <article id="api-identity" class="api-entry"><h3>Identity</h3><p>Bind operating-system evidence about the peer to the accepted native connection.</p><p class="profiles"><code>direct transport utility</code></p><p><strong>Go:</strong> <code>OfHandle</code>, <code>CanEver</code>, proof-checked peer attributes, and identity-bound listeners. Capability services consume the verified peer at their receiving boundary.</p><p><a href="https://github.com/openabstractions/abstraction-identity/blob/main/CONTRACT.md">Contract</a> · <a href="catalogue.html#abstraction-identity">Catalogue</a></p></article>
-        <article id="api-inference" class="api-entry"><h3>Inference</h3><p>Bind model chat, embeddings, transcription, speech, live audio, image generation, and operator controls to mediated providers. Video generation runs as durable inference work through Jobs.</p><p class="profiles"><code>abstraction.inference/chat@1</code> <code>abstraction.inference/embed@1</code> <code>abstraction.inference/transcription@1</code> <code>abstraction.inference/speech@1</code> <code>abstraction.inference/live@1</code> <code>abstraction.inference/image@1</code> <code>abstraction.inference/operator@1</code></p><p><strong>Facade:</strong> <code>ResolveInferenceChat</code>, <code>ResolveInferenceEmbed</code>, <code>ResolveInferenceOperator</code>. Generated clients bind the other modality endpoints.</p><p><code>Complete</code> is <code>Stream</code>'s non-streaming twin, observing a call to its end and folding the deltas into one reply. <code>Complete</code> names the Go method below; <code>abstraction.inference/complete</code> names the rights action the runtime checks inside it.</p><pre><code class="language-go">import (
+        <article id="api-inference" class="api-entry"><h3>Inference</h3><p>Bind model chat, embeddings, transcription, speech, live audio, image generation, and operator controls to mediated providers. Video generation runs as durable inference work through Jobs.</p><p class="profiles"><code>abstraction.inference/chat@1</code> <code>abstraction.inference/embed@1</code> <code>abstraction.inference/transcription@1</code> <code>abstraction.inference/speech@1</code> <code>abstraction.inference/live@1</code> <code>abstraction.inference/image@1</code> <code>abstraction.inference/operator@1</code></p><p><strong>Facade:</strong> <code>ResolveInferenceChat</code>, <code>ResolveInferenceEmbed</code>, <code>ResolveInferenceOperator</code>. Generated clients bind the other modality endpoints.</p><p>The example asks one question with the short call <code>Answer</code>, which starts the request and reads the answer to its end. <code>abstraction.inference/complete</code> names the permission the runtime checks for it.</p>
+<!-- example: ask-a-model -->
+<div class="code-browser" data-tabs data-example="ask-a-model">
+  <div class="tab-list" role="tablist" aria-label="Ask a model">
+    <button id="tab-ask-a-model-go" type="button" role="tab" aria-selected="true" aria-controls="panel-ask-a-model-go" tabindex="0">Go</button>
+    <button id="tab-ask-a-model-python" type="button" role="tab" aria-selected="false" aria-controls="panel-ask-a-model-python" tabindex="-1">Python</button>
+    <button id="tab-ask-a-model-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-ask-a-model-cpp" tabindex="-1">C++</button>
+    <button id="tab-ask-a-model-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-ask-a-model-rust" tabindex="-1">Rust</button>
+    <button id="tab-ask-a-model-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-ask-a-model-javascript" tabindex="-1">JavaScript</button>
+  </div>
+  <div id="panel-ask-a-model-go" role="tabpanel" aria-labelledby="tab-ask-a-model-go">
+<pre><code class="language-go">package main
+
+import (
+    &quot;context&quot;
+    &quot;crypto/rand&quot;
     &quot;fmt&quot;
+    &quot;log&quot;
     &quot;os&quot;
+    &quot;time&quot;
 
     facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
-    wire &quot;github.com/openabstractions/abstraction-inference/go/abstraction/inference/api&quot;
+    inference &quot;github.com/openabstractions/abstraction-inference/go/abstraction/inference/api&quot;
+    &quot;github.com/openabstractions/abstraction-inference/go/abstraction/inference/recipes&quot;
+    job &quot;github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance&quot;
 )
 
-chat, err := facade.Discover().ResolveInferenceChat(ctx, facade.Requirements{})
-// forbidden here is the resolution boundary's own peer check, not a missing grant
-msgs := []wire.Message{{Role: wire.RoleUser, Parts: []wire.Part{{Kind: wire.PartKindText, Text: &quot;Say hello in five words.&quot;}}}}
-reply, err := chat.Complete(ctx, wire.Request{Model: os.Args[1], Messages: msgs})
-fmt.Println(reply.Outcome) // not_permitted is a missing per-server grant, CONTRACT.md INF-A2</code></pre><p>The same service through the inference gateway, for a program that only speaks the OpenAI or Anthropic API:</p><pre><code class="language-shell">openabstractions inference gateway on --address 127.0.0.1:8765
+func main() {
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+    chat, err := facade.Discover().ResolveService(ctx, &quot;abstraction.inference/chat@4&quot;, facade.Requirements{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    history, err := inference.NewChatV4Client(chat.Transport()).WithContext(ctx).GetHistoryWindow()
+    if err != nil {
+        log.Fatal(err)
+    }
+    if history.Outcome != inference.ChatHistoryOutcomeAvailable {
+        log.Fatalf(&quot;chat history: %s&quot;, history.Outcome)
+    }
+    reply, err := recipes.Answer(ctx, chat.Transport(), recipes.AnswerInput{Request: inference.RequestV4{
+        Identity: job.RequestIdentity{Key: rand.Text(), HistoryEpoch: history.Window.HistoryEpoch},
+        Target:   inference.ChatTarget{Model: os.Args[1]}, // a model name, such as qwen3:8b
+        Content: inference.ChatContentV4{Messages: []inference.ChatMessage{{Role: inference.RoleUser,
+            Parts: []inference.ChatInputPart{{Kind: inference.PartKindText, Text: &quot;Say hello in five words.&quot;}}}}},
+    }})
+    if err != nil {
+        log.Fatal(err)
+    }
+    for _, part := range reply.Parts {
+        if part.Kind == inference.ChatPartKindText {
+            fmt.Print(part.Text)
+        }
+    }
+    fmt.Println()
+}</code></pre>
+  </div>
+  <div id="panel-ask-a-model-python" role="tabpanel" aria-labelledby="tab-ask-a-model-python" hidden>
+<pre><code class="language-python">import secrets
+import sys
+
+from abstraction.facade.client import Machine
+from abstraction.inference import api as inference
+from abstraction.inference.recipes import AnswerInput, answer
+from abstraction.job.acceptance import RequestIdentity
+
+chat = Machine(timeout=30).resolve_service(&quot;abstraction.inference/chat@4&quot;)
+history = inference.ChatV4Client(chat).get_history_window()
+if history.outcome != inference.ChatHistoryOutcome.AVAILABLE:
+    raise SystemExit(f&quot;chat history: {history.outcome}&quot;)
+reply = answer(chat, AnswerInput(request=inference.RequestV4(
+    identity=RequestIdentity(key=secrets.token_hex(16), history_epoch=history.window.history_epoch),
+    target=inference.ChatTarget(model=sys.argv[1]),  # a model name, such as qwen3:8b
+    content=inference.ChatContentV4(messages=[inference.ChatMessage(role=inference.Role.USER, parts=[
+        inference.ChatInputPart(kind=inference.PartKind.TEXT, text=&quot;Say hello in five words.&quot;),
+    ])]),
+)))
+print(&quot;&quot;.join(part.text for part in reply.parts if part.kind == inference.ChatPartKind.TEXT))</code></pre>
+  </div>
+  <div id="panel-ask-a-model-cpp" role="tabpanel" aria-labelledby="tab-ask-a-model-cpp" hidden>
+<pre><code class="language-cpp">#include &lt;abstraction/facade/client.hpp&gt;
+#include &lt;abstraction/inference/recipes/inference_recipes.h&gt;
+
+#include &lt;chrono&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+
+namespace facade = abstraction::facade;
+namespace inference = abstraction::inference::api;
+namespace ipc = abstraction::ipc;
+
+int main(int argc, char** argv) {
+    if (argc &lt; 2) {
+        std::cerr &lt;&lt; &quot;pass a model name, such as qwen3:8b\n&quot;;
+        return 2;
+    }
+    facade::ResolutionClient resolver;
+    auto service = resolver.bind_local(facade::service_request&lt;inference::ChatV4Service&gt;());
+    auto chat = ipc::FrameTransport(service.endpoint, 30000).with_server_expectation(resolver.server());
+    auto history = inference::ChatV4Client&lt;ipc::FrameTransport&gt;(chat).get_history_window();
+    if (!history.window) {
+        std::cerr &lt;&lt; &quot;chat history: &quot; &lt;&lt; inference::wire_name(history.outcome) &lt;&lt; &quot;\n&quot;;
+        return 1;
+    }
+    inference::RequestV4 request;
+    request.identity.key = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    request.identity.history_epoch = history.window-&gt;history_epoch;
+    request.target.model = argv[1];  // a model name, such as qwen3:8b
+    inference::ChatInputPart question;
+    question.kind = inference::PartKind::Text;
+    question.text = &quot;Say hello in five words.&quot;;
+    request.content.messages.push_back({inference::Role::User, {question}, {}});
+    auto reply = abstraction::inference::recipes::answer(chat, {request});
+    for (const auto&amp; part : reply.parts) {
+        if (part &amp;&amp; part-&gt;kind == inference::ChatPartKind::Text) std::cout &lt;&lt; part-&gt;text;
+    }
+    std::cout &lt;&lt; &quot;\n&quot;;
+}</code></pre>
+  </div>
+  <div id="panel-ask-a-model-rust" role="tabpanel" aria-labelledby="tab-ask-a-model-rust" hidden>
+<pre><code class="language-rust">use abstraction_facade_native::Scope;
+use abstraction_inference_api::{
+    ChatHistoryOutcome, ChatInputPart, ChatMessage, ChatPartKind, ChatV4, ChatV4Client, PartKind, RequestV4, Role,
+};
+use abstraction_inference_recipes::{answer, AnswerInput};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let model = std::env::args().nth(1).ok_or(&quot;pass a model name, such as qwen3:8b&quot;)?;
+    let chat = abstraction_facade_native::discover().resolve_service(&quot;abstraction.inference/chat@4&quot;, vec![], Scope::Any)?;
+    let history = ChatV4Client::new(&amp;chat).get_history_window().map_err(|e| format!(&quot;{e:?}&quot;))?;
+    let window = match (history.outcome, history.window) {
+        (ChatHistoryOutcome::Available, Some(window)) =&gt; window,
+        (outcome, _) =&gt; return Err(format!(&quot;chat history: {}&quot;, outcome.as_str()).into()),
+    };
+    let mut request = RequestV4::default();
+    request.identity.key = format!(&quot;{}-{}&quot;, std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos());
+    request.identity.history_epoch = window.history_epoch;
+    request.target.model = model;
+    request.content.messages = vec![ChatMessage {
+        role: Role::User,
+        parts: vec![ChatInputPart {
+            kind: PartKind::Text,
+            text: &quot;Say hello in five words.&quot;.into(),
+            digest: String::new(),
+            media_type: String::new(),
+            call_id: String::new(),
+            name: String::new(),
+            arguments: String::new(),
+        }],
+        reasoning: Vec::new(),
+    }];
+    let reply = answer(&amp;chat, AnswerInput { request })?;
+    for part in reply.parts.iter().filter(|part| part.kind == ChatPartKind::Text) {
+        print!(&quot;{}&quot;, part.text);
+    }
+    println!();
+    Ok(())
+}</code></pre>
+  </div>
+  <div id="panel-ask-a-model-javascript" role="tabpanel" aria-labelledby="tab-ask-a-model-javascript" hidden>
+<pre><code class="language-javascript">import {randomUUID} from &#x27;node:crypto&#x27;;
+import {Machine} from &#x27;@openabstractions/facade&#x27;;
+import {NativeConnector} from &#x27;@openabstractions/ipc&#x27;;
+import {ChatV4Client, ChatHistoryOutcome, ChatPartKind, PartKind, Role, newChatContentV4, newChatInputPart,
+    newChatMessage, newChatTarget, newRequestV4} from &#x27;@openabstractions/inference/protocol&#x27;;
+import {Answer} from &#x27;@openabstractions/inference/recipes&#x27;;
+import {newRequestIdentity} from &#x27;@openabstractions/job-acceptance&#x27;;
+
+const machine = new Machine(null, {connector: new NativeConnector(), timeout: 30000});
+const chat = await machine.resolveService(&#x27;abstraction.inference/chat@4&#x27;);
+const history = await new ChatV4Client(chat).getHistoryWindow();
+if (history.outcome !== ChatHistoryOutcome.Available) throw new Error(`chat history: ${history.outcome}`);
+const reply = await Answer({chatV4: chat}, {request: {
+    ...newRequestV4(),
+    identity: {...newRequestIdentity(), key: randomUUID(), historyEpoch: history.window.historyEpoch},
+    target: {...newChatTarget(), model: process.argv[2]}, // a model name, such as qwen3:8b
+    content: {...newChatContentV4(), messages: [{...newChatMessage(), role: Role.User, parts: [
+        {...newChatInputPart(), kind: PartKind.Text, text: &#x27;Say hello in five words.&#x27;},
+    ]}]},
+}});
+console.log(reply.parts.filter((part) =&gt; part.kind === ChatPartKind.Text).map((part) =&gt; part.text).join(&#x27;&#x27;));</code></pre>
+  </div>
+</div>
+<!-- /example -->
+<p>The same service through the inference gateway, for a program that only speaks the OpenAI or Anthropic API:</p><pre><code class="language-shell">openabstractions inference gateway on --address 127.0.0.1:8765
 openabstractions inference key issue --for /absolute/path/to/curl
 curl http://127.0.0.1:8765/v1/chat/completions -H &quot;Authorization: Bearer oalk_...&quot; \
   -d &#x27;{&quot;model&quot;:&quot;llama3.1&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello in five words.&quot;}]}&#x27;</code></pre><p><a href="abstraction.inference.api.schema.html">Generated API schema</a> · <a href="#inference-modalities">Modality methods</a> · <a href="https://github.com/openabstractions/abstraction-inference/blob/main/README.md#set-up-a-model-server">Set up a model server</a> · <a href="https://github.com/openabstractions/abstraction-inference/blob/main/README.md#chat-with-a-model">Full Go example</a></p></article>
         <article id="api-job" class="api-entry"><h3>Job</h3><p>Accept durable work, reconcile a lost submission reply, observe it, cancel it explicitly, read results, and list caller or account work.</p><p class="profiles"><code>abstraction.job/acceptance@1</code> <code>abstraction.job/operations@1</code> <code>abstraction.job/inventory@1</code> <code>abstraction.job/operator@1</code></p><p><strong>Facade:</strong> <code>ResolveJobAcceptance</code>, <code>ResolveJobOperations</code>, <code>ResolveJobInventory</code>, <code>ResolveJobOperator</code><br><strong>Core:</strong> <code>Submit</code>, <code>Reconcile</code>, <code>CancelWork</code>, <code>ObserveWork</code>, <code>ReadResult</code>, <code>ListWork</code></p><p><a href="https://github.com/openabstractions/abstraction-job/blob/main/CONTRACT.md">Contract</a> · <a href="abstraction.inference.job.schema.html">Inference job schema</a></p></article>
-        <article id="api-logging" class="api-entry"><h3>Logging</h3><p>Submit structured records, read retained pages, and long-poll for later records.</p><p class="profiles"><code>abstraction.logging/sink@1</code> <code>abstraction.logging/reader@1</code> <code>abstraction.logging/observer@1</code></p><p><strong>Facade:</strong> <code>ResolveLoggingSink</code>, <code>ResolveLoggingReader</code>, <code>ResolveLoggingObserver</code><br><strong>Methods:</strong> <code>Write</code>, <code>Read</code>, <code>Observe</code></p><pre><code class="language-go">import (
-    &quot;time&quot;
+        <article id="api-logging" class="api-entry"><h3>Logging</h3><p>Submit structured records, read retained pages, and long-poll for later records.</p><p class="profiles"><code>abstraction.logging/sink@1</code> <code>abstraction.logging/reader@1</code> <code>abstraction.logging/observer@1</code></p><p><strong>Facade:</strong> <code>ResolveLoggingSink</code>, <code>ResolveLoggingReader</code>, <code>ResolveLoggingObserver</code><br><strong>Methods:</strong> <code>Write</code>, <code>Read</code>, <code>Observe</code></p>
+<!-- example: logging -->
+<div class="code-browser" data-tabs data-example="logging">
+  <div class="tab-list" role="tablist" aria-label="Logging examples">
+    <button id="tab-logging-go" type="button" role="tab" aria-selected="true" aria-controls="panel-logging-go" tabindex="0">Go</button>
+    <button id="tab-logging-python" type="button" role="tab" aria-selected="false" aria-controls="panel-logging-python" tabindex="-1">Python</button>
+    <button id="tab-logging-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-logging-cpp" tabindex="-1">C++</button>
+    <button id="tab-logging-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-logging-rust" tabindex="-1">Rust</button>
+    <button id="tab-logging-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-logging-javascript" tabindex="-1">JavaScript</button>
+  </div>
+  <div id="panel-logging-go" role="tabpanel" aria-labelledby="tab-logging-go">
+<!-- run: logging -->
+<pre><code class="language-go">package main
 
-    facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
-    logging &quot;github.com/openabstractions/abstraction-logging/go/abstraction/logging&quot;
+import (
+    &quot;log/slog&quot;
+
+    logging &quot;github.com/openabstractions/abstraction-logging/go&quot;
 )
 
-logs, err := facade.Discover().ResolveLoggingSink(ctx, facade.Requirements{})
-err = logs.WithContext(ctx).Write(logging.Record{Schema: 1, Time: logging.FormatTimestamp(time.Now()),
-    Msg: &quot;worker started&quot;, Attrs: map[string]string{&quot;component&quot;: &quot;indexer&quot;}})</code></pre><p><a href="abstraction.logging.schema.html">Generated schema</a> · <a href="https://github.com/openabstractions/abstraction-logging/blob/main/CONTRACT.md">Contract</a></p></article>
+func main() {
+    defer logging.Start(&quot;my-app&quot;).Stop()
+    slog.Info(&quot;worker started&quot;, &quot;component&quot;, &quot;indexer&quot;)
+}</code></pre>
+  </div>
+  <div id="panel-logging-python" role="tabpanel" aria-labelledby="tab-logging-python" hidden>
+<!-- run: logging -->
+<pre><code class="language-python">import logging
+from abstraction.logging.adopt import start
+
+start(&quot;my-app&quot;)
+logging.getLogger(&quot;my-app&quot;).info(&quot;worker started&quot;, extra={&quot;component&quot;: &quot;indexer&quot;})</code></pre>
+  </div>
+  <div id="panel-logging-cpp" role="tabpanel" aria-labelledby="tab-logging-cpp" hidden>
+<!-- run: logging -->
+<pre><code class="language-cpp">#include &lt;abstraction/facade/logging_start.hpp&gt;
+
+int main() {
+    auto log = abstraction::facade::start_logging(&quot;my-app&quot;);
+    log.info(&quot;worker started&quot;, {{&quot;component&quot;, &quot;indexer&quot;}});
+}</code></pre>
+  </div>
+  <div id="panel-logging-rust" role="tabpanel" aria-labelledby="tab-logging-rust" hidden>
+<!-- run: logging -->
+<pre><code class="language-rust">fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let log = abstraction_facade_logging::start(&quot;my-app&quot;)?;
+    log.info(&quot;worker started&quot;, &amp;[(&quot;component&quot;, &quot;indexer&quot;)]);
+    Ok(())
+}</code></pre>
+  </div>
+  <div id="panel-logging-javascript" role="tabpanel" aria-labelledby="tab-logging-javascript" hidden>
+<!-- run: logging -->
+<pre><code class="language-javascript">import {start} from &#x27;@openabstractions/facade/logging&#x27;;
+
+const log = await start(&#x27;my-app&#x27;);
+log.info(&#x27;worker started&#x27;, {component: &#x27;indexer&#x27;});
+await log.close(5000);</code></pre>
+  </div>
+</div>
+<!-- /example -->
+<p><a href="abstraction.logging.schema.html">Generated schema</a> · <a href="https://github.com/openabstractions/abstraction-logging/blob/main/CONTRACT.md">Contract</a></p></article>
         <article id="api-model" class="api-entry"><h3>Model</h3><p>Resolve a portable model reference to a manifest and the credentials or content needed to obtain it.</p><p class="profiles"><code>abstraction.model/resolver@1</code> <code>abstraction.model/manifest@1</code></p><p><strong>Facade:</strong> <code>ResolveModelResolver</code><br><strong>Methods:</strong> <code>ModelResolver.Resolve</code>, <code>ModelManifest.Resolve</code>; ergonomic clients expose <code>ResolveContext</code>.</p><p><a href="abstraction.model.api.schema.html">Generated schema</a> · <a href="https://github.com/openabstractions/abstraction-model/blob/main/CONTRACT.md">Contract</a></p></article>
         <article id="api-rights" class="api-entry"><h3>Rights</h3><p>Decide whether a verified peer may perform an action on a resource, and administer explicit policy rules.</p><p class="profiles"><code>abstraction.rights/authorization@1</code> <code>abstraction.rights/operator@1</code></p><p><strong>Facade:</strong> <code>ResolveRightsAuthorization</code>, <code>ResolveRightsOperator</code><br><strong>Methods:</strong> <code>Decide</code>, <code>DecideFor</code>; <code>ListPolicy</code>, <code>SetRule</code>, <code>RevokeRule</code>, <code>ReadRule</code>, <code>RegisterAction</code></p><p><a href="https://github.com/openabstractions/abstraction-rights/blob/main/CONTRACT.md">Contract</a> · <a href="catalogue.html#abstraction-rights">Catalogue</a></p></article>
         <article id="api-router" class="api-entry"><h3>Router</h3><p>List eligible models and servers, then pick a model server under execution and model requirements.</p><p class="profiles"><code>abstraction.router/router@1</code></p><p><strong>Facade:</strong> <code>ResolveRouter</code><br><strong>Methods:</strong> <code>Models</code>, <code>Hosts</code>, <code>Pick</code></p><p><a href="abstraction.router.schema.html">Generated schema</a> · <a href="https://github.com/openabstractions/abstraction-router/blob/main/CONTRACT.md">Contract</a></p></article>
@@ -461,17 +1272,9 @@ err = logs.WithContext(ctx).Write(logging.Record{Schema: 1, Time: logging.Format
       <h3>Status</h3>
       <div class="page-grid">
         <article class="page-card"><h3 id="panel-status-service-check">Service check</h3><p>Rereads the resolved runtime's capability readiness, the call <code>status</code> also makes. Runtime selection and trust follow the rule <code>status</code> and <code>rights</code> both use: an explicit endpoint is never trusted as the installed runtime without its own registration proof.</p><p>The runtime is the shared background service every application on this account uses through OpenAbstractions. It runs work in the background, tracks the models and credentials an application may use, and holds the questions it is waiting for you to answer. A pending question appears under Questions and permissions; a download in progress appears under Work.</p><p><code>openabstractions status</code></p></article>
-        <article class="page-card"><span id="panel-status-apps-services"></span><h3 id="panel-status-apps">Apps</h3><p>Your apps lists each app that uses OpenAbstractions on this account, with its state and when it was connected. Turn off disconnects an app; Turn on connects it again. Select a row to open the app's page.</p><p>Add more lists the apps you can add. Get opens the app's download page. An app that needs another program says which one. The list comes with OpenAbstractions; if it cannot be read, the page says so and Try again reads it again.</p><p>Catalog is now part of Apps: searching for Catalog finds this page, and old Catalog links open it.</p></article>
-        <article class="page-card"><h3 id="panel-connections-codex">Codex connection</h3>
-          <p>Add OpenAbstractions to the account's shared Codex setup. This affects Codex desktop, CLI and IDE, rather than one project. Confirm the permission request and restart Codex after adding it. Removing the saved entry preserves OA jobs and permissions.</p>
-        </article>
-        <article class="page-card"><h3 id="panel-connections-claude">Claude Code connections</h3>
-          <p>Apps opens the connection setup and the saved-connection list. Each saved entry belongs to its exact project, helper and name. A saved entry does not establish Claude approval, a live connection, OpenAbstractions permission or message delivery.</p>
-          <p>Setup uses the product's supported extension mechanism. A project connection chooses its folder through the native picker. Open Claude requests the registered desktop application; choose Code there and check again. Missing or ambiguous program information stays unavailable.</p>
-          <p>OpenAbstractions asks for permissions through its normal native questions. Removing a saved connection leaves jobs, permissions, vendor login and the product's independent lifetime with their owners. Unknown information clears current connection claims; a displayed historical outcome is labelled separately.</p>
-          <h4 id="panel-connections-claude-messages">Background messages</h4><p>A separate native review approves the background companion's message-header checks. Reading message text and replying retain their own permissions. Approval and configuration leave actual reception unconfirmed. Reset removes the companion and only the approval this setup added.</p>
-          <h4 id="panel-connections-claude-asks">Background Asks</h4><p>A separate native review approves observation of eligible questions and shared choices while Claude is idle. Answering requires its own enrollment, and person-only permissions stay with the person. Message approval covers messages.</p>
-        </article>
+        <article class="page-card"><span id="panel-status-apps-services"></span><h3 id="panel-status-apps">Apps</h3><p>Your apps lists each app that uses OpenAbstractions on this account, with its state and when it was connected. Turn off disconnects an app; Turn on connects it again. Select a row to open the app's page.</p><p>With no app yet, Open Catalog leads to the Catalog page.</p></article>
+        <article class="page-card"><h3 id="panel-catalog">Catalog</h3><p>Catalog is its own page. It lists the agent integrations, app integrations and engines you can add to this PC. Get opens an app's download page. An app that needs another program says which one. The list comes with OpenAbstractions. Offline, the page says when the list was last updated; if the list cannot be read, the page says so and Try again reads it again. What you added appears on Apps and Models.</p></article>
+        <article class="page-card"><span id="panel-connections-codex"></span><span id="panel-connections-claude"></span><span id="panel-connections-claude-messages"></span><span id="panel-connections-claude-asks"></span><h3 id="panel-apps-app">App page</h3><p>Select an app under Your apps to open its page. The switch at the top turns the app on or off. When you turn an app off, OpenAbstractions also removes its entry from the app's own settings.</p><p>Models it uses lists the models the app called recently. Permissions used by this app lists each permission with its own switch, and All permissions opens the Permissions page. Recent activity shows the app's newest event and links to Activity.</p><p>Remove takes an app out of OpenAbstractions. Its files stay until its uninstaller removes them.</p></article>
       </div>
 
       <h3>Work</h3>
@@ -482,14 +1285,14 @@ err = logs.WithContext(ctx).Write(logging.Record{Schema: 1, Time: logging.Format
         <article class="page-card"><span id="panel-status-account-work"></span><h3 id="panel-work-account-work">Work started by apps</h3><p>Lists the jobs every application on this account submitted. Seeing them needs <code>abstraction.job/inventory.read</code>; canceling another app's job needs <code>abstraction.job/acceptance.cancel</code> (<code>JOB-A1</code>).</p><p><code>openabstractions jobs list --all</code>, or <code>jobs cancel --all &lt;id&gt;</code> to cancel one</p></article>
         <article class="page-card"><h3 id="panel-work-notifications">Notifications</h3><p>Lists each app that notified you in the last seven days with its count, beside a switch. Turning an app off sets a block on <code>abstraction.asks/notification.post</code> for it and withdraws its shown notifications; turning it on removes that block. Below are the notifications the runtime holds now and what became of each (<code>ASK-N6</code>).</p></article>
         <article class="page-card"><h3 id="panel-work-messages">Messages</h3><p>Shows the runtime's retained message activity and outcomes. App names and message text are untrusted display content. Technical details keep routing identifiers separate from the visible names.</p><h4 id="panel-work-message-reader">Read one message</h4><p>Open message asks the runtime for that message's retained text under the Panel's current authority. Closing the reader, leaving the page, hiding the window or reaching expiry clears the displayed text. A refusal or unavailable runtime does not establish that the message was deleted.</p></article>
-        <article class="page-card"><h3 id="panel-work-downloads">Downloads</h3><p>Downloads lists work in progress first, then finished downloads, newest first. The list updates when a download changes. Finished downloads from the last 30 days show; select Show older to see the rest.</p><p>Select Remove from list on a finished download to hide it, or Clear finished to hide every finished one. Both change only this list. The file and the job stay. A download that finishes later shows again.</p><p>When you set a download archive, a line under the list says where downloads go, such as "Saving to NAS › models". Select Change to open the setting.</p></article>
+        <article class="page-card"><h3 id="panel-work-downloads">Downloads</h3><p>Downloads lists work in progress first, then finished downloads, newest first. The list updates when a download changes. Finished downloads from the last 30 days show. To see the rest, select Show beside Older downloads.</p><p>Select Remove from list on a finished download to hide it. Select Clear beside Clear list to hide every finished download. Both change only this list. The file and the job stay. A download that finishes later shows again.</p><p>When you set a download archive, a line under the list says where downloads go, such as "Saving to NAS › models". Select Change to open the setting.</p></article>
         <article class="page-card"><span id="panel-status-download"></span><h3 id="panel-work-download">Download a file</h3><p>Submits an HTTP(S) transfer to the runtime's job service by URL, digest and size, and recovers a saved request after a lost reply instead of resubmitting it. A dropped connection keeps its error, and the next attempt resumes from the last proven byte (<code>DL-E1</code>).</p><p><code>openabstractions download &lt;url&gt; --sha256 HEX --size BYTES</code></p></article>
       </div>
 
       <h3>Questions and permissions</h3>
       <div class="page-grid">
         <article class="page-card"><span id="panel-status-questions"></span><h3 id="panel-rights-questions">Questions</h3><p>Shows pending and past legacy permission requests and ordinary app requests through separate public records. Authorized operators can answer or dismiss them. Ordinary dismissal records a terminal decision without selecting an option or changing permissions. App-owned presentation and its caller-scoped answer route follow the <a href="#asks-and-permissions">current service boundary</a>.</p><p>The hidden session presenter supplies OA permission prompts without a persistent tray or menu-bar icon; the Panel opens on demand. The <a href="https://github.com/openabstractions/abstractions/blob/main/examples/rights-playground/README.md">permission journey</a> explains the native request and its retained effect.</p></article>
-        <article class="page-card"><h3 id="panel-rights-answer-delegation">Answering access</h3><p>Choose a native app to answer routine questions from your apps. Review the listed classes it may answer and the sensitive and administrative questions that always come to you, then confirm. Shared script hosts are ineligible.</p><p>Answered for you shows the app and answer, with Undo for permissions it granted. Revoke answering access stops new answers; existing permissions keep their expiry. Select Also revoke permissions granted through this app to remove those permissions too.</p></article>
+        <article class="page-card"><h3 id="panel-rights-answer-delegation">Answering access</h3><p>Every OpenAbstractions permission question comes to you. When OpenCode needs permission, for example to run a command or open a folder outside its project, Claude can answer for you after you allow it. An agent answers with <code>oa_asks_list_action_approvals</code> and <code>oa_asks_answer_action_approval</code>. A turn that another agent's message started can't answer.</p><p>Activity shows every answer. Revoke answering access on the app's page stops new answers.</p></article>
         <article class="page-card"><span id="panel-status-rights"></span><span id="panel-rights-rights"></span><h3 id="panel-rights-permissions">Permissions</h3><p>Allows or blocks one action for one account and application on one resource, at the policy revision shown. Every decision the runtime makes is checked again at call time under <code>abstraction.rights/authorization@1</code>; a Panel edit leaves a decision already made as it was.</p><p>The open view refreshes after another operator changes policy. Unsaved drafts retain their original revision for explicit review. Expiry is checked through current rule reads; time alone does not change the durable policy revision. Applications are checked against these rules every time they act.</p><p>The <a href="https://github.com/openabstractions/abstractions/blob/main/examples/rights-playground/README.md">permission journey</a> distinguishes Block, removing one rule and effective access, with broader selectors and fixed full control identified as pending design.</p><p><code>openabstractions rights list</code>, or <code>rights grant</code></p></article>
         <article class="page-card"><h3 id="panel-rights-agent-messages">Messages between agents</h3><p>With Ask me first on, the first message from one of your agents to another raises a permission question, and your Allow or Don't allow is saved for that direction. With Ask me first off, Claude Code, Codex and OpenCode that you keep message each other without that question. An answer you saved for one direction still applies either way. Ask me first is on after a fresh install, and only the Panel can turn it.</p><p>A message from another agent never answers a question for you. Permission questions, including the ones an agent raises, are answered by you.</p></article>
       </div>
@@ -498,7 +1301,7 @@ err = logs.WithContext(ctx).Write(logging.Record{Schema: 1, Time: logging.Format
       <div class="page-grid">
         <article class="page-card"><h3 id="panel-card-holders">Holders</h3><p>Shows who is using a limited resource on this device right now: the app, the account, how much, and whether it was measured or claimed. Verified rows are measured. A claimed row's amount is 0 unless the row is a lease, and then it is the grant the runtime wrote (<code>RES-T3</code>). A resource named <code>card:&lt;n&gt;</code> can report the same bytes as system memory on shared-memory hardware. A reader never sums two resources, or a verified row with a claimed one (<code>RES-T5</code>). Each graphics driver reset of the last seven days that a provider declaring a graphics card reported is one row naming the engines it stopped and whether the running request is paused (<code>RES-G6</code>).</p><p><code>openabstractions resources</code></p></article>
         <article class="page-card"><h3 id="panel-card-awake">Keeping this device awake</h3><p>Lists each app that keeps this device awake now or has a rule about it. A holder that also leases a graphics card keeps the display on too (<code>RES-A1</code>). The switch allows the app or stops it. Stopping writes a deny on <code>abstraction.resource/hold</code> for <code>awake</code>, and a stopped app's wake leases end. Allowing writes a permit. Permissions… opens the app's rules, where Remove rule returns it to the default.</p><p><code>openabstractions resources awake</code></p></article>
-        <article class="page-card"><h3 id="panel-card-storage">Storage</h3><p>One row per storage class with how long it is kept: temporary files end with the work that used them (<code>STO-T7</code>), cache is removed only after you confirm (<code>STO-T4</code>), logs keep up to 10% of the drive, at most 4 GB, oldest first (<code>LOG-S14</code>), and data stays until you remove it (<code>STO-T1</code>). Sizes per class and Clean now wait on a storage operation that reports them.</p></article>
+        <article class="page-card"><h3 id="panel-card-storage">Storage</h3><p>The Storage page shows the free space on this disk, the space each app and each model takes, and Types of storage. Types of storage has one row for each kind of file, with its size and how long it is kept: temporary files end with the work that used them (<code>STO-T7</code>), cache is reused by OpenAbstractions (<code>STO-T4</code>), logs stay within their size and age limits (<code>LOG-S14</code>), and data stays until you remove it (<code>STO-T1</code>). Below the rows, the page lists the largest items and duplicates.</p></article>
       </div>
 
       <h3>Inference</h3>
@@ -526,13 +1329,13 @@ err = logs.WithContext(ctx).Write(logging.Record{Schema: 1, Time: logging.Format
         <article class="page-card"><h3 id="panel-credentials-access">App access</h3><p>Sets whether one app on one account can use a credential, through the rule credentials apply (<code>abstraction.credentials/apply</code>) on that credential; it's the same rule editor as Questions and permissions. Listing and editing it needs this Panel to hold credentials manage (<code>abstraction.credentials/holder.manage</code>) and credentials list (<code>abstraction.credentials/holder.read</code>) (<code>CRED-A2</code>).</p><p><code>openabstractions credentials allow &lt;name&gt; --program PATH</code>, or add <code>--deny</code></p></article>
       </div>
 
-      <h3>Settings, logging, identity and explore</h3>
+      <h3>Settings and logging</h3>
       <div class="page-grid">
         <article class="page-card"><h3 id="panel-settings-download-archive">Download archive</h3><p>Choose a folder, often on your NAS, and your downloads check it first. A model that is already there copies from the folder instead of the internet.</p><p>Select Check to look through the folder again; the row then says how many models it found. Turn on Save new downloads to the archive too, and OA also keeps a copy of each new download there. A model you chose to keep always goes to the archive. If OA can't read the setting, it waits and copies the model once it can.</p></article>
-        <article class="page-card"><span id="panel-status-settings"></span><h3 id="panel-settings-settings">Settings</h3><p>Reads and writes your settings and watches them for later changes. Each value says where it came from: for you, for this device, or for this run. A value's source follows the location order process over user over machine (<code>CFG-R1</code>); an environment variable overrides for that process only, and an empty one is no override (<code>CFG-W3</code>).</p><p>Disabled download delegates switches the <code>nas</code> and <code>bits</code> delegates off on this device. The two job directory rows are deprecated. Watching settings for changes does not touch what you are editing. If settings change while you are editing, save your draft first, then read again. Pause, resume, download destinations and host refusal files are set from the openabstractions command line for now.</p><p>No command-line equivalent yet.</p></article>
+        <article class="page-card"><span id="panel-status-settings"></span><h3 id="panel-settings-settings">Settings</h3><p>Reads and writes your settings and watches them for later changes. Each value says where it came from: for you, for this device, or for this run. A value's source follows the location order process over user over machine (<code>CFG-R1</code>); an environment variable overrides for that process only, and an empty one is no override (<code>CFG-W3</code>).</p><p>Switched-off download methods lists the download methods that are off on this device, each with its reason. The two job directory rows are deprecated. Watching settings for changes does not touch what you are editing. If settings change while you are editing, save your draft first, then read again. Pause, resume, download destinations and host refusal files are set from the openabstractions command line for now.</p><p>No command-line equivalent yet.</p></article>
         <article class="page-card"><span id="panel-status-logging"></span><h3 id="panel-logging-logging">Logging</h3><p>Reads the runtime's retained log history, filtered by program and level, and can follow new records as they arrive. Each record's hop 0 is the process that wrote it; later hops are what each next service could verify about that write (<code>LOG-I1</code>).</p><p>A claim an application makes about itself is unverified. A stamp this runtime's logging service adds itself is verified.</p><p>No command-line equivalent yet.</p></article>
-        <article class="page-card"><span id="panel-status-identity"></span><h3 id="panel-identity-identity">Identity</h3><p>Shows which runtime this device selected, how it bound this Panel's own connection, and what this platform can prove about a caller. A bound attribute is proven by native transport evidence, or left unbound where the platform cannot prove it (<code>ID-B1</code>).</p><p>No command-line equivalent yet.</p></article>
-        <article class="page-card"><span id="panel-status-explore"></span><h3 id="panel-explore-explore">Explore</h3><p>Calls a capability as this Panel and shows the result beside the rights rule that allowed or blocked it, so a grant or a revoke can be tried again without leaving the page. This is the same call <code>probe</code> makes, including a probe marked writes, which asks before it runs.</p><p>Grant or revoke the deciding rule for an application directly from a result, then try the call again. This Panel can only act as itself here; to test another application, run a copy of openabstractions named openabstractions-probe under that application's own path.</p><p><code>openabstractions probe &lt;capability&gt; [action]</code></p></article>
+        <article class="page-card"><span id="panel-status-identity"></span><h3 id="panel-identity-identity">About</h3><p>Settings opens on About. It shows the Panel's version, the OpenAbstractions service it is connected to, and whether this Panel is the program it claims to be. Select Check again to check the Panel again. Technical details show what this computer can prove about the Panel (<code>ID-B1</code>).</p></article>
+        <article class="page-card"><span id="panel-status-explore"></span><h3 id="panel-explore-explore">Explore</h3><p>Explore is in the Developer section of Settings. Choose a program and an account, then select Show to list the capabilities. Try a capability, and the result appears beside the permission that allowed or blocked it. Grant or revoke that permission from the result, then try again.</p><p><code>openabstractions probe &lt;capability&gt; [action]</code></p></article>
       </div>
     </section>
 
@@ -540,63 +1343,134 @@ err = logs.WithContext(ctx).Write(logging.Record{Schema: 1, Time: logging.Format
       <p class="eyebrow">Compare the APIs</p>
       <h2>The same event in your language</h2>
       <p>These examples write a structured log event through an already resolved client. Select a language to compare its native API. The calling application handles any returned error or exception.</p>
-      <div class="code-browser" data-tabs>
-        <div class="tab-list" role="tablist" aria-label="Reference example language"><button id="reference-tab-go" type="button" role="tab" aria-selected="true" aria-controls="reference-panel-go" tabindex="0">Go</button><button id="reference-tab-python" type="button" role="tab" aria-selected="false" aria-controls="reference-panel-python" tabindex="-1">Python</button><button id="reference-tab-cpp" type="button" role="tab" aria-selected="false" aria-controls="reference-panel-cpp" tabindex="-1">C++</button><button id="reference-tab-rust" type="button" role="tab" aria-selected="false" aria-controls="reference-panel-rust" tabindex="-1">Rust</button><button id="reference-tab-javascript" type="button" role="tab" aria-selected="false" aria-controls="reference-panel-javascript" tabindex="-1">JavaScript</button></div>
-<div id="reference-panel-go" role="tabpanel" aria-labelledby="reference-tab-go"><pre><code class="language-go">import (
+      <!-- example: write-a-log-record -->
+      <div class="code-browser" data-tabs data-example="write-a-log-record">
+        <div class="tab-list" role="tablist" aria-label="Write a log record">
+          <button id="tab-write-a-log-record-2-go" type="button" role="tab" aria-selected="true" aria-controls="panel-write-a-log-record-2-go" tabindex="0">Go</button>
+          <button id="tab-write-a-log-record-2-python" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-2-python" tabindex="-1">Python</button>
+          <button id="tab-write-a-log-record-2-cpp" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-2-cpp" tabindex="-1">C++</button>
+          <button id="tab-write-a-log-record-2-rust" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-2-rust" tabindex="-1">Rust</button>
+          <button id="tab-write-a-log-record-2-javascript" type="button" role="tab" aria-selected="false" aria-controls="panel-write-a-log-record-2-javascript" tabindex="-1">JavaScript</button>
+        </div>
+        <div id="panel-write-a-log-record-2-go" role="tabpanel" aria-labelledby="tab-write-a-log-record-2-go">
+<pre><code class="language-go">package main
+
+import (
     &quot;context&quot;
+    &quot;fmt&quot;
+    &quot;log&quot;
+    &quot;log/slog&quot;
     &quot;time&quot;
+
+    facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
     logging &quot;github.com/openabstractions/abstraction-logging/go/abstraction/logging&quot;
 )
 
-func recordStart(ctx context.Context, events *logging.SinkClient) error {
-    return events.WithContext(ctx).Write(logging.Record{
+func main() {
+    ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+    defer cancel()
+    service, err := facade.Discover().ResolveService(ctx, &quot;abstraction.logging/sink@1&quot;, facade.Requirements{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    err = logging.NewSinkClient(service.Transport()).WithContext(ctx).Write(logging.Record{
         Schema: 1,
         Time:   logging.FormatTimestamp(time.Now()),
+        Level:  int64(slog.LevelInfo),
         Msg:    &quot;worker started&quot;,
-        Attrs:  map[string]string{&quot;component&quot;: &quot;worker&quot;},
+        Attrs:  map[string]string{&quot;component&quot;: &quot;indexer&quot;},
     })
-}</code></pre></div>
-<div id="reference-panel-python" role="tabpanel" aria-labelledby="reference-tab-python" hidden><pre><code class="language-python">from datetime import datetime, timezone
-from abstraction.logging import Record, Sink
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(&quot;record sent&quot;)
+}</code></pre>
+        </div>
+        <div id="panel-write-a-log-record-2-python" role="tabpanel" aria-labelledby="tab-write-a-log-record-2-python" hidden>
+<pre><code class="language-python">from datetime import datetime, timezone
 
-def record_start(events: Sink) -&gt; None:
-    events.write(Record(
-        schema=1,
-        time=datetime.now(timezone.utc).strftime(&quot;%Y-%m-%dT%H:%M:%S.%fZ&quot;),
-        level=0,
-        msg=&quot;worker started&quot;,
-        attrs={&quot;component&quot;: &quot;worker&quot;},
-    ))</code></pre></div>
-<div id="reference-panel-cpp" role="tabpanel" aria-labelledby="reference-tab-cpp" hidden><pre><code class="language-cpp">#include &lt;abstraction/logging/async_handler.hpp&gt;
+from abstraction.facade.client import Machine
+from abstraction.logging import LEVEL_INFO, Record, SinkClient
 
-void record_start(abstraction::logging::AsyncHandler&amp; events) {
-    events.log(0, &quot;worker started&quot;, {{&quot;component&quot;, &quot;worker&quot;}});
-}</code></pre></div>
-<div id="reference-panel-rust" role="tabpanel" aria-labelledby="reference-tab-rust" hidden><p>Supply the current UTC timestamp in RFC 3339 format.</p><pre><code class="language-rust">use abstraction_logging_api::{Record, Sink};
+sink = SinkClient(Machine(timeout=30).resolve_service(&quot;abstraction.logging/sink@1&quot;))
+sink.write(Record(
+    schema=1,
+    time=datetime.now(timezone.utc).strftime(&quot;%Y-%m-%dT%H:%M:%S.%fZ&quot;),
+    level=LEVEL_INFO,
+    msg=&quot;worker started&quot;,
+    attrs={&quot;component&quot;: &quot;indexer&quot;},
+))
+print(&quot;record written&quot;)</code></pre>
+        </div>
+        <div id="panel-write-a-log-record-2-cpp" role="tabpanel" aria-labelledby="tab-write-a-log-record-2-cpp" hidden>
+<pre><code class="language-cpp">#include &lt;abstraction/facade/client.hpp&gt;
+#include &lt;abstraction/logging/rec.h&gt;
 
-fn record_start&lt;S: Sink&gt;(events: &amp;S, timestamp: String) -&gt; Result&lt;(), S::Error&gt; {
-    events.write(Record {
-        schema: 1,
-        time: timestamp,
-        level: 0,
-        msg: &quot;worker started&quot;.into(),
-        attrs: [(&quot;component&quot;.into(), &quot;worker&quot;.into())].into(),
-        ..Default::default()
-    })
-}</code></pre></div>
-<div id="reference-panel-javascript" role="tabpanel" aria-labelledby="reference-tab-javascript" hidden><pre><code class="language-javascript">import {newRecord} from &#x27;@openabstractions/logging&#x27;;
+#include &lt;chrono&gt;
+#include &lt;format&gt;
+#include &lt;iostream&gt;
 
-/** @param {import(&#x27;@openabstractions/logging&#x27;).SinkClient} events */
-async function recordStart(events) {
-    const record = newRecord();
-    record.schema = 1n;
-    record.time = new Date().toISOString();
-    record.level = 0n;
+namespace facade = abstraction::facade;
+namespace logging = abstraction::logging;
+
+int main() {
+    facade::ResolutionClient resolver;
+    auto sink = facade::resolve_service&lt;logging::SinkService&gt;(resolver);
+    logging::Record record;
+    record.schema = 1;
+    const auto now = std::chrono::floor&lt;std::chrono::microseconds&gt;(std::chrono::system_clock::now());
+    record.time = std::format(&quot;{:%FT%TZ}&quot;, now);
+    record.level = logging::kLevelInfo;
     record.msg = &quot;worker started&quot;;
-    record.attrs = {component: &quot;worker&quot;};
-    await events.write(record);
-}</code></pre></div>
+    record.attrs[&quot;component&quot;] = &quot;indexer&quot;;
+    // The service accepted the record; it may still be on its way to storage.
+    sink-&gt;write(record);
+    std::cout &lt;&lt; &quot;logged: &quot; &lt;&lt; record.msg &lt;&lt; &quot;\n&quot;;
+}</code></pre>
+        </div>
+        <div id="panel-write-a-log-record-2-rust" role="tabpanel" aria-labelledby="tab-write-a-log-record-2-rust" hidden>
+<pre><code class="language-rust">use abstraction_facade_logging::instant;
+use abstraction_facade_native::Scope;
+use abstraction_logging_api::{Record, Sink, SinkClient, LEVEL_INFO};
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+    let sink = abstraction_facade_native::discover().resolve_service(&quot;abstraction.logging/sink@1&quot;, vec![], Scope::Any)?;
+    SinkClient::new(&amp;sink)
+        .write(Record {
+            schema: 1,
+            time: instant(SystemTime::now()),
+            level: LEVEL_INFO,
+            msg: &quot;worker started&quot;.into(),
+            attrs: BTreeMap::from([(&quot;component&quot;.to_string(), &quot;indexer&quot;.to_string())]),
+            ..Default::default()
+        })
+        .map_err(|e| format!(&quot;{e:?}&quot;))?;
+    println!(&quot;record sent&quot;);
+    Ok(())
+}</code></pre>
+        </div>
+        <div id="panel-write-a-log-record-2-javascript" role="tabpanel" aria-labelledby="tab-write-a-log-record-2-javascript" hidden>
+<pre><code class="language-javascript">import {Machine} from &#x27;@openabstractions/facade&#x27;;
+import {NativeConnector} from &#x27;@openabstractions/ipc&#x27;;
+import {SinkClient, levelInfo, newRecord} from &#x27;@openabstractions/logging&#x27;;
+
+const machine = new Machine(null, {connector: new NativeConnector(), timeout: 30000});
+const sink = new SinkClient(await machine.resolveService(&#x27;abstraction.logging/sink@1&#x27;));
+await sink.write({
+    ...newRecord(),
+    schema: 1n,
+    time: new Date().toISOString(),
+    level: levelInfo,
+    msg: &#x27;worker started&#x27;,
+    attrs: {component: &#x27;indexer&#x27;},
+});
+// The sink took the record; this is no proof that it is on disk yet.
+console.log(&#x27;log record sent&#x27;);</code></pre>
+        </div>
       </div>
+      <!-- /example -->
       <p>One-way logging confirms local submission. A storage receipt is not returned. For connection setup, use the <a href="#languages">language guides</a>. For other operations, open the capability’s generated schema in the <a href="#api-index">API index</a>.</p>
     </section>
 

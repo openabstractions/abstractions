@@ -24,7 +24,7 @@ func TestReplyOnlyFullToolsWithoutSenderAsksNothing(t *testing.T) {
 	}
 	b.replyOnly.Mark(nil, nil)
 	out, err = b.MessagesRequestFullTools(t.Context())
-	if err != nil || out.Outcome != "unavailable" || out.Question != "" {
+	if err != nil || out.Outcome != "not_reply_only" || out.Question != "" {
 		t.Fatal(out, err)
 	}
 }
@@ -33,35 +33,12 @@ func TestReplyOnlyFullToolsRequiresCurrentMark(t *testing.T) {
 	b := &messagesBackend{replyOnly: new(gateway.ReplyOnlyTurn)}
 	b.replyOnly.Mark([]string{"peer-app"}, nil)
 	b.decideFullTools = func(context.Context, string) (rightswire.Decision, error) {
-		b.replyOnly.End()
+		b.replyOnly.End("")
 		return rightswire.Decision{Outcome: rightswire.DecisionOutcomePermitted}, nil
 	}
 	out, err := b.MessagesRequestFullTools(t.Context())
 	if err != nil || out.Outcome != "unavailable" {
 		t.Fatal(out, err)
-	}
-}
-
-func TestReplyOnlyMarkedAsksToolsStayOutsideFullTools(t *testing.T) {
-	for _, app := range []string{"oa-codex-integration", "oa-claude-integration", "oa-opencode-integration"} {
-		t.Run(app, func(t *testing.T) {
-			b := &messagesBackend{application: app, replyOnly: new(gateway.ReplyOnlyTurn)}
-			b.decideFullTools = func(context.Context, string) (rightswire.Decision, error) {
-				t.Fatal("answering looked up a full-tools permission")
-				return rightswire.Decision{}, nil
-			}
-			b.replyOnly.Mark([]string{"peer-app"}, nil)
-			for _, name := range gateway.AsksAnsweringToolNames() {
-				if got := b.ReplyOnlyRefusal(t.Context(), name, nil); got != replyOnlyAsksRefusal {
-					t.Errorf("%s: %q", name, got)
-				}
-			}
-			for _, name := range gateway.AsksToolNames() {
-				if got := b.ReplyOnlyRefusal(t.Context(), name, nil); got != "" {
-					t.Errorf("%s: %q", name, got)
-				}
-			}
-		})
 	}
 }
 
@@ -107,38 +84,8 @@ func TestReplyOnlyWatchUsesTheSameMarkForChoiceAndTitle(t *testing.T) {
 		b.replyOnly.Begin([]string{"another-app"})
 	}}
 	full, title := b.peerFullTools(t.Context(), true)
-	if full == nil || *full || title != "" {
-		t.Fatal("returned a choice for the previous mark", full, title)
-	}
-}
-
-func TestReplyOnlyWatchChecksTheMarkAfterReadingAsks(t *testing.T) {
-	probe := &messagesProbe{page: wire.Page{Outcome: wire.OutcomePage}}
-	b := &messagesBackend{
-		application: "oa-claude-integration", instance: "owned",
-		contextName:   "chat-" + strings.Repeat("a", 48),
-		native:        func(context.Context) (nativeMessages, error) { return probe, nil },
-		replyOnly:     new(gateway.ReplyOnlyTurn),
-		asksAnswering: true,
-		responder: func(context.Context) (gateway.AsksResponder, error) {
-			t.Fatal("resolved a responder without enrollment")
-			return nil, nil
-		},
-		decideFullTools: func(_ context.Context, subject string) (rightswire.Decision, error) {
-			if subject == "app:peer-app" {
-				return rightswire.Decision{Outcome: rightswire.DecisionOutcomePermitted}, nil
-			}
-			return rightswire.Decision{Outcome: rightswire.DecisionOutcomeNotGranted}, nil
-		},
-	}
-	b.replyOnly.Begin([]string{"peer-app"})
-	b.asksAccess = func(context.Context) (string, error) {
-		b.replyOnly.Begin([]string{"another-app"})
-		return rightswire.DecisionOutcomeNotGranted.String(), nil
-	}
-	out, err := b.MessagesWatch(t.Context(), gateway.MessagesWatchInput{})
-	if err != nil || out.Outcome != wire.OutcomePage || out.PeerFullTools == nil || *out.PeerFullTools {
-		t.Fatal(out, err)
+	if full == nil || *full || title != "another agent" {
+		t.Fatal("returned a choice or a name for the previous mark", full, title)
 	}
 }
 

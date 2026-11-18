@@ -6,7 +6,6 @@ import (
 
 	inference "github.com/openabstractions/abstraction-inference/go"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // An app manifest that requests a chat on the model host is validated while
@@ -17,13 +16,13 @@ import (
 // held, or the runtime's app list stops answering.
 func TestModelHostTierAnswersWhileProvidersAreLocked(t *testing.T) {
 	f := newDeclarerFixture(t)
-	d := setupDeclaration(product.ModelHost, f.program("modelhostd.exe"), t.TempDir())
+	d := setupDeclaration("example-image", f.program("example-provider.exe"), t.TempDir())
 	d.Contracts = []string{inference.Contract}
 	d.Models = []string{"model"}
 	d.Resources = []string{"card:0", "profile:chat"}
 	f.declare(t, f.program("Abstraction Panel.exe"), d)
 	f.p.mu.Lock()
-	supervisor := f.p.supervisors[product.ModelHost]
+	supervisor := f.p.supervisors["example-image"]
 	if supervisor != nil && supervisor.endpoint == "" {
 		// The fixture launches nothing; the host needs the address a launch names.
 		supervisor.endpoint = `\\.\pipe\modelhost-tier-lock`
@@ -33,7 +32,7 @@ func TestModelHostTierAnswersWhileProvidersAreLocked(t *testing.T) {
 		t.Fatal("the declared model host has no supervisor")
 	}
 	hosts := f.p.nativeInferenceHosts()
-	if !slices.ContainsFunc(hosts, func(h *router.Host) bool { return h.Name == product.ModelHost }) {
+	if !slices.ContainsFunc(hosts, func(h *router.Host) bool { return h.Name == "example-image" }) {
 		t.Fatalf("the declared model host built no native router host: %v", hosts)
 	}
 	var a runtimeAsks
@@ -41,7 +40,7 @@ func TestModelHostTierAnswersWhileProvidersAreLocked(t *testing.T) {
 
 	f.p.mu.Lock()
 	answered := make(chan bool, 1)
-	go func() { answered <- a.tierFacts.LocalServer(product.ModelHost) }()
+	go func() { answered <- a.tierFacts.LocalServer("example-image") }()
 	select {
 	case routine := <-answered:
 		f.p.mu.Unlock()

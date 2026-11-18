@@ -67,3 +67,29 @@ func TestBoxChatFormerAnswerNamesTheBoxedChat(t *testing.T) {
 		t.Fatalf("answer %v, %v", answer, err)
 	}
 }
+
+// keyAtStartHost is a Host whose program hands the plug its key at start.
+type keyAtStartHost struct{ turnHost }
+
+func (*keyAtStartHost) AdapterKeyAtStart() string { return "" }
+
+// TestPlugSaysWhichHostHandsItsKeyAtStart: the plug's chat says that a Host
+// hands its key at start only when the Host does, the box chat's wrapper
+// included, whatever key it hands.
+func TestPlugSaysWhichHostHandsItsKeyAtStart(t *testing.T) {
+	if (hostChat{host: &metaHost{}}).HandsAdapterKeyAtStart() {
+		t.Fatal("a Host whose host pieces hand the key on their start call hands it at start")
+	}
+	if !(hostChat{host: &keyAtStartHost{}}).HandsAdapterKeyAtStart() {
+		t.Fatal("a Host that hands its key at start, here empty, does not")
+	}
+	t.Setenv(boxChatVariable, "chat-7")
+	t.Setenv(boxHelperVariable, "0123456789abcdef0123456789abcdef")
+	boxed, ok := boxChatOf(&atStartHost{})
+	if !ok {
+		t.Fatal("a complete box chat start was refused")
+	}
+	if !(hostChat{host: boxed}).HandsAdapterKeyAtStart() {
+		t.Fatal("a box chat does not hand its key at start")
+	}
+}

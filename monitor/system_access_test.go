@@ -1,6 +1,8 @@
 package main
 
 import (
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
+
 	"context"
 	"fmt"
 	"strings"
@@ -89,7 +91,7 @@ func TestSystemAccessPromptSaysWindowsAsksNext(t *testing.T) {
 	// Architect popup ruling 2026-11-10, row 24: the heading names the app
 	// and the page, the body says Windows asks next, and the code and expiry
 	// sit in the details.
-	slots := &askclient.CatalogueContent{Slots: map[string]string{"code": "a1b2c3d4", "until": "2026-10-07T12:00:00Z"}}
+	slots := &asksapi.CatalogueContent{Slots: map[string]string{"code": "a1b2c3d4", "until": "2026-10-07T12:00:00Z"}}
 	view := trayQuestionViewForContent(systemAccessFixture("0123456789abcdef0123456789abcdef"), trayPublisher{}, nil, "", slots)
 	labels := []string{}
 	for _, choice := range view.Choices {

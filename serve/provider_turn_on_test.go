@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"os"
 	"path/filepath"
 	"slices"
@@ -405,7 +406,7 @@ func TestRegistryTurnOnLegacyDeclareAppliesWithoutClearingTheMask(t *testing.T) 
 	}
 	files, _, err := p.readCached()
 	i := slicesIndexProvider(files, name)
-	if err != nil || i < 0 || !samePrograms(files[i].Declaration.Program, independentProgram) || files[i].Disabled || p.lookup(name) == nil {
+	if err != nil || i < 0 || !oasetup.SamePrograms(files[i].Declaration.Program, independentProgram) || files[i].Disabled || p.lookup(name) == nil {
 		t.Fatal("the installed mask reached the independent declaration", files, err)
 	}
 	intent, release, err := p.lockProgramReviewIntent(t.Context())

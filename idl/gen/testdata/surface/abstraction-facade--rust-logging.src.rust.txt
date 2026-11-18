@@ -1,4 +1,8 @@
 pub fn logger() -> Option<&'static Started>
+pub struct CheckError
+  pub fn downcast<E: 'static>(self) -> Result<Box<E>, Self>
+  fn bound(&self) -> bool
+  fn check(&self, deadline: Option<Instant>) -> Result<(), CheckError>
 pub struct Started
   pub fn log(&self, level: i64, message: &str, attrs: &[(&str, &str)]) -> bool
   pub fn debug(&self, message: &str, attrs: &[(&str, &str)]) -> bool
@@ -6,7 +10,8 @@ pub struct Started
   pub fn warn(&self, message: &str, attrs: &[(&str, &str)]) -> bool
   pub fn error(&self, message: &str, attrs: &[(&str, &str)]) -> bool
   pub fn writer(&self) -> &AsyncWriter
-  pub fn close(mut self, timeout: Duration) -> Counts
+  pub fn check(&self, deadline: Option<Instant>) -> Result<(), CheckError>
+  pub fn close(mut self, timeout: impl Into<Option<Duration>>) -> Counts
 pub fn start(program: &str) -> Result<Started, Box<Error<abstraction_facade_native::TransportError>>>
 pub fn start_with<C>(machine: Machine<C>, program: &str) -> Result<Started, Box<Error<TransportError<C>>>>
 pub const GAP_MESSAGE: &str

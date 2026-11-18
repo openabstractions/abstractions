@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -140,27 +139,6 @@ func (b *messagesBackend) startHeadersWatch(lifetime, call context.Context, s *a
 		defer releaseReceiver()
 		if !admitted {
 			return
-		}
-		if b.asksAnswering {
-			observer, err := b.openResponderObserve(setup, ctx)
-			if err != nil {
-				if !errors.Is(err, errAsksObserveLegacy) && setup.Err() == nil && ctx.Err() == nil {
-					log.Print("agent chat: the delegated Asks event source did not open")
-				}
-				return
-			}
-			asksDone := make(chan struct{})
-			go func() {
-				defer close(asksDone)
-				defer stop()
-				defer observer.Close()
-				err := b.relayAsksChanges(observer, s, watch)
-				b.rebindHeadersWatch(ctx, receiver, s, watch, err)
-			}()
-			defer func() {
-				stop()
-				<-asksDone
-			}()
 		}
 		session, err := b.openHeaders(ctx)
 		if err != nil {

@@ -23,10 +23,7 @@ import (
 // installed preview failed every pass with "expiry cleanup unavailable".
 func TestMessageProgressSteadyLiveSliceFitsBudget(t *testing.T) {
 	h, _, _, _, _ := messagesStartProgressFixture(t)
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	actor := messageActor{Account: h.messageRights.owner, Program: program, Application: "sender", Context: "source"}
 	receiver := h.directory.descriptors["receiver"].Program
 	clock := time.Now()
@@ -73,10 +70,7 @@ func TestMessageProgressSteadyLiveSliceFitsBudget(t *testing.T) {
 // to its receiver, advancing the store clock past the per-pair hourly bound.
 func messagesProgressSends(t *testing.T, h *applicationsHost, kind msg.Kind, n int) *time.Time {
 	t.Helper()
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	program := testProgram(t)
 	actor := messageActor{Account: h.messageRights.owner, Program: program, Application: "sender", Context: "source"}
 	receiver := h.directory.descriptors["receiver"].Program
 	clock := time.Now()

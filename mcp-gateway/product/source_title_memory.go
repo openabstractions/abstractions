@@ -146,8 +146,8 @@ func ProvenSourceTitles(sources []SourceRegistration, apps AppTitles) map[string
 	return out
 }
 
-// ListedAppTitle is the title the list of things to add at path
-// (catalog\apps.json) gives app id name, or "". The list is read once per
+// ListedAppTitle is the title the list of things to add in the releases
+// table at path (catalog\releases.json) gives app id name, or "". The list is read once per
 // change of the file, at most 1 MiB; an unreadable list gives none.
 func ListedAppTitle(path, name string) string {
 	return listedApps.titles(path)[name]
@@ -178,18 +178,20 @@ func (c *listedAppsCache) titles(path string) map[string]string {
 		return nil
 	}
 	defer f.Close()
-	var list struct {
-		Entries []struct {
-			Application string `json:"application"`
-			Title       string `json:"title"`
-		} `json:"entries"`
+	var table struct {
+		Catalog struct {
+			Entries []struct {
+				Application string `json:"application"`
+				Title       string `json:"title"`
+			} `json:"entries"`
+		} `json:"catalog"`
 	}
-	if err := json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&list); err != nil {
+	if err := json.NewDecoder(io.LimitReader(f, releases.FeedLimit)).Decode(&table); err != nil {
 		log.Printf("apps list %s: %v", path, err)
 		return nil
 	}
 	byID := map[string]string{}
-	for _, entry := range list.Entries {
+	for _, entry := range table.Catalog.Entries {
 		if entry.Application != "" {
 			byID[entry.Application] = entry.Title
 		}
@@ -198,8 +200,9 @@ func (c *listedAppsCache) titles(path string) map[string]string {
 	return byID
 }
 
-// ListedAppsPath is the list of things to add for a program installed at
-// exe: the catalog folder of the install root, the parent of its folder.
+// ListedAppsPath is the releases table that carries the list of things to
+// add for a program installed at exe: the catalog folder of the install
+// root, the parent of its folder.
 func ListedAppsPath(exe string) string {
-	return filepath.Join(releases.CatalogFolder(exe), "apps.json")
+	return filepath.Join(releases.CatalogFolder(exe), releases.InstalledTableName)
 }

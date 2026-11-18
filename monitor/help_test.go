@@ -13,6 +13,7 @@ import (
 // help.go "page" key names.
 var pageFragments = map[string]string{
 	"status":      servicePage,
+	"catalog":     catalogPage,
 	"work":        workPage,
 	"downloads":   downloadsPage,
 	"card":        cardPage,
@@ -26,7 +27,7 @@ var pageFragments = map[string]string{
 	"logs":        logsPage,
 }
 
-var sectionIDPattern = regexp.MustCompile(`<section id="([a-zA-Z0-9_-]+)"`)
+var sectionIDPattern = regexp.MustCompile(`<section (?:hidden )?id="([a-zA-Z0-9_-]+)"`)
 var introH1IDPattern = regexp.MustCompile(`<h1 id="([a-zA-Z0-9_-]+)"`)
 
 // pageSectionIDs lists every id a page's fragment marks as one of its own

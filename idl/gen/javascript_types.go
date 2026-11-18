@@ -38,7 +38,7 @@ func genJSTypes(def *Definition, private string) (string, error) {
 	if !s.NoIPC {
 		for _, svc := range s.Services {
 			for _, m := range svc.Methods {
-				if m.Observe != "" {
+				if m.Observe != "" || m.List != "" {
 					reserved = append(reserved, "AsyncIterableIterator")
 				}
 			}
@@ -265,13 +265,17 @@ func (d *jsTypes) collect(declared *Definition) error {
 	}
 	d.values["DispatchError"] = "export declare class DispatchError extends Error {\n  constructor(code: string);\n  code: string;\n}\n"
 	d.values["ServiceError"] = "export declare class ServiceError extends Error {\n  constructor(code: string, message?: string);\n  code: string;\n}\n"
+	if hasList(s) {
+		d.values["ListRestart"] = jsListDecls
+		d.values["ListRefusal"] = jsListRefusalDecl
+	}
 	for _, svc := range s.Services {
 		methods, err := d.methods(svc)
 		if err != nil {
 			return err
 		}
 		client := pascalCase(svc.Name) + "Client"
-		d.values[client] = fmt.Sprintf("%sexport declare class %s {\n  constructor(transport: FrameTransport);\n%s}\n", jsDoc(svc.Doc, ""), client, methods)
+		d.values[client] = fmt.Sprintf("%sexport declare class %s {\n  constructor(transport: FrameTransport);\n  /** The frame transport the client calls through, the one its constructor received. */\n  readonly transport: FrameTransport;\n%s}\n", jsDoc(svc.Doc, ""), client, methods)
 		d.values[pascalCase(svc.Name)+"Service"] = fmt.Sprintf("export declare const %sService: Readonly<{ wireName: %q; Client: typeof %s }>;\n", pascalCase(svc.Name), svc.WireName, client)
 		if decl, ok := jsCrashHookDecl(s, svc); ok {
 			d.values["installCrashHook"] = decl
@@ -320,6 +324,11 @@ func (d *jsTypes) methods(svc Service) (string, error) {
 		if m.Observe != "" && !d.s.NoIPC {
 			fmt.Fprintf(&b, "  %s(%s): AsyncIterableIterator<%s>;\n", camelCase(m.Name+"Pages"), strings.Join(params, ", "), result)
 		}
+		decls, err := d.listMethodDecls(m, params)
+		if err != nil {
+			return "", fmt.Errorf("javascript declarations: %s.%s list: %w", svc.Name, m.Name, err)
+		}
+		b.WriteString(decls)
 	}
 	return b.String(), nil
 }

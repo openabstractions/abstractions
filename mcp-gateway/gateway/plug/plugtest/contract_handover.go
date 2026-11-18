@@ -50,7 +50,7 @@ func (r *contractRun) openChatMovesToNextRelease(t *testing.T) {
 	// after that read waits unread across the move.
 	answering := "contract answering " + fmt.Sprint(time.Now().UnixNano())
 	r.mustSend(t, answering)
-	answeringID := r.messageIDInSecondChat(t, answering)
+	answeringID, readCursor := r.messageIDInSecondChat(t, answering)
 	waiting := "contract waiting " + fmt.Sprint(time.Now().UnixNano())
 	r.mustSend(t, waiting)
 	turns := r.plugLogs(plugTurnStartedLine)
@@ -70,7 +70,7 @@ func (r *contractRun) openChatMovesToNextRelease(t *testing.T) {
 		r.refusedReleaseKeepsTheChat(t)
 		r.connectNextRelease(t)
 	}
-	r.readInSecondChatOnce(t, waiting, answering)
+	r.readInSecondChatOnce(t, waiting, answering, readCursor)
 	r.answerOnce(t, answering, answeringID, turns)
 	after := "contract moved " + fmt.Sprint(time.Now().UnixNano())
 	r.mustSend(t, after)
@@ -101,14 +101,17 @@ func (r *contractRun) openChatMovesToNextRelease(t *testing.T) {
 		}
 	case refused:
 		// The Connect while the question about the new program stood is
-		// that question's Allow: every permit stays and the waiting
-		// message asks nothing at first use.
+		// that question's Allow: every permit stays, and no permission the
+		// person answered before the move is asked again. A question asked
+		// for the first time, as the full-tools question a waiting message
+		// raises when a helper of the chat offers it a turn, is a new one.
 		r.answeredMu.Lock()
-		after := slices.Clone(r.answered[len(r.answered)-min(int(n), len(r.answered)):])
+		split := len(r.answered) - min(int(n), len(r.answered))
+		before, after := slices.Clone(r.answered[:split]), slices.Clone(r.answered[split:])
 		r.answeredMu.Unlock()
 		for _, q := range after {
-			if strings.HasPrefix(q, "rights.first_use ") {
-				t.Fatalf("after the Connect the person was asked %q; the Connect keeps every permit: %q", q, after)
+			if strings.HasPrefix(q, "rights.first_use ") && slices.Contains(before, q) {
+				t.Fatalf("after the Connect the person was asked %q again; the Connect keeps every permit: %q", q, after)
 			}
 		}
 	case n != 0:
@@ -125,20 +128,21 @@ func (r *contractRun) openChatMovesToNextRelease(t *testing.T) {
 const plugTurnStartedLine = "agent plug turn started"
 
 // messageIDInSecondChat waits until the second chat reads body and returns
-// its message ID.
-func (r *contractRun) messageIDInSecondChat(t *testing.T, body string) string {
+// its message ID and the cursor of the page that held it.
+func (r *contractRun) messageIDInSecondChat(t *testing.T, body string) (string, string) {
 	t.Helper()
-	id := ""
+	id, cursor := "", ""
 	waitFor(t, "the message in the open chat", func(ctx context.Context) (bool, string) {
 		out, err := r.chats[1].call(ctx, gateway.ToolMessagesWait, map[string]any{"wait_ms": pollEvery(t, 0).Milliseconds()})
 		if err != nil {
 			return false, err.Error()
 		}
 		id = messageIDWith(out["messages"], body)
+		cursor, _ = out["cursor"].(string)
 		raw, _ := json.Marshal(out)
 		return id != "", string(raw)
 	})
-	return id
+	return id, cursor
 }
 
 // messageIDWith is the message_id of the message in list whose text holds
@@ -222,18 +226,28 @@ func (r *contractRun) answerOnce(t *testing.T, body, id string, turns int) {
 	}
 }
 
-// readInSecondChatOnce waits until the second chat reads body. None of
-// those reads offers read again as an open question: the chat was shown it
-// before the move.
-func (r *contractRun) readInSecondChatOnce(t *testing.T, body, read string) {
+// readInSecondChatOnce waits until the second chat reads body. Each read
+// passes the cursor of the chat's last page as after, as a host that
+// follows the page's notice does; the first passes after, the page that
+// showed read before the move. That cursor is the host's proof it read
+// the page, and no read offers read again as an open question. A gap page
+// names its messages as possibly read already and is exempt.
+func (r *contractRun) readInSecondChatOnce(t *testing.T, body, read, after string) {
 	t.Helper()
 	waitFor(t, "the message in the open chat", func(ctx context.Context) (bool, string) {
-		out, err := r.chats[1].call(ctx, gateway.ToolMessagesWait, map[string]any{"wait_ms": pollEvery(t, 0).Milliseconds()})
+		args := map[string]any{"wait_ms": pollEvery(t, 0).Milliseconds()}
+		if after != "" {
+			args["after"] = after
+		}
+		out, err := r.chats[1].call(ctx, gateway.ToolMessagesWait, args)
 		if err != nil {
 			return false, err.Error()
 		}
+		if next, _ := out["cursor"].(string); next != "" {
+			after = next
+		}
 		raw, _ := json.Marshal(out)
-		if openQuestionWith(out["messages"], read) {
+		if out["outcome"] != "gap" && openQuestionWith(out["messages"], read) {
 			t.Fatalf("after the move the chat is offered again the question it read before: %s", raw)
 		}
 		return strings.Contains(string(raw), body), string(raw)
@@ -310,6 +324,7 @@ func (r *contractRun) replaceRunningPlug(t *testing.T, raw []byte) error {
 		err := os.Rename(r.c.Plug, aside)
 		if err != nil && holders == "" {
 			holders = fileHolders(r.c.Plug)
+			t.Logf("the running plug is held by %s; the move waits", holders)
 		}
 		return err
 	})

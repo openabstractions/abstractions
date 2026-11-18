@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -50,7 +51,7 @@ type savedPermissions struct {
 
 func readSavedPermissions(ctx context.Context, state string, roaming func() (string, error)) savedPermissions {
 	path := integrityRecordPath(state)
-	if err := resetSafePath(ctx, path); err != nil {
+	if err := oasetup.ResetSafePath(ctx, path); err != nil {
 		return savedPermissions{}
 	}
 	info, err := os.Lstat(path)
@@ -70,7 +71,7 @@ func readSavedPermissions(ctx context.Context, state string, roaming func() (str
 func setAsideResetRecord(ctx context.Context, state, stamp string) {
 	path := integrityRecordPath(state)
 	backup := path + resetBackupInfix + stamp
-	if err := resetSafePath(ctx, backup); err != nil {
+	if err := oasetup.ResetSafePath(ctx, backup); err != nil {
 		slog.Warn("rights: the integrity record a factory reset left was not set aside", "error", err)
 		return
 	}

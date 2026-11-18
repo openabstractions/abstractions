@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
@@ -26,16 +27,16 @@ const modelContextReadBudget = 2 * time.Second
 // family has no plan.
 type conversationContext func(ctx context.Context, family string) int64
 
-// planConversationContext composes the model owner's PlanContext with the
+// planConversationContext composes the catalogue's PlanContext with the
 // machine's pool (the resource table's own rule, as Fit reads it) and the
 // person's choice.
-func planConversationContext(pool func() int64, choice func(context.Context, string) int64) conversationContext {
+func planConversationContext(catalogue func(context.Context) modelservice.Catalogue, pool func() int64, choice func(context.Context, string) int64) conversationContext {
 	return func(ctx context.Context, family string) int64 {
 		var chosen int64
 		if choice != nil {
 			chosen = choice(ctx, family)
 		}
-		plan, ok := modelservice.PlanContext(family, pool(), chosen)
+		plan, ok := catalogue(ctx).PlanContext(family, pool(), chosen)
 		if !ok {
 			return 0
 		}
@@ -86,16 +87,32 @@ func modelContextChoice(reader func() (typedContextReader, error)) func(context.
 }
 
 // hostedContexts is the router's context read for the model host's names: a
-// name whose content pin is a curated catalogue entry reports the context one
+// name whose content pin is a catalogue entry reports the context one
 // conversation gets, which the model host's engine adapter applies at its
-// next load. Other names report none.
-func hostedContexts(models []hostedModel, entries []modelwire.FitEntry, contexts conversationContext) func(context.Context, []string) map[string]int64 {
+// next load. The entry is a coding entry, else the catalogue's entry for the
+// pinned digest and size, as the model host finds it at the load. Other
+// names report none.
+func hostedContexts(models []hostedModel, entries []modelwire.FitEntry, catalogue modelservice.Catalogue, contexts conversationContext) func(context.Context, []string) map[string]int64 {
 	families := map[string]string{}
 	for _, m := range models {
 		for _, entry := range entries {
 			if m.Content != "" && m.Content == entry.Digest+":"+strconv.FormatInt(entry.DownloadBytes, 10) {
 				families[m.Name] = entry.Family
 			}
+		}
+		if _, found := families[m.Name]; found || m.Content == "" {
+			continue
+		}
+		cut := strings.LastIndexByte(m.Content, ':')
+		if cut < 0 {
+			continue
+		}
+		size, err := strconv.ParseInt(m.Content[cut+1:], 10, 64)
+		if err != nil {
+			continue
+		}
+		if entry, ok := catalogue.Entry(m.Content[:cut], size); ok {
+			families[m.Name] = entry.Family
 		}
 	}
 	return func(ctx context.Context, names []string) map[string]int64 {

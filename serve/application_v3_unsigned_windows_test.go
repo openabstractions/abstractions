@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"maps"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ import (
 // These tests register real unsigned PE files through the production
 // applications@3 decoder: the manifest resource is an applications@3
 // manifest, and the image carries no signature.
-func unsignedTestDecoder(raw []byte, program string, held *heldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
+func unsignedTestDecoder(raw []byte, program string, held *oasetup.HeldApplicationManifest) (wire.ApplicationDescriptor, string, error) {
 	return (&applicationV3Gateway{}).decoder(raw, program, held)
 }
 
@@ -128,7 +129,7 @@ func TestUnsignedManifestReaderReturnsItsPin(t *testing.T) {
 	if err := os.WriteFile(program, manifestPE([]byte("{}"), false), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := openSignedApplicationManifest(context.Background(), fileid.Self, program)
+	h, err := oasetup.OpenSignedApplicationManifest(context.Background(), fileid.Self, program)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func TestUnsignedManifestReaderReturnsItsPin(t *testing.T) {
 	if h.Signed || h.Pinned || h.ImageSHA256 != image || h.ImageSize != size || string(h.Bytes) != "{}" {
 		t.Fatalf("unsigned read: signed=%t pinned=%t %s %d", h.Signed, h.Pinned, h.ImageSHA256, h.ImageSize)
 	}
-	if err := h.ownedImage().admit(context.Background()); err == nil {
+	if err := h.OwnedImage().Admit(context.Background()); err == nil {
 		t.Fatal("an unpinned unsigned image was admitted as an own host")
 	}
 	if err := h.Close(); err != nil {
@@ -190,7 +191,7 @@ func TestUnsignedRegisterPinsWithoutReview(t *testing.T) {
 	if !held.Pinned || held.Signed {
 		t.Fatal("the image was not admitted by its pin")
 	}
-	if err := held.ownedImage().admit(run.ctx); err != nil {
+	if err := held.OwnedImage().Admit(run.ctx); err != nil {
 		t.Fatal("the pinned image cannot start as its own host", err)
 	}
 	held.Close()
@@ -364,7 +365,7 @@ func TestUnsignedManifestReaderReleasesTheFileOnError(t *testing.T) {
 	if err := os.WriteFile(program, []byte("not a program image"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := openSignedApplicationManifest(context.Background(), fileid.Self, program)
+	h, err := oasetup.OpenSignedApplicationManifest(context.Background(), fileid.Self, program)
 	if err == nil || h != nil {
 		if h != nil {
 			h.Close()
@@ -456,4 +457,3 @@ func TestSetupRepinsAnUnsignedUpdateAndTheAppRepublishesSilently(t *testing.T) {
 		t.Fatal("the rebuilt image was not pinned")
 	}
 }
-

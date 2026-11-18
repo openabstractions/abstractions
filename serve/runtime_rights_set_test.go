@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"strings"
 	"testing"
 
@@ -78,7 +79,7 @@ func TestCommandLineBundleAsksOneQuestion(t *testing.T) {
 	g := startChangeGate(t, 0)
 	bin := probeBinary(t)
 	pending, err := g.downloadsBundle(t, bin, "0s")
-	if exitCode(err) != exitWaiting || pending.Outcome != "pending" || pending.Request == "" {
+	if exitCode(err) != oasetup.ExitWaiting || pending.Outcome != "pending" || pending.Request == "" {
 		t.Fatalf("the bundle did not wait for the person: %v %+v", err, pending)
 	}
 	if n := g.pendingChangeQuestions(t); n != 1 {
@@ -146,14 +147,14 @@ func TestBundleNotNowWritesNone(t *testing.T) {
 	g.asPanel(t, pending.Request, "not_now")
 	var follow, diagnostics bytes.Buffer
 	err := g.command(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics)
-	if exitCode(err) != exitRefusedCall || !strings.Contains(follow.String(), "refused") {
+	if exitCode(err) != oasetup.ExitRefusedCall || !strings.Contains(follow.String(), "refused") {
 		t.Fatalf("Not now: %v %s", err, follow.String())
 	}
 	if found := g.bundleMembers(t, bin); !allOutcomes(found, "unknown") {
 		t.Fatalf("Not now wrote rules: %v", found)
 	}
 	again, err := g.downloadsBundle(t, bin, "0s")
-	if exitCode(err) != exitWaiting || again.Request == "" || again.Request == pending.Request {
+	if exitCode(err) != oasetup.ExitWaiting || again.Request == "" || again.Request == pending.Request {
 		t.Fatalf("the next run did not ask again: %v %+v", err, again)
 	}
 }
@@ -164,7 +165,7 @@ func TestBundleWithUnknownSavedKeyAsksNothing(t *testing.T) {
 	bin := probeBinary(t)
 	var out, diagnostics bytes.Buffer
 	err := g.command(t, []string{"grant", "--for", "downloads", "--program", bin, "--credential", "nosuchkey", "--wait", "0s", "--endpoint", g.options.endpoint, "--json"}, &out, &diagnostics)
-	if exitCode(err) != exitRefusedCall || !strings.Contains(out.String(), `"outcome":"invalid"`) || g.pendingChangeQuestions(t) != 0 {
+	if exitCode(err) != oasetup.ExitRefusedCall || !strings.Contains(out.String(), `"outcome":"invalid"`) || g.pendingChangeQuestions(t) != 0 {
 		t.Fatalf("a set naming an unknown saved key was asked: %v %s", err, out.String())
 	}
 	if found := g.bundleMembers(t, bin); !allOutcomes(found, "unknown") {
@@ -178,7 +179,7 @@ func TestOldClientPerRuleGrantStillWorks(t *testing.T) {
 	g := startChangeGate(t, 0)
 	bin := probeBinary(t)
 	pending, err := g.rights(t, "grant", "--program", bin, "--action", host.ModelLookupAction, "--resource", "hf", "--wait", "0s")
-	if exitCode(err) != exitWaiting || pending.Request == "" {
+	if exitCode(err) != oasetup.ExitWaiting || pending.Request == "" {
 		t.Fatalf("a single grant: %v %+v", err, pending)
 	}
 	g.asPanel(t, pending.Request, "allow")
@@ -236,7 +237,7 @@ func TestListChangeRequestsLeavesSetsOut(t *testing.T) {
 	bin := probeBinary(t)
 	set, _ := g.downloadsBundle(t, bin, "0s")
 	single, err := g.rights(t, "grant", "--program", bin, "--action", host.ModelLookupAction, "--resource", "hf", "--wait", "0s")
-	if set.Request == "" || exitCode(err) != exitWaiting || single.Request == "" {
+	if set.Request == "" || exitCode(err) != oasetup.ExitWaiting || single.Request == "" {
 		t.Fatalf("two pending requests: %+v %v %+v", set, err, single)
 	}
 	ctx, cancel := testWaitContext(t, context.Background())

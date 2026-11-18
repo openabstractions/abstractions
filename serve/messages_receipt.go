@@ -120,6 +120,12 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 	if canObserve && !state.Held && !state.Refused && original.Actor.Remote == nil && request.Withdraw == "" {
 		receiving := messageStateReceiver(original, request)
 		result.WakeBlocked = store.chatWakeBlocked(r.ctx, receiving.Account, receiving.Program, receiving.Context)
+		if result.WakeBlocked == nil {
+			result.WakeBlocked = r.host.workNotAllowed(r.ctx, original.Actor, receiving)
+		}
+		if r.host.directory != nil {
+			result.ReceiverActivity = r.host.directory.chatActivities.of("app:"+receiving.Application, receiving.Context)
+		}
 		if result.WakeBlocked != nil {
 			result.ReceiverWatching = false
 		}
@@ -127,6 +133,14 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 		// chat until a later wake is accepted.
 		if result.WakeBlocked == nil && store.chatNotStarted(r.ctx, receiving.Account, receiving.Program, receiving.Context) {
 			result.Reason, result.ReceiverWatching = "receiver_closed", false
+		}
+	}
+	// A paired computer's sender reads work_not_allowed in the answer this
+	// runtime returns through the peer, and nothing else about the receiving
+	// chat.
+	if canObserve && !state.Held && !state.Refused && original.Actor.Remote != nil && request.Withdraw == "" {
+		if blocked := r.host.workNotAllowed(r.ctx, original.Actor, messageStateReceiver(original, request)); blocked != nil {
+			result.WakeBlocked, result.ReceiverWatching = blocked, false
 		}
 	}
 	// A local sent result names the chat it reached (architect ruling

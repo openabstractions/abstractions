@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"io"
 	"log"
 	"os"
@@ -35,7 +36,7 @@ var (
 )
 
 // errNoVouch is the definite answer for bytes nothing vouches for.
-var errNoVouch = errors.Join(errImageUntrusted, errors.New("applications: neither an installed program of this runtime nor a machine-owned catalog vouches for the image's bytes"))
+var errNoVouch = errors.Join(oasetup.ErrImageUntrusted, errors.New("applications: neither an installed program of this runtime nor a machine-owned catalog vouches for the image's bytes"))
 
 // bytesVouched reports nil when the bytes with digest and size are those of
 // a program in the runtime's machine-owned install, or a machine-owned
@@ -48,10 +49,10 @@ func bytesVouched(ctx context.Context, digest string, size int64) error {
 	if installedProgramHas(ctx, tools, digest, size) {
 		return nil
 	}
-	switch err := readUnixPackageCatalogs(ctx, catalogs).vouch(digest); {
+	switch err := readUnixPackageCatalogs(ctx, catalogs).Vouch(digest); {
 	case err == nil:
 		return nil
-	case errors.Is(err, errCatalogUnread):
+	case errors.Is(err, oasetup.ErrCatalogUnread):
 		// Not known now: the trust check reads again within its caller's time.
 		return err
 	}
@@ -105,7 +106,7 @@ func heldFileSHA256(ctx context.Context, path string, size int64) (string, error
 func programBytesVouched(ctx context.Context, program string) error {
 	held, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks, Read: true})
 	if errors.Is(err, os.ErrNotExist) {
-		return errors.Join(errImageUntrusted, err)
+		return errors.Join(oasetup.ErrImageUntrusted, err)
 	}
 	if err != nil {
 		return err
@@ -116,7 +117,7 @@ func programBytesVouched(ctx context.Context, program string) error {
 		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > applicationAgentImageLimit {
-		return errors.Join(errImageUntrusted, fmt.Errorf("applications: %s is not a bounded regular file", program))
+		return errors.Join(oasetup.ErrImageUntrusted, fmt.Errorf("applications: %s is not a bounded regular file", program))
 	}
 	sum := sha256.New()
 	if n, err := io.Copy(sum, io.NewSectionReader(held.File(), 0, info.Size()+1)); err != nil || n != info.Size() {
@@ -128,23 +129,23 @@ func programBytesVouched(ctx context.Context, program string) error {
 // readUnixPackageCatalogs reads catalogs/*.sha256 beside the runtime's
 // install. The folder and each catalog pass the machine-owners check, and
 // each catalog is read through a held descriptor.
-func readUnixPackageCatalogs(ctx context.Context, dir string) packageCatalogs {
+func readUnixPackageCatalogs(ctx context.Context, dir string) oasetup.PackageCatalogs {
 	if dir == "" {
-		return packageCatalogs{}
+		return oasetup.PackageCatalogs{}
 	}
 	if err := machineOwnedFolder(dir); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("applications: the package catalogs folder is not machine-owned; its catalogs vouch for nothing: %v", err)
 		}
-		return packageCatalogs{}
+		return oasetup.PackageCatalogs{}
 	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return packageCatalogs{}
+		return oasetup.PackageCatalogs{}
 	}
 	if err != nil {
 		log.Printf("applications: the package catalogs could not be listed now: %v", err)
-		return unreadCatalogs(err)
+		return oasetup.UnreadCatalogs(err)
 	}
 	var names []string
 	for _, e := range entries {
@@ -152,7 +153,7 @@ func readUnixPackageCatalogs(ctx context.Context, dir string) packageCatalogs {
 			names = append(names, e.Name())
 		}
 	}
-	return readCatalogFolder(dir, names, func(path string) ([]byte, error) { return readUnixPackageCatalog(ctx, path) }, log.Printf)
+	return oasetup.ReadCatalogFolder(dir, names, func(path string) ([]byte, error) { return readUnixPackageCatalog(ctx, path) }, log.Printf)
 }
 
 func readUnixPackageCatalog(ctx context.Context, path string) ([]byte, error) {
@@ -160,14 +161,14 @@ func readUnixPackageCatalog(ctx context.Context, path string) ([]byte, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		return nil, errors.Join(errCatalogNotMachineOwned, err)
+		return nil, errors.Join(oasetup.ErrCatalogNotMachineOwned, err)
 	}
 	held, err := fileid.Open(ctx, fileid.Self, path, fileid.Options{Links: fileid.RefuseLinks, Read: true})
 	if err != nil {
 		return nil, err
 	}
 	defer held.Close()
-	return io.ReadAll(io.LimitReader(io.NewSectionReader(held.File(), 0, maxPackageCatalogBytes+1), maxPackageCatalogBytes+1))
+	return io.ReadAll(io.LimitReader(io.NewSectionReader(held.File(), 0, oasetup.MaxPackageCatalogBytes+1), oasetup.MaxPackageCatalogBytes+1))
 }
 
 // packageCatalogFolder is the catalogs folder beside the runtime's tools,

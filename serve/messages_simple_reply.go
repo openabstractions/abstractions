@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstractions/serve/internal/oasetup"
 	"time"
 	"unicode/utf8"
 
@@ -55,7 +56,7 @@ func simpleReplyKey(actor messageActor, instance, id, body string) string {
 	return "reply-" + hex.EncodeToString(hash[:])
 }
 
-func (s *messageStore) pinSimpleReply(ctx context.Context, key string, question *messageRecord, instance string, request *msg.SendRequest) (*messageSimpleReplyIntent, msg.Outcome) {
+func (s *messageStore) pinSimpleReply(ctx context.Context, key string, question *messageRecord, instance string, request *msg.SendRequest) (*messageSimpleReplyIntent, msg.Outcome, error) {
 	var pin *messageSimpleReplyIntent
 	out := msg.OutcomeUnknown
 	err := cas.ChangeLimitContext(ctx, s.statePath(key, question.Token), messageStateLimit, func(raw []byte) ([]byte, error) {
@@ -91,9 +92,9 @@ func (s *messageStore) pinSimpleReply(ctx context.Context, key string, question 
 		return json.Marshal(state)
 	})
 	if err != nil {
-		return nil, msg.OutcomeUnknown
+		return nil, msg.OutcomeUnknown, err
 	}
-	return pin, out
+	return pin, out, nil
 }
 
 func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.SendResult, error) {
@@ -110,10 +111,12 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 	}
 	store := r.host.messages
 	if store == nil || r.host.messageRights == nil {
+		messageRefused("reply", "store", msg.OutcomeUnavailable, nil)
 		return result(msg.OutcomeUnavailable)
 	}
 	question, key, err := store.readRetainedByID(r.ctx, id)
 	if err != nil {
+		messageRefused("reply", "question_read", msg.OutcomeUnavailable, err)
 		return result(msg.OutcomeUnavailable)
 	}
 	if question == nil || question.Actor.Account != actor.Account {
@@ -123,12 +126,14 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 		return r.reconcileExpiredSimpleReply(actor, instance, sourceContext, body, key, question), nil
 	}
 	if answerer, err := store.inboxProgramCounts(r.ctx, actor.Account, actor.Program, sourceContext, question.Receiver); err != nil {
+		messageRefused("reply", "answerer_programs", msg.OutcomeUnavailable, err)
 		return result(msg.OutcomeUnavailable)
 	} else if !answerer {
 		return result(msg.OutcomeForbidden)
 	}
 	original, err := decodeRetainedMessageRequest(question.Spec)
 	if err != nil {
+		messageRefused("reply", "question_decode", msg.OutcomeUnavailable, err)
 		return result(msg.OutcomeUnavailable)
 	}
 	if (original.Kind == msg.KindNote || original.Kind == msg.KindReply) && original.Context == sourceContext {
@@ -152,15 +157,20 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 	}
 	var pin *messageSimpleReplyIntent
 	var outcome msg.Outcome
+	var pinErr error
 	owned, err := r.host.directory.withNativeMessageOwner(r.ctx, r.call, instance, sourceContext, nil, func(*nativeInbox) error {
-		pin, outcome = store.pinSimpleReply(r.ctx, key, question, instance, &request)
+		pin, outcome, pinErr = store.pinSimpleReply(r.ctx, key, question, instance, &request)
 		return nil
 	})
 	if err != nil {
+		messageRefused("reply", "chat_owner", msg.OutcomeUnknown, err)
 		return result(msg.OutcomeUnknown)
 	}
 	if !owned {
 		return result(msg.OutcomeForbidden)
+	}
+	if pin == nil && outcome == msg.OutcomeUnknown {
+		messageRefused("reply", "reply_pin", outcome, pinErr)
 	}
 	if pin == nil {
 		out, _ := result(outcome)
@@ -181,9 +191,11 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 		return r.projectSendReceipt(receipt), nil
 	}
 	if pin.Instance != instance {
+		messageRefused("reply", "pinned_by_other_occurrence", msg.OutcomeUnknown, nil)
 		return result(msg.OutcomeUnknown)
 	}
 	if err := store.at("simple_reply_pinned"); err != nil {
+		messageRefused("reply", "simple_reply_pinned", msg.OutcomeUnknown, err)
 		return result(msg.OutcomeUnknown)
 	}
 	return r.Send(instance, sourceContext, request)
@@ -194,7 +206,7 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 // the sender's chat, threaded to the note: it carries the note's ID as
 // reply_to and its thread ID. A note has no task state, so nothing is pinned
 // or completed; the derived idempotency key makes the same body one message.
-// A paired computer's note is answered with a paired note to its chat, which
+// A paired PC's note is answered with a paired note to its chat, which
 // carries no local thread.
 func (r *messagesReceiver) replyToNote(actor messageActor, instance, sourceContext, body string, note *messageRecord, original *msg.SendRequest, info applicationAgentAdmission) (msg.SendResult, error) {
 	request := msg.SendRequest{To: "app:" + note.Actor.Application, Context: note.Actor.returnContext(), Kind: msg.KindNote,
@@ -221,22 +233,25 @@ func (r *messagesReceiver) noteReplyThread(actor messageActor, sourceContext str
 	}
 	note, noteKey, err := r.host.messages.readByID(r.ctx, request.ReplyTo)
 	if err != nil {
+		messageRefused("send", "note_read", msg.OutcomeUnavailable, err)
 		return "", messagePointer{}, msg.OutcomeUnavailable
 	}
 	if note == nil || note.Actor.Remote != nil || note.Actor.Account != actor.Account {
 		return "", messagePointer{}, msg.OutcomeForbidden
 	}
 	if addressed, err := r.host.messages.inboxProgramCounts(r.ctx, actor.Account, actor.Program, sourceContext, note.Receiver); err != nil {
+		messageRefused("send", "note_programs", msg.OutcomeUnavailable, err)
 		return "", messagePointer{}, msg.OutcomeUnavailable
 	} else if !addressed {
 		return "", messagePointer{}, msg.OutcomeForbidden
 	}
 	original, err := decodeRetainedMessageRequest(note.Spec)
 	if err != nil {
+		messageRefused("send", "note_decode", msg.OutcomeUnavailable, err)
 		return "", messagePointer{}, msg.OutcomeUnavailable
 	}
 	if (original.Kind != msg.KindNote && original.Kind != msg.KindReply) || original.Context != sourceContext || request.To != "app:"+note.Actor.Application ||
-		request.Context != note.Actor.returnContext() || !samePrograms(receiver.Program, note.Actor.Program) {
+		request.Context != note.Actor.returnContext() || !oasetup.SamePrograms(receiver.Program, note.Actor.Program) {
 		return "", messagePointer{}, msg.OutcomeForbidden
 	}
 	return note.ContextID, messagePointer{Key: noteKey, Token: note.Token}, msg.OutcomeSent
@@ -297,6 +312,7 @@ func (r *messagesReceiver) reconcileExpiredSimpleReply(actor messageActor, insta
 		return nil
 	})
 	if err != nil {
+		messageRefused("reply", "expired_question_receipt", msg.OutcomeUnknown, err)
 		return msg.SendResult{Outcome: msg.OutcomeUnknown}
 	}
 	if !owned {
@@ -306,7 +322,7 @@ func (r *messagesReceiver) reconcileExpiredSimpleReply(actor messageActor, insta
 }
 
 func validSimpleReplyPin(pin *messageSimpleReplyIntent) bool {
-	return pin != nil && agentHex(pin.Fingerprint, 32) && len(pin.IdempotencyKey) == 70 &&
-		pin.IdempotencyKey[:6] == "reply-" && agentHex(pin.IdempotencyKey[6:], 32) &&
+	return pin != nil && oasetup.AgentHex(pin.Fingerprint, 32) && len(pin.IdempotencyKey) == 70 &&
+		pin.IdempotencyKey[:6] == "reply-" && oasetup.AgentHex(pin.IdempotencyKey[6:], 32) &&
 		len(pin.Instance) >= 1 && len(pin.Instance) <= 128
 }

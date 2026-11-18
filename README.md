@@ -20,6 +20,8 @@ the available packages, included features and platform verification.
 ## Available runtime
 
 [Download the latest OpenAbstractions runtime](https://github.com/openabstractions/redist/releases/latest).
+[The Catalog](https://openabstractions.org/catalog.html) lists the agent integrations, the ComfyUI integration,
+the engines and the AI models for Windows, Mac and Linux, with each one's size and download.
 The runtime provides provider admission and credential protections, resource
 and rights contracts, expanded inference APIs, `inventoryd`, `modelhostd`, an
 optional MCP gateway and the Windows Panel. Current macOS source uses XPC for

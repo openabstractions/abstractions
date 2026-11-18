@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
@@ -21,10 +20,7 @@ func TestAttachedInventoryWaitPushUsesVerifiedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	image := testProgram(t)
 	for _, test := range []struct {
 		name   string
 		parked bool

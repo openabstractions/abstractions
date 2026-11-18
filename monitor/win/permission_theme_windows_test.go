@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && !panel
 
 package win
 
@@ -56,8 +56,45 @@ func TestPermissionSystemThemePalettesAndContrast(t *testing.T) {
 					t.Fatalf("dark=%t level %s colors=%x contrast=%f", dark, level, pair, ratio)
 				}
 			}
-			if permissionContrast(c.border, c.button) < 3 {
-				t.Fatal("rectangular action boundary lacks contrast")
+
+		}
+	}
+}
+
+// Every text of the lower part reads at 4.5:1 or more on every fill it is
+// drawn on, in each state, in both themes.
+func TestPermissionLowerStyleTextContrast(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		c := permissionThemeColors(dark, PromptLevelYellow)
+		for name, pair := range map[string][2]uint32{
+			"body": {c.text, c.background}, "link": {c.link, c.background},
+			"button": {c.text, c.button}, "button hover": {c.text, c.hover}, "button pressed": {c.text, c.pressed},
+			"disabled": {c.disabledText, c.disabled},
+			"accent":   {c.accentText, c.accent}, "accent hover": {c.accentText, c.accentHover}, "accent pressed": {c.accentText, c.accentPressed},
+		} {
+			if ratio := permissionContrast(pair[0], pair[1]); ratio < 4.5 {
+				t.Errorf("dark=%t %s: %06x on %06x is %.2f:1", dark, name, pair[0], pair[1], ratio)
+			}
+		}
+	}
+}
+
+// The table composes to the WinUI 3 values for the body, the button row,
+// its line and the standard button.
+func TestPermissionLowerStyleValues(t *testing.T) {
+	for _, tc := range []struct {
+		dark bool
+		want map[string]uint32
+	}{
+		{false, map[string]uint32{"background": 0xffffff, "area": 0xf3f3f3, "line": 0xf0f0f0, "button": 0xfbfbfb,
+			"hover": 0xf6f6f6, "pressed": 0xf5f5f5, "edge": 0xe5e5e5, "edgeBottom": 0xcccccc}},
+		{true, map[string]uint32{"background": 0x2b2b2b, "area": 0x202020, "line": 0x272727, "button": 0x2d2d2d,
+			"hover": 0x323232, "pressed": 0x272727, "edge": 0x303030, "edgeTop": 0x353535}},
+	} {
+		got := permissionLowerColors(tc.dark)
+		for role, want := range tc.want {
+			if got[role] != want {
+				t.Errorf("dark=%t %s = %06x, want %06x", tc.dark, role, got[role], want)
 			}
 		}
 	}

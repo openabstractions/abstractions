@@ -8,7 +8,7 @@ const {bridge,nativeJSON,fixture,prepare}=require('./panel_record_test_helper.js
  assert.strictEqual(usage.usage.retained_bytes,0);
  assert.strictEqual(usage.usage.max_use,undefined);
  const context=prepare({});
- assert.deepStrictEqual(await context.oaPanelResponse('/card/storage/logs',logging),usage);
+ assert.deepStrictEqual(await context.oaPanelResponse('/storage/logs',logging),usage);
  const record='{"resource":"card:0","capacity":9007199254740993,"held":0,"holders":[],"observed":"2026-11-04T00:00:00Z","instrument":"none"}';
  const view=await bridge.decode('resource','ResourceState',record);
  assert.strictEqual(bridge.details(view),record,'technical details keep original integers');

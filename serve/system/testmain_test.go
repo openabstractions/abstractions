@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
-	"github.com/openabstractions/abstractions/serve/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 )
 
 // TestMain runs this package's tests with the person's per-user folders

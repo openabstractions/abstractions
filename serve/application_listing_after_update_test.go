@@ -17,10 +17,8 @@ import (
 // start restores the read and activate rules an image revocation dropped,
 // through the real runtime, applications directory and wire schema.
 func TestRuntimeListsRegisteredApplicationForOperators(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testProgram(t)
+	var err error
 	// A registration names its program without links, as the kernel proves it.
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		t.Fatal(err)

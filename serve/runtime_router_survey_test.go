@@ -64,6 +64,7 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	rightsState, err := composeRights(options)
+	closeRightsAtCleanup(t, rightsState)
 	if err != nil {
 		t.Fatal(err)
 	}

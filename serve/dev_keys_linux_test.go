@@ -54,3 +54,26 @@ func TestLinuxDevTrustMakesKeyAndEntry(t *testing.T) {
 		}
 	}
 }
+
+// The elevated step runs nothing as root when this account owns the
+// program's folder, also one whose mode forbids writing; the refusal names
+// an installation owned by root and no sudo line for the same program.
+func TestLinuxElevationRefusesAWritableProgram(t *testing.T) {
+	folder := t.TempDir()
+	program := filepath.Join(folder, "openabstractions")
+	if err := os.WriteFile(program, []byte("x"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(folder, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(folder, 0o700) })
+	savedSelf, savedPkexec := devSelf, devPkexec
+	t.Cleanup(func() { devSelf, devPkexec = savedSelf, savedPkexec })
+	devSelf = func() (string, error) { return program, nil }
+	devPkexec = func() (string, error) { t.Fatal("pkexec was looked up for a writable program"); return "", nil }
+	err := elevateSelf([]string{"dev", "write-entry", "/x y"})
+	if err == nil || strings.Contains(err.Error(), "sudo") || !strings.Contains(err.Error(), "installation owned by root") {
+		t.Fatalf("refusal of a program the account owns: %v", err)
+	}
+}

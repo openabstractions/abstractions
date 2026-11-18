@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -47,16 +47,16 @@ func readPanelMemory(ctx context.Context, reader *wire.ApplicationHistoryReaderC
 	case err != nil && ctx.Err() != nil:
 	case errors.As(err, &service) && service.Code == wire.ServiceErrorCodeUnknownMethod:
 	case err != nil:
-		log.Printf("logging: memory records unavailable: %v", err)
+		slog.Warn("memory records unavailable: {cause}", "component", "logging", "cause", err)
 	case page.Outcome == wire.HistoryPageOutcomePage:
 		half = memoryHalf{records: page.Records, next: page.Next, atEnd: page.AtEnd, missed: page.Missed}
 	case page.Outcome == wire.HistoryPageOutcomeUnsupported:
 	case page.Outcome == wire.HistoryPageOutcomeGap:
 		// A restarted runtime holds a new ring; continue from its end.
 		half.next = "end"
-		log.Printf("logging: memory records restarted after a runtime restart")
+		slog.Info("memory records restarted after a runtime restart", "component", "logging")
 	default:
-		log.Printf("logging: memory records %s", page.Outcome)
+		slog.Info("memory records {outcome}", "component", "logging", "outcome", page.Outcome)
 	}
 	return half
 }
